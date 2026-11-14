@@ -1,0 +1,90 @@
+// Memory management interfaces: physical pages, virtual memory, kernel heap.
+#pragma once
+#include <stdint.h>
+#include <stddef.h>
+
+namespace mm {
+
+constexpr uint64_t PAGE_SIZE = 4096;
+constexpr uint64_t DIRECT_MAP_BASE = 0xFFFF800000000000ull; // all physical memory
+constexpr uint64_t KERNEL_HEAP_BASE = 0xFFFFC00000000000ull;
+constexpr uint64_t KERNEL_HEAP_MAX = 0x0000004000000000ull; // 256 GiB of VA
+constexpr uint64_t KERNEL_STACKS_BASE = 0xFFFFE00000000000ull;
+constexpr uint64_t KERNEL_VMA = 0xFFFFFFFF80000000ull;
+constexpr uint64_t USER_TOP = 0x00007FFFFFFFF000ull;
+
+inline uint64_t align_up(uint64_t v, uint64_t a) { return (v + a - 1) & ~(a - 1); }
+inline uint64_t align_down(uint64_t v, uint64_t a) { return v & ~(a - 1); }
+
+template <typename T = void>
+inline T* phys_to_virt(uint64_t p) { return reinterpret_cast<T*>(p + DIRECT_MAP_BASE); }
+inline uint64_t virt_to_phys_direct(const void* v) { return (uint64_t)v - DIRECT_MAP_BASE; }
+inline uint64_t kernel_virt_to_phys(const void* v) { return (uint64_t)v - KERNEL_VMA; }
+
+// ---- physical memory manager (pmm.cpp)
+void pmm_init();
+uint64_t alloc_page();            // zeroed 4 KiB page, 0 if out of memory
+uint64_t alloc_pages(size_t n);   // physically contiguous, zeroed
+void free_page(uint64_t phys);
+void free_pages(uint64_t phys, size_t n);
+uint64_t total_pages();
+uint64_t free_page_count();
+uint64_t max_phys_addr();
+
+// ---- virtual memory (vmm.cpp)
+enum PageFlags : uint64_t {
+    PTE_PRESENT = 1ull << 0,
+    PTE_WRITE = 1ull << 1,
+    PTE_USER = 1ull << 2,
+    PTE_PWT = 1ull << 3,
+    PTE_PCD = 1ull << 4,
+    PTE_ACCESSED = 1ull << 5,
+    PTE_DIRTY = 1ull << 6,
+    PTE_HUGE = 1ull << 7,
+    PTE_GLOBAL = 1ull << 8,
+    PTE_COW = 1ull << 9,   // software: copy-on-write (future)
+    PTE_NX = 1ull << 63,
+};
+constexpr uint64_t PTE_ADDR_MASK = 0x000FFFFFFFFFF000ull;
+
+struct AddressSpace {
+    uint64_t pml4_phys;
+};
+
+void vmm_init();                       // build kernel page tables and switch to them
+AddressSpace* kernel_space();
+AddressSpace* create_address_space();  // new user space sharing the kernel half
+void destroy_address_space(AddressSpace* as); // frees user pages + tables
+bool map_page(AddressSpace* as, uint64_t va, uint64_t pa, uint64_t flags);
+uint64_t unmap_page(AddressSpace* as, uint64_t va); // returns phys or 0
+uint64_t translate(AddressSpace* as, uint64_t va, uint64_t* flags_out = nullptr);
+// Allocate+map zeroed pages for [va, va+len) in a user space.
+bool map_user_range(AddressSpace* as, uint64_t va, uint64_t len, uint64_t flags);
+void unmap_user_range(AddressSpace* as, uint64_t va, uint64_t len, bool free_frames);
+void switch_space(AddressSpace* as);
+// Map physical MMIO into kernel VA (uncached). Returns kernel virtual address.
+void* map_mmio(uint64_t phys, uint64_t len);
+// Copy an address space's user part (eager copy; COW later).
+AddressSpace* clone_address_space(AddressSpace* src);
+
+// Kernel stacks with an unmapped guard page below.
+uint64_t alloc_kernel_stack(size_t pages, uint64_t* base_out = nullptr); // returns top
+void free_kernel_stack(uint64_t base, size_t pages);
+
+// ---- kernel heap (heap.cpp)
+void heap_init();
+void* kmalloc(size_t size);
+void* kmalloc_aligned(size_t size, size_t align);
+void* kcalloc(size_t n, size_t size);
+void* krealloc(void* p, size_t size);
+void kfree(void* p);
+struct HeapStats {
+    uint64_t arena_bytes;
+    uint64_t used_bytes;
+    uint64_t allocations;
+    uint64_t live_allocations;
+};
+HeapStats heap_stats();
+bool heap_check(); // walk the heap and verify all block headers
+
+} // namespace mm

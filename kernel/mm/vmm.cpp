@@ -1,0 +1,250 @@
+// x86-64 4-level paging. The kernel half (PML4 entries 256..511) is created once
+// and shared by every address space, so kernel mappings are always coherent.
+#include "mm/mm.h"
+#include "arch/x86_64/cpu.h"
+#include "core/log.h"
+#include "core/spinlock.h"
+#include "mos_common.h"
+
+namespace mm {
+
+void pmm_relocate_bitmap();
+
+static AddressSpace g_kernel_space;
+static kern::Spinlock g_vmm_lock;   // protects kernel-half page-table updates
+static uint64_t g_mmio_next = 0xFFFFD00000000000ull;
+static uint64_t g_stack_next = KERNEL_STACKS_BASE;
+
+static inline uint64_t* table(uint64_t phys) { return phys_to_virt<uint64_t>(phys & PTE_ADDR_MASK); }
+
+// Walk to the PTE for va, optionally creating intermediate tables.
+static uint64_t* walk(uint64_t pml4, uint64_t va, bool create, bool user) {
+    uint64_t* t = table(pml4);
+    for (int level = 3; level > 0; level--) {
+        int idx = (va >> (12 + 9 * level)) & 0x1FF;
+        uint64_t e = t[idx];
+        if (!(e & PTE_PRESENT)) {
+            if (!create) return nullptr;
+            uint64_t np = alloc_page();
+            if (!np) return nullptr;
+            e = np | PTE_PRESENT | PTE_WRITE | (user ? (uint64_t)PTE_USER : 0ull);
+            t[idx] = e;
+        } else if (e & PTE_HUGE) {
+            return nullptr; // 2 MiB / 1 GiB mapping, not splittable here
+        } else if (user && !(e & PTE_USER)) {
+            t[idx] = e | PTE_USER;
+        }
+        t = table(e);
+    }
+    return &t[(va >> 12) & 0x1FF];
+}
+
+void vmm_init() {
+    uint64_t pml4 = alloc_page();
+    if (!pml4) kern::panic("vmm: no memory for PML4");
+    uint64_t* p4 = table(pml4);
+    // Pre-create all kernel-half PDPTs so they can be shared.
+    for (int i = 256; i < 512; i++) {
+        uint64_t pdpt = alloc_page();
+        if (!pdpt) kern::panic("vmm: out of memory");
+        p4[i] = pdpt | PTE_PRESENT | PTE_WRITE;
+    }
+    // Direct map: max(4 GiB, top of RAM) with 2 MiB pages. 3..4 GiB is MMIO -> uncached.
+    uint64_t top = max_phys_addr();
+    if (top < 0x100000000ull) top = 0x100000000ull;
+    top = align_up(top, 0x40000000ull);
+    for (uint64_t pa = 0; pa < top; pa += 0x200000) {
+        uint64_t va = DIRECT_MAP_BASE + pa;
+        uint64_t* pdpt = table(p4[(va >> 39) & 0x1FF]);
+        uint64_t& pdpte = pdpt[(va >> 30) & 0x1FF];
+        if (!(pdpte & PTE_PRESENT)) pdpte = alloc_page() | PTE_PRESENT | PTE_WRITE;
+        uint64_t* pd = table(pdpte);
+        uint64_t fl = PTE_PRESENT | PTE_WRITE | PTE_HUGE | PTE_GLOBAL | PTE_NX;
+        if (pa >= 0xC0000000ull && pa < 0x100000000ull) fl |= PTE_PCD | PTE_PWT;
+        pd[(va >> 21) & 0x1FF] = pa | fl;
+    }
+    // Kernel image: 0xFFFFFFFF80000000 -> phys 0 (first GiB), 2 MiB pages.
+    {
+        uint64_t va = KERNEL_VMA;
+        uint64_t* pdpt = table(p4[511]);
+        uint64_t pd = alloc_page();
+        pdpt[(va >> 30) & 0x1FF] = pd | PTE_PRESENT | PTE_WRITE;
+        uint64_t* pdv = table(pd);
+        for (int i = 0; i < 512; i++) pdv[i] = ((uint64_t)i << 21) | PTE_PRESENT | PTE_WRITE | PTE_HUGE | PTE_GLOBAL;
+    }
+    g_kernel_space.pml4_phys = pml4;
+    // Enable global pages and write-protect in ring 0.
+    arch::write_cr4(arch::read_cr4() | (1 << 7));
+    arch::write_cr0(arch::read_cr0() | (1 << 16));
+    arch::write_cr3(pml4);
+    pmm_relocate_bitmap();
+    LOG("vmm", "kernel page tables active, direct map %lu MiB", top >> 20);
+}
+
+AddressSpace* kernel_space() { return &g_kernel_space; }
+
+AddressSpace* create_address_space() {
+    auto* as = static_cast<AddressSpace*>(kmalloc(sizeof(AddressSpace)));
+    if (!as) return nullptr;
+    as->pml4_phys = alloc_page();
+    if (!as->pml4_phys) {
+        kfree(as);
+        return nullptr;
+    }
+    uint64_t* src = table(g_kernel_space.pml4_phys);
+    uint64_t* dst = table(as->pml4_phys);
+    for (int i = 256; i < 512; i++) dst[i] = src[i];
+    return as;
+}
+
+static void free_level(uint64_t tphys, int level) {
+    uint64_t* t = table(tphys);
+    for (int i = 0; i < 512; i++) {
+        uint64_t e = t[i];
+        if (!(e & PTE_PRESENT)) continue;
+        if (level == 1) {
+            free_page(e & PTE_ADDR_MASK);
+        } else if (!(e & PTE_HUGE)) {
+            free_level(e & PTE_ADDR_MASK, level - 1);
+        }
+    }
+    free_page(tphys);
+}
+
+void destroy_address_space(AddressSpace* as) {
+    if (!as || as == &g_kernel_space) return;
+    if (arch::read_cr3() == as->pml4_phys) arch::write_cr3(g_kernel_space.pml4_phys);
+    uint64_t* p4 = table(as->pml4_phys);
+    for (int i = 0; i < 256; i++)
+        if (p4[i] & PTE_PRESENT) free_level(p4[i] & PTE_ADDR_MASK, 3);
+    free_page(as->pml4_phys);
+    kfree(as);
+}
+
+bool map_page(AddressSpace* as, uint64_t va, uint64_t pa, uint64_t flags) {
+    bool user = va < 0x800000000000ull;
+    bool lock = !user;
+    if (lock) g_vmm_lock.lock();
+    uint64_t* pte = walk(as->pml4_phys, va, true, user);
+    if (pte) *pte = (pa & PTE_ADDR_MASK) | flags | PTE_PRESENT;
+    if (lock) g_vmm_lock.unlock();
+    if (pte) arch::invlpg(va);
+    return pte != nullptr;
+}
+
+uint64_t unmap_page(AddressSpace* as, uint64_t va) {
+    uint64_t* pte = walk(as->pml4_phys, va, false, false);
+    if (!pte || !(*pte & PTE_PRESENT)) return 0;
+    uint64_t pa = *pte & PTE_ADDR_MASK;
+    *pte = 0;
+    arch::invlpg(va);
+    return pa;
+}
+
+uint64_t translate(AddressSpace* as, uint64_t va, uint64_t* flags_out) {
+    uint64_t* t = table(as->pml4_phys);
+    for (int level = 3; level >= 0; level--) {
+        uint64_t e = t[(va >> (12 + 9 * level)) & 0x1FF];
+        if (!(e & PTE_PRESENT)) return 0;
+        if (level == 0 || (e & PTE_HUGE)) {
+            uint64_t page = 1ull << (12 + 9 * level);
+            if (flags_out) *flags_out = e & ~PTE_ADDR_MASK;
+            return (e & PTE_ADDR_MASK & ~(page - 1)) | (va & (page - 1));
+        }
+        t = table(e);
+    }
+    return 0;
+}
+
+bool map_user_range(AddressSpace* as, uint64_t va, uint64_t len, uint64_t flags) {
+    uint64_t s = align_down(va, PAGE_SIZE), e = align_up(va + len, PAGE_SIZE);
+    for (uint64_t p = s; p < e; p += PAGE_SIZE) {
+        if (translate(as, p)) continue; // already mapped (overlapping segments)
+        uint64_t f = alloc_page();
+        if (!f || !map_page(as, p, f, flags | PTE_USER)) return false;
+    }
+    return true;
+}
+
+void unmap_user_range(AddressSpace* as, uint64_t va, uint64_t len, bool free_frames) {
+    uint64_t s = align_down(va, PAGE_SIZE), e = align_up(va + len, PAGE_SIZE);
+    for (uint64_t p = s; p < e; p += PAGE_SIZE) {
+        uint64_t pa = unmap_page(as, p);
+        if (pa && free_frames) free_page(pa);
+    }
+}
+
+void switch_space(AddressSpace* as) {
+    if (arch::read_cr3() != as->pml4_phys) arch::write_cr3(as->pml4_phys);
+}
+
+void* map_mmio(uint64_t phys, uint64_t len) {
+    if (phys + len <= 0x100000000ull || phys + len <= max_phys_addr()) return phys_to_virt(phys);
+    kern::LockGuard g(g_vmm_lock);
+    uint64_t base = g_mmio_next;
+    uint64_t off = phys & (PAGE_SIZE - 1);
+    uint64_t pages = align_up(len + off, PAGE_SIZE) / PAGE_SIZE;
+    g_mmio_next += (pages + 1) * PAGE_SIZE;
+    for (uint64_t i = 0; i < pages; i++) {
+        uint64_t* pte = walk(g_kernel_space.pml4_phys, base + i * PAGE_SIZE, true, false);
+        *pte = (align_down(phys, PAGE_SIZE) + i * PAGE_SIZE) | PTE_PRESENT | PTE_WRITE | PTE_PCD | PTE_PWT | PTE_NX;
+    }
+    return reinterpret_cast<void*>(base + off);
+}
+
+AddressSpace* clone_address_space(AddressSpace* src) {
+    AddressSpace* as = create_address_space();
+    if (!as) return nullptr;
+    uint64_t* p4 = table(src->pml4_phys);
+    for (int i4 = 0; i4 < 256; i4++) {
+        if (!(p4[i4] & PTE_PRESENT)) continue;
+        uint64_t* p3 = table(p4[i4]);
+        for (int i3 = 0; i3 < 512; i3++) {
+            if (!(p3[i3] & PTE_PRESENT)) continue;
+            uint64_t* p2 = table(p3[i3]);
+            for (int i2 = 0; i2 < 512; i2++) {
+                if (!(p2[i2] & PTE_PRESENT)) continue;
+                uint64_t* p1 = table(p2[i2]);
+                for (int i1 = 0; i1 < 512; i1++) {
+                    uint64_t e = p1[i1];
+                    if (!(e & PTE_PRESENT)) continue;
+                    uint64_t va = ((uint64_t)i4 << 39) | ((uint64_t)i3 << 30) | ((uint64_t)i2 << 21) | ((uint64_t)i1 << 12);
+                    uint64_t np = alloc_page();
+                    if (!np) {
+                        destroy_address_space(as);
+                        return nullptr;
+                    }
+                    memcpy(phys_to_virt(np), phys_to_virt(e & PTE_ADDR_MASK), PAGE_SIZE);
+                    map_page(as, va, np, e & ~PTE_ADDR_MASK);
+                }
+            }
+        }
+    }
+    return as;
+}
+
+uint64_t alloc_kernel_stack(size_t pages, uint64_t* base_out) {
+    uint64_t base;
+    {
+        kern::LockGuard g(g_vmm_lock);
+        base = g_stack_next + PAGE_SIZE; // guard page below
+        g_stack_next += (pages + 1) * PAGE_SIZE;
+    }
+    for (size_t i = 0; i < pages; i++) {
+        uint64_t f = alloc_page();
+        if (!f) kern::panic("out of memory allocating kernel stack");
+        map_page(&g_kernel_space, base + i * PAGE_SIZE, f, PTE_WRITE | PTE_NX | PTE_GLOBAL);
+    }
+    if (base_out) *base_out = base;
+    return base + pages * PAGE_SIZE;
+}
+
+void free_kernel_stack(uint64_t base, size_t pages) {
+    // Virtual range is not reused (bump allocator); frames are returned.
+    for (size_t i = 0; i < pages; i++) {
+        uint64_t pa = unmap_page(&g_kernel_space, base + i * PAGE_SIZE);
+        if (pa) free_page(pa);
+    }
+}
+
+} // namespace mm

@@ -36,7 +36,10 @@ typedef struct __attribute__((packed)) {
     uint32_t fb_pitch;       /* 56 bytes per line */
     uint32_t fb_bpp;         /* 60 */
     uint32_t boot_drive;     /* 64 BIOS drive number */
-    uint32_t flags;          /* 68 */
+    uint32_t flags;          /* 68 bit0: test mode */
+    uint64_t font_addr;      /* 72 physical, 256 glyphs x 16 bytes (8x16), 0 if none */
 } mos_bootinfo;
+
+#define MOS_BOOT_FLAG_TEST 1u
 
 #endif

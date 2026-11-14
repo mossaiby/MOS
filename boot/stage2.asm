@@ -34,7 +34,8 @@ BI_FB_PITCH     equ 56
 BI_FB_BPP       equ 60
 BI_BOOT_DRIVE   equ 64
 BI_FLAGS        equ 68
-BI_SIZE         equ 72
+BI_FONT         equ 72
+FONT_ADDR       equ 0x1000
 
 stage2_start:
     jmp s2_entry
@@ -77,6 +78,7 @@ s2_entry:
     call enable_a20
     call read_e820
     call load_kernel
+    call copy_font
     call setup_vbe
 
     mov si, msg_lm
@@ -271,6 +273,29 @@ load_kernel:
 .err:
     mov si, msg_diskerr
     jmp fatal
+
+; ---------------------------------------------------------------- font
+; Copy the VGA BIOS 8x16 font (INT 10h AX=1130h BH=06h) to FONT_ADDR.
+copy_font:
+    push ds
+    push es
+    push bp
+    mov ax, 0x1130
+    mov bh, 6
+    int 0x10
+    mov ax, es
+    mov ds, ax
+    mov si, bp
+    pop bp
+    xor ax, ax
+    mov es, ax
+    mov di, FONT_ADDR
+    mov cx, 4096
+    rep movsb
+    pop es
+    pop ds
+    mov dword [BOOTINFO + BI_FONT], FONT_ADDR
+    ret
 
 ; ---------------------------------------------------------------- VBE
 setup_vbe:

@@ -2,7 +2,17 @@
 #include <mos/bootinfo.h>
 #include "core/log.h"
 #include "core/version.h"
+#include "core/kernel.h"
+#include "core/ktest.h"
+#include "core/time.h"
 #include "arch/x86_64/cpu.h"
+#include "arch/x86_64/idt.h"
+#include "arch/x86_64/apic.h"
+#include "arch/x86_64/acpi.h"
+#include "arch/x86_64/percpu.h"
+#include "mm/mm.h"
+#include "gui/fbcon.h"
+#include "mos_common.h"
 
 extern "C" void (*__init_array_start[])();
 extern "C" void (*__init_array_end[])();
@@ -10,6 +20,8 @@ extern "C" void (*__init_array_end[])();
 namespace kern {
 mos_bootinfo g_bootinfo;          // copy of the boot info (low memory is reclaimed later)
 mos_e820_entry g_mmap[128];
+uint8_t g_font[4096];
+[[noreturn]] void kernel_main_late(); // core/init.cpp
 }
 
 static void run_global_ctors() {
@@ -32,7 +44,7 @@ extern "C" [[noreturn]] void kmain(uint64_t bootinfo_phys) {
     log_init();
     kprintf("\nMOS %s (x86_64) kernel starting\n", MOS_VERSION);
 
-    // Low memory is identity mapped by stage 2 at this point.
+    // Low memory is still identity mapped by stage 2: copy what we need.
     auto* bi = reinterpret_cast<mos_bootinfo*>(bootinfo_phys);
     if (bi->magic != MOS_BOOTINFO_MAGIC || bi->version != MOS_BOOTINFO_VERSION)
         panic("bad boot info (magic %x version %u)", bi->magic, bi->version);
@@ -41,21 +53,42 @@ extern "C" [[noreturn]] void kmain(uint64_t bootinfo_phys) {
     auto* src = reinterpret_cast<mos_e820_entry*>(bi->mmap_addr);
     for (uint32_t i = 0; i < n; i++) g_mmap[i] = src[i];
     g_bootinfo.mmap_count = n;
+    if (bi->font_addr) memcpy(g_font, reinterpret_cast<void*>(bi->font_addr), sizeof g_font);
 
     run_global_ctors();
 
-    LOG("boot", "kernel phys %lx-%lx, boot drive %x", g_bootinfo.kernel_start, g_bootinfo.kernel_end,
-        g_bootinfo.boot_drive);
+    LOG("boot", "kernel phys %lx-%lx, boot drive %x, flags %x", g_bootinfo.kernel_start, g_bootinfo.kernel_end,
+        g_bootinfo.boot_drive, g_bootinfo.flags);
     for (uint32_t i = 0; i < n; i++)
         LOG("boot", "e820 %016lx-%016lx %s", g_mmap[i].base, g_mmap[i].base + g_mmap[i].length,
             e820_name(g_mmap[i].type));
+
+    // Memory
+    mm::pmm_init();
+    mm::vmm_init();
+    mm::heap_init();
+
+    // CPU tables and interrupts
+    arch::idt_init();
+    arch::g_cpus[0].id = 0;
+    arch::cpu_setup(&arch::g_cpus[0]);
+    arch::g_cpus[0].online = true;
+
+    gui::fbcon_init();
     if (g_bootinfo.fb_addr)
         LOG("boot", "framebuffer %lx %ux%u pitch %u bpp %u", g_bootinfo.fb_addr, g_bootinfo.fb_width,
             g_bootinfo.fb_height, g_bootinfo.fb_pitch, g_bootinfo.fb_bpp);
-    else
-        LOG("boot", "no framebuffer (text mode)");
 
-    kprintf("MOS: boot OK\n");
-    if (g_bootinfo.flags & 1) qemu_exit(0); // test mode: success
-    arch::halt_forever();
+    arch::acpi_init();
+    arch::pic_disable();
+    arch::lapic_init();
+    arch::g_cpus[0].apic_id = arch::lapic_id();
+    arch::ioapic_init();
+    time_init();
+    arch::sti();
+    LOG("boot", "interrupts enabled");
+
+    if (test_mode() && ktest_run_all("early") != 0) panic("early kernel tests failed");
+
+    kernel_main_late();
 }

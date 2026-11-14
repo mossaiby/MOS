@@ -1,0 +1,133 @@
+// Kernel integration tests for memory management.
+#include "core/ktest.h"
+#include "core/time.h"
+#include "mm/mm.h"
+#include "arch/x86_64/cpu.h"
+#include "mos_common.h"
+
+using namespace mm;
+
+KTEST("early", pmm_alloc_free) {
+    uint64_t before = free_page_count();
+    uint64_t pages[128];
+    for (int i = 0; i < 128; i++) {
+        pages[i] = alloc_page();
+        KEXPECT(pages[i] && (pages[i] & 0xFFF) == 0);
+        KEXPECT(*phys_to_virt<uint64_t>(pages[i]) == 0); // zeroed
+        *phys_to_virt<uint64_t>(pages[i]) = 0xABCD0000 + i;
+    }
+    for (int i = 0; i < 128; i++)
+        for (int j = i + 1; j < 128; j++) KEXPECT(pages[i] != pages[j]);
+    for (int i = 0; i < 128; i++) KEXPECT(*phys_to_virt<uint64_t>(pages[i]) == 0xABCD0000ull + i);
+    KEXPECT(free_page_count() == before - 128);
+    for (int i = 0; i < 128; i++) free_page(pages[i]);
+    KEXPECT(free_page_count() == before);
+    return true;
+}
+
+KTEST("early", pmm_contiguous) {
+    uint64_t before = free_page_count();
+    uint64_t p = alloc_pages(64);
+    KEXPECT(p != 0);
+    memset(phys_to_virt(p), 0x5A, 64 * PAGE_SIZE);
+    free_pages(p, 64);
+    KEXPECT(free_page_count() == before);
+    return true;
+}
+
+KTEST("early", vmm_map_translate) {
+    uint64_t va = 0xFFFFD80000000000ull;
+    uint64_t pa = alloc_page();
+    KEXPECT(map_page(kernel_space(), va, pa, PTE_WRITE | PTE_NX));
+    KEXPECT(translate(kernel_space(), va + 0x123) == pa + 0x123);
+    *(volatile uint64_t*)va = 0x1122334455667788ull;
+    KEXPECT(*phys_to_virt<uint64_t>(pa) == 0x1122334455667788ull);
+    KEXPECT(unmap_page(kernel_space(), va) == pa);
+    KEXPECT(translate(kernel_space(), va) == 0);
+    free_page(pa);
+    return true;
+}
+
+KTEST("early", vmm_user_space_lifecycle) {
+    uint64_t before = free_page_count();
+    AddressSpace* as = create_address_space();
+    KEXPECT(as);
+    KEXPECT(map_user_range(as, 0x400000, 5 * PAGE_SIZE + 10, PTE_WRITE));
+    uint64_t fl = 0;
+    uint64_t pa = translate(as, 0x401000, &fl);
+    KEXPECT(pa && (fl & PTE_USER) && (fl & PTE_WRITE));
+    KEXPECT(translate(as, 0x406000) == 0);
+    // kernel half is shared
+    KEXPECT(translate(as, (uint64_t)&before) == translate(kernel_space(), (uint64_t)&before));
+    AddressSpace* c = clone_address_space(as);
+    KEXPECT(c && translate(c, 0x401000) && translate(c, 0x401000) != pa);
+    destroy_address_space(c);
+    destroy_address_space(as);
+    KEXPECT(free_page_count() == before);
+    return true;
+}
+
+KTEST("early", heap_stress) {
+    HeapStats s0 = heap_stats();
+    static void* ptrs[512];
+    static size_t sizes[512];
+    uint32_t seed = 12345;
+    for (int round = 0; round < 4; round++) {
+        for (int i = 0; i < 512; i++) {
+            seed = seed * 1103515245 + 12345;
+            sizes[i] = 1 + (seed >> 8) % (i % 16 == 0 ? 20000 : 300);
+            ptrs[i] = kmalloc(sizes[i]);
+            KEXPECT(ptrs[i] && ((uint64_t)ptrs[i] & 15) == 0);
+            memset(ptrs[i], i & 0xFF, sizes[i]);
+        }
+        for (int i = 0; i < 512; i += 2) kfree(ptrs[i]);
+        KEXPECT(heap_check());
+        for (int i = 1; i < 512; i += 2) {
+            uint8_t* p = (uint8_t*)ptrs[i];
+            for (size_t k = 0; k < sizes[i]; k++) KEXPECT(p[k] == (i & 0xFF));
+            kfree(p);
+        }
+        KEXPECT(heap_check());
+    }
+    HeapStats s1 = heap_stats();
+    KEXPECT(s1.live_allocations == s0.live_allocations);
+    KEXPECT(s1.used_bytes == s0.used_bytes);
+    return true;
+}
+
+KTEST("early", heap_aligned_realloc) {
+    void* a = kmalloc_aligned(100, 4096);
+    KEXPECT(a && ((uint64_t)a & 4095) == 0);
+    memset(a, 1, 100);
+    char* r = (char*)kmalloc(10);
+    memcpy(r, "123456789", 10);
+    r = (char*)krealloc(r, 5000);
+    KEXPECT(r && !strcmp(r, "123456789"));
+    kfree(r);
+    kfree(a);
+    KEXPECT(heap_check());
+    struct Obj { int x; Obj() : x(42) {} };
+    Obj* o = new Obj;
+    KEXPECT(o->x == 42);
+    delete o;
+    return true;
+}
+
+KTEST("early", format_strings) {
+    char b[96];
+    kern::ksnprintf(b, sizeof b, "%d|%5d|%-4d|%05d|%x|%#X|%s|%.2s|%c|%llu|%%", -42, 7, 3, 42, 0xbeef, 0xab, "hi",
+                    "abc", 'z', 18446744073709551615ull);
+    KEXPECT(!strcmp(b, "-42|    7|3   |00042|beef|0XAB|hi|ab|z|18446744073709551615|%"));
+    KEXPECT(kern::ksnprintf(b, 4, "abcdef") == 6 && !strcmp(b, "abc"));
+    return true;
+}
+
+KTEST("early", timer_ticks) {
+    uint64_t t0 = kern::ticks();
+    uint64_t start = arch::rdtsc();
+    while (kern::ticks() < t0 + 20) {
+        if (arch::rdtsc() - start > 20000000000ull) return false;
+        arch::hlt();
+    }
+    return true;
+}
