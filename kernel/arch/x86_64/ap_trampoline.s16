@@ -1,0 +1,65 @@
+; Application-processor start-up code. Copied to physical 0x8000 and started
+; with INIT-SIPI-SIPI (vector 0x08). Parameters at offset 8 are patched by smp.cpp.
+bits 16
+org 0x8000
+
+ap_start:
+    jmp short ap_real
+    align 8
+tr_cr3:   dq 0          ; +8  temporary PML4 (identity + kernel half)
+tr_stack: dq 0          ; +16 stack top
+tr_entry: dq 0          ; +24 64-bit entry point
+tr_cpu:   dq 0          ; +32 arch::Cpu*
+
+ap_real:
+    cli
+    cld
+    xor ax, ax
+    mov ds, ax
+    lgdt [tr_gdt_desc]
+    mov eax, cr0
+    or eax, 1
+    mov cr0, eax
+    jmp 0x08:ap32
+
+bits 32
+ap32:
+    mov ax, 0x10
+    mov ds, ax
+    mov es, ax
+    mov ss, ax
+    mov eax, cr4
+    or eax, (1 << 5)            ; PAE
+    mov cr4, eax
+    mov eax, [tr_cr3]
+    mov cr3, eax
+    mov ecx, 0xC0000080
+    rdmsr
+    or eax, (1 << 8) | (1 << 11) | 1   ; LME | NXE | SCE
+    wrmsr
+    mov eax, cr0
+    or eax, (1 << 31) | (1 << 16)      ; PG | WP
+    mov cr0, eax
+    jmp 0x18:ap64
+
+bits 64
+ap64:
+    mov ax, 0x10
+    mov ds, ax
+    mov es, ax
+    mov ss, ax
+    mov rsp, [tr_stack]
+    mov rdi, [tr_cpu]
+    mov rax, [tr_entry]
+    jmp rax
+
+align 8
+tr_gdt:
+    dq 0
+    dq 0x00CF9A000000FFFF       ; 0x08 code32
+    dq 0x00CF92000000FFFF       ; 0x10 data
+    dq 0x00AF9A000000FFFF       ; 0x18 code64
+tr_gdt_end:
+tr_gdt_desc:
+    dw tr_gdt_end - tr_gdt - 1
+    dd tr_gdt

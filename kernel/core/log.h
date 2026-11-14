@@ -11,6 +11,8 @@ void log_init();
 void log_set_sink(void (*sink)(char c));
 int kprintf(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 int vkprintf(const char* fmt, va_list ap);
+// Raw console output (serial + screen sink), serialized with the log.
+void console_write(const char* s, size_t n);
 int ksnprintf(char* buf, size_t n, const char* fmt, ...) __attribute__((format(printf, 3, 4)));
 
 [[noreturn]] void panic(const char* fmt, ...) __attribute__((format(printf, 1, 2)));

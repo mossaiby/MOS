@@ -1,0 +1,380 @@
+// System call entry, dispatch and process/thread/memory system calls.
+#include "syscall/syscall.h"
+#include "syscall/uaccess.h"
+#include "proc/process.h"
+#include "sched/sched.h"
+#include "fs/file.h"
+#include "fs/vfs.h"
+#include "arch/x86_64/idt.h"
+#include "arch/x86_64/gdt.h"
+#include "arch/x86_64/cpu.h"
+#include "arch/x86_64/acpi.h"
+#include "arch/x86_64/percpu.h"
+#include "core/log.h"
+#include "core/time.h"
+#include "core/version.h"
+#include "mm/mm.h"
+#include "mos_common.h"
+
+extern "C" void syscall_entry();
+
+namespace sys {
+
+static SyscallFn g_table[SYS_COUNT];
+
+void register_syscall(int num, SyscallFn fn) {
+    if (num >= 0 && num < SYS_COUNT) g_table[num] = fn;
+}
+
+extern "C" void syscall_dispatch(arch::InterruptFrame* f) {
+    uint64_t n = f->rax;
+    int64_t r = -MOS_ENOSYS;
+    if (n < SYS_COUNT && g_table[n]) r = g_table[n](f->rdi, f->rsi, f->rdx, f->r10, f->r8, f->r9);
+    f->rax = (uint64_t)r;
+    proc::Process* p = proc::current();
+    if (p && p->killed) sched::exit_current(-1);
+}
+
+static void int80_handler(arch::InterruptFrame* f) {
+    arch::sti();
+    syscall_dispatch(f);
+    arch::cli();
+}
+
+int copy_string_vector(uint64_t uvec, char*** out, int max_count, size_t max_bytes) {
+    *out = nullptr;
+    if (!uvec) {
+        char** v = (char**)mm::kcalloc(1, sizeof(char*));
+        if (!v) return -MOS_ENOMEM;
+        *out = v;
+        return 0;
+    }
+    uint64_t ptrs[256];
+    int count = 0;
+    size_t total = 0;
+    char tmp[1024];
+    for (;; count++) {
+        if (count >= max_count || count >= 256) return -MOS_E2BIG;
+        uint64_t p;
+        if (copy_from_user(&p, (void*)(uvec + count * 8), 8) < 0) return -MOS_EFAULT;
+        if (!p) break;
+        int64_t len = strncpy_from_user(tmp, (const char*)p, sizeof tmp);
+        if (len < 0) return (int)len;
+        ptrs[count] = p;
+        total += len + 1;
+        if (total > max_bytes) return -MOS_E2BIG;
+    }
+    char** v = (char**)mm::kmalloc((count + 1) * sizeof(char*) + total);
+    if (!v) return -MOS_ENOMEM;
+    char* s = (char*)(v + count + 1);
+    for (int i = 0; i < count; i++) {
+        int64_t len = strncpy_from_user(s, (const char*)ptrs[i], 1024);
+        if (len < 0) { mm::kfree(v); return -MOS_EFAULT; }
+        v[i] = s;
+        s += len + 1;
+    }
+    v[count] = nullptr;
+    *out = v;
+    return count;
+}
+
+// ---------------------------------------------------------------- process calls
+static int64_t sys_exit(uint64_t code, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+    proc::exit_process((int)code);
+}
+
+static int64_t sys_getpid(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+    return proc::current()->pid;
+}
+
+static int64_t sys_getppid(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+    return proc::current()->ppid;
+}
+
+static int64_t sys_gettid(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+    return sched::current()->tid;
+}
+
+static int64_t sys_yield(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+    sched::yield();
+    return 0;
+}
+
+static int64_t sys_sleep_ms(uint64_t ms, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+    sched::sleep_ms(ms);
+    return 0;
+}
+
+static int64_t sys_uptime(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+    return (int64_t)kern::uptime_ms();
+}
+
+static int64_t sys_spawn(uint64_t upath, uint64_t uargv, uint64_t uenvp, uint64_t flags, uint64_t ustdio, uint64_t) {
+    char path[256];
+    int64_t r = strncpy_from_user(path, (const char*)upath, sizeof path);
+    if (r < 0) return r;
+    char **argv, **envp;
+    r = copy_string_vector(uargv, &argv, 128, 64 * 1024);
+    if (r < 0) return r;
+    r = copy_string_vector(uenvp, &envp, 128, 64 * 1024);
+    if (r < 0) { mm::kfree(argv); return r; }
+    proc::Process* me = proc::current();
+    proc::SpawnArgs a{};
+    a.argv = argv;
+    a.envp = envp;
+    a.ppid = me->pid;
+    a.detach = flags & MOS_SPAWN_DETACH;
+    int stdio_fds[3] = {0, 1, 2};
+    if (ustdio && copy_from_user(stdio_fds, (void*)ustdio, sizeof stdio_fds) < 0) r = -MOS_EFAULT;
+    for (int i = 0; i < 3 && r >= 0; i++) {
+        a.stdio[i] = proc::fd_get(me, stdio_fds[i]);
+        if (!a.stdio[i] && stdio_fds[i] >= 0) r = -MOS_EBADF;
+    }
+    if (r >= 0) {
+        // resolve relative paths against cwd
+        char full[512];
+        r = fs::path_resolve(me->cwd, path, full, sizeof full);
+        if (r >= 0) r = proc::spawn_path(full, a);
+    }
+    for (int i = 0; i < 3; i++) fs::file_unref(a.stdio[i]);
+    mm::kfree(argv);
+    mm::kfree(envp);
+    return r;
+}
+
+static int64_t sys_waitpid(uint64_t pid, uint64_t ustatus, uint64_t flags, uint64_t, uint64_t, uint64_t) {
+    int status = 0;
+    int r = proc::wait((int)pid, &status, (int)flags);
+    if (r > 0 && ustatus && copy_to_user((void*)ustatus, &status, sizeof status) < 0) return -MOS_EFAULT;
+    return r;
+}
+
+static int64_t sys_kill(uint64_t pid, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+    return proc::kill((int)pid);
+}
+
+static int64_t sys_mmap(uint64_t, uint64_t len, uint64_t prot, uint64_t, uint64_t, uint64_t) {
+    proc::Process* p = proc::current();
+    if (len == 0 || len > (1ull << 36)) return -MOS_EINVAL;
+    len = mm::align_up(len, mm::PAGE_SIZE);
+    uint64_t f = sched::lock();
+    uint64_t va = p->mmap_next;
+    p->mmap_next += len + mm::PAGE_SIZE; // guard gap
+    sched::unlock(f);
+    uint64_t fl = mm::PTE_USER;
+    if (prot & MOS_PROT_WRITE) fl |= mm::PTE_WRITE;
+    if (!(prot & MOS_PROT_EXEC)) fl |= mm::PTE_NX;
+    if (!mm::map_user_range(p->as, va, len, fl)) {
+        mm::unmap_user_range(p->as, va, len, true);
+        return -MOS_ENOMEM;
+    }
+    return (int64_t)va;
+}
+
+static int64_t sys_munmap(uint64_t addr, uint64_t len, uint64_t, uint64_t, uint64_t, uint64_t) {
+    if ((addr & 0xFFF) || addr < proc::USER_MMAP_BASE || addr + len > proc::USER_THREAD_STACKS) return -MOS_EINVAL;
+    mm::unmap_user_range(proc::current()->as, addr, len, true);
+    return 0;
+}
+
+static int64_t sys_thread_create(uint64_t entry, uint64_t arg, uint64_t stack, uint64_t, uint64_t, uint64_t) {
+    proc::Process* p = proc::current();
+    if (!user_range_ok(entry, 1, false)) return -MOS_EFAULT;
+    if (!stack) {
+        constexpr uint64_t SZ = 256 * 1024;
+        uint64_t f = sched::lock();
+        uint64_t base = p->thread_stack_next;
+        p->thread_stack_next += SZ + 64 * 1024;
+        sched::unlock(f);
+        if (!mm::map_user_range(p->as, base, SZ, mm::PTE_WRITE | mm::PTE_NX)) return -MOS_ENOMEM;
+        stack = base + SZ - 16;
+    }
+    sched::Thread* t = sched::create_user_thread(p, p->name, entry, stack & ~15ull, arg);
+    if (!t) return -MOS_ENOMEM;
+    t->detached = false;
+    t->exit_wq = (sched::WaitQueue*)mm::kcalloc(1, sizeof(sched::WaitQueue));
+    uint64_t f = sched::lock();
+    p->threads.push_back(&t->proc_link);
+    p->live_threads++;
+    int tid = t->tid;
+    sched::unlock(f);
+    sched::start(t);
+    return tid;
+}
+
+static int64_t sys_thread_exit(uint64_t code, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+    sched::exit_current((int)code);
+}
+
+static int64_t sys_thread_join(uint64_t tid, uint64_t ucode, uint64_t, uint64_t, uint64_t, uint64_t) {
+    sched::Thread* t = sched::find_thread((int)tid);
+    proc::Process* p = proc::current();
+    if (!t || t->detached || !t->exit_wq || t == sched::current()) return -MOS_ESRCH;
+    // t->process is cleared only for a process's last thread, so this identifies our threads.
+    uint64_t f = sched::lock();
+    if (t->process != p && t->state != sched::State::Dead) { sched::unlock(f); return -MOS_ESRCH; }
+    while (t->state != sched::State::Dead) {
+        sched::block_locked(t->exit_wq);
+        if (p->killed) { sched::unlock(f); return -MOS_EINTR; }
+    }
+    sched::unlock(f);
+    int code = t->exit_code;
+    // the reaper releases the kernel stack; wait for it before freeing the struct
+    while (t->kstack_base) sched::sleep_ms(1);
+    sched::release_thread(t);
+    if (ucode && copy_to_user((void*)ucode, &code, sizeof code) < 0) return -MOS_EFAULT;
+    return 0;
+}
+
+// ---- futexes: wait queues hashed by (address space, user address)
+static sched::WaitQueue g_futex[64];
+
+static int64_t sys_futex_wait(uint64_t addr, uint64_t val, uint64_t timeout_ms, uint64_t, uint64_t, uint64_t) {
+    if (addr & 3) return -MOS_EINVAL;
+    uint32_t cur;
+    if (copy_from_user(&cur, (void*)addr, 4) < 0) return -MOS_EFAULT;
+    proc::Process* p = proc::current();
+    uint64_t key = p->as->pml4_phys ^ addr;
+    sched::WaitQueue* wq = &g_futex[(addr >> 2) % 64];
+    uint64_t f = sched::lock();
+    if (*(volatile uint32_t*)addr != (uint32_t)val) { // page is present: checked above
+        sched::unlock(f);
+        return -MOS_EAGAIN;
+    }
+    sched::current()->futex_key = key;
+    int why = sched::block_locked(wq, timeout_ms);
+    sched::current()->futex_key = 0;
+    sched::unlock(f);
+    if (why == 1) return -MOS_ETIMEDOUT;
+    if (why == 2) return -MOS_EINTR;
+    return 0;
+}
+
+static int64_t sys_futex_wake(uint64_t addr, uint64_t count, uint64_t, uint64_t, uint64_t, uint64_t) {
+    proc::Process* p = proc::current();
+    uint64_t key = p->as->pml4_phys ^ addr;
+    sched::WaitQueue* wq = &g_futex[(addr >> 2) % 64];
+    int woken = 0;
+    uint64_t f = sched::lock();
+    list_for_each(n, wq->waiters) {
+        if ((uint64_t)woken >= count) break;
+        sched::Thread* t = container_of(n, sched::Thread, run_link);
+        if (t->futex_key == key) {
+            sched::wake_thread_locked(t, 0);
+            woken++;
+        }
+    }
+    sched::unlock(f);
+    return woken;
+}
+
+static int64_t sys_sysinfo(uint64_t uinfo, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+    mos_sysinfo si;
+    memset(&si, 0, sizeof si);
+    si.total_mem = mm::total_pages() * mm::PAGE_SIZE;
+    si.free_mem = mm::free_page_count() * mm::PAGE_SIZE;
+    si.kernel_heap = mm::heap_stats().used_bytes;
+    si.uptime_ms = kern::uptime_ms();
+    si.cpus = arch::g_cpu_count;
+    si.procs = proc::count();
+    uint32_t a, b, c, d;
+    arch::cpuid(0, 0, a, b, c, d);
+    memcpy(si.cpu_vendor, &b, 4);
+    memcpy(si.cpu_vendor + 4, &d, 4);
+    memcpy(si.cpu_vendor + 8, &c, 4);
+    arch::cpuid(0x80000000, 0, a, b, c, d);
+    if (a >= 0x80000004) {
+        uint32_t* w = (uint32_t*)si.cpu_brand;
+        for (uint32_t leaf = 0; leaf < 3; leaf++) {
+            arch::cpuid(0x80000002 + leaf, 0, w[leaf * 4], w[leaf * 4 + 1], w[leaf * 4 + 2], w[leaf * 4 + 3]);
+        }
+        si.cpu_brand[47] = 0;
+    }
+    return copy_to_user((void*)uinfo, &si, sizeof si);
+}
+
+static int64_t sys_proc_list(uint64_t ubuf, uint64_t max, uint64_t, uint64_t, uint64_t, uint64_t) {
+    if (max > 256) max = 256;
+    mos_procinfo* tmp = (mos_procinfo*)mm::kmalloc(max * sizeof(mos_procinfo));
+    if (!tmp) return -MOS_ENOMEM;
+    int n = proc::list(tmp, (int)max);
+    int r = copy_to_user((void*)ubuf, tmp, n * sizeof(mos_procinfo));
+    mm::kfree(tmp);
+    return r < 0 ? r : n;
+}
+
+static int64_t sys_uname(uint64_t ubuf, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+    mos_utsname u;
+    memset(&u, 0, sizeof u);
+    strlcpy(u.sysname, "MOS", sizeof u.sysname);
+    strlcpy(u.release, MOS_VERSION, sizeof u.release);
+    strlcpy(u.version, "MOS " MOS_VERSION " " __DATE__, sizeof u.version);
+    strlcpy(u.machine, "x86_64", sizeof u.machine);
+    return copy_to_user((void*)ubuf, &u, sizeof u);
+}
+
+static int64_t sys_debug_log(uint64_t ustr, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+    char buf[256];
+    int64_t r = strncpy_from_user(buf, (const char*)ustr, sizeof buf);
+    if (r < 0) return r;
+    kern::kprintf("[user:%d] %s\n", proc::current()->pid, buf);
+    return 0;
+}
+
+static int64_t sys_poweroff(uint64_t code, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+    kern::kprintf("MOS: power off requested by pid %d (code %lu)\n", proc::current()->pid, code);
+    kern::qemu_exit((uint32_t)code); // test harness
+    arch::acpi_poweroff();
+    return -MOS_EIO;
+}
+
+static int64_t sys_set_tls(uint64_t base, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+    if (base >= mm::USER_TOP) return -MOS_EINVAL;
+    sched::current()->fs_base = base;
+    arch::wrmsr(arch::MSR_FS_BASE, base);
+    return 0;
+}
+
+void register_process_syscalls() {
+    register_syscall(SYS_SET_TLS, sys_set_tls);
+    register_syscall(SYS_EXIT, sys_exit);
+    register_syscall(SYS_GETPID, sys_getpid);
+    register_syscall(SYS_GETPPID, sys_getppid);
+    register_syscall(SYS_GETTID, sys_gettid);
+    register_syscall(SYS_YIELD, sys_yield);
+    register_syscall(SYS_SLEEP_MS, sys_sleep_ms);
+    register_syscall(SYS_UPTIME_MS, sys_uptime);
+    register_syscall(SYS_SPAWN, sys_spawn);
+    register_syscall(SYS_WAITPID, sys_waitpid);
+    register_syscall(SYS_KILL, sys_kill);
+    register_syscall(SYS_MMAP, sys_mmap);
+    register_syscall(SYS_MUNMAP, sys_munmap);
+    register_syscall(SYS_THREAD_CREATE, sys_thread_create);
+    register_syscall(SYS_THREAD_EXIT, sys_thread_exit);
+    register_syscall(SYS_THREAD_JOIN, sys_thread_join);
+    register_syscall(SYS_FUTEX_WAIT, sys_futex_wait);
+    register_syscall(SYS_FUTEX_WAKE, sys_futex_wake);
+    register_syscall(SYS_SYSINFO, sys_sysinfo);
+    register_syscall(SYS_PROC_LIST, sys_proc_list);
+    register_syscall(SYS_UNAME, sys_uname);
+    register_syscall(SYS_DEBUG_LOG, sys_debug_log);
+    register_syscall(SYS_POWEROFF, sys_poweroff);
+}
+
+void init() {
+    static bool registered = false;
+    if (!registered) {
+        registered = true;
+        arch::set_handler(arch::VEC_SYSCALL, int80_handler);
+        register_process_syscalls();
+        register_fs_syscalls();
+        register_gui_syscalls();
+        register_net_syscalls();
+    }
+    arch::wrmsr(arch::MSR_EFER, arch::rdmsr(arch::MSR_EFER) | 1); // SCE
+    arch::wrmsr(arch::MSR_STAR, (0x10ull << 48) | ((uint64_t)arch::KERNEL_CS << 32));
+    arch::wrmsr(arch::MSR_LSTAR, (uint64_t)syscall_entry);
+    arch::wrmsr(arch::MSR_FMASK, 0x700); // clear TF, IF, DF on entry
+}
+
+} // namespace sys

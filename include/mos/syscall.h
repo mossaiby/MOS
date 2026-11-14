@@ -1,0 +1,202 @@
+/* MOS system call ABI (version 1). Shared by the kernel and the SDK.
+ *
+ * Invocation: `syscall` (or `int 0x80`), RAX = number,
+ * arguments RDI, RSI, RDX, R10, R8, R9. Result in RAX; values in
+ * [-4095, -1] are negated MOS_E* error codes. RCX and R11 are clobbered.
+ * Numbers are stable: new calls are appended, never renumbered. */
+#ifndef MOS_SYSCALL_H
+#define MOS_SYSCALL_H
+
+#include <stdint.h>
+
+/* process / thread */
+#define SYS_EXIT          0
+#define SYS_WRITE         1
+#define SYS_READ          2
+#define SYS_OPEN          3
+#define SYS_CLOSE         4
+#define SYS_SEEK          5
+#define SYS_STAT          6
+#define SYS_FSTAT         7
+#define SYS_MKDIR         8
+#define SYS_RMDIR         9
+#define SYS_UNLINK        10
+#define SYS_RENAME        11
+#define SYS_READDIR       12
+#define SYS_CHDIR         13
+#define SYS_GETCWD        14
+#define SYS_SPAWN         15
+#define SYS_WAITPID       16
+#define SYS_GETPID        17
+#define SYS_KILL          18
+#define SYS_SLEEP_MS      19
+#define SYS_YIELD         20
+#define SYS_MMAP          21
+#define SYS_MUNMAP        22
+#define SYS_THREAD_CREATE 23
+#define SYS_THREAD_EXIT   24
+#define SYS_FUTEX_WAIT    25
+#define SYS_FUTEX_WAKE    26
+#define SYS_UPTIME_MS     27
+#define SYS_SYSINFO       28
+#define SYS_PROC_LIST     29
+#define SYS_DUP2          30
+#define SYS_PIPE          31
+#define SYS_IOCTL         32
+#define SYS_THREAD_JOIN   33
+#define SYS_GETPPID       34
+#define SYS_UNAME         35
+#define SYS_GETTID        36
+#define SYS_TRUNCATE      37
+#define SYS_DEBUG_LOG     38
+#define SYS_POWEROFF      39
+/* GUI (window system) */
+#define SYS_WIN_CREATE    40
+#define SYS_WIN_DESTROY   41
+#define SYS_WIN_PRESENT   42
+#define SYS_WIN_EVENT     43
+#define SYS_WIN_SET_TITLE 44
+#define SYS_SCREEN_INFO   45
+#define SYS_GET_FONT      46
+#define SYS_WIN_MOVE      47
+#define SYS_SET_TLS       48   /* set FS base of calling thread */
+/* networking */
+#define SYS_SOCKET        60
+#define SYS_BIND          61
+#define SYS_CONNECT       62
+#define SYS_LISTEN        63
+#define SYS_ACCEPT        64
+#define SYS_SENDTO        65
+#define SYS_RECVFROM      66
+#define SYS_NET_INFO      67
+#define SYS_NET_CONFIG    68
+#define SYS_DNS_RESOLVE   69
+#define SYS_PING          70
+#define SYS_SOCK_SHUTDOWN 71
+#define SYS_COUNT         80
+
+/* error codes (returned negated) */
+#define MOS_EPERM    1
+#define MOS_ENOENT   2
+#define MOS_ESRCH    3
+#define MOS_EINTR    4
+#define MOS_EIO      5
+#define MOS_E2BIG    7
+#define MOS_ENOEXEC  8
+#define MOS_EBADF    9
+#define MOS_ECHILD   10
+#define MOS_EAGAIN   11
+#define MOS_ENOMEM   12
+#define MOS_EACCES   13
+#define MOS_EFAULT   14
+#define MOS_EBUSY    16
+#define MOS_EEXIST   17
+#define MOS_EXDEV    18
+#define MOS_ENODEV   19
+#define MOS_ENOTDIR  20
+#define MOS_EISDIR   21
+#define MOS_EINVAL   22
+#define MOS_ENFILE   23
+#define MOS_EMFILE   24
+#define MOS_ENOTTY   25
+#define MOS_EFBIG    27
+#define MOS_ENOSPC   28
+#define MOS_ESPIPE   29
+#define MOS_EROFS    30
+#define MOS_EPIPE    32
+#define MOS_ERANGE   34
+#define MOS_ENAMETOOLONG 36
+#define MOS_ENOSYS   38
+#define MOS_ENOTEMPTY 39
+#define MOS_ENOTSOCK 88
+#define MOS_EADDRINUSE 98
+#define MOS_ENETUNREACH 101
+#define MOS_ECONNRESET 104
+#define MOS_ENOTCONN 107
+#define MOS_ETIMEDOUT 110
+#define MOS_ECONNREFUSED 111
+#define MOS_EHOSTUNREACH 113
+
+/* open flags */
+#define MOS_O_RDONLY  0x0
+#define MOS_O_WRONLY  0x1
+#define MOS_O_RDWR    0x2
+#define MOS_O_ACCMODE 0x3
+#define MOS_O_CREAT   0x40
+#define MOS_O_EXCL    0x80
+#define MOS_O_TRUNC   0x200
+#define MOS_O_APPEND  0x400
+#define MOS_O_NONBLOCK 0x800
+#define MOS_O_DIRECTORY 0x10000
+
+/* mmap prot / flags */
+#define MOS_PROT_READ  1
+#define MOS_PROT_WRITE 2
+#define MOS_PROT_EXEC  4
+
+/* auxiliary vector entries passed on the initial stack */
+#define MOS_AT_NULL  0
+#define MOS_AT_PHDR  3
+#define MOS_AT_PHENT 4
+#define MOS_AT_PHNUM 5
+#define MOS_AT_PAGESZ 6
+#define MOS_AT_ENTRY 9
+
+/* waitpid flags */
+#define MOS_WNOHANG 1
+
+/* spawn flags */
+#define MOS_SPAWN_DETACH 1   /* do not keep as child of caller */
+
+/* file types (mos_stat.type) */
+#define MOS_FT_FILE 1
+#define MOS_FT_DIR  2
+#define MOS_FT_DEV  3
+#define MOS_FT_PIPE 4
+
+typedef struct {
+    uint64_t size;
+    uint32_t type;
+    uint32_t mode;       /* permission bits rwxrwxrwx */
+    uint32_t inode;
+    uint32_t links;
+    uint64_t mtime;      /* seconds since boot epoch (no RTC yet) */
+    uint64_t ctime;
+} mos_stat;
+
+#define MOS_NAME_MAX 59
+typedef struct {
+    uint32_t inode;
+    uint32_t type;
+    char name[MOS_NAME_MAX + 1];
+} mos_dirent;
+
+typedef struct {
+    uint64_t total_mem;
+    uint64_t free_mem;
+    uint64_t kernel_heap;
+    uint64_t uptime_ms;
+    uint32_t cpus;
+    uint32_t procs;
+    char cpu_vendor[16];
+    char cpu_brand[48];
+} mos_sysinfo;
+
+typedef struct {
+    int32_t pid;
+    int32_t ppid;
+    uint32_t threads;
+    uint32_t state;      /* 0 running, 1 zombie */
+    uint64_t mem_pages;
+    uint64_t cpu_ticks;
+    char name[32];
+} mos_procinfo;
+
+typedef struct {
+    char sysname[16];
+    char release[16];
+    char version[32];
+    char machine[16];
+} mos_utsname;
+
+#endif

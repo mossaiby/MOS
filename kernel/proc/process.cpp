@@ -1,0 +1,365 @@
+#include "proc/process.h"
+#include "proc/elf.h"
+#include "fs/file.h"
+#include "fs/vfs.h"
+#include "drivers/console.h"
+#include "arch/x86_64/idt.h"
+#include "arch/x86_64/cpu.h"
+#include "core/log.h"
+#include "core/new.h"
+#include "mos_common.h"
+
+namespace proc {
+
+static List g_procs;          // protected by the scheduler lock
+static int g_next_pid = 1;
+static int g_count;
+
+Process* current() {
+    sched::Thread* t = sched::current();
+    return t ? t->process : nullptr;
+}
+
+static Process* find_locked(int pid) {
+    list_for_each(n, g_procs) {
+        Process* p = container_of(n, Process, all_link);
+        if (p->pid == pid) return p;
+    }
+    return nullptr;
+}
+
+Process* find(int pid) {
+    uint64_t f = sched::lock();
+    Process* p = find_locked(pid);
+    sched::unlock(f);
+    return p;
+}
+
+static void free_process(Process* p) {
+    mm::kfree(p);
+}
+
+static bool user_fault(arch::InterruptFrame* f) {
+    Process* p = current();
+    if (!p) return false;
+    kern::kprintf("[proc] %s (pid %d): %s at rip %lx, addr %lx, error %lx -> killed\n", p->name, p->pid,
+                  f->vector == 14 ? "page fault" : f->vector == 13 ? "general protection fault" : "exception",
+                  f->rip, arch::read_cr2(), f->error);
+    arch::sti();
+    exit_process(128 + (int)f->vector);
+}
+
+static bool page_fault(arch::InterruptFrame* f, uint64_t addr) {
+    if (!(f->cs & 3) && addr >= 0x800000000000ull) return false; // kernel fault on kernel address
+    return handle_user_page_fault(addr, f->error);
+}
+
+void init() {
+    g_procs.init();
+    arch::user_fault_hook = user_fault;
+    arch::page_fault_hook = page_fault;
+}
+
+bool handle_user_page_fault(uint64_t addr, uint64_t err) {
+    Process* p = current();
+    if (!p || (err & 1)) return false; // protection violation, not a missing page
+    if (addr >= USER_STACK_TOP - USER_STACK_SIZE && addr < USER_STACK_TOP) {
+        uint64_t page = mm::align_down(addr, mm::PAGE_SIZE);
+        uint64_t f = mm::alloc_page();
+        if (!f) return false;
+        return mm::map_page(p->as, page, f, mm::PTE_USER | mm::PTE_WRITE | mm::PTE_NX);
+    }
+    return false;
+}
+
+// Build argc/argv/envp on the new process's stack. Returns initial rsp.
+static uint64_t setup_stack(mm::AddressSpace* as, const char* const* argv, const char* const* envp,
+                            const ElfInfo& info) {
+    uint64_t top = USER_STACK_TOP;
+    if (!mm::map_user_range(as, top - USER_STACK_INITIAL, USER_STACK_INITIAL, mm::PTE_WRITE | mm::PTE_NX))
+        return 0;
+    int argc = 0, envc = 0;
+    while (argv && argv[argc]) argc++;
+    while (envp && envp[envc]) envc++;
+    if (argc > 256 || envc > 256) return 0;
+    uint64_t sp = top;
+    uint64_t argv_ptrs[257], env_ptrs[257];
+    for (int i = envc - 1; i >= 0; i--) {
+        size_t n = strlen(envp[i]) + 1;
+        sp -= n;
+        copy_to_space(as, sp, envp[i], n);
+        env_ptrs[i] = sp;
+    }
+    for (int i = argc - 1; i >= 0; i--) {
+        size_t n = strlen(argv[i]) + 1;
+        sp -= n;
+        copy_to_space(as, sp, argv[i], n);
+        argv_ptrs[i] = sp;
+    }
+    // copy of the program headers (for TLS discovery by libc)
+    size_t phsize = (size_t)info.phnum * info.phentsize;
+    sp = (sp - phsize) & ~15ull;
+    copy_to_space(as, sp, info.phdrs, phsize);
+    uint64_t phdr_va = sp;
+    if (top - sp > USER_STACK_INITIAL / 2) return 0;
+    sp &= ~15ull;
+    // [argc][argv...][0][envp...][0][auxv pairs...][AT_NULL 0]
+    uint64_t auxv[] = {MOS_AT_PHDR, phdr_va, MOS_AT_PHENT, info.phentsize, MOS_AT_PHNUM, info.phnum,
+                       MOS_AT_PAGESZ, 4096, MOS_AT_ENTRY, info.entry, MOS_AT_NULL, 0};
+    size_t words = 1 + argc + 1 + envc + 1 + sizeof(auxv) / 8;
+    sp -= words * 8;
+    sp &= ~15ull;
+    uint64_t w = sp;
+    uint64_t v = argc;
+    copy_to_space(as, w, &v, 8); w += 8;
+    for (int i = 0; i < argc; i++, w += 8) copy_to_space(as, w, &argv_ptrs[i], 8);
+    v = 0;
+    copy_to_space(as, w, &v, 8); w += 8;
+    for (int i = 0; i < envc; i++, w += 8) copy_to_space(as, w, &env_ptrs[i], 8);
+    copy_to_space(as, w, &v, 8); w += 8;
+    copy_to_space(as, w, auxv, sizeof auxv);
+    return sp;
+}
+
+int spawn_image(const char* name, const uint8_t* elf, size_t len, const SpawnArgs& args) {
+    void* mem = mm::kcalloc(1, sizeof(Process));
+    if (!mem) return -MOS_ENOMEM;
+    Process* p = new (mem) Process();
+    p->threads.init();
+    strlcpy(p->name, name, sizeof p->name);
+    p->as = mm::create_address_space();
+    if (!p->as) {
+        free_process(p);
+        return -MOS_ENOMEM;
+    }
+    ElfInfo info;
+    int r = elf_load(p->as, elf, len, &info);
+    uint64_t rsp = r == 0 ? setup_stack(p->as, args.argv, args.envp, info) : 0;
+    if (r == 0 && !rsp) r = -MOS_E2BIG;
+    if (r < 0) {
+        mm::destroy_address_space(p->as);
+        free_process(p);
+        return r;
+    }
+    p->image_end = info.image_end;
+    p->mmap_next = USER_MMAP_BASE;
+    p->thread_stack_next = USER_THREAD_STACKS;
+    p->ppid = args.ppid;
+    p->detached = args.detach;
+    Process* parent = args.ppid ? find(args.ppid) : nullptr;
+    strlcpy(p->cwd, parent ? parent->cwd : "/", sizeof p->cwd);
+    for (int i = 0; i < 3; i++) {
+        fs::File* f = args.stdio[i];
+        if (f) fs::file_ref(f);
+        else if (parent) f = fd_get(parent, i);
+        if (!f) f = dev::console::open();
+        p->fds[i] = f;
+    }
+    sched::Thread* t = sched::create_user_thread(p, name, info.entry, rsp, 0);
+    if (!t) {
+        for (int i = 0; i < 3; i++) fs::file_unref(p->fds[i]);
+        mm::destroy_address_space(p->as);
+        free_process(p);
+        return -MOS_ENOMEM;
+    }
+    uint64_t f = sched::lock();
+    p->pid = g_next_pid++;
+    p->threads.push_back(&t->proc_link);
+    p->live_threads = 1;
+    g_procs.push_back(&p->all_link);
+    g_count++;
+    int pid = p->pid;
+    sched::unlock(f);
+    sched::start(t);
+    return pid;
+}
+
+int spawn_path(const char* path, const SpawnArgs& args) {
+    uint8_t* data = nullptr;
+    size_t len = 0;
+    int r = fs::read_whole_file(path, &data, &len);
+    if (r < 0) return r;
+    const char* base = strrchr(path, '/');
+    base = base ? base + 1 : path;
+    r = spawn_image(base, data, len, args);
+    mm::kfree(data);
+    return r;
+}
+
+void on_thread_exit(sched::Thread* t) {
+    Process* p = t->process;
+    uint64_t f = sched::lock();
+    p->threads.remove(&t->proc_link);
+    p->cpu_ticks += t->cpu_ticks;
+    bool last = --p->live_threads == 0;
+    if (!p->killed && last) p->exit_code = t->exit_code;
+    sched::unlock(f);
+    if (!last) return;
+
+    for (int i = 0; i < MAX_FDS; i++) {
+        if (p->fds[i]) {
+            fs::file_unref(p->fds[i]);
+            p->fds[i] = nullptr;
+        }
+    }
+    mm::switch_space(mm::kernel_space());
+    mm::AddressSpace* as = p->as;
+    f = sched::lock();
+    p->as = mm::kernel_space(); // nothing of this process runs any more
+    sched::unlock(f);
+    mm::destroy_address_space(as);
+
+    f = sched::lock();
+    p->zombie = true;
+    // orphan our children
+    list_for_each(n, g_procs) {
+        Process* c = container_of(n, Process, all_link);
+        if (c->ppid == p->pid) {
+            c->ppid = 0;
+            c->detached = true;
+        }
+    }
+    // free orphaned zombies
+    list_for_each(n2, g_procs) {
+        Process* c = container_of(n2, Process, all_link);
+        if (c->zombie && c->detached && c != p) {
+            g_procs.remove(&c->all_link);
+            g_count--;
+            free_process(c);
+        }
+    }
+    Process* parent = p->ppid ? find_locked(p->ppid) : nullptr;
+    bool free_now = p->detached || (p->ppid != 0 && !parent); // ppid 0: kernel waits
+    if (parent) sched::wake_all_locked(&parent->child_wq);
+    if (free_now) {
+        g_procs.remove(&p->all_link);
+        g_count--;
+    }
+    t->process = nullptr;
+    t->user = true; // still save FPU state on the final switch (harmless)
+    sched::unlock(f);
+    if (free_now) free_process(p);
+}
+
+static void kill_locked(Process* p, int code) {
+    if (p->zombie) return;
+    if (!p->killed) p->exit_code = code;
+    p->killed = true;
+    list_for_each(n, p->threads) {
+        sched::Thread* t = container_of(n, sched::Thread, proc_link);
+        sched::wake_thread_locked(t, 2);
+    }
+}
+
+[[noreturn]] void exit_process(int code) {
+    Process* p = current();
+    uint64_t f = sched::lock();
+    if (!p->killed) p->exit_code = code;
+    kill_locked(p, code);
+    sched::unlock(f);
+    sched::exit_current(code);
+}
+
+int kill(int pid) {
+    uint64_t f = sched::lock();
+    Process* p = find_locked(pid);
+    if (!p || p->zombie) {
+        sched::unlock(f);
+        return -MOS_ESRCH;
+    }
+    kill_locked(p, 137);
+    sched::unlock(f);
+    return 0;
+}
+
+int wait(int pid, int* status, int flags) {
+    Process* me = current();
+    int mypid = me ? me->pid : 0;
+    uint64_t f = sched::lock();
+    for (;;) {
+        bool have_child = false;
+        Process* found = nullptr;
+        list_for_each(n, g_procs) {
+            Process* c = container_of(n, Process, all_link);
+            if (c->ppid != mypid || c->detached) continue;
+            if (pid > 0 && c->pid != pid) continue;
+            have_child = true;
+            if (c->zombie) { found = c; break; }
+        }
+        if (found) {
+            g_procs.remove(&found->all_link);
+            g_count--;
+            sched::unlock(f);
+            int r = found->pid;
+            if (status) *status = found->exit_code;
+            free_process(found);
+            return r;
+        }
+        if (!have_child) { sched::unlock(f); return -MOS_ECHILD; }
+        if (flags & MOS_WNOHANG) { sched::unlock(f); return 0; }
+        if (!me) { // kernel thread waiting: poll
+            sched::unlock(f);
+            sched::sleep_ms(5);
+            f = sched::lock();
+            continue;
+        }
+        sched::block_locked(&me->child_wq);
+        if (me->killed) { sched::unlock(f); return -MOS_EINTR; }
+    }
+}
+
+int fd_alloc(Process* p, fs::File* f, int min_fd) {
+    sched::MutexGuard g(p->fd_lock);
+    for (int i = min_fd; i < MAX_FDS; i++) {
+        if (!p->fds[i]) {
+            p->fds[i] = f;
+            return i;
+        }
+    }
+    return -MOS_EMFILE;
+}
+
+fs::File* fd_get(Process* p, int fd) {
+    if (fd < 0 || fd >= MAX_FDS) return nullptr;
+    sched::MutexGuard g(p->fd_lock);
+    fs::File* f = p->fds[fd];
+    if (f) fs::file_ref(f);
+    return f;
+}
+
+int fd_close(Process* p, int fd) {
+    if (fd < 0 || fd >= MAX_FDS) return -MOS_EBADF;
+    fs::File* f;
+    {
+        sched::MutexGuard g(p->fd_lock);
+        f = p->fds[fd];
+        p->fds[fd] = nullptr;
+    }
+    if (!f) return -MOS_EBADF;
+    fs::file_unref(f);
+    return 0;
+}
+
+int list(mos_procinfo* out, int max) {
+    uint64_t f = sched::lock();
+    int n = 0;
+    list_for_each(node, g_procs) {
+        if (n >= max) break;
+        Process* p = container_of(node, Process, all_link);
+        mos_procinfo& i = out[n++];
+        memset(&i, 0, sizeof i);
+        i.pid = p->pid;
+        i.ppid = p->ppid;
+        i.threads = p->live_threads;
+        i.state = p->zombie ? 1 : 0;
+        i.cpu_ticks = p->cpu_ticks;
+        list_for_each(tn, p->threads) i.cpu_ticks += container_of(tn, sched::Thread, proc_link)->cpu_ticks;
+        strlcpy(i.name, p->name, sizeof i.name);
+    }
+    sched::unlock(f);
+    return n;
+}
+
+int count() { return g_count; }
+
+} // namespace proc

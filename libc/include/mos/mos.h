@@ -1,0 +1,43 @@
+/* MOS-specific user API (process control, system information). */
+#ifndef MOS_MOS_H
+#define MOS_MOS_H
+#include <mos/syscall.h>
+#include <sys/types.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Start a program. stdio_fds: {in, out, err} of the caller to pass, or NULL to inherit.
+ * Returns pid or -1 (errno set). */
+pid_t mos_spawn(const char* path, char* const argv[], char* const envp[], const int* stdio_fds, int flags);
+pid_t waitpid(pid_t pid, int* status, int flags);
+pid_t wait(int* status);
+int mos_get_sysinfo(mos_sysinfo* info);
+int mos_proc_list(mos_procinfo* out, int max);
+int mos_uname(mos_utsname* u);
+long mos_uptime_ms(void);
+int mos_thread_create(void (*fn)(void*), void* arg, void* stack_top); /* returns tid */
+int mos_thread_join(int tid, int* code);
+int mos_gettid(void);
+void mos_yield(void);
+int mos_sleep_ms(unsigned ms);
+int mos_futex_wait(volatile int* addr, int val, unsigned timeout_ms);
+int mos_futex_wake(volatile int* addr, int count);
+void* mos_mmap(size_t len, int prot);
+int mos_munmap(void* p, size_t len);
+int mos_ioctl(int fd, unsigned long req, unsigned long arg);
+int mos_readdir(int fd, mos_dirent* out, int max);
+void mos_debug_log(const char* s);
+int mos_poweroff(int code);
+int mos_set_tls(void* tp);
+
+#define MOS_TTY_SET_RAW 0x5401
+#define MOS_TTY_GET_RAW 0x5402
+#define MOS_TTY_SET_FG  0x5403
+
+extern char** environ;
+
+#ifdef __cplusplus
+}
+#endif
+#endif

@@ -1,0 +1,185 @@
+/* User-mode integration tests: run as a ring-3 process, report over stdout. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <errno.h>
+#include <pthread.h>
+#include <setjmp.h>
+#include <math.h>
+#include <mos/mos.h>
+
+static int g_fail;
+#define CHECK(name, cond)                                         \
+    do {                                                          \
+        int ok_ = (cond);                                         \
+        printf("UTEST %s %s\n", name, ok_ ? "PASS" : "FAIL");     \
+        if (!ok_) g_fail++;                                       \
+    } while (0)
+
+static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
+static long g_counter;
+static __thread int t_value = 7;
+
+static void* worker(void* arg) {
+    long id = (long)arg;
+    t_value = (int)id * 100;
+    for (int i = 0; i < 20000; i++) {
+        pthread_mutex_lock(&g_mu);
+        g_counter++;
+        pthread_mutex_unlock(&g_mu);
+        if ((i & 1023) == 0) sched_yield();
+    }
+    return (void*)(long)(t_value + 1);
+}
+
+static pthread_mutex_t g_pm = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_pc = PTHREAD_COND_INITIALIZER;
+static int g_turn, g_rounds;
+
+static void* ponger(void* arg) {
+    (void)arg;
+    for (int i = 0; i < 100; i++) {
+        pthread_mutex_lock(&g_pm);
+        while (g_turn != 1) pthread_cond_wait(&g_pc, &g_pm);
+        g_turn = 0;
+        g_rounds++;
+        pthread_cond_broadcast(&g_pc);
+        pthread_mutex_unlock(&g_pm);
+    }
+    return 0;
+}
+
+static int cmp_int(const void* a, const void* b) { return *(const int*)a - *(const int*)b; }
+
+int main(int argc, char** argv) {
+    printf("utest: pid %d, argc %d, argv[0] %s\n", getpid(), argc, argc ? argv[0] : "?");
+    CHECK("argv", argc == 2 && !strcmp(argv[1], "hello"));
+    CHECK("environ", getenv("MOS_TEST") && !strcmp(getenv("MOS_TEST"), "1"));
+
+    /* malloc */
+    {
+        int ok = 1;
+        void* ptrs[300];
+        for (int i = 0; i < 300; i++) {
+            size_t sz = (size_t)(i * 37 % 5000) + 1;
+            if (i % 50 == 0) sz = 300000;
+            ptrs[i] = malloc(sz);
+            if (!ptrs[i]) ok = 0;
+            else memset(ptrs[i], i, sz);
+        }
+        for (int i = 0; i < 300; i += 2) free(ptrs[i]);
+        for (int i = 1; i < 300; i += 2) {
+            if (((unsigned char*)ptrs[i])[0] != (unsigned char)i) ok = 0;
+            free(ptrs[i]);
+        }
+        char* s = strdup("hello world");
+        s = realloc(s, 10000);
+        ok = ok && s && !strcmp(s, "hello world");
+        free(s);
+        CHECK("malloc", ok);
+    }
+
+    /* formatted output and parsing */
+    {
+        char b[128];
+        snprintf(b, sizeof b, "%.3f|%5.1f|%e", 3.14159, -2.25, 0.0);
+        int x = 0;
+        char word[16];
+        double d = 0;
+        int n = sscanf("42 abc 2.5", "%d %15s %lf", &x, word, &d);
+        CHECK("printf_float", !strcmp(b, "3.142| -2.3|0.000000") || !strcmp(b, "3.142| -2.2|0.000000"));
+        CHECK("sscanf", n == 3 && x == 42 && !strcmp(word, "abc") && d == 2.5);
+        CHECK("strtol", strtol("-0x1f", 0, 0) == -31 && strtoul("777", 0, 8) == 511);
+    }
+
+    /* math */
+    CHECK("math", fabs(sqrt(2.0) - 1.41421356) < 1e-6 && fabs(sin(M_PI / 2) - 1) < 1e-9 &&
+                      fabs(pow(2, 10) - 1024) < 1e-9 && fabs(exp(1.0) - M_E) < 1e-9 && fabs(log(M_E) - 1) < 1e-9 &&
+                      floor(-1.5) == -2 && ceil(1.2) == 2);
+
+    /* qsort */
+    {
+        int a[200];
+        for (int i = 0; i < 200; i++) a[i] = (i * 7919) % 211;
+        qsort(a, 200, sizeof(int), cmp_int);
+        int ok = 1;
+        for (int i = 1; i < 200; i++) if (a[i - 1] > a[i]) ok = 0;
+        CHECK("qsort", ok);
+    }
+
+    /* setjmp */
+    {
+        jmp_buf jb;
+        volatile int count = 0;
+        if (setjmp(jb) < 3) {
+            count++;
+            longjmp(jb, count);
+        }
+        CHECK("setjmp", count == 3);
+    }
+
+    /* kernel validates user pointers */
+    {
+        long r = write(1, (void*)0xFFFF800000001000ul, 16);
+        CHECK("efault_kernel_ptr", r == -1 && errno == EFAULT);
+        r = write(1, (void*)0x10, 16);
+        CHECK("efault_null_ptr", r == -1 && errno == EFAULT);
+        CHECK("ebadf", write(55, "x", 1) == -1 && errno == EBADF);
+    }
+
+    /* threads + mutex + TLS */
+    {
+        pthread_t th[4];
+        for (long i = 0; i < 4; i++) {
+            int e = pthread_create(&th[i], 0, worker, (void*)(i + 1));
+            if (e) {
+                printf("utest: pthread_create failed: %d (errno %d)\n", e, errno);
+                return 1;
+            }
+        }
+        int tls_ok = 1;
+        for (long i = 0; i < 4; i++) {
+            void* ret;
+            pthread_join(th[i], &ret);
+            if ((long)ret != (i + 1) * 100 + 1) tls_ok = 0;
+        }
+        CHECK("pthread_mutex", g_counter == 80000);
+        CHECK("tls", tls_ok && t_value == 7);
+    }
+
+    /* condition variable ping-pong */
+    {
+        pthread_t t;
+        pthread_create(&t, 0, ponger, 0);
+        for (int i = 0; i < 100; i++) {
+            pthread_mutex_lock(&g_pm);
+            g_turn = 1;
+            pthread_cond_broadcast(&g_pc);
+            while (g_turn != 0) pthread_cond_wait(&g_pc, &g_pm);
+            pthread_mutex_unlock(&g_pm);
+        }
+        pthread_join(t, 0);
+        CHECK("pthread_cond", g_rounds == 100);
+    }
+
+    /* sleep */
+    {
+        long t0 = mos_uptime_ms();
+        mos_sleep_ms(50);
+        long dt = mos_uptime_ms() - t0;
+        CHECK("sleep", dt >= 50 && dt < 500);
+    }
+
+    /* system information */
+    {
+        mos_sysinfo si;
+        mos_utsname u;
+        CHECK("sysinfo", mos_get_sysinfo(&si) == 0 && si.cpus >= 1 && si.free_mem > 0 && si.total_mem >= si.free_mem);
+        CHECK("uname", mos_uname(&u) == 0 && !strcmp(u.sysname, "MOS"));
+        printf("utest: %u CPU(s), %lu MiB free, vendor %s\n", si.cpus, (unsigned long)(si.free_mem >> 20), si.cpu_vendor);
+    }
+
+    printf("UTEST-DONE fail=%d\n", g_fail);
+    return g_fail ? 1 : 0;
+}

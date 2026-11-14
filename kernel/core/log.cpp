@@ -23,6 +23,11 @@ int vkprintf(const char* fmt, va_list ap) {
     return mos_vformat(out_char, nullptr, fmt, ap);
 }
 
+void console_write(const char* s, size_t n) {
+    IrqLockGuard g(g_log_lock);
+    for (size_t i = 0; i < n; i++) out_char(s[i], nullptr);
+}
+
 int kprintf(const char* fmt, ...) {
     va_list ap;
     va_start(ap, fmt);

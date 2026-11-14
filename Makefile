@@ -32,15 +32,78 @@ KCFLAGS   := -std=c11 $(KFLAGS_COMMON)
 KCXXFLAGS := -std=c++20 $(KFLAGS_COMMON) -fno-exceptions -fno-rtti -fno-threadsafe-statics \
              -fno-use-cxa-atexit -Wno-missing-field-initializers
 
+GCC_INC    := $(shell $(CC) -print-file-name=include)
+LIBGCC     := $(shell $(CC) -print-libgcc-file-name)
+
 KERNEL_CXX := $(shell find kernel -name '*.cpp' | sort)
 KERNEL_ASM := $(shell find kernel -name '*.asm' | sort)
 COMMON_C   := common/format.c common/string.c
 KERNEL_OBJ := $(KERNEL_ASM:%.asm=$(OUT)/%.asm.o) $(KERNEL_CXX:%.cpp=$(OUT)/%.o) \
               $(COMMON_C:common/%.c=$(OUT)/kernel/common/%.o)
 
-.PHONY: all kernel boot image run run-headless test clean debug
+.PHONY: all kernel boot image run run-headless test clean debug libc
 
 all: image
+
+# ---------------------------------------------------------------- user space (SDK)
+UCFLAGS_COMMON := -nostdinc -isystem libc/include -isystem include -isystem $(GCC_INC) -Icommon                   -fno-pic -fno-pie -fno-stack-protector -fno-omit-frame-pointer -O2 -g                   -Wall -Wextra -Wno-unused-parameter -DMOS_FORMAT_FLOAT -D__MOS__
+UCFLAGS   := -std=gnu11 $(UCFLAGS_COMMON)
+ULDFLAGS  := -nostdlib -static -z max-page-size=0x1000 -T libc/mos.ld
+
+LIBC_C   := $(wildcard libc/src/*.c) $(COMMON_C)
+LIBC_ASM := libc/crt/setjmp.asm
+LIBC_OBJ := $(patsubst %.c,$(OUT)/user/%.o,$(LIBC_C)) $(LIBC_ASM:%.asm=$(OUT)/user/%.asm.o)
+LIBC_A   := $(OUT)/sdk/lib/libc.a
+CRT0     := $(OUT)/sdk/lib/crt0.o
+
+$(OUT)/user/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(UCFLAGS) -MMD -MP -c -o $@ $<
+
+# libc itself must not let the compiler rewrite its own functions into calls to themselves
+$(OUT)/user/libc/%.o: libc/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(UCFLAGS) -fno-builtin -fno-tree-loop-distribute-patterns -MMD -MP -c -o $@ $<
+
+$(OUT)/user/common/%.o: common/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(UCFLAGS) -fno-builtin -fno-tree-loop-distribute-patterns -MMD -MP -c -o $@ $<
+
+$(OUT)/user/%.asm.o: %.asm
+	@mkdir -p $(dir $@)
+	$(NASM) -f elf64 -o $@ $<
+
+$(LIBC_A): $(LIBC_OBJ)
+	@mkdir -p $(dir $@)
+	rm -f $@
+	ar rcs $@ $^
+
+$(CRT0): libc/crt/crt0.asm
+	@mkdir -p $(dir $@)
+	$(NASM) -f elf64 -o $@ $<
+
+libc: $(LIBC_A) $(CRT0)
+
+# link a C program: $(call link_c,out,objs)
+define link_user
+	$(LD) $(ULDFLAGS) -o $(1) $(CRT0) $(2) $(LIBC_A) $(LIBGCC)
+endef
+
+$(OUT)/user/utest.elf: $(OUT)/user/user/tests/utest.o $(LIBC_A) $(CRT0)
+	$(call link_user,$@,$<)
+
+# ---------------------------------------------------------------- kernel
+$(OUT)/kernel/arch/x86_64/ap_trampoline.bin: kernel/arch/x86_64/ap_trampoline.s16
+	@mkdir -p $(dir $@)
+	$(NASM) -f bin -o $@ $<
+
+$(OUT)/kernel/arch/x86_64/ap_blob.asm.o: kernel/arch/x86_64/ap_blob.asm $(OUT)/kernel/arch/x86_64/ap_trampoline.bin
+	@mkdir -p $(dir $@)
+	$(NASM) -f elf64 -DAP_TRAMPOLINE_BIN='"$(OUT)/kernel/arch/x86_64/ap_trampoline.bin"' -o $@ $<
+
+$(OUT)/kernel/core/utest_blob.asm.o: kernel/core/utest_blob.asm $(OUT)/user/utest.elf
+	@mkdir -p $(dir $@)
+	$(NASM) -f elf64 -DUTEST_ELF='"$(OUT)/user/utest.elf"' -o $@ $<
 
 $(OUT)/boot/%.bin: boot/%.asm
 	@mkdir -p $(dir $@)

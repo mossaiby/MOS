@@ -1,0 +1,160 @@
+// Scheduler, synchronisation, SMP and user-mode integration tests ("late" stage).
+#include "core/ktest.h"
+#include "core/time.h"
+#include "sched/sched.h"
+#include "sched/sync.h"
+#include "proc/process.h"
+#include "arch/x86_64/percpu.h"
+#include "mos_common.h"
+
+extern "C" uint8_t utest_elf_start[], utest_elf_end[];
+
+namespace {
+
+sched::Mutex g_mu;
+volatile long g_count;
+volatile int g_done;
+volatile uint32_t g_cpu_mask;
+sched::Semaphore g_sem(0);
+
+void counter_thread(void*) {
+    for (int i = 0; i < 5000; i++) {
+        g_mu.lock();
+        long v = g_count;
+        if ((i & 63) == 0) sched::yield(); // provoke contention while holding the lock
+        g_count = v + 1;
+        g_mu.unlock();
+        __atomic_or_fetch(&g_cpu_mask, 1u << arch::this_cpu()->id, __ATOMIC_RELAXED);
+    }
+    __atomic_add_fetch(&g_done, 1, __ATOMIC_SEQ_CST);
+    g_sem.up();
+}
+
+} // namespace
+
+KTEST("late", sched_mutex_threads) {
+    g_count = 0;
+    g_done = 0;
+    g_cpu_mask = 0;
+    for (int i = 0; i < 8; i++) sched::start(sched::create_kernel_thread("ktest-counter", counter_thread, nullptr));
+    for (int i = 0; i < 8; i++) KEXPECT(g_sem.down_timeout(20000));
+    KEXPECT(g_done == 8);
+    KEXPECT(g_count == 8 * 5000);
+    int cpus = 0;
+    for (uint32_t m = g_cpu_mask; m; m &= m - 1) cpus++;
+    kern::kprintf("  threads ran on %d CPU(s)\n", cpus);
+    KEXPECT(arch::g_cpu_count == 1 || cpus > 1);
+    return true;
+}
+
+KTEST("late", sched_sleep) {
+    uint64_t t0 = kern::uptime_ms();
+    sched::sleep_ms(30);
+    uint64_t dt = kern::uptime_ms() - t0;
+    KEXPECT(dt >= 30 && dt < 200);
+    return true;
+}
+
+KTEST("late", sched_semaphore_timeout) {
+    sched::Semaphore s(0);
+    uint64_t t0 = kern::uptime_ms();
+    KEXPECT(!s.down_timeout(20));
+    KEXPECT(kern::uptime_ms() - t0 >= 20);
+    s.up();
+    KEXPECT(s.down_timeout(10));
+    return true;
+}
+
+namespace {
+sched::Mutex g_cv_mu;
+sched::CondVar g_cv;
+volatile int g_cv_stage;
+void cv_thread(void*) {
+    g_cv_mu.lock();
+    while (g_cv_stage != 1) g_cv.wait(g_cv_mu);
+    g_cv_stage = 2;
+    g_cv.broadcast();
+    g_cv_mu.unlock();
+}
+} // namespace
+
+KTEST("late", sched_condvar) {
+    g_cv_stage = 0;
+    sched::start(sched::create_kernel_thread("ktest-cv", cv_thread, nullptr));
+    sched::sleep_ms(5);
+    g_cv_mu.lock();
+    g_cv_stage = 1;
+    g_cv.broadcast();
+    while (g_cv_stage != 2) g_cv.wait(g_cv_mu);
+    g_cv_mu.unlock();
+    return true;
+}
+
+KTEST("late", user_process_embedded) {
+    const char* argv[] = {"utest", "hello", nullptr};
+    const char* envp[] = {"MOS_TEST=1", "PATH=/bin", nullptr};
+    proc::SpawnArgs a{};
+    a.argv = argv;
+    a.envp = envp;
+    uint64_t free_before = mm::free_page_count();
+    int pid = proc::spawn_image("utest", utest_elf_start, utest_elf_end - utest_elf_start, a);
+    KEXPECT(pid > 0);
+    int status = -1;
+    int r = 0;
+    for (int i = 0; i < 3000 && r == 0; i++) {
+        r = proc::wait(pid, &status, MOS_WNOHANG);
+        if (r == 0) sched::sleep_ms(10);
+    }
+    if (r == 0) {
+        kern::kprintf("  utest timed out; threads:\n");
+        sched::dump();
+        proc::kill(pid);
+        return false;
+    }
+    KEXPECT(r == pid);
+    kern::kprintf("  utest exited with status %d\n", status);
+    KEXPECT(status == 0);
+    sched::sleep_ms(20); // let the reaper return kernel stacks
+    int64_t leaked = (int64_t)free_before - (int64_t)mm::free_page_count();
+    kern::kprintf("  pages not returned after process exit: %ld\n", leaked);
+    KEXPECT(leaked < 64);
+    return true;
+}
+
+KTEST("late", user_fault_kills_process) {
+    // A tiny ELF whose code dereferences a kernel address: must be killed, kernel survives.
+    static const uint8_t code[] = {0x48, 0xB8, 0, 0, 0, 0, 0, 0x80, 0xFF, 0xFF, // mov rax, 0xFFFF800000000000
+                                   0x48, 0x8B, 0x00,                          // mov rax, [rax]
+                                   0xEB, 0xFE};                               // jmp $
+    static uint8_t elf[4096];
+    memset(elf, 0, sizeof elf);
+    // ELF header
+    memcpy(elf, "\x7f" "ELF\x02\x01\x01", 7);
+    *(uint16_t*)(elf + 16) = 2;      // ET_EXEC
+    *(uint16_t*)(elf + 18) = 62;     // x86-64
+    *(uint32_t*)(elf + 20) = 1;
+    *(uint64_t*)(elf + 24) = 0x401000; // entry
+    *(uint64_t*)(elf + 32) = 64;     // phoff
+    *(uint16_t*)(elf + 52) = 64;
+    *(uint16_t*)(elf + 54) = 56;
+    *(uint16_t*)(elf + 56) = 1;
+    // program header
+    uint8_t* ph = elf + 64;
+    *(uint32_t*)(ph + 0) = 1;        // PT_LOAD
+    *(uint32_t*)(ph + 4) = 5;        // R+X
+    *(uint64_t*)(ph + 8) = 0x1000;   // offset (code placed at file offset 0x1000? use 0x100)
+    *(uint64_t*)(ph + 8) = 0x100;
+    *(uint64_t*)(ph + 16) = 0x401000;
+    *(uint64_t*)(ph + 32) = sizeof code;
+    *(uint64_t*)(ph + 40) = sizeof code;
+    memcpy(elf + 0x100, code, sizeof code);
+    proc::SpawnArgs a{};
+    const char* argv[] = {"fault", nullptr};
+    a.argv = argv;
+    int pid = proc::spawn_image("faulter", elf, sizeof elf, a);
+    KEXPECT(pid > 0);
+    int status = 0;
+    KEXPECT(proc::wait(pid, &status, 0) == pid);
+    KEXPECT(status == 128 + 14);
+    return true;
+}

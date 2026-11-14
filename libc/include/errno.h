@@ -1,0 +1,56 @@
+#ifndef _ERRNO_H
+#define _ERRNO_H
+#include <mos/syscall.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+int* __errno_location(void);
+#define errno (*__errno_location())
+#define EPERM MOS_EPERM
+#define ENOENT MOS_ENOENT
+#define ESRCH MOS_ESRCH
+#define EINTR MOS_EINTR
+#define EIO MOS_EIO
+#define E2BIG MOS_E2BIG
+#define ENOEXEC MOS_ENOEXEC
+#define EBADF MOS_EBADF
+#define ECHILD MOS_ECHILD
+#define EAGAIN MOS_EAGAIN
+#define EWOULDBLOCK MOS_EAGAIN
+#define ENOMEM MOS_ENOMEM
+#define EACCES MOS_EACCES
+#define EFAULT MOS_EFAULT
+#define EBUSY MOS_EBUSY
+#define EEXIST MOS_EEXIST
+#define EXDEV MOS_EXDEV
+#define ENODEV MOS_ENODEV
+#define ENOTDIR MOS_ENOTDIR
+#define EISDIR MOS_EISDIR
+#define EINVAL MOS_EINVAL
+#define ENFILE MOS_ENFILE
+#define EMFILE MOS_EMFILE
+#define ENOTTY MOS_ENOTTY
+#define EFBIG MOS_EFBIG
+#define ENOSPC MOS_ENOSPC
+#define ESPIPE MOS_ESPIPE
+#define EROFS MOS_EROFS
+#define EPIPE MOS_EPIPE
+#define EDOM 33
+#define ERANGE MOS_ERANGE
+#define ENAMETOOLONG MOS_ENAMETOOLONG
+#define ENOSYS MOS_ENOSYS
+#define ENOTEMPTY MOS_ENOTEMPTY
+#define ENOTSOCK MOS_ENOTSOCK
+#define EADDRINUSE MOS_EADDRINUSE
+#define ENETUNREACH MOS_ENETUNREACH
+#define ECONNRESET MOS_ECONNRESET
+#define ENOTCONN MOS_ENOTCONN
+#define ETIMEDOUT MOS_ETIMEDOUT
+#define ECONNREFUSED MOS_ECONNREFUSED
+#define EHOSTUNREACH MOS_EHOSTUNREACH
+#define EOVERFLOW 75
+#define EILSEQ 84
+#ifdef __cplusplus
+}
+#endif
+#endif

@@ -1,0 +1,217 @@
+/* Thin wrappers around MOS system calls (unistd, fcntl, stat, dirent, mos/mos.h). */
+#include <unistd.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+#include <dirent.h>
+#include <signal.h>
+#include <time.h>
+#include <sys/stat.h>
+#include <mos/mos.h>
+#include <mos/usys.h>
+#include "libc_internal.h"
+
+#define R(x) __mos_ret(x)
+
+ssize_t read(int fd, void* buf, size_t n) { return R(mos_syscall3(SYS_READ, fd, buf, n)); }
+ssize_t write(int fd, const void* buf, size_t n) { return R(mos_syscall3(SYS_WRITE, fd, buf, n)); }
+int close(int fd) { return (int)R(mos_syscall1(SYS_CLOSE, fd)); }
+off_t lseek(int fd, off_t off, int whence) { return R(mos_syscall3(SYS_SEEK, fd, off, whence)); }
+int dup2(int a, int b) { return (int)R(mos_syscall2(SYS_DUP2, a, b)); }
+int pipe(int fds[2]) { return (int)R(mos_syscall1(SYS_PIPE, fds)); }
+int unlink(const char* p) { return (int)R(mos_syscall1(SYS_UNLINK, p)); }
+int rmdir(const char* p) { return (int)R(mos_syscall1(SYS_RMDIR, p)); }
+int chdir(const char* p) { return (int)R(mos_syscall1(SYS_CHDIR, p)); }
+int truncate(const char* p, off_t len) { return (int)R(mos_syscall2(SYS_TRUNCATE, p, len)); }
+pid_t getpid(void) { return (pid_t)mos_syscall0(SYS_GETPID); }
+pid_t getppid(void) { return (pid_t)mos_syscall0(SYS_GETPPID); }
+int kill(pid_t pid, int sig) { (void)sig; return (int)R(mos_syscall1(SYS_KILL, pid)); }
+int rename(const char* a, const char* b) { return (int)R(mos_syscall2(SYS_RENAME, a, b)); }
+int remove(const char* p) {
+    struct stat st;
+    if (stat(p, &st) == 0 && S_ISDIR(st.st_mode)) return rmdir(p);
+    return unlink(p);
+}
+
+char* getcwd(char* buf, size_t n) {
+    long r = R(mos_syscall2(SYS_GETCWD, buf, n));
+    return r < 0 ? 0 : buf;
+}
+
+int open(const char* path, int flags, ...) {
+    va_list ap;
+    va_start(ap, flags);
+    int mode = (flags & O_CREAT) ? va_arg(ap, int) : 0;
+    va_end(ap);
+    return (int)R(mos_syscall3(SYS_OPEN, path, flags, mode));
+}
+
+int mkdir(const char* path, mode_t mode) { return (int)R(mos_syscall2(SYS_MKDIR, path, mode)); }
+
+static void conv_stat(const mos_stat* m, struct stat* st) {
+    memset(st, 0, sizeof *st);
+    st->st_ino = m->inode;
+    st->st_size = (off_t)m->size;
+    st->st_nlink = m->links;
+    st->st_mtime = (time_t)m->mtime;
+    st->st_ctime = (time_t)m->ctime;
+    st->st_atime = (time_t)m->mtime;
+    mode_t t = m->type == MOS_FT_DIR ? S_IFDIR : m->type == MOS_FT_DEV ? S_IFCHR : m->type == MOS_FT_PIPE ? S_IFIFO : S_IFREG;
+    st->st_mode = t | (m->mode & 0777);
+}
+
+int stat(const char* path, struct stat* st) {
+    mos_stat m;
+    long r = R(mos_syscall2(SYS_STAT, path, &m));
+    if (r < 0) return -1;
+    conv_stat(&m, st);
+    return 0;
+}
+
+int fstat(int fd, struct stat* st) {
+    mos_stat m;
+    long r = R(mos_syscall2(SYS_FSTAT, fd, &m));
+    if (r < 0) return -1;
+    conv_stat(&m, st);
+    return 0;
+}
+
+int isatty(int fd) {
+    mos_stat m;
+    if (mos_syscall2(SYS_FSTAT, fd, &m) < 0) return 0;
+    return m.type == MOS_FT_DEV;
+}
+
+int access(const char* path, int mode) {
+    (void)mode;
+    struct stat st;
+    return stat(path, &st);
+}
+
+unsigned sleep(unsigned s) {
+    mos_syscall1(SYS_SLEEP_MS, (long)s * 1000);
+    return 0;
+}
+
+int usleep(unsigned long us) {
+    mos_syscall1(SYS_SLEEP_MS, (us + 999) / 1000);
+    return 0;
+}
+
+/* ---- dirent */
+struct DIR {
+    int fd;
+    int pos, count;
+    mos_dirent buf[16];
+    struct dirent cur;
+};
+
+DIR* opendir(const char* path) {
+    int fd = open(path, O_RDONLY | O_DIRECTORY);
+    if (fd < 0) return 0;
+    DIR* d = (DIR*)calloc(1, sizeof(DIR));
+    if (!d) { close(fd); errno = ENOMEM; return 0; }
+    d->fd = fd;
+    return d;
+}
+
+struct dirent* readdir(DIR* d) {
+    if (d->pos >= d->count) {
+        long n = mos_syscall3(SYS_READDIR, d->fd, d->buf, 16);
+        if (n <= 0) return 0;
+        d->count = (int)n;
+        d->pos = 0;
+    }
+    mos_dirent* e = &d->buf[d->pos++];
+    d->cur.d_ino = e->inode;
+    d->cur.d_type = e->type == MOS_FT_DIR ? DT_DIR : e->type == MOS_FT_DEV ? DT_CHR : DT_REG;
+    strlcpy(d->cur.d_name, e->name, sizeof d->cur.d_name);
+    return &d->cur;
+}
+
+int closedir(DIR* d) {
+    close(d->fd);
+    free(d);
+    return 0;
+}
+
+/* ---- time */
+clock_t clock(void) { return (clock_t)mos_syscall0(SYS_UPTIME_MS); }
+time_t time(time_t* t) {
+    time_t v = (time_t)(mos_syscall0(SYS_UPTIME_MS) / 1000);
+    if (t) *t = v;
+    return v;
+}
+int clock_gettime(int clk, struct timespec* ts) {
+    (void)clk;
+    long ms = mos_syscall0(SYS_UPTIME_MS);
+    ts->tv_sec = ms / 1000;
+    ts->tv_nsec = (ms % 1000) * 1000000L;
+    return 0;
+}
+int nanosleep(const struct timespec* req, struct timespec* rem) {
+    long ms = req->tv_sec * 1000 + (req->tv_nsec + 999999) / 1000000;
+    mos_syscall1(SYS_SLEEP_MS, ms);
+    if (rem) rem->tv_sec = rem->tv_nsec = 0;
+    return 0;
+}
+struct tm* gmtime(const time_t* t) {
+    static struct tm tm;
+    time_t v = *t;
+    memset(&tm, 0, sizeof tm);
+    tm.tm_sec = (int)(v % 60);
+    tm.tm_min = (int)(v / 60 % 60);
+    tm.tm_hour = (int)(v / 3600 % 24);
+    tm.tm_mday = 1 + (int)(v / 86400);
+    tm.tm_year = 70;
+    return &tm;
+}
+
+/* ---- MOS API */
+pid_t mos_spawn(const char* path, char* const argv[], char* const envp[], const int* stdio_fds, int flags) {
+    return (pid_t)R(mos_syscall5(SYS_SPAWN, path, argv, envp ? envp : environ, flags, stdio_fds));
+}
+pid_t waitpid(pid_t pid, int* status, int flags) { return (pid_t)R(mos_syscall3(SYS_WAITPID, pid, status, flags)); }
+pid_t wait(int* status) { return waitpid(-1, status, 0); }
+int mos_get_sysinfo(mos_sysinfo* i) { return (int)R(mos_syscall1(SYS_SYSINFO, i)); }
+int mos_proc_list(mos_procinfo* out, int max) { return (int)R(mos_syscall2(SYS_PROC_LIST, out, max)); }
+int mos_uname(mos_utsname* u) { return (int)R(mos_syscall1(SYS_UNAME, u)); }
+long mos_uptime_ms(void) { return mos_syscall0(SYS_UPTIME_MS); }
+int mos_thread_create(void (*fn)(void*), void* arg, void* stack_top) {
+    return (int)R(mos_syscall3(SYS_THREAD_CREATE, fn, arg, stack_top));
+}
+int mos_thread_join(int tid, int* code) { return (int)R(mos_syscall2(SYS_THREAD_JOIN, tid, code)); }
+int mos_gettid(void) { return (int)mos_syscall0(SYS_GETTID); }
+void mos_yield(void) { mos_syscall0(SYS_YIELD); }
+int sched_yield(void) { mos_syscall0(SYS_YIELD); return 0; }
+int mos_sleep_ms(unsigned ms) { return (int)mos_syscall1(SYS_SLEEP_MS, ms); }
+int mos_futex_wait(volatile int* a, int v, unsigned t) { return (int)mos_syscall3(SYS_FUTEX_WAIT, a, v, t); }
+int mos_futex_wake(volatile int* a, int n) { return (int)mos_syscall2(SYS_FUTEX_WAKE, a, n); }
+void* mos_mmap(size_t len, int prot) {
+    long r = R(mos_syscall3(SYS_MMAP, 0, len, prot));
+    return r < 0 ? 0 : (void*)r;
+}
+int mos_munmap(void* p, size_t len) { return (int)R(mos_syscall2(SYS_MUNMAP, p, len)); }
+int mos_ioctl(int fd, unsigned long req, unsigned long arg) { return (int)R(mos_syscall3(SYS_IOCTL, fd, req, arg)); }
+int mos_readdir(int fd, mos_dirent* out, int max) { return (int)R(mos_syscall3(SYS_READDIR, fd, out, max)); }
+void mos_debug_log(const char* s) { mos_syscall1(SYS_DEBUG_LOG, s); }
+int mos_poweroff(int code) { return (int)R(mos_syscall1(SYS_POWEROFF, code)); }
+int mos_set_tls(void* tp) { return (int)R(mos_syscall1(SYS_SET_TLS, tp)); }
+
+/* ---- internal lock */
+void __mos_lock_acquire(__mos_lock* l) {
+    int c = __sync_val_compare_and_swap(&l->v, 0, 1);
+    if (c == 0) return;
+    do {
+        if (c == 2 || __sync_val_compare_and_swap(&l->v, 1, 2) != 0) mos_futex_wait(&l->v, 2, 0);
+    } while ((c = __sync_val_compare_and_swap(&l->v, 0, 2)) != 0);
+}
+
+void __mos_lock_release(__mos_lock* l) {
+    if (__sync_fetch_and_sub(&l->v, 1) != 1) {
+        l->v = 0;
+        mos_futex_wake(&l->v, 1);
+    }
+}

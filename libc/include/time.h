@@ -1,0 +1,25 @@
+#ifndef _TIME_H
+#define _TIME_H
+#include <sys/types.h>
+#define CLOCKS_PER_SEC 1000L
+#define CLOCK_REALTIME 0
+#define CLOCK_MONOTONIC 1
+struct timespec {
+    time_t tv_sec;
+    long tv_nsec;
+};
+struct tm {
+    int tm_sec, tm_min, tm_hour, tm_mday, tm_mon, tm_year, tm_wday, tm_yday, tm_isdst;
+};
+#ifdef __cplusplus
+extern "C" {
+#endif
+clock_t clock(void);
+time_t time(time_t* t);
+int clock_gettime(int clk, struct timespec* ts);
+int nanosleep(const struct timespec* req, struct timespec* rem);
+struct tm* gmtime(const time_t* t);
+#ifdef __cplusplus
+}
+#endif
+#endif

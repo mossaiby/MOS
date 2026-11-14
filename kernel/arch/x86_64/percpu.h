@@ -35,5 +35,6 @@ static inline Cpu* this_cpu() {
 
 void cpu_setup(Cpu* c);   // GDT/TSS/IDT/GS base/features for the calling CPU
 void smp_init();          // start application processors
+void tlb_shootdown();     // flush TLBs (incl. global pages) on all CPUs; call with IRQs enabled
 
 } // namespace arch
