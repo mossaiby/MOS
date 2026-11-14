@@ -1,0 +1,60 @@
+// x86-64 CPU primitives (HAL). Architecture-independent code uses only these.
+#pragma once
+#include <stdint.h>
+#include <stddef.h>
+
+namespace arch {
+
+static inline void outb(uint16_t p, uint8_t v) { asm volatile("outb %0, %1" ::"a"(v), "Nd"(p)); }
+static inline void outw(uint16_t p, uint16_t v) { asm volatile("outw %0, %1" ::"a"(v), "Nd"(p)); }
+static inline void outl(uint16_t p, uint32_t v) { asm volatile("outl %0, %1" ::"a"(v), "Nd"(p)); }
+static inline uint8_t inb(uint16_t p) { uint8_t v; asm volatile("inb %1, %0" : "=a"(v) : "Nd"(p)); return v; }
+static inline uint16_t inw(uint16_t p) { uint16_t v; asm volatile("inw %1, %0" : "=a"(v) : "Nd"(p)); return v; }
+static inline uint32_t inl(uint16_t p) { uint32_t v; asm volatile("inl %1, %0" : "=a"(v) : "Nd"(p)); return v; }
+static inline void io_wait() { outb(0x80, 0); }
+
+static inline void cli() { asm volatile("cli" ::: "memory"); }
+static inline void sti() { asm volatile("sti" ::: "memory"); }
+static inline void hlt() { asm volatile("hlt" ::: "memory"); }
+static inline void pause() { asm volatile("pause"); }
+
+static inline uint64_t read_flags() { uint64_t f; asm volatile("pushfq; popq %0" : "=r"(f)::"memory"); return f; }
+static inline bool irqs_enabled() { return read_flags() & (1u << 9); }
+// Save interrupt state and disable; restore with irq_restore.
+static inline uint64_t irq_save() { uint64_t f = read_flags(); cli(); return f; }
+static inline void irq_restore(uint64_t f) { if (f & (1u << 9)) sti(); }
+
+static inline uint64_t rdmsr(uint32_t msr) {
+    uint32_t lo, hi;
+    asm volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(msr));
+    return ((uint64_t)hi << 32) | lo;
+}
+static inline void wrmsr(uint32_t msr, uint64_t v) {
+    asm volatile("wrmsr" ::"c"(msr), "a"((uint32_t)v), "d"((uint32_t)(v >> 32)));
+}
+static inline uint64_t read_cr0() { uint64_t v; asm volatile("mov %%cr0, %0" : "=r"(v)); return v; }
+static inline uint64_t read_cr2() { uint64_t v; asm volatile("mov %%cr2, %0" : "=r"(v)); return v; }
+static inline uint64_t read_cr3() { uint64_t v; asm volatile("mov %%cr3, %0" : "=r"(v)); return v; }
+static inline uint64_t read_cr4() { uint64_t v; asm volatile("mov %%cr4, %0" : "=r"(v)); return v; }
+static inline void write_cr0(uint64_t v) { asm volatile("mov %0, %%cr0" ::"r"(v) : "memory"); }
+static inline void write_cr3(uint64_t v) { asm volatile("mov %0, %%cr3" ::"r"(v) : "memory"); }
+static inline void write_cr4(uint64_t v) { asm volatile("mov %0, %%cr4" ::"r"(v) : "memory"); }
+static inline void invlpg(uint64_t va) { asm volatile("invlpg (%0)" ::"r"(va) : "memory"); }
+static inline uint64_t rdtsc() { uint32_t lo, hi; asm volatile("rdtsc" : "=a"(lo), "=d"(hi)); return ((uint64_t)hi << 32) | lo; }
+
+static inline void cpuid(uint32_t leaf, uint32_t sub, uint32_t& a, uint32_t& b, uint32_t& c, uint32_t& d) {
+    asm volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(leaf), "c"(sub));
+}
+
+[[noreturn]] static inline void halt_forever() { for (;;) { cli(); hlt(); } }
+
+constexpr uint32_t MSR_EFER = 0xC0000080;
+constexpr uint32_t MSR_STAR = 0xC0000081;
+constexpr uint32_t MSR_LSTAR = 0xC0000082;
+constexpr uint32_t MSR_FMASK = 0xC0000084;
+constexpr uint32_t MSR_FS_BASE = 0xC0000100;
+constexpr uint32_t MSR_GS_BASE = 0xC0000101;
+constexpr uint32_t MSR_KERNEL_GS_BASE = 0xC0000102;
+constexpr uint32_t MSR_APIC_BASE = 0x1B;
+
+} // namespace arch

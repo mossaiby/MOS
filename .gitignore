@@ -1,0 +1,8 @@
+/build/
+*.o
+*.img
+*.bin
+*.elf
+*.mos
+/sdk/lib/
+/sdk/include/
