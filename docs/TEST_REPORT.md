@@ -1,6 +1,6 @@
 # MOS test report
 
-Generated 2026-11-15 08:12:24
+Generated 2026-11-15 09:06:07
 
 | Test | Subsystem | Result | Details |
 |---|---|---|---|
@@ -32,6 +32,15 @@ Generated 2026-11-15 08:12:24
 | check_final | mosfs | PASS |  |
 | remount_persist | mosfs | PASS |  |
 | check_detects_corruption | mosfs | PASS |  |
+| journal_format | mosfs | PASS |  |
+| journal_wraps | mosfs | PASS |  |
+| journal_large_write | mosfs | PASS |  |
+| journal_replay_restores_commit | mosfs | PASS |  |
+| no_journal_volume | mosfs | PASS |  |
+| journal_reference | mosfs | PASS |  |
+| journal_crash_writethrough | mosfs | PASS |  |
+| journal_writeback_reference | mosfs | PASS |  |
+| journal_crash_writeback | mosfs | PASS |  |
 | fork_returns_child_pid@smp1 | process | PASS |  |
 | fork_child_exit_status@smp1 | process | PASS |  |
 | cow_child_sees_its_writes@smp1 | process | PASS |  |
@@ -77,6 +86,7 @@ Generated 2026-11-15 08:12:24
 | vfs_directories | kernel | PASS |  |
 | vfs_pipe | kernel | PASS |  |
 | vfs_persistence_counter | kernel | PASS |  |
+| mosfs_writeback_and_journal | kernel | PASS |  |
 | gui_window_input_and_compositing | kernel | PASS |  |
 | net_dhcp_and_ping | kernel | PASS |  |
 | sched_mutex_threads | kernel | PASS |  |
@@ -87,7 +97,7 @@ Generated 2026-11-15 08:12:24
 | user_fault_kills_process | kernel | PASS |  |
 | user_cxx_runtime | kernel | PASS |  |
 | user_fork_exec_signals | kernel | PASS |  |
-| boot-smp1 | boot | PASS | 4.2s |
+| boot-smp1 | boot | PASS | 4.3s |
 | fork_returns_child_pid@smp4 | process | PASS |  |
 | fork_child_exit_status@smp4 | process | PASS |  |
 | cow_child_sees_its_writes@smp4 | process | PASS |  |
@@ -133,6 +143,7 @@ Generated 2026-11-15 08:12:24
 | vfs_directories | kernel | PASS |  |
 | vfs_pipe | kernel | PASS |  |
 | vfs_persistence_counter | kernel | PASS |  |
+| mosfs_writeback_and_journal | kernel | PASS |  |
 | gui_window_input_and_compositing | kernel | PASS |  |
 | net_dhcp_and_ping | kernel | PASS |  |
 | sched_mutex_threads | kernel | PASS |  |
@@ -143,13 +154,13 @@ Generated 2026-11-15 08:12:24
 | user_fault_kills_process | kernel | PASS |  |
 | user_cxx_runtime | kernel | PASS |  |
 | user_fork_exec_signals | kernel | PASS |  |
-| boot-smp4 | boot | PASS | 5.3s |
+| boot-smp4 | boot | PASS | 4.2s |
 | virtio_blk_io@virtio | kernel | PASS |  |
 | virtio_net_present@virtio | kernel | PASS |  |
-| boot-virtio | boot | PASS | 4.3s |
+| boot-virtio | boot | PASS | 4.2s |
 | ahci_io@ahci | kernel | PASS |  |
-| boot-ahci | boot | PASS | 4.8s |
-| boot-q35 | boot | PASS | 4.8s |
+| boot-ahci | boot | PASS | 4.7s |
+| boot-q35 | boot | PASS | 3.7s |
 | shell_prompt | shell | PASS |  |
 | sh: echo hello-from-mos | shell | PASS |  |
 | sh: cd /tmp; pwd | shell | PASS |  |
@@ -173,7 +184,7 @@ Generated 2026-11-15 08:12:24
 | sh: hellocpp | shell | PASS |  |
 | sh: threads | shell | PASS |  |
 | sh: process | shell | PASS |  |
-| sh: files | shell | PASS |  |
+| sh: fileio | shell | PASS |  |
 | sh: memory | shell | PASS |  |
 | sh: ifconfig | shell | PASS |  |
 | sh: ping -c 2 10.0.2.2 | shell | PASS |  |
@@ -186,6 +197,14 @@ Generated 2026-11-15 08:12:24
 | sh: nc -l 7 -e & | shell | PASS |  |
 | tcp_inbound_hostfwd | net | PASS | b'inbound-test' |
 | shell_poweroff | shell | PASS | qemu exit 1 |
-| disk_persistence_reboot | fs | PASS | boot counts [6, 7, 8, 9, 10] |
+| crash_host_recovery_1 | fs | PASS | cut after 0.5s: mosfs: journal replayed 38 transaction(s), 0 problem(s) |
+| crash_boot_after_cut_1 | fs | PASS | MOS: replayed 38 transaction(s), check 0 problem(s) |
+| crash_host_recovery_2 | fs | PASS | cut after 1.5s: mosfs: journal replayed 38 transaction(s), 0 problem(s) |
+| crash_boot_after_cut_2 | fs | PASS | MOS: replayed 38 transaction(s), check 0 problem(s) |
+| crash_host_recovery_3 | fs | PASS | cut after 3.0s: mosfs: journal replayed 38 transaction(s), 0 problem(s) |
+| crash_boot_after_cut_3 | fs | PASS | MOS: replayed 38 transaction(s), check 0 problem(s) |
+| crash_host_recovery_4 | fs | PASS | cut after 6.5s: mosfs: journal replayed 0 transaction(s), 0 problem(s) |
+| crash_boot_after_cut_4 | fs | PASS | MOS: replayed 0 transaction(s), check 0 problem(s) |
+| disk_persistence_reboot | fs | PASS | boot counts [1, 2, 3, 4, 5] |
 
-**183 passed, 0 failed**
+**202 passed, 0 failed**

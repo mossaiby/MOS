@@ -22,7 +22,7 @@ sdk/bin/      moscc, mosc++, mosinstall, mosfs
 sdk/include/  C headers (libc + <mos/*.h> ABI and GUI headers)
 sdk/include/c++/  MOS libc++ headers
 sdk/lib/      crt0.o, libc.a, libc++.a, libmosgui.a, mos.ld
-sdk/examples/ hello.c, hellocpp.cpp, files.c, memory.c, process.c, threads.cpp,
+sdk/examples/ hello.c, hellocpp.cpp, fileio.c, memory.c, process.c, threads.cpp,
               tcp_client.c, udp_echo.c, Makefile (template for applications)
 ```
 

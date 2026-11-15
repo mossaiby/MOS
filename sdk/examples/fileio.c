@@ -31,6 +31,6 @@ int main(void) {
 
     unlink("/tmp/files-demo/notes.txt");
     rmdir("/tmp/files-demo");
-    printf("files demo done\n");
+    printf("fileio demo done\n");
     return 0;
 }

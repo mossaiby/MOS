@@ -1,7 +1,13 @@
 /* Portable MOSFS implementation (no kernel dependencies).
  * Used by the kernel driver (kernel/fs/mosfs_vfs.cpp), the host tool (tools/mosfs)
  * and the host unit tests. Not thread-safe: callers serialise access per volume.
- * All functions return 0 / a count on success and a negative MOS_E* code on error. */
+ * All functions return 0 / a count on success and a negative MOS_E* code on error.
+ *
+ * Journaling: on volumes with MOSFS_FEATURE_JOURNAL every mutating call is one
+ * transaction (see include/mos/mosfs.h). The device may cache writes (write-back) if it
+ * writes dirty blocks to disk in the order they were written, except that a block written
+ * with write_data() keeps the position of its first unflushed write; sync() must write
+ * everything. Without sync() the device is assumed to be write-through. */
 #ifndef MOS_MOSFS_CORE_H
 #define MOS_MOSFS_CORE_H
 #include <stddef.h>
@@ -20,13 +26,31 @@ typedef struct {
     uint64_t (*now)(void* ctx);           /* seconds since the Unix epoch */
     void* (*alloc)(size_t n);
     void (*free)(void* p);
+    /* optional: file contents (default: write); write all cached blocks to disk */
+    int (*write_data)(void* ctx, uint32_t block, const void* buf);
+    int (*sync)(void* ctx);
 } mosfs_dev;
+
+typedef struct {
+    uint32_t count, max;
+    uint32_t* blocks;        /* home block numbers */
+    uint8_t* data;           /* max * MOSFS_BLOCK_SIZE */
+    int depth;               /* nesting of mutating calls */
+} mosfs_tx;
 
 typedef struct {
     mosfs_dev dev;
     mosfs_super sb;
     uint32_t block_hint, inode_hint;
     int readonly;
+    /* journal state */
+    int journal;             /* MOSFS_FEATURE_JOURNAL active */
+    mosfs_tx tx;
+    uint64_t jseq;           /* sequence number of the next transaction */
+    uint32_t jpos;           /* next free log position */
+    uint8_t* freed;          /* blocks freed since the last sync: not reused until durable */
+    uint32_t freed_count;
+    uint64_t commits, replayed, checkpoints;
 } mosfs;
 
 typedef struct {
@@ -34,9 +58,15 @@ typedef struct {
     char label[32];
 } mosfs_statfs;
 
+/* journal_blocks: 0 = default size (about 1/64 of the volume, 64..2048 blocks), -1 = none. */
+int mosfs_format_ex(const mosfs_dev* dev, uint32_t total_blocks, uint32_t inode_count, const char* label,
+                    int journal_blocks);
 int mosfs_format(const mosfs_dev* dev, uint32_t total_blocks, uint32_t inode_count, const char* label);
-int mosfs_mount(mosfs* fs, const mosfs_dev* dev);
-int mosfs_unmount(mosfs* fs);
+int mosfs_mount(mosfs* fs, const mosfs_dev* dev);      /* replays the journal */
+/* Make everything durable: device sync, journal checkpoint. With mark_clean the superblock
+ * is marked clean (until the next modification). */
+int mosfs_sync(mosfs* fs, int mark_clean);
+int mosfs_unmount(mosfs* fs);                          /* mosfs_sync(fs, 1) + release memory */
 
 int mosfs_read_inode(mosfs* fs, uint32_t ino, mosfs_inode* out);
 int mosfs_write_inode(mosfs* fs, uint32_t ino, const mosfs_inode* in);

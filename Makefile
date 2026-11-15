@@ -228,6 +228,11 @@ $(OUT)/user/gui/%.elf: $(OUT)/user/user/gui/%.o $(MOSGUI_A) $(LIBC_A) $(CRT0)
 $(OUT)/user/gtest.elf: $(OUT)/user/user/tests/gtest.o $(MOSGUI_A) $(LIBC_A) $(CRT0)
 	$(call link_user,$@,$< $(MOSGUI_A))
 
+# Every program lands in /bin: names must be unique (an SDK example once replaced /bin/files).
+BIN_NAMES    := $(notdir $(basename $(USER_PROGS))) $(FILEUTILS) $(SYSUTILS) $(NETUTILS)
+BIN_CLASH    := $(filter $(BIN_NAMES),$(notdir $(basename $(EXAMPLE_PROGS))))
+$(if $(BIN_CLASH),$(error SDK examples clash with system programs in /bin: $(BIN_CLASH)))
+
 $(OUT)/rootfs.img: $(USER_PROGS) $(EXAMPLES_STAMP) $(MOSFS_TOOL) $(shell find sysroot -type f 2>/dev/null)
 	$(MOSFS_TOOL) mkfs $@ $(FS_MB) MOSROOT
 	$(MOSFS_TOOL) import $@ sysroot /

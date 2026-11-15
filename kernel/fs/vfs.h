@@ -47,6 +47,13 @@ int write_whole_file(const char* path, const void* data, size_t len);
 
 void devfs_init();                                  // mounts /dev
 int mosfs_mount_device(const char* prefix, const char* blockdev); // mounts a MOSFS volume
+struct mosfs_cache_stats {
+    uint32_t dirty;          // dirty blocks in the write-back cache
+    int journal;
+    uint64_t hits, misses, flushes, block_writes, device_writes;
+    uint64_t commits, checkpoints, replayed;
+};
+int mosfs_cache_info(int volume, mosfs_cache_stats* out); // volume 0 = root
 int pipe_create(File** read_end, File** write_end);
 
 } // namespace fs

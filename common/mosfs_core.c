@@ -13,17 +13,220 @@
 static void* balloc_buf(mosfs* fs) { return fs->dev.alloc(BS); }
 static void bfree_buf(mosfs* fs, void* p) { fs->dev.free(p); }
 static uint64_t now(mosfs* fs) { return fs->dev.now ? fs->dev.now(fs->dev.ctx) : 0; }
-static int rd(mosfs* fs, uint32_t b, void* buf) { return fs->dev.read(fs->dev.ctx, b, buf); }
+
+/* ---------------------------------------------------------------- CRC-32 (IEEE) */
+static uint32_t g_crc_table[256];
+static uint32_t crc32_update(uint32_t crc, const void* data, size_t n) {
+    if (!g_crc_table[1]) {
+        for (uint32_t i = 0; i < 256; i++) {
+            uint32_t c = i;
+            for (int k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+            g_crc_table[i] = c;
+        }
+    }
+    const uint8_t* p = (const uint8_t*)data;
+    crc = ~crc;
+    while (n--) crc = g_crc_table[(crc ^ *p++) & 0xFF] ^ (crc >> 8);
+    return ~crc;
+}
+
+/* ---------------------------------------------------------------- block I/O + transactions */
+static int tx_find(mosfs* fs, uint32_t b) {
+    for (uint32_t i = 0; i < fs->tx.count; i++)
+        if (fs->tx.blocks[i] == b) return (int)i;
+    return -1;
+}
+
+static int rd(mosfs* fs, uint32_t b, void* buf) {
+    if (fs->tx.depth) {
+        int i = tx_find(fs, b);
+        if (i >= 0) {
+            memcpy(buf, fs->tx.data + (size_t)i * BS, BS);
+            return 0;
+        }
+    }
+    return fs->dev.read(fs->dev.ctx, b, buf);
+}
+
+static int tx_commit(mosfs* fs);
+
+/* Metadata write: buffered in the running transaction (journaled volumes). */
 static int wr(mosfs* fs, uint32_t b, const void* buf) {
     if (fs->readonly) return -MOS_EROFS;
+    if (!fs->journal || !fs->tx.depth) return fs->dev.write(fs->dev.ctx, b, buf);
+    int i = tx_find(fs, b);
+    if (i < 0) {
+        if (fs->tx.count == fs->tx.max) { /* oversized operation: split it */
+            int r = tx_commit(fs);
+            if (r) return r;
+        }
+        i = (int)fs->tx.count++;
+        fs->tx.blocks[i] = b;
+    }
+    memcpy(fs->tx.data + (size_t)i * BS, buf, BS);
+    return 0;
+}
+
+/* File contents: written in place, before the commit of the operation (ordered mode). */
+static int wr_data(mosfs* fs, uint32_t b, const void* buf) {
+    if (fs->readonly) return -MOS_EROFS;
+    if (fs->tx.depth) {
+        int i = tx_find(fs, b);
+        if (i >= 0) memcpy(fs->tx.data + (size_t)i * BS, buf, BS);
+    }
+    if (fs->dev.write_data) return fs->dev.write_data(fs->dev.ctx, b, buf);
     return fs->dev.write(fs->dev.ctx, b, buf);
 }
 
 static int write_super(mosfs* fs) { return wr(fs, 0, &fs->sb); }
 
+static int dev_sync(mosfs* fs) { return fs->dev.sync ? fs->dev.sync(fs->dev.ctx) : 0; }
+
+static int write_jheader(mosfs* fs) {
+    mosfs_jheader* h = (mosfs_jheader*)balloc_buf(fs);
+    if (!h) return -MOS_ENOMEM;
+    memset(h, 0, BS);
+    memcpy(h->magic, MOSFS_JHEADER_MAGIC, 8);
+    h->seq = fs->jseq;
+    h->blocks = fs->sb.journal_blocks;
+    int r = fs->dev.write(fs->dev.ctx, fs->sb.journal_start, h);
+    bfree_buf(fs, h);
+    return r;
+}
+
+/* All home blocks durable -> the log can start over. */
+static int checkpoint(mosfs* fs) {
+    int r = dev_sync(fs);
+    if (r) return r;
+    if (fs->freed) { /* frees are durable now: those blocks may be reused */
+        memset(fs->freed, 0, (fs->sb.total_blocks + 7) / 8);
+        fs->freed_count = 0;
+    }
+    if (fs->jpos == 0) return 0;
+    fs->jpos = 0;
+    fs->checkpoints++;
+    return write_jheader(fs);
+}
+
+/* Write the transaction to the log, then to the home locations. */
+static int tx_commit(mosfs* fs) {
+    mosfs_tx* tx = &fs->tx;
+    if (!tx->count) return 0;
+    uint32_t need = tx->count + 2, cap = fs->sb.journal_blocks - 1;
+    int r = 0;
+    if (fs->jpos + need > cap && (r = checkpoint(fs))) return r;
+    mosfs_jdesc* d = (mosfs_jdesc*)balloc_buf(fs);
+    if (!d) return -MOS_ENOMEM;
+    memset(d, 0, BS);
+    memcpy(d->magic, MOSFS_JDESC_MAGIC, 8);
+    d->seq = fs->jseq;
+    d->count = tx->count;
+    uint32_t crc = 0;
+    for (uint32_t i = 0; i < tx->count; i++) {
+        d->tags[i] = tx->blocks[i];
+        crc = crc32_update(crc, tx->data + (size_t)i * BS, BS);
+    }
+    d->data_crc = crc;
+    uint32_t log = fs->sb.journal_start + 1 + fs->jpos;
+    r = fs->dev.write(fs->dev.ctx, log, d);
+    for (uint32_t i = 0; i < tx->count && !r; i++) r = fs->dev.write(fs->dev.ctx, log + 1 + i, tx->data + (size_t)i * BS);
+    if (!r) {
+        uint32_t dcrc = crc32_update(0, d, BS);
+        mosfs_jcommit* c = (mosfs_jcommit*)d;
+        memset(c, 0, BS);
+        memcpy(c->magic, MOSFS_JCOMMIT_MAGIC, 8);
+        c->seq = fs->jseq;
+        c->count = tx->count;
+        c->data_crc = crc;
+        c->desc_crc = dcrc;
+        r = fs->dev.write(fs->dev.ctx, log + 1 + tx->count, c);
+    }
+    bfree_buf(fs, d);
+    /* home locations (a write-back device orders these after the commit block) */
+    for (uint32_t i = 0; i < tx->count && !r; i++) r = fs->dev.write(fs->dev.ctx, tx->blocks[i], tx->data + (size_t)i * BS);
+    if (r) return r;
+    fs->jpos += need;
+    fs->jseq++;
+    fs->commits++;
+    tx->count = 0;
+    return 0;
+}
+
+static void tx_begin(mosfs* fs) {
+    if (!fs->journal) return;
+    if (fs->tx.depth++ == 0 && fs->sb.state == MOSFS_STATE_CLEAN && !fs->readonly) {
+        fs->sb.state = MOSFS_STATE_DIRTY; /* modified since the last clean sync */
+        write_super(fs);
+    }
+}
+
+static int tx_end(mosfs* fs, int r) {
+    if (!fs->journal) return r;
+    if (--fs->tx.depth == 0) {
+        int c = tx_commit(fs); /* also after errors: earlier steps are already applied */
+        if (c && r >= 0) r = c;
+    }
+    return r;
+}
+
+/* Replay committed transactions (mount). Returns the number replayed or an error. */
+static int journal_replay(mosfs* fs) {
+    uint8_t* hb = (uint8_t*)balloc_buf(fs);
+    mosfs_jdesc* d = (mosfs_jdesc*)balloc_buf(fs);
+    uint8_t* blk = (uint8_t*)balloc_buf(fs);
+    int r = (hb && d && blk) ? 0 : -MOS_ENOMEM;
+    int replayed = 0;
+    if (!r) r = fs->dev.read(fs->dev.ctx, fs->sb.journal_start, hb);
+    mosfs_jheader* h = (mosfs_jheader*)hb;
+    if (!r && memcmp(h->magic, MOSFS_JHEADER_MAGIC, 8)) r = -MOS_EINVAL;
+    uint32_t cap = fs->sb.journal_blocks - 1, pos = 0;
+    uint64_t seq = r ? 0 : h->seq;
+    while (!r && pos + 2 <= cap) {
+        uint32_t log = fs->sb.journal_start + 1 + pos;
+        if (fs->dev.read(fs->dev.ctx, log, d)) break;
+        if (memcmp(d->magic, MOSFS_JDESC_MAGIC, 8) || d->seq != seq || d->count == 0 ||
+            d->count > MOSFS_JDESC_TAGS || pos + d->count + 2 > cap)
+            break;
+        uint32_t crc = 0, ok = 1;
+        for (uint32_t i = 0; i < d->count && ok; i++) {
+            if (fs->dev.read(fs->dev.ctx, log + 1 + i, blk) || d->tags[i] >= fs->sb.total_blocks) ok = 0;
+            else crc = crc32_update(crc, blk, BS);
+        }
+        uint32_t dcrc = crc32_update(0, d, BS);
+        mosfs_jcommit* c = (mosfs_jcommit*)blk;
+        if (!ok || fs->dev.read(fs->dev.ctx, log + 1 + d->count, c) || memcmp(c->magic, MOSFS_JCOMMIT_MAGIC, 8) ||
+            c->seq != seq || c->count != d->count || c->data_crc != crc || d->data_crc != crc || c->desc_crc != dcrc)
+            break; /* torn or never committed: the log ends here */
+        for (uint32_t i = 0; i < d->count && !r; i++) {
+            r = fs->dev.read(fs->dev.ctx, log + 1 + i, blk);
+            if (!r) r = fs->dev.write(fs->dev.ctx, d->tags[i], blk);
+        }
+        pos += d->count + 2;
+        seq++;
+        replayed++;
+    }
+    if (hb) bfree_buf(fs, hb);
+    if (d) bfree_buf(fs, d);
+    if (blk) bfree_buf(fs, blk);
+    if (r) return r;
+    fs->jseq = seq;
+    fs->jpos = pos;
+    return replayed;
+}
+
 /* ---------------------------------------------------------------- format */
 int mosfs_format(const mosfs_dev* dev, uint32_t total, uint32_t inodes, const char* label) {
+    return mosfs_format_ex(dev, total, inodes, label, 0);
+}
+
+int mosfs_format_ex(const mosfs_dev* dev, uint32_t total, uint32_t inodes, const char* label, int jblocks) {
     if (total < 64) return -MOS_EINVAL;
+    if (jblocks == 0) {
+        jblocks = total < 1024 ? (total >= 256 ? 64 : -1) : (int)(total / 64);
+        if (jblocks > 2048) jblocks = 2048;
+        if (jblocks > 0 && jblocks < 64) jblocks = 64;
+    }
+    if (jblocks > 0 && jblocks < 8) return -MOS_EINVAL;
     if (!inodes) inodes = total / 4;
     inodes = (inodes + MOSFS_INODES_PER_BLOCK - 1) / MOSFS_INODES_PER_BLOCK * MOSFS_INODES_PER_BLOCK;
     uint32_t bits = BS * 8;
@@ -43,6 +246,12 @@ int mosfs_format(const mosfs_dev* dev, uint32_t total, uint32_t inodes, const ch
     sb->inode_table_start = sb->block_bitmap_start + sb->block_bitmap_blocks;
     sb->inode_table_blocks = inodes / MOSFS_INODES_PER_BLOCK;
     sb->data_start = sb->inode_table_start + sb->inode_table_blocks;
+    if (jblocks > 0) {
+        sb->features |= MOSFS_FEATURE_JOURNAL;
+        sb->journal_start = sb->data_start;
+        sb->journal_blocks = (uint32_t)jblocks;
+        sb->data_start += (uint32_t)jblocks;
+    }
     if (sb->data_start + 16 > total) return -MOS_ENOSPC;
     sb->root_inode = MOSFS_ROOT_INO;
     sb->state = MOSFS_STATE_CLEAN;
@@ -90,6 +299,14 @@ int mosfs_format(const mosfs_dev* dev, uint32_t total, uint32_t inodes, const ch
         root->mtime = root->ctime = root->atime = sb->created;
         r = dev->write(dev->ctx, sb->inode_table_start, buf);
     }
+    if (r == 0 && jblocks > 0) { /* journal header: empty log, sequence 1 */
+        mosfs_jheader* h = (mosfs_jheader*)buf;
+        memset(h, 0, BS);
+        memcpy(h->magic, MOSFS_JHEADER_MAGIC, 8);
+        h->seq = 1;
+        h->blocks = (uint32_t)jblocks;
+        r = dev->write(dev->ctx, sb->journal_start, h);
+    }
     dev->free(buf);
     sb->free_blocks = total - used;
     sb->free_inodes = inodes - 2;
@@ -98,6 +315,15 @@ int mosfs_format(const mosfs_dev* dev, uint32_t total, uint32_t inodes, const ch
 }
 
 /* ---------------------------------------------------------------- mount */
+static void release(mosfs* fs) {
+    if (fs->tx.blocks) fs->dev.free(fs->tx.blocks);
+    if (fs->tx.data) fs->dev.free(fs->tx.data);
+    if (fs->freed) fs->dev.free(fs->freed);
+    fs->tx.blocks = 0;
+    fs->tx.data = 0;
+    fs->freed = 0;
+}
+
 int mosfs_mount(mosfs* fs, const mosfs_dev* dev) {
     memset(fs, 0, sizeof *fs);
     fs->dev = *dev;
@@ -106,17 +332,63 @@ int mosfs_mount(mosfs* fs, const mosfs_dev* dev) {
     mosfs_super* sb = &fs->sb;
     if (memcmp(sb->magic, MOSFS_MAGIC, 8) || sb->version != MOSFS_VERSION || sb->block_size != BS) return -MOS_EINVAL;
     if (sb->data_start >= sb->total_blocks || sb->root_inode != MOSFS_ROOT_INO) return -MOS_EINVAL;
+    if (sb->features & ~(uint32_t)MOSFS_FEATURE_JOURNAL) return -MOS_EINVAL; /* unknown features */
+    if (sb->features & MOSFS_FEATURE_JOURNAL) {
+        if (sb->journal_blocks < 8 || sb->journal_start <= sb->inode_table_start ||
+            sb->journal_start + sb->journal_blocks > sb->data_start)
+            return -MOS_EINVAL;
+        int n = journal_replay(fs);
+        if (n < 0) return n;
+        fs->replayed = (uint64_t)n;
+        if (n > 0) { /* the superblock may have been replayed */
+            if ((r = dev_sync(fs)) || (r = fs->dev.read(fs->dev.ctx, 0, &fs->sb))) return r;
+        }
+        fs->journal = 1;
+        fs->tx.max = sb->journal_blocks - 3 < 128 ? sb->journal_blocks - 3 : 128;
+        fs->tx.blocks = (uint32_t*)dev->alloc(fs->tx.max * sizeof(uint32_t));
+        fs->tx.data = (uint8_t*)dev->alloc((size_t)fs->tx.max * BS);
+        if (dev->sync) fs->freed = (uint8_t*)dev->alloc((sb->total_blocks + 7) / 8);
+        if (!fs->tx.blocks || !fs->tx.data || (dev->sync && !fs->freed)) {
+            release(fs);
+            return -MOS_ENOMEM;
+        }
+        if (fs->freed) memset(fs->freed, 0, (sb->total_blocks + 7) / 8);
+        fs->jpos = 1; /* force the checkpoint below to rewrite the header */
+        if ((r = checkpoint(fs))) { release(fs); return r; }
+    }
     fs->block_hint = sb->data_start;
     fs->inode_hint = 2;
+    tx_begin(fs);
     sb->mount_count++;
     sb->last_mount = now(fs);
     sb->state = MOSFS_STATE_DIRTY;
-    return write_super(fs);
+    r = tx_end(fs, write_super(fs));
+    if (r) release(fs);
+    return r;
+}
+
+int mosfs_sync(mosfs* fs, int mark_clean) {
+    int r = 0;
+    if (mark_clean && fs->sb.state != MOSFS_STATE_CLEAN) {
+        tx_begin(fs);
+        fs->sb.state = MOSFS_STATE_CLEAN;
+        r = tx_end(fs, write_super(fs));
+    }
+    if (fs->journal) {
+        int c = checkpoint(fs);
+        if (!r) r = c;
+        if (!r) r = dev_sync(fs); /* the reset header too */
+    } else if (!r) {
+        r = dev_sync(fs);
+    }
+    return r;
 }
 
 int mosfs_unmount(mosfs* fs) {
-    fs->sb.state = MOSFS_STATE_CLEAN;
-    return write_super(fs);
+    int r = mosfs_sync(fs, 1);
+    release(fs);
+    fs->journal = 0;
+    return r;
 }
 
 int mosfs_statfs_get(mosfs* fs, mosfs_statfs* o) {
@@ -130,7 +402,8 @@ int mosfs_statfs_get(mosfs* fs, mosfs_statfs* o) {
 
 /* ---------------------------------------------------------------- bitmaps */
 /* Find and set a zero bit in a bitmap region, starting near *hint. */
-static int bitmap_alloc(mosfs* fs, uint32_t start, uint32_t nblocks, uint32_t limit, uint32_t* hint, uint32_t* out) {
+static int bitmap_alloc(mosfs* fs, uint32_t start, uint32_t nblocks, uint32_t limit, uint32_t* hint, uint32_t* out,
+                        const uint8_t* skip) {
     uint8_t* buf = (uint8_t*)balloc_buf(fs);
     if (!buf) return -MOS_ENOMEM;
     uint32_t bits = BS * 8;
@@ -145,7 +418,7 @@ static int bitmap_alloc(mosfs* fs, uint32_t start, uint32_t nblocks, uint32_t li
                 uint32_t n = bi * bits + bit;
                 if (n >= to) break;
                 if (buf[bit / 8] == 0xFF && bit % 8 == 0) { bit += 7; continue; }
-                if (!(buf[bit / 8] & (1u << (bit % 8)))) {
+                if (!(buf[bit / 8] & (1u << (bit % 8))) && !(skip && (skip[n / 8] >> (n % 8) & 1))) {
                     buf[bit / 8] |= (uint8_t)(1u << (bit % 8));
                     r = wr(fs, start + bi, buf);
                     bfree_buf(fs, buf);
@@ -178,16 +451,28 @@ static int bitmap_set(mosfs* fs, uint32_t start, uint32_t n, int value) {
     return r;
 }
 
-static int alloc_block(mosfs* fs, uint32_t* out) {
+/* Allocation modes for bmap()/map_tree() and alloc_block() */
+enum { ALLOC_NONE = 0, ALLOC_DATA = 1, ALLOC_META = 2, ALLOC_DATA_NOZERO = 3 };
+
+static int alloc_block(mosfs* fs, uint32_t* out, int mode) {
     if (fs->sb.free_blocks == 0) return -MOS_ENOSPC;
     int r = bitmap_alloc(fs, fs->sb.block_bitmap_start, fs->sb.block_bitmap_blocks, fs->sb.total_blocks,
-                         &fs->block_hint, out);
+                         &fs->block_hint, out, fs->freed);
+    if (r == -MOS_ENOSPC && fs->freed_count) {
+        /* only blocks freed by not-yet-durable transactions are left: make them durable.
+         * (Inside a transaction: commit what we have first, so the frees reach the log.) */
+        if (fs->tx.depth && (r = tx_commit(fs))) return r;
+        if ((r = checkpoint(fs))) return r;
+        r = bitmap_alloc(fs, fs->sb.block_bitmap_start, fs->sb.block_bitmap_blocks, fs->sb.total_blocks,
+                         &fs->block_hint, out, fs->freed);
+    }
     if (r) return r;
     fs->sb.free_blocks--;
+    if (mode == ALLOC_DATA_NOZERO) return 0; /* the caller overwrites the whole block */
     uint8_t* z = (uint8_t*)balloc_buf(fs);
     if (!z) return -MOS_ENOMEM;
     memset(z, 0, BS);
-    r = wr(fs, *out, z);
+    r = mode == ALLOC_META ? wr(fs, *out, z) : wr_data(fs, *out, z);
     bfree_buf(fs, z);
     return r;
 }
@@ -197,6 +482,10 @@ static int free_block(mosfs* fs, uint32_t b) {
     int r = bitmap_set(fs, fs->sb.block_bitmap_start, b, 0);
     if (r < 0) return r;
     if (r == 0) fs->sb.free_blocks++;
+    if (r == 0 && fs->freed && !(fs->freed[b / 8] >> (b % 8) & 1)) {
+        fs->freed[b / 8] |= (uint8_t)(1u << (b % 8));
+        fs->freed_count++;
+    }
     if (b < fs->block_hint) fs->block_hint = b;
     return 0;
 }
@@ -204,7 +493,7 @@ static int free_block(mosfs* fs, uint32_t b) {
 static int alloc_inode(mosfs* fs, uint32_t* out) {
     if (fs->sb.free_inodes == 0) return -MOS_ENOSPC;
     int r = bitmap_alloc(fs, fs->sb.inode_bitmap_start, fs->sb.inode_bitmap_blocks, fs->sb.inode_count,
-                         &fs->inode_hint, out);
+                         &fs->inode_hint, out, 0);
     if (r) return r;
     fs->sb.free_inodes--;
     return 0;
@@ -229,7 +518,13 @@ int mosfs_read_inode(mosfs* fs, uint32_t ino, mosfs_inode* out) {
     return r;
 }
 
+static int write_inode(mosfs* fs, uint32_t ino, const mosfs_inode* in);
 int mosfs_write_inode(mosfs* fs, uint32_t ino, const mosfs_inode* in) {
+    tx_begin(fs);
+    return tx_end(fs, write_inode(fs, ino, in));
+}
+
+static int write_inode(mosfs* fs, uint32_t ino, const mosfs_inode* in) {
     if (ino == 0 || ino >= fs->sb.inode_count) return -MOS_EINVAL;
     uint8_t* buf = (uint8_t*)balloc_buf(fs);
     if (!buf) return -MOS_ENOMEM;
@@ -249,7 +544,7 @@ int mosfs_write_inode(mosfs* fs, uint32_t ino, const mosfs_inode* in) {
 static int map_tree(mosfs* fs, mosfs_inode* ino, uint32_t* slot, int depth, uint32_t idx, int alloc, uint32_t* out) {
     if (*slot == 0) {
         if (!alloc) { *out = 0; return 0; }
-        int r = alloc_block(fs, slot);
+        int r = alloc_block(fs, slot, depth > 0 ? ALLOC_META : alloc); /* tables are metadata */
         if (r) return r;
         ino->blocks++;
     }
@@ -339,7 +634,7 @@ static int truncate_inode(mosfs* fs, mosfs_inode* ino, uint64_t size) {
             r = rd(fs, pb, b);
             if (!r) {
                 memset(b + size % BS, 0, BS - size % BS);
-                r = wr(fs, pb, b);
+                r = wr_data(fs, pb, b);
             }
             bfree_buf(fs, b);
         }
@@ -380,10 +675,19 @@ int64_t mosfs_read(mosfs* fs, uint32_t ino_n, uint64_t off, void* buf, size_t n)
     return done ? (int64_t)done : r;
 }
 
+static int64_t do_write(mosfs* fs, uint32_t ino_n, uint64_t off, const void* buf, size_t n);
 int64_t mosfs_write(mosfs* fs, uint32_t ino_n, uint64_t off, const void* buf, size_t n) {
+    tx_begin(fs);
+    int64_t r = do_write(fs, ino_n, off, buf, n);
+    int c = tx_end(fs, 0);
+    return r >= 0 && c < 0 ? c : r;
+}
+
+static int64_t do_write(mosfs* fs, uint32_t ino_n, uint64_t off, const void* buf, size_t n) {
     mosfs_inode ino;
     int r = mosfs_read_inode(fs, ino_n, &ino);
     if (r) return r;
+    int is_dir = (ino.mode & MOSFS_TYPE_MASK) == MOSFS_TYPE_DIR;
     uint8_t* blk = (uint8_t*)balloc_buf(fs);
     if (!blk) return -MOS_ENOMEM;
     size_t done = 0;
@@ -391,15 +695,16 @@ int64_t mosfs_write(mosfs* fs, uint32_t ino_n, uint64_t off, const void* buf, si
         uint32_t fb = (uint32_t)((off + done) / BS), pb;
         uint32_t bo = (uint32_t)((off + done) % BS);
         size_t c = BS - bo < n - done ? BS - bo : n - done;
-        r = bmap(fs, &ino, fb, 1, &pb);
+        int full = bo == 0 && c == BS;
+        r = bmap(fs, &ino, fb, is_dir ? ALLOC_META : full ? ALLOC_DATA_NOZERO : ALLOC_DATA, &pb);
         if (r) break;
-        if (bo == 0 && c == BS) {
-            r = wr(fs, pb, (const uint8_t*)buf + done);
+        if (full) {
+            r = is_dir ? wr(fs, pb, (const uint8_t*)buf + done) : wr_data(fs, pb, (const uint8_t*)buf + done);
         } else {
             r = rd(fs, pb, blk);
             if (!r) {
                 memcpy(blk + bo, (const uint8_t*)buf + done, c);
-                r = wr(fs, pb, blk);
+                r = is_dir ? wr(fs, pb, blk) : wr_data(fs, pb, blk);
             }
         }
         if (r) break;
@@ -408,13 +713,19 @@ int64_t mosfs_write(mosfs* fs, uint32_t ino_n, uint64_t off, const void* buf, si
     }
     bfree_buf(fs, blk);
     ino.mtime = now(fs);
-    int r2 = mosfs_write_inode(fs, ino_n, &ino);
+    int r2 = write_inode(fs, ino_n, &ino);
     write_super(fs);
     if (done) return (int64_t)done;
     return r ? r : r2;
 }
 
+static int do_truncate(mosfs* fs, uint32_t ino_n, uint64_t size);
 int mosfs_truncate(mosfs* fs, uint32_t ino_n, uint64_t size) {
+    tx_begin(fs);
+    return tx_end(fs, do_truncate(fs, ino_n, size));
+}
+
+static int do_truncate(mosfs* fs, uint32_t ino_n, uint64_t size) {
     mosfs_inode ino;
     int r = mosfs_read_inode(fs, ino_n, &ino);
     if (r) return r;
@@ -422,7 +733,7 @@ int mosfs_truncate(mosfs* fs, uint32_t ino_n, uint64_t size) {
     if (size < ino.size) r = truncate_inode(fs, &ino, size);
     else ino.size = size; /* growth creates a hole */
     ino.mtime = now(fs);
-    if (!r) r = mosfs_write_inode(fs, ino_n, &ino);
+    if (!r) r = write_inode(fs, ino_n, &ino);
     write_super(fs);
     return r;
 }
@@ -479,18 +790,18 @@ static int dir_add(mosfs* fs, uint32_t dir, const char* name, size_t len, uint32
     memcpy(e.name, name, len);
     if (slot == d.size) { /* grow by one zeroed block */
         uint32_t pb;
-        if ((r = bmap(fs, &d, (uint32_t)(d.size / BS), 1, &pb))) goto out;
+        if ((r = bmap(fs, &d, (uint32_t)(d.size / BS), ALLOC_META, &pb))) goto out;
         d.size += BS;
     }
     {
         uint32_t pb;
-        if ((r = bmap(fs, &d, (uint32_t)(slot / BS), 1, &pb))) goto out;
+        if ((r = bmap(fs, &d, (uint32_t)(slot / BS), ALLOC_META, &pb))) goto out;
         if ((r = rd(fs, pb, ents))) goto out;
         ents[(slot % BS) / MOSFS_DIRENT_SIZE] = e;
         if ((r = wr(fs, pb, ents))) goto out;
     }
     d.mtime = now(fs);
-    r = mosfs_write_inode(fs, dir, &d);
+    r = write_inode(fs, dir, &d);
 out:
     bfree_buf(fs, ents);
     return r;
@@ -512,7 +823,7 @@ static int dir_remove_at(mosfs* fs, uint32_t dir, uint64_t pos) {
     }
     bfree_buf(fs, ents);
     d.mtime = now(fs);
-    if (!r) r = mosfs_write_inode(fs, dir, &d);
+    if (!r) r = write_inode(fs, dir, &d);
     return r;
 }
 
@@ -616,7 +927,13 @@ static int lookup_parent(mosfs* fs, const char* path, uint32_t* parent, const ch
     return 0;
 }
 
+static int do_create(mosfs* fs, const char* path, uint16_t mode, uint32_t* out);
 int mosfs_create(mosfs* fs, const char* path, uint16_t mode, uint32_t* out) {
+    tx_begin(fs);
+    return tx_end(fs, do_create(fs, path, mode, out));
+}
+
+static int do_create(mosfs* fs, const char* path, uint16_t mode, uint32_t* out) {
     uint32_t parent, existing;
     const char* name;
     size_t len;
@@ -630,7 +947,7 @@ int mosfs_create(mosfs* fs, const char* path, uint16_t mode, uint32_t* out) {
     in.mode = mode;
     in.links = (mode & MOSFS_TYPE_MASK) == MOSFS_TYPE_DIR ? 2 : 1;
     in.mtime = in.ctime = in.atime = now(fs);
-    if (!r) r = mosfs_write_inode(fs, ino, &in);
+    if (!r) r = write_inode(fs, ino, &in);
     uint8_t type = (mode & MOSFS_TYPE_MASK) == MOSFS_TYPE_DIR ? MOS_FT_DIR : MOS_FT_FILE;
     if (!r) r = dir_add(fs, parent, name, len, ino, type);
     if (r) {
@@ -663,21 +980,33 @@ static int remove_common(mosfs* fs, const char* path, int want_dir) {
     if ((r = dir_remove_at(fs, parent, pos))) return r;
     if (in.links > 1 && !is_dir) {
         in.links--;
-        r = mosfs_write_inode(fs, ino, &in);
+        r = write_inode(fs, ino, &in);
     } else {
         r = truncate_inode(fs, &in, 0);
         memset(&in, 0, sizeof in);
-        if (!r) r = mosfs_write_inode(fs, ino, &in);
+        if (!r) r = write_inode(fs, ino, &in);
         if (!r) r = free_inode(fs, ino);
     }
     write_super(fs);
     return r;
 }
 
-int mosfs_unlink(mosfs* fs, const char* path) { return remove_common(fs, path, 0); }
-int mosfs_rmdir(mosfs* fs, const char* path) { return remove_common(fs, path, 1); }
+int mosfs_unlink(mosfs* fs, const char* path) {
+    tx_begin(fs);
+    return tx_end(fs, remove_common(fs, path, 0));
+}
+int mosfs_rmdir(mosfs* fs, const char* path) {
+    tx_begin(fs);
+    return tx_end(fs, remove_common(fs, path, 1));
+}
 
+static int do_rename(mosfs* fs, const char* from, const char* to);
 int mosfs_rename(mosfs* fs, const char* from, const char* to) {
+    tx_begin(fs);
+    return tx_end(fs, do_rename(fs, from, to));
+}
+
+static int do_rename(mosfs* fs, const char* from, const char* to) {
     uint32_t sp, dp, ino, dst;
     const char *sn, *dn;
     size_t sl, dl;
@@ -699,7 +1028,7 @@ int mosfs_rename(mosfs* fs, const char* from, const char* to) {
         if ((r = mosfs_read_inode(fs, dst, &di))) return r;
         int ddir = (di.mode & MOSFS_TYPE_MASK) == MOSFS_TYPE_DIR;
         if (ddir != is_dir) return ddir ? -MOS_EISDIR : -MOS_ENOTDIR;
-        r = ddir ? mosfs_rmdir(fs, to) : mosfs_unlink(fs, to);
+        r = remove_common(fs, to, ddir);
         if (r) return r;
         /* the source slot position may be unchanged; re-find to be safe */
         if ((r = dir_find(fs, sp, sn, sl, &ino, &spos))) return r;
@@ -767,10 +1096,17 @@ static int bit_get(mosfs* fs, uint32_t start, uint32_t n, uint8_t* buf, uint32_t
 int mosfs_check(mosfs* fs, void (*report)(void*, const char*), void* ctx) {
     checker c = {fs, report, ctx, 0, 0};
     mosfs_super* sb = &fs->sb;
-    if (sb->inode_table_start + sb->inode_table_blocks != sb->data_start) problem(&c, "superblock: bad layout");
+    uint32_t jb = (sb->features & MOSFS_FEATURE_JOURNAL) ? sb->journal_blocks : 0;
+    if (sb->inode_table_start + sb->inode_table_blocks + jb != sb->data_start) problem(&c, "superblock: bad layout");
     c.used = (uint8_t*)fs->dev.alloc(sb->total_blocks);
     uint8_t* bm = (uint8_t*)balloc_buf(fs);
     if (!c.used || !bm) return -MOS_ENOMEM;
+    if (jb) {
+        if (fs->dev.read(fs->dev.ctx, sb->journal_start, bm) || memcmp(bm, MOSFS_JHEADER_MAGIC, 8))
+            problem(&c, "journal: bad header");
+        else if (fs->journal && ((mosfs_jheader*)bm)->seq > fs->jseq)
+            problem(&c, "journal: header sequence ahead of the log");
+    }
     memset(c.used, 0, sb->total_blocks);
     for (uint32_t b = 0; b < sb->data_start; b++) c.used[b] = 1;
     uint32_t loaded = 0xFFFFFFFF, used_inodes = 0;

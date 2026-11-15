@@ -90,3 +90,19 @@ SIGPIPE; exiting children send SIGCHLD; every blocking wait that used to check
 "killed" now checks for any deliverable signal. Wait status switched to the POSIX
 layout (shell `$?` = 128 + signal for killed commands). The 28-check `ptest`
 program passed on its first run on 4 CPUs. 183/183 tests pass.
+
+**Phase 8 — journal and write-back cache.** Physical metadata journal in the
+portable core (per-operation transactions, CRC-checked descriptor/commit blocks,
+replay at mount, checkpoint on log full and on sync), ordered file data, and a
+write-back kernel cache that writes dirty blocks in stamp order. Designed with
+two ordering rules found while working through crash scenarios: file data must
+keep its first dirty position (or a rewrite could land after the commit that
+exposed it), and blocks freed by a transaction must not be reused before the
+free is durable (or a crash resurrects a deleted file holding another file's
+data). The host crash tests cut a workload after every possible disk write;
+mutation checks confirmed they catch both a disabled journal and an early block
+reuse (the latter only in the write-back model). The power-cut runner test
+found a real bug elsewhere: the SDK example `files` was installed over the GUI
+file manager `/bin/files`, so the desktop's Files launcher ran the demo; the
+example is now `fileio` and the build rejects duplicate `/bin` names.
+`poweroff` now syncs the file systems. 202/202 tests pass.

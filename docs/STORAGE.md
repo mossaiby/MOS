@@ -4,9 +4,9 @@
 
 ```
 syscalls (open/read/write/stat/mkdir/...)  ->  VFS (kernel/fs/vfs.cpp: mount table, path resolution)
-   ├── "/"    MOSFS volume (kernel/fs/mosfs_vfs.cpp: locking, 4 MiB write-through block cache, File objects)
-   │            └── common/mosfs_core.c (portable MOSFS implementation, also used by the host tool)
-   │                   └── block device hd0p1 (MBR partition, type 0x4D) -> ATA PIO driver
+   ├── "/"    MOSFS volume (kernel/fs/mosfs_vfs.cpp: locking, 4 MiB write-back block cache, File objects)
+   │            └── common/mosfs_core.c (portable MOSFS implementation with journal, also used by the host tool)
+   │                   └── block device hd0p1 / sdap1 / vdap1 (MBR partition, type 0x4D) -> IDE, AHCI or virtio-blk
    └── "/dev" devfs (console, null, zero)
 pipes and PTYs are anonymous File objects with the same interface
 ```
@@ -22,10 +22,11 @@ Defined in `include/mos/mosfs.h`. Block size 4096.
 
 | Region | Contents |
 |---|---|
-| block 0 | superblock: magic `MOSFS001`, geometry, free counts, state (clean/dirty), label, reserved journal fields |
+| block 0 | superblock: magic `MOSFS001`, geometry, free counts, state (clean/dirty), label, `features`, journal location |
 | inode bitmap | one bit per inode |
 | block bitmap | one bit per block (metadata blocks marked used) |
 | inode table | 128-byte inodes (32 per block); inode 1 is the root directory |
+| journal | `features & MOSFS_FEATURE_JOURNAL`: header block + log (default 1/64 of the volume, 64..2048 blocks) |
 | data | file data, directory data, indirect blocks |
 
 Inode: mode (type + rwx bits), links, uid/gid, size, m/c/a time, block count,
@@ -34,15 +35,55 @@ of addressing, limited to 32-bit block numbers), generation, reserved words.
 Directories are files of 64-byte entries (inode, type, name length, name ≤ 57
 bytes). Holes read as zeros; new blocks are zeroed on allocation.
 
-**Consistency**: `mosfs_check` verifies the layout, recomputes the block and
-inode bitmaps from all reachable inodes (detecting doubly used blocks,
-out-of-range pointers, wrong block counts, directory entries pointing to free
-inodes) and compares free counts with the superblock. The kernel runs it when
-mounting a volume that was not cleanly unmounted (`state` field).
+**Consistency**: `mosfs_check` verifies the layout and the journal header,
+recomputes the block and inode bitmaps from all reachable inodes (detecting
+doubly used blocks, out-of-range pointers, wrong block counts, directory
+entries pointing to free inodes) and compares free counts with the superblock.
+The kernel runs it after mounting a volume that was not cleanly shut down or
+whose journal had to be replayed.
 
-**Extensibility**: superblock fields `features`, `journal_start`,
-`journal_blocks` and inode `generation`/`reserved` are reserved for a
-write-ahead metadata journal and extent-based allocation.
+## Journal (metadata write-ahead log)
+
+A physical block journal, implemented in the portable core so the kernel, the
+host tool and the host tests share it.
+
+- **Transactions**: every mutating call (`create`, `write`, `truncate`,
+  `unlink`, `rmdir`, `rename`, `write_inode`, the mount-count update) is one
+  transaction. Metadata writes (superblock, bitmaps, inode table, directory
+  blocks, indirect blocks) go to an in-memory transaction buffer (up to 128
+  blocks; reads see it). Larger operations are split into several transactions.
+- **Commit**: descriptor block (sequence number, home block numbers, CRC-32 of
+  the copies), the block copies, commit block (sequence, CRC-32s of data and
+  descriptor), then the blocks are written to their home locations.
+- **Ordered data**: file contents are written in place, never journaled,
+  before the commit of the operation that makes them reachable, so a recovered
+  file never shows stale or foreign data. Newly allocated data blocks that are
+  overwritten completely are not zeroed first.
+- **Block reuse**: a block freed by a transaction is not reallocated until the
+  next sync made the free durable; otherwise a crash could resurrect a deleted
+  file whose blocks already hold another file's data. When only such blocks are
+  left, allocation forces a sync.
+- **Checkpoint**: when the log is full (and at every sync) the device is
+  synced, so every home location is on disk, and the header's sequence number
+  advances, which empties the log.
+- **Recovery** (`mosfs_mount`): starting at log position 0, replay every
+  transaction whose descriptor and commit carry the expected consecutive
+  sequence number and valid checksums; stop at the first torn or uncommitted
+  one. Replay is idempotent. Then checkpoint.
+- Volumes without the feature bit (`mosfs_format_ex(..., -1)`) still work.
+
+## Write-back block cache (kernel)
+
+1024 blocks (4 MiB) per volume, LRU, hashed. Dirty blocks carry a stamp and are
+always written to disk in stamp order: a metadata write takes a new stamp, a
+file-data write keeps the stamp of its first unflushed write. That one rule
+gives the journal what it needs: home blocks reach the disk after their commit
+block, and file data before the commit that exposes it. Flushing happens on
+journal checkpoints, when no clean block is left for eviction, every 5 s in the
+`fsflush` kernel thread, at `poweroff` and at shutdown (`fs::sync_all`, which
+also marks the superblock clean). Consecutive blocks are merged into device
+writes of up to 64 KiB. A crash loses at most the last few seconds of work,
+never consistency.
 
 ## Host tool
 
@@ -50,12 +91,15 @@ write-ahead metadata journal and extent-based allocation.
 `put`, `get`, `mkdir`, `rm`, `import` (recursive), `check`; `--offset BYTES`
 addresses the partition inside a full disk image (`mosinstall` uses
 `--offset 8388608`). The build creates the root file system from `sysroot/`
-plus all programs and checks it.
+plus all programs and checks it. Opening an image replays its journal, so
+`mosfs check` also recovers a disk after a crash.
 
 ## Limitations
 
-- ATA uses PIO with polling (bus-master DMA planned); one request at a time per channel.
-- Write-through cache: every metadata update hits the disk; no journal yet.
+- One request at a time per disk; DMA through bounce buffers.
+- `fsync`/`O_SYNC` do not exist yet: durability is the 5 s flush interval or an explicit sync.
+- File data is not journaled (ordered mode): an interrupted overwrite of existing
+  file contents can leave a mix of old and new data in that file.
 - A file that is unlinked while open loses its blocks immediately.
 - No permissions enforcement (single user); mode bits are stored and shown.
 - No hard-link creation call; `rename` across mounts returns `EXDEV`.

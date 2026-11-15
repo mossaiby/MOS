@@ -5,12 +5,23 @@
  *   [inode_bitmap, +n)          1 bit per inode   (1 = used)
  *   [block_bitmap, +n)          1 bit per block   (1 = used; metadata blocks are marked used)
  *   [inode_table,  +n)          128-byte inodes, 32 per block; inode 0 is reserved, 1 is root
+ *   [journal_start, +n)         metadata journal (features & MOSFS_FEATURE_JOURNAL), see below
  *   [data_start, total_blocks)  file data, directory data, indirect blocks
  *
  * Files map blocks with 12 direct pointers, one single, one double and one
  * triple indirect block (1024 u32 entries each). Block number 0 means "hole".
  * Directories are files of fixed 64-byte entries; inode 0 marks a free slot.
- * All integers are little endian. */
+ * All integers are little endian.
+ *
+ * Journal (physical block journal of metadata, write-ahead):
+ *   journal block 0            mosfs_jheader: sequence number expected at log position 0
+ *   journal blocks 1..n-1      log: transactions laid out back to back from position 0:
+ *                                [mosfs_jdesc][copy of block tags[0]]..[copy of tags[count-1]][mosfs_jcommit]
+ * Every file-system operation is one transaction covering the superblock, bitmaps, inode
+ * table, directory and indirect blocks it modifies. File contents are written in place
+ * before the commit (ordered mode). Mount replays transactions with consecutive sequence
+ * numbers and valid checksums starting at position 0; a checkpoint (all home blocks on
+ * disk) resets the log by advancing the header's sequence number. */
 #ifndef MOS_MOSFS_H
 #define MOS_MOSFS_H
 #include <stdint.h>
@@ -36,6 +47,37 @@
 #define MOSFS_STATE_CLEAN 1
 #define MOSFS_STATE_DIRTY 2
 
+#define MOSFS_FEATURE_JOURNAL 0x1
+
+#define MOSFS_JHEADER_MAGIC "MOSJRNL1"
+#define MOSFS_JDESC_MAGIC "MOSJDESC"
+#define MOSFS_JCOMMIT_MAGIC "MOSJCMIT"
+#define MOSFS_JDESC_TAGS ((MOSFS_BLOCK_SIZE - 24) / 4)
+
+typedef struct {
+    char magic[8];
+    uint64_t seq;            /* sequence number of the transaction at log position 0 */
+    uint32_t blocks;         /* journal size including this header */
+    uint32_t reserved[1019];
+} mosfs_jheader;
+
+typedef struct {
+    char magic[8];
+    uint64_t seq;
+    uint32_t count;          /* blocks in this transaction */
+    uint32_t data_crc;       /* CRC-32 of the logged block copies */
+    uint32_t tags[MOSFS_JDESC_TAGS]; /* home block numbers */
+} mosfs_jdesc;
+
+typedef struct {
+    char magic[8];
+    uint64_t seq;
+    uint32_t count;
+    uint32_t data_crc;
+    uint32_t desc_crc;       /* CRC-32 of the descriptor block */
+    uint32_t reserved[1017];
+} mosfs_jcommit;
+
 typedef struct __attribute__((packed)) {
     char magic[8];
     uint32_t version;
@@ -57,9 +99,9 @@ typedef struct __attribute__((packed)) {
     uint64_t created;
     uint64_t last_mount;
     char label[32];
-    uint32_t features;       /* reserved: journaling, extents */
-    uint32_t journal_start;  /* reserved */
-    uint32_t journal_blocks; /* reserved */
+    uint32_t features;       /* MOSFS_FEATURE_* */
+    uint32_t journal_start;  /* first journal block (the header) */
+    uint32_t journal_blocks; /* journal size, 0 without MOSFS_FEATURE_JOURNAL */
     uint8_t reserved[4096 - 132];
 } mosfs_super;
 
@@ -93,10 +135,14 @@ typedef struct __attribute__((packed)) {
 static_assert(sizeof(mosfs_super) == 4096, "superblock size");
 static_assert(sizeof(mosfs_inode) == MOSFS_INODE_SIZE, "inode size");
 static_assert(sizeof(mosfs_dirent) == MOSFS_DIRENT_SIZE, "dirent size");
+static_assert(sizeof(mosfs_jheader) == 4096 && sizeof(mosfs_jdesc) <= 4096 && sizeof(mosfs_jcommit) == 4096,
+              "journal block sizes");
 #else
 _Static_assert(sizeof(mosfs_super) == 4096, "superblock size");
 _Static_assert(sizeof(mosfs_inode) == MOSFS_INODE_SIZE, "inode size");
 _Static_assert(sizeof(mosfs_dirent) == MOSFS_DIRENT_SIZE, "dirent size");
+_Static_assert(sizeof(mosfs_jheader) == 4096 && sizeof(mosfs_jdesc) <= 4096 && sizeof(mosfs_jcommit) == 4096,
+               "journal block sizes");
 #endif
 
 #endif

@@ -367,6 +367,7 @@ static int64_t sys_debug_log(uint64_t ustr, uint64_t, uint64_t, uint64_t, uint64
 
 static int64_t sys_poweroff(uint64_t code, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
     kern::kprintf("MOS: power off requested by pid %d (code %lu)\n", proc::current()->pid, code);
+    fs::sync_all();                  // write-back cache and journal checkpoint
     kern::qemu_exit((uint32_t)code); // test harness
     arch::acpi_poweroff();
     return -MOS_EIO;

@@ -42,7 +42,7 @@ static uint64_t dev_now(void* ctx) {
     const char* sde = getenv("SOURCE_DATE_EPOCH"); /* reproducible builds */
     return sde ? strtoull(sde, 0, 10) : (uint64_t)time(0);
 }
-static mosfs_dev g_dev = {0, dev_read, dev_write, dev_now, malloc, free};
+static mosfs_dev g_dev = {0, dev_read, dev_write, dev_now, malloc, free, 0, 0};
 static mosfs g_fs;
 
 static void die(const char* what, int err) {
@@ -206,7 +206,7 @@ int main(int argc, char** argv) {
         r = import_dir(argv[3], argc > 4 ? argv[4] : "/");
     } else if (!strcmp(cmd, "check")) {
         int n = mosfs_check(&g_fs, report, 0);
-        printf("mosfs: %d problem(s)\n", n);
+        printf("mosfs: journal replayed %lu transaction(s), %d problem(s)\n", (unsigned long)g_fs.replayed, n);
         if (n) r = 1;
     } else {
         fprintf(stderr, "mosfs: unknown command or missing arguments\n");

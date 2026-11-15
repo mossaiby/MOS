@@ -169,6 +169,74 @@ def check_inbound_tcp(results):
     results.append(Result("tcp_inbound_hostfwd", "net", ok, detail))
 
 
+MOSFS_OFFSET = 16384 * 512   # MOSFS partition start inside the disk image (tools/mkimage.py)
+
+
+def run_crash_recovery(build, results):
+    """Power-cut test: QEMU is killed while the shell copies, renames and deletes files.
+    After every cut, (1) the host tool recovers a copy of the disk (journal replay with the
+    same core code) and checks it, (2) MOS boots the crashed disk itself: it must replay,
+    find no inconsistency and reach the shell prompt."""
+    import shutil
+    import threading
+    src = os.path.join(build, "mos.img")
+    img = os.path.join(build, "mos-crash.img")
+    snap = os.path.join(build, "mos-crash-snapshot.img")
+    tool = os.path.join(build, "host", "mosfs")
+    if not os.path.exists(src) or not os.path.exists(tool):
+        return
+    shutil.copyfile(src, img)
+    full_log = []
+
+    def work(i):
+        bins = ("sh", "ls", "ptest", "utest", "cxxtest", "editor", "files")
+        steps = ["mkdir /tmp/c%d" % i] + ["cp /bin/%s /tmp/c%d/%s" % (b, i, b) for b in bins]
+        steps += ["rm /tmp/c%d/ls" % i, "mv /tmp/c%d/sh /tmp/c%d/sh2" % (i, i), "rm /tmp/c%d/utest" % i]
+        return "; ".join(steps)
+
+    delays = (0.5, 1.5, 3.0, 6.5, None)   # None: final verification boot only
+    for rnd, delay in enumerate(delays):
+        cmd = ["qemu-system-x86_64", "-machine", "pc", "-smp", "2", "-m", "512M",
+               "-drive", "file=%s,format=raw,if=ide" % img, "-serial", "stdio", "-display", "none",
+               "-no-reboot", "-netdev", "user,id=n0", "-device", "e1000,netdev=n0"]
+        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        buf = bytearray()
+
+        def reader():
+            while True:
+                b = p.stdout.read1(4096) if hasattr(p.stdout, "read1") else p.stdout.read(1)
+                if not b:
+                    break
+                buf.extend(b)
+
+        threading.Thread(target=reader, daemon=True).start()
+        t0 = time.time()
+        while time.time() - t0 < 60 and b"$ " not in buf:
+            time.sleep(0.1)
+        log = buf.decode(errors="replace")
+        if rnd > 0:   # this boot recovers from the previous power cut
+            m = re.search(r"check after unclean shutdown: (\d+) problem", log)
+            replay = re.search(r"journal replayed (\d+)", log)
+            ok = "$ " in log and (m is None or m.group(1) == "0")
+            results.append(Result("crash_boot_after_cut_%d" % rnd, "fs", ok,
+                                  "MOS: replayed %s transaction(s), check %s" %
+                                  (replay.group(1) if replay else "0", m.group(1) + " problem(s)" if m else "skipped (clean)")))
+        if delay is not None and "$ " in log:
+            p.stdin.write((work(rnd) + "\r").encode())
+            p.stdin.flush()
+            time.sleep(delay)
+        p.kill()   # power cut
+        p.wait()
+        full_log.append(buf.decode(errors="replace"))
+        if delay is None:
+            break
+        shutil.copyfile(img, snap)
+        r = subprocess.run([tool, "--offset", str(MOSFS_OFFSET), "check", snap], capture_output=True, text=True)
+        results.append(Result("crash_host_recovery_%d" % (rnd + 1), "fs", r.returncode == 0,
+                              "cut after %.1fs: %s" % (delay, (r.stdout + r.stderr).strip().replace("\n", "; ")[-160:])))
+    open(os.path.join(build, "crash-recovery.log"), "w").write("\n----\n".join(full_log))
+
+
 def run_shell_session(build, results):
     """Boot the normal image, drive /bin/sh over the serial console, check outputs."""
     import shutil
@@ -241,7 +309,7 @@ def run_shell_session(build, results):
         ("hellocpp", "caught: exceptions work"),
         ("threads", "(correct)"),
         ("process", "said: message from child"),
-        ("files", "files demo done"),
+        ("fileio", "fileio demo done"),
         ("memory", "mapped 8 MiB"),
         # networking (QEMU user network: host is 10.0.2.2; peers started by start_host_servers)
         ("ifconfig", "inet 10.0.2.15"),
@@ -307,6 +375,7 @@ def main():
                  variant, variant=variant)
 
     run_shell_session(build, results)
+    run_crash_recovery(build, results)
 
     # Disk persistence: both boots used the same image; the boot counter must have advanced.
     counts = []

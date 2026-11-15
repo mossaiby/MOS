@@ -31,7 +31,7 @@ static int ram_write(void* c, uint32_t b, const void* buf) {
     return 0;
 }
 static uint64_t ram_now(void* c) { (void)c; return 1700000000; }
-static mosfs_dev g_dev = {0, ram_read, ram_write, ram_now, malloc, free};
+static mosfs_dev g_dev = {0, ram_read, ram_write, ram_now, malloc, free, 0, 0};
 
 static void report(void* c, const char* m) { (void)c; printf("  fsck: %s\n", m); }
 
@@ -136,8 +136,235 @@ static void test_mosfs(void) {
     free(g_disk);
 }
 
+/* ---- crash consistency
+ * A workload runs against a device that loses power after `budget` physical writes
+ * (later writes are dropped). The surviving image is mounted (journal replay) and must
+ * pass mosfs_check; every file must be empty or hold exactly its own pattern (file data
+ * is ordered before the metadata that exposes it, freed blocks are not reused early).
+ * Two device models: write-through, and a write-back cache that writes dirty blocks in
+ * dirty order (data keeps its first dirty position) when synced, like the kernel cache. */
+static uint32_t c_blocks;
+static uint8_t* c_disk;        /* durable */
+static uint8_t* c_cache;       /* newest contents (write-back model) */
+static uint64_t* c_stamp;
+static uint8_t* c_dirty;
+static uint64_t c_clock;
+static long c_budget, c_writes;
+static int c_writeback;
+
+static void c_phys(uint32_t b, const void* buf) {
+    c_writes++;
+    if (c_budget >= 0 && c_writes > c_budget) return; /* power is gone */
+    memcpy(c_disk + (size_t)b * MOSFS_BLOCK_SIZE, buf, MOSFS_BLOCK_SIZE);
+}
+static int c_read(void* c, uint32_t b, void* buf) {
+    (void)c;
+    if (b >= c_blocks) return -MOS_EIO;
+    memcpy(buf, (c_writeback ? c_cache : c_disk) + (size_t)b * MOSFS_BLOCK_SIZE, MOSFS_BLOCK_SIZE);
+    return 0;
+}
+static int c_write_common(uint32_t b, const void* buf, int data) {
+    if (b >= c_blocks) return -MOS_EIO;
+    if (!c_writeback) { c_phys(b, buf); return 0; }
+    memcpy(c_cache + (size_t)b * MOSFS_BLOCK_SIZE, buf, MOSFS_BLOCK_SIZE);
+    if (!(data && c_dirty[b])) c_stamp[b] = ++c_clock;
+    c_dirty[b] = 1;
+    return 0;
+}
+static int c_write(void* c, uint32_t b, const void* buf) { (void)c; return c_write_common(b, buf, 0); }
+static int c_write_data(void* c, uint32_t b, const void* buf) { (void)c; return c_write_common(b, buf, 1); }
+static int c_sync(void* c) {
+    (void)c;
+    for (;;) { /* write the oldest dirty block until none is left */
+        uint32_t best = 0;
+        uint64_t bs = 0;
+        for (uint32_t b = 0; b < c_blocks; b++)
+            if (c_dirty[b] && (!bs || c_stamp[b] < bs)) { bs = c_stamp[b]; best = b; }
+        if (!bs) return 0;
+        c_phys(best, c_cache + (size_t)best * MOSFS_BLOCK_SIZE);
+        c_dirty[best] = 0;
+    }
+}
+static mosfs_dev c_dev_wt = {0, c_read, c_write, ram_now, malloc, free, 0, 0};
+static mosfs_dev c_dev_wb = {0, c_read, c_write, ram_now, malloc, free, c_write_data, c_sync};
+static int r_read(void* c, uint32_t b, void* buf) {
+    (void)c;
+    memcpy(buf, c_disk + (size_t)b * MOSFS_BLOCK_SIZE, MOSFS_BLOCK_SIZE);
+    return 0;
+}
+static int r_write(void* c, uint32_t b, const void* buf) {
+    (void)c;
+    memcpy(c_disk + (size_t)b * MOSFS_BLOCK_SIZE, buf, MOSFS_BLOCK_SIZE);
+    return 0;
+}
+static mosfs_dev r_dev = {0, r_read, r_write, ram_now, malloc, free, 0, 0};
+
+static uint8_t pat(int file, size_t i) { return (uint8_t)(file * 37 + i * 11 + (i >> 12)); }
+static size_t pat_len(int file) { return 3000 + (size_t)file * 2711; }
+
+static void workload(mosfs* fs) {
+    static uint8_t buf[40000];
+    char p[32], q[32];
+    for (int i = 0; i < 12; i++) {
+        uint32_t ino;
+        fmt(p, sizeof p, "/f%d", i);
+        if (mosfs_create(fs, p, MOSFS_TYPE_FILE | 0644, &ino) == 0) {
+            for (size_t k = 0; k < pat_len(i); k++) buf[k] = pat(i, k);
+            mosfs_write(fs, ino, 0, buf, pat_len(i));
+        }
+        if (i % 3 == 2) {
+            fmt(p, sizeof p, "/f%d", i - 1);
+            fmt(q, sizeof q, "/d%d", i % 2);
+            mosfs_create(fs, q, MOSFS_TYPE_DIR | 0755, 0);
+            fmt(q, sizeof q, "/d%d/f%d", i % 2, i - 1);
+            mosfs_rename(fs, p, q);
+        }
+        if (i >= 2 && i % 2 == 0) { /* free blocks that later files may reuse */
+            fmt(p, sizeof p, "/f%d", i - 2);
+            mosfs_unlink(fs, p);
+        }
+        if (i % 4 == 3 && c_writeback) c_sync(0); /* the periodic flusher */
+    }
+}
+
+static int verify_file(mosfs* fs, const char* path, int file) {
+    uint32_t ino;
+    if (mosfs_lookup(fs, path, &ino)) return 1; /* absent is fine */
+    mosfs_inode in;
+    if (mosfs_read_inode(fs, ino, &in)) return 0;
+    if (in.size == 0) return 1;
+    if (in.size != pat_len(file)) return 0;
+    static uint8_t buf[40000];
+    if (mosfs_read(fs, ino, 0, buf, in.size) != (int64_t)in.size) return 0;
+    for (size_t k = 0; k < in.size; k++)
+        if (buf[k] != pat(file, k)) return 0;
+    return 1;
+}
+
+static int recover_and_verify(long budget, int* problems) {
+    mosfs fs;
+    int r = mosfs_mount(&fs, &r_dev);
+    if (r) return 0;
+    *problems = mosfs_check(&fs, 0, 0);
+    int ok = *problems == 0;
+    char p[32];
+    for (int i = 0; i < 12 && ok; i++) {
+        fmt(p, sizeof p, "/f%d", i);
+        ok = verify_file(&fs, p, i);
+        for (int d = 0; d < 2 && ok; d++) {
+            fmt(p, sizeof p, "/d%d/f%d", d, i);
+            ok = verify_file(&fs, p, i);
+        }
+    }
+    if (!ok) printf("  crash after %ld writes: %d fsck problem(s) or bad file contents\n", budget, *problems);
+    mosfs_unmount(&fs);
+    return ok;
+}
+
+static void test_crash(int writeback) {
+    c_blocks = 1024; /* 4 MiB, 64-block journal */
+    c_disk = calloc(c_blocks, MOSFS_BLOCK_SIZE);
+    c_cache = calloc(c_blocks, MOSFS_BLOCK_SIZE);
+    c_stamp = calloc(c_blocks, sizeof(uint64_t));
+    c_dirty = calloc(c_blocks, 1);
+    uint8_t* fresh = malloc((size_t)c_blocks * MOSFS_BLOCK_SIZE);
+    mosfs_format(&r_dev, c_blocks, 0, "crash");
+    memcpy(fresh, c_disk, (size_t)c_blocks * MOSFS_BLOCK_SIZE);
+    const mosfs_dev* dev = writeback ? &c_dev_wb : &c_dev_wt;
+    c_writeback = writeback;
+    /* reference run: count physical writes */
+    mosfs fs;
+    c_budget = -1;
+    c_writes = 0;
+    memcpy(c_cache, fresh, (size_t)c_blocks * MOSFS_BLOCK_SIZE);
+    memset(c_dirty, 0, c_blocks);
+    int ok = mosfs_mount(&fs, dev) == 0;
+    long base = c_writes;
+    workload(&fs);
+    ok = ok && mosfs_unmount(&fs) == 0;
+    long total = c_writes - base;
+    int problems = 0;
+    ok = ok && recover_and_verify(-1, &problems);
+    TEST("mosfs", writeback ? "journal_writeback_reference" : "journal_reference", ok);
+    printf("  workload: %ld physical writes (%s)\n", total, writeback ? "write-back" : "write-through");
+    /* crash after every possible number of writes */
+    long failures = 0, runs = 0, replays = 0;
+    for (long k = 0; k <= total; k++) {
+        memcpy(c_disk, fresh, (size_t)c_blocks * MOSFS_BLOCK_SIZE);
+        memcpy(c_cache, fresh, (size_t)c_blocks * MOSFS_BLOCK_SIZE);
+        memset(c_dirty, 0, c_blocks);
+        c_writes = 0;
+        c_budget = -1;
+        if (mosfs_mount(&fs, dev)) { failures++; continue; }
+        c_budget = c_writes + k; /* the power fails after k more writes */
+        workload(&fs);
+        mosfs_unmount(&fs); /* writes after the budget are lost */
+        runs++;
+        mosfs probe;
+        if (mosfs_mount(&probe, &r_dev) == 0) {
+            replays += probe.replayed ? 1 : 0;
+            mosfs_unmount(&probe);
+        }
+        /* mount again (the probe already replayed): recovery must be idempotent */
+        if (!recover_and_verify(k, &problems)) failures++;
+    }
+    printf("  %ld crash points, %ld with journal replay, %ld failed\n", runs, replays, failures);
+    TEST("mosfs", writeback ? "journal_crash_writeback" : "journal_crash_writethrough", failures == 0 && runs > 50);
+    free(fresh);
+    free(c_disk);
+    free(c_cache);
+    free(c_stamp);
+    free(c_dirty);
+}
+
+static void test_journal_basics(void) {
+    g_blocks = 4096;
+    g_disk = calloc(g_blocks, MOSFS_BLOCK_SIZE);
+    mosfs fs;
+    TEST("mosfs", "journal_format", mosfs_format(&g_dev, g_blocks, 0, "j") == 0 && mosfs_mount(&fs, &g_dev) == 0 &&
+                                        fs.journal && fs.sb.journal_blocks == 64);
+    /* many small transactions wrap the log (checkpoints) */
+    uint32_t ino;
+    mosfs_create(&fs, "/log", MOSFS_TYPE_FILE | 0644, &ino);
+    int ok = 1;
+    for (int i = 0; i < 500 && ok; i++) ok = mosfs_write(&fs, ino, (uint64_t)i * 100, "0123456789", 10) == 10;
+    TEST("mosfs", "journal_wraps", ok && fs.checkpoints > 3 && mosfs_check(&fs, report, 0) == 0);
+    /* a large write (many data blocks, indirect tables) stays consistent */
+    static uint8_t big[8 << 20];
+    memset(big, 0x5A, sizeof big);
+    uint32_t b;
+    mosfs_create(&fs, "/big", MOSFS_TYPE_FILE | 0644, &b);
+    TEST("mosfs", "journal_large_write", mosfs_write(&fs, b, 0, big, sizeof big) == (int64_t)sizeof big &&
+                                             mosfs_check(&fs, report, 0) == 0);
+    /* replay: a committed transaction whose home writes never reached the disk */
+    size_t bytes = (size_t)g_blocks * MOSFS_BLOCK_SIZE;
+    mosfs_sync(&fs, 0);
+    uint8_t* before = malloc(bytes);
+    memcpy(before, g_disk, bytes);
+    mosfs_create(&fs, "/after", MOSFS_TYPE_FILE | 0644, &ino);
+    uint32_t js = fs.sb.journal_start, je = js + fs.sb.journal_blocks;
+    for (uint32_t blk = 0; blk < g_blocks; blk++) /* keep only the journal region of the new state */
+        if (blk < js || blk >= je) memcpy(g_disk + (size_t)blk * MOSFS_BLOCK_SIZE, before + (size_t)blk * MOSFS_BLOCK_SIZE,
+                                          MOSFS_BLOCK_SIZE);
+    free(before);
+    mosfs fs3;
+    int lost = mosfs_mount(&fs3, &g_dev) == 0 ? mosfs_lookup(&fs3, "/after", &ino) : -1;
+    TEST("mosfs", "journal_replay_restores_commit", lost == 0 && fs3.replayed >= 1 && mosfs_check(&fs3, report, 0) == 0);
+    mosfs_unmount(&fs3);
+    /* volumes without a journal still work */
+    TEST("mosfs", "no_journal_volume", mosfs_format_ex(&g_dev, g_blocks, 0, "nj", -1) == 0 &&
+                                           mosfs_mount(&fs, &g_dev) == 0 && !fs.journal &&
+                                           mosfs_create(&fs, "/x", MOSFS_TYPE_FILE | 0644, &ino) == 0 &&
+                                           mosfs_check(&fs, report, 0) == 0);
+    mosfs_unmount(&fs);
+    free(g_disk);
+}
+
 int main(void) {
     test_format();
     test_mosfs();
+    test_journal_basics();
+    test_crash(0);
+    test_crash(1);
     return g_failed ? 1 : 0;
 }
