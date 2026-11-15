@@ -18,7 +18,7 @@ The first real-hardware target is the development laptop:
 | Storage | 2 × NVMe (1987:5019, 1c5c:174a), AMD SATA AHCI (1022:7901) | **NVMe: no driver** (the Windows disks are never touched); AHCI driver with MSI; root file system on the USB stick |
 | USB | AMD xHCI controllers (1022:1639) | xHCI (all controllers), hubs, HID keyboard/mouse, **mass storage (new)** |
 | Keyboard | internal, PS/2 (i8042 emulated by the EC) | PS/2 keyboard driver |
-| Touchpad | Synaptics on I2C HID | **no driver** (needs the AMD I2C controller and ACPI); use a USB mouse |
+| Touchpad | Synaptics on I2C HID, also presented by the EC to the i8042 | works as a PS/2 mouse (pointer, buttons; reported with or without a wheel); no I2C HID driver |
 | Network | MediaTek MT7921 Wi-Fi (14c3:7961), Realtek USB Gigabit Ethernet | **no driver**: MOS runs offline on this machine |
 | Audio, camera, fingerprint, PSP | various | not used |
 
@@ -73,7 +73,7 @@ ways QEMU hides, so the bring-up added:
 4. **Boot:** plug the stick into a USB-A port and power on. Press F12 and choose the USB stick. Windows on the NVMe disks is not modified.
 5. **What to expect:**
    - The loader messages appear first, then the kernel log, then the graphical login.
-   - The keyboard works. The touchpad does not, so plug in a USB mouse before booting (no hot-plug yet).
+   - The keyboard and the touchpad work. A USB mouse works too if plugged in before booting (no hot-plug yet).
    - Changes are saved on the stick.
    - If the kernel log says "using the loader's RAM copy", MOS could not drive the stick. MOS still runs, but nothing is saved. Please note the `[usb]` lines on the screen in that case.
 
@@ -84,9 +84,11 @@ pid N`, the compositor has exited. The kernel keeps a 256 KiB ring of everything
 log and the console. When the text console takes the screen back, it replays the latest lines,
 so the reason (for example a `[proc] compositor (pid 2): page fault at ...` line, or the
 compositor's own error message) appears just above. The text console accepts a login
-afterwards, and `dmesg` prints the whole ring.
+afterwards, and `dmesg` prints the whole ring. For a crash, the next two lines give the caller
+addresses (look them up with `addr2line -e build/debug/user/.../NAME.elf ADDR`) and the page
+walk of the faulting address.
 
 ## Not supported yet
 
-NVMe, the I2C touchpad, Wi-Fi, the Realtek USB NIC, GPU acceleration, battery and thermal
+NVMe, the touchpad's I2C HID mode (gestures), Wi-Fi, the Realtek USB NIC, GPU acceleration, battery and thermal
 status (ACPI EC/AML), suspend, USB hot-plug.

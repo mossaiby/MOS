@@ -57,6 +57,11 @@ KTEST("late", gui_user_compositor) {
     KEXPECT(pid > 0);
     // window content composited at its client position (200,150)
     KEXPECT(wait_pixel(300, 200, 0x00FF00, true, 5000));
+    // the pointer just left of the window: its damage touches the border but not the client
+    // area (the compositor once copied a negative row width there and crashed)
+    for (int x = 200 - MOS_WIN_BORDER - 14; x < 200; x++) mouse_to(x, 220, 0);
+    KEXPECT(ipc::display_owner() == comp);
+    KEXPECT(wait_pixel(300, 200, 0x00FF00, true, 1000));
     click(210, 170);                       // client (10,20)
     input::key('a', 'a', true);
     input::key('a', 'a', false);

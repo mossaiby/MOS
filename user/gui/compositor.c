@@ -249,6 +249,9 @@ static void draw_decoration(rect clip, const window* w) {
 
 static void draw_client(rect clip, const window* w) {
     rect r = rinter(clip, client_rect(w));
+    /* The damage can touch only the decoration (border, title bar): then the intersection is
+     * inverted (x1 < x0) and the row width would be negative. */
+    if (rempty(r)) return;
     for (int y = r.y0; y < r.y1; y++)
         memcpy(g_back + (long)y * g_w + r.x0, w->surface + (long)(y - w->y) * w->w + (r.x0 - w->x),
                (size_t)(r.x1 - r.x0) * 4);

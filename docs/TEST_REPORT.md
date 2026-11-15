@@ -1,6 +1,6 @@
 # MOS test report
 
-Generated 2026-11-15 16:05:15
+Generated 2026-11-15 16:44:04
 
 | Test | Subsystem | Result | Details |
 |---|---|---|---|
@@ -140,7 +140,7 @@ Generated 2026-11-15 16:05:15
 | user_fault_kills_process | kernel | PASS |  |
 | user_cxx_runtime | kernel | PASS |  |
 | user_fork_exec_signals | kernel | PASS |  |
-| boot-smp1 | boot | PASS | 5.7s |
+| boot-smp1 | boot | PASS | 6.1s |
 | fork_returns_child_pid@smp4 | process | PASS |  |
 | fork_child_exit_status@smp4 | process | PASS |  |
 | cow_child_sees_its_writes@smp4 | process | PASS |  |
@@ -226,19 +226,19 @@ Generated 2026-11-15 16:05:15
 | user_fault_kills_process | kernel | PASS |  |
 | user_cxx_runtime | kernel | PASS |  |
 | user_fork_exec_signals | kernel | PASS |  |
-| boot-smp4 | boot | PASS | 7.3s |
+| boot-smp4 | boot | PASS | 7.6s |
 | virtio_blk_parallel@virtio | kernel | PASS |  |
 | virtio_blk_io@virtio | kernel | PASS |  |
 | virtio_net_present@virtio | kernel | PASS |  |
-| boot-virtio | boot | PASS | 5.0s |
+| boot-virtio | boot | PASS | 6.3s |
 | ahci_io@ahci | kernel | PASS |  |
-| boot-ahci | boot | PASS | 6.0s |
+| boot-ahci | boot | PASS | 5.4s |
 | e1000e_linux_driver@e1000e | kernel | PASS |  |
-| boot-e1000e | boot | PASS | 7.7s |
+| boot-e1000e | boot | PASS | 8.9s |
 | boot-q35 | boot | PASS | 7.6s |
-| boot-uefi | boot | PASS | 17.3s |
-| boot-laptop | boot | PASS | 15.0s |
-| boot-ramdisk | boot | PASS | 14.7s |
+| boot-uefi | boot | PASS | 17.1s |
+| boot-laptop | boot | PASS | 13.7s |
+| boot-ramdisk | boot | PASS | 13.8s |
 | console_login_root | accounts | PASS |  |
 | shell_prompt | shell | PASS |  |
 | sh: echo hello-from-mos | shell | PASS |  |
@@ -287,14 +287,14 @@ Generated 2026-11-15 16:05:15
 | sh: nc -l 7 -e & | shell | PASS |  |
 | tcp_inbound_hostfwd | net | PASS | b'inbound-test' |
 | shell_poweroff | shell | PASS | qemu exit 1 |
-| crash_host_recovery_1 | fs | PASS | cut after 0.5s: mosfs: journal replayed 38 transaction(s), 0 problem(s) |
-| crash_boot_after_cut_1 | fs | PASS | MOS: replayed 38 transaction(s), check 0 problem(s) |
+| crash_host_recovery_1 | fs | PASS | cut after 0.5s: mosfs: journal replayed 11 transaction(s), 0 problem(s) |
+| crash_boot_after_cut_1 | fs | PASS | MOS: replayed 11 transaction(s), check 0 problem(s) |
 | crash_host_recovery_2 | fs | PASS | cut after 1.5s: mosfs: journal replayed 38 transaction(s), 0 problem(s) |
 | crash_boot_after_cut_2 | fs | PASS | MOS: replayed 38 transaction(s), check 0 problem(s) |
 | crash_host_recovery_3 | fs | PASS | cut after 3.0s: mosfs: journal replayed 39 transaction(s), 0 problem(s) |
 | crash_boot_after_cut_3 | fs | PASS | MOS: replayed 39 transaction(s), check 0 problem(s) |
 | crash_host_recovery_4 | fs | PASS | cut after 6.5s: mosfs: journal replayed 0 transaction(s), 0 problem(s) |
 | crash_boot_after_cut_4 | fs | PASS | MOS: replayed 0 transaction(s), check 0 problem(s) |
-| disk_persistence_reboot | fs | PASS | boot counts [9, 10, 11, 12, 13, 14, 15, 16] |
+| disk_persistence_reboot | fs | PASS | boot counts [1, 2, 3, 4, 5, 6, 7, 8] |
 
 **292 passed, 0 failed**

@@ -232,3 +232,17 @@ so the cause shows above the release message; `SYS_KLOG` and a `dmesg` tool read
 GUI integration test now checks that the console shows text again and that a line logged while
 the compositor owned the screen is in the ring; a shell test runs `dmesg`. The cause on the
 laptop is still open. 292/292 tests pass.
+
+**The compositor crash.** With the replay, the laptop showed the reason: `[proc] compositor
+(pid 2): page fault at rip 40f955, addr 1023d6284000, error 4`, which is in `memcpy`. A QEMU
+script that copies the session (16 CPUs, 1920x1080, USB tablet; log in, open programs from
+the Start menu, keep clicking Start and elsewhere) reproduced it within about a minute. To
+locate the call, user faults now also print rsp, rbp, rdi/rsi/rcx, the word at rsp (the
+return address of a faulting leaf function) and the frame-pointer chain, plus the four
+page-table entries of the faulting address. That showed `draw_client` copying a row of
+`0xfffffffffff8d060` bytes, a negative width. `compose` skips a window only when the damaged
+rectangle misses its outer frame. When the damage touches just the border or title bar (the
+pointer moving right next to a window), the intersection with the client area is inverted, and
+the row width was negative. `draw_client` now returns for an empty intersection. The GUI
+integration test sweeps the pointer along a window's left border. Without the fix that crashes
+the compositor; with it the window stays.

@@ -234,6 +234,28 @@ static bool user_fault(arch::InterruptFrame* fr) {
     kern::kprintf("[proc] %s (pid %d): %s at rip %lx, addr %lx, error %lx -> signal %d\n", p->name, p->pid,
                   fr->vector == 14 ? "page fault" : fr->vector == 13 ? "general protection fault" : "exception",
                   fr->rip, addr, fr->error, sig);
+    // Where it came from: the word at rsp (the return address when a leaf function such as
+    // memcpy faults) and the frame-pointer chain, so the caller can be found with addr2line.
+    kern::kprintf("[proc]   rsp %lx rbp %lx rdi %lx rsi %lx rcx %lx; callers:", fr->rsp, fr->rbp, fr->rdi,
+                  fr->rsi, fr->rcx);
+    uint64_t w = 0;
+    if (sys::copy_from_user(&w, (const void*)fr->rsp, sizeof w) == 0) kern::kprintf(" [rsp] %lx", w);
+    uint64_t fp = fr->rbp;
+    for (int i = 0; i < 8 && fp && !(fp & 7); i++) {
+        uint64_t frame[2];
+        if (sys::copy_from_user(frame, (const void*)fp, sizeof frame) < 0) break;
+        kern::kprintf(" %lx", frame[1]);
+        if (frame[0] <= fp) break;
+        fp = frame[0];
+    }
+    kern::kprintf("\n");
+    if (fr->vector == 14 && addr < mm::USER_TOP) {
+        uint64_t e[4];
+        int n = mm::walk_entries(p->as, addr, e);
+        kern::kprintf("[proc]   page walk:");
+        for (int i = 0; i < n; i++) kern::kprintf(" %lx", e[i]);
+        kern::kprintf("\n");
+    }
     terminate_by(sig);
 }
 

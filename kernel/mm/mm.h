@@ -61,6 +61,8 @@ AddressSpace* create_address_space();  // new user space sharing the kernel half
 void destroy_address_space(AddressSpace* as); // frees user pages + tables
 bool map_page(AddressSpace* as, uint64_t va, uint64_t pa, uint64_t flags);
 uint64_t unmap_page(AddressSpace* as, uint64_t va); // returns phys or 0
+// Diagnostics: the PML4E, PDPTE, PDE and PTE for va (stops at a non-present or huge entry).
+int walk_entries(AddressSpace* as, uint64_t va, uint64_t out[4]);
 uint64_t translate(AddressSpace* as, uint64_t va, uint64_t* flags_out = nullptr);
 // Allocate+map zeroed pages for [va, va+len) in a user space.
 bool map_user_range(AddressSpace* as, uint64_t va, uint64_t len, uint64_t flags);

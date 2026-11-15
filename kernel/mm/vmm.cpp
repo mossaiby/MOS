@@ -156,6 +156,18 @@ uint64_t translate(AddressSpace* as, uint64_t va, uint64_t* flags_out) {
     return 0;
 }
 
+int walk_entries(AddressSpace* as, uint64_t va, uint64_t out[4]) {
+    uint64_t* t = table(as->pml4_phys);
+    int n = 0;
+    for (int level = 3; level >= 0; level--) {
+        uint64_t e = t[(va >> (12 + 9 * level)) & 0x1FF];
+        out[n++] = e;
+        if (!(e & PTE_PRESENT) || (e & PTE_HUGE)) break;
+        t = table(e);
+    }
+    return n;
+}
+
 bool map_user_range(AddressSpace* as, uint64_t va, uint64_t len, uint64_t flags) {
     uint64_t s = align_down(va, PAGE_SIZE), e = align_up(va + len, PAGE_SIZE);
     for (uint64_t p = s; p < e; p += PAGE_SIZE) {
