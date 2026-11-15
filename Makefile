@@ -38,8 +38,9 @@ LIBGCC     := $(shell $(CC) -print-libgcc-file-name)
 KERNEL_CXX := $(shell find kernel -name '*.cpp' | sort)
 KERNEL_ASM := $(shell find kernel -name '*.asm' | sort)
 COMMON_C   := common/format.c common/string.c
+KCOMMON_C  := $(COMMON_C) common/mosfs_core.c
 KERNEL_OBJ := $(KERNEL_ASM:%.asm=$(OUT)/%.asm.o) $(KERNEL_CXX:%.cpp=$(OUT)/%.o) \
-              $(COMMON_C:common/%.c=$(OUT)/kernel/common/%.o)
+              $(KCOMMON_C:common/%.c=$(OUT)/kernel/common/%.o)
 
 .PHONY: all kernel boot image run run-headless test clean debug libc
 
@@ -92,6 +93,20 @@ endef
 $(OUT)/user/utest.elf: $(OUT)/user/user/tests/utest.o $(LIBC_A) $(CRT0)
 	$(call link_user,$@,$<)
 
+# ---------------------------------------------------------------- host tools and host unit tests
+HOSTCC     := gcc
+HOSTCFLAGS := -std=gnu11 -O2 -g -Wall -Wextra -Wno-unused-parameter -DMOS_HOST_TEST -DMOS_FORMAT_FLOAT \
+              -Icommon -Iinclude
+HOST_COMMON := common/mosfs_core.c common/format.c
+
+$(OUT)/host/mosfs: tools/mosfs/mosfs.c $(HOST_COMMON) common/mosfs_core.h include/mos/mosfs.h
+	@mkdir -p $(dir $@)
+	$(HOSTCC) $(HOSTCFLAGS) -o $@ tools/mosfs/mosfs.c $(HOST_COMMON)
+
+$(OUT)/host-tests: tests/host/host_tests.c $(HOST_COMMON) common/mosfs_core.h include/mos/mosfs.h
+	@mkdir -p $(dir $@)
+	$(HOSTCC) $(HOSTCFLAGS) -o $@ tests/host/host_tests.c $(HOST_COMMON)
+
 # ---------------------------------------------------------------- kernel
 $(OUT)/kernel/arch/x86_64/ap_trampoline.bin: kernel/arch/x86_64/ap_trampoline.s16
 	@mkdir -p $(dir $@)
@@ -100,10 +115,6 @@ $(OUT)/kernel/arch/x86_64/ap_trampoline.bin: kernel/arch/x86_64/ap_trampoline.s1
 $(OUT)/kernel/arch/x86_64/ap_blob.asm.o: kernel/arch/x86_64/ap_blob.asm $(OUT)/kernel/arch/x86_64/ap_trampoline.bin
 	@mkdir -p $(dir $@)
 	$(NASM) -f elf64 -DAP_TRAMPOLINE_BIN='"$(OUT)/kernel/arch/x86_64/ap_trampoline.bin"' -o $@ $<
-
-$(OUT)/kernel/core/utest_blob.asm.o: kernel/core/utest_blob.asm $(OUT)/user/utest.elf
-	@mkdir -p $(dir $@)
-	$(NASM) -f elf64 -DUTEST_ELF='"$(OUT)/user/utest.elf"' -o $@ $<
 
 $(OUT)/boot/%.bin: boot/%.asm
 	@mkdir -p $(dir $@)
@@ -130,16 +141,29 @@ $(OUT)/kernel.bin: $(OUT)/kernel.elf
 kernel: $(OUT)/kernel.bin
 boot: $(OUT)/boot/stage1.bin $(OUT)/boot/stage2.bin
 
-IMAGE_DEPS := $(OUT)/boot/stage1.bin $(OUT)/boot/stage2.bin $(OUT)/kernel.bin tools/mkimage.py
+# ---------------------------------------------------------------- root file system
+# Directory tree sysroot/ plus every program in USER_PROGS (installed as /bin/<name>).
+USER_PROGS := $(OUT)/user/utest.elf
+FS_MB      := $(shell echo $$(( $(IMG_MB) - 8 )))
+MOSFS_TOOL := $(OUT)/host/mosfs
+
+$(OUT)/rootfs.img: $(USER_PROGS) $(MOSFS_TOOL) $(shell find sysroot -type f 2>/dev/null)
+	$(MOSFS_TOOL) mkfs $@ $(FS_MB) MOSROOT
+	$(MOSFS_TOOL) import $@ sysroot /
+	$(MOSFS_TOOL) mkdir $@ /bin
+	for p in $(USER_PROGS); do $(MOSFS_TOOL) put $@ $$p /bin/$$(basename $$p .elf) || exit 1; done
+	$(MOSFS_TOOL) check $@
+
+IMAGE_DEPS := $(OUT)/boot/stage1.bin $(OUT)/boot/stage2.bin $(OUT)/kernel.bin tools/mkimage.py $(OUT)/rootfs.img
+MKIMAGE    = $(PY) tools/mkimage.py --stage1 $(OUT)/boot/stage1.bin --stage2 $(OUT)/boot/stage2.bin \
+             --kernel $(OUT)/kernel.bin --vbe $(VBE) --size-mb $(IMG_MB) --mosfs $(OUT)/rootfs.img
 
 $(OUT)/mos.img: $(IMAGE_DEPS)
-	$(PY) tools/mkimage.py --stage1 $(OUT)/boot/stage1.bin --stage2 $(OUT)/boot/stage2.bin \
-	    --kernel $(OUT)/kernel.bin --vbe $(VBE) --size-mb $(IMG_MB) --out $@
+	$(MKIMAGE) --out $@
 
-# Test image: same binaries, flag bit 0 set (kernel runs self-tests and exits QEMU).
+# Test image: same binaries and root fs, flag bit 0 set (kernel runs self-tests and exits QEMU).
 $(OUT)/mos-test.img: $(IMAGE_DEPS)
-	$(PY) tools/mkimage.py --stage1 $(OUT)/boot/stage1.bin --stage2 $(OUT)/boot/stage2.bin \
-	    --kernel $(OUT)/kernel.bin --vbe $(VBE) --size-mb $(IMG_MB) --flags 1 --out $@
+	$(MKIMAGE) --flags 1 --out $@
 
 image: $(OUT)/mos.img
 

@@ -7,7 +7,6 @@
 #include "arch/x86_64/percpu.h"
 #include "mos_common.h"
 
-extern "C" uint8_t utest_elf_start[], utest_elf_end[];
 
 namespace {
 
@@ -90,14 +89,14 @@ KTEST("late", sched_condvar) {
     return true;
 }
 
-KTEST("late", user_process_embedded) {
+KTEST("late", user_process_from_disk) {
     const char* argv[] = {"utest", "hello", nullptr};
     const char* envp[] = {"MOS_TEST=1", "PATH=/bin", nullptr};
     proc::SpawnArgs a{};
     a.argv = argv;
     a.envp = envp;
     uint64_t free_before = mm::free_page_count();
-    int pid = proc::spawn_image("utest", utest_elf_start, utest_elf_end - utest_elf_start, a);
+    int pid = proc::spawn_path("/bin/utest", a);
     KEXPECT(pid > 0);
     int status = -1;
     int r = 0;

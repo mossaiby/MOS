@@ -81,6 +81,15 @@ def main():
         run_qemu(image, smp, "512M", a.timeout, os.path.join(build, "serial-smp%d.log" % smp), [], results,
                  "smp%d" % smp)
 
+    # Disk persistence: both boots used the same image; the boot counter must have advanced.
+    counts = []
+    for smp in (1, 4):
+        p = os.path.join(build, "serial-smp%d.log" % smp)
+        m = re.search(r"PERSIST-COUNT (\d+)", open(p, errors="replace").read()) if os.path.exists(p) else None
+        counts.append(int(m.group(1)) if m else None)
+    ok = None not in counts and counts[1] == counts[0] + 1
+    results.append(Result("disk_persistence_reboot", "fs", ok, "boot counts %s" % counts))
+
     passed = sum(r.ok for r in results)
     failed = len(results) - passed
     lines = ["# MOS test report", "", "Generated %s" % time.strftime("%Y-%m-%d %H:%M:%S"), "",

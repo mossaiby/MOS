@@ -1,0 +1,126 @@
+// Path-based file system calls: open, stat, mkdir, rmdir, unlink, rename, chdir, getcwd, truncate, pipe.
+#include "syscall/syscall.h"
+#include "syscall/uaccess.h"
+#include "proc/process.h"
+#include "fs/vfs.h"
+#include "fs/file.h"
+#include "mos_common.h"
+
+namespace sys {
+
+void register_fd_syscalls();
+
+// Copy a user path and resolve it against the caller's cwd.
+static int user_path(uint64_t upath, char* out, size_t n) {
+    char tmp[256];
+    int64_t r = strncpy_from_user(tmp, (const char*)upath, sizeof tmp);
+    if (r < 0) return (int)r;
+    if (r == 0) return -MOS_ENOENT;
+    return fs::path_resolve(proc::current()->cwd, tmp, out, n);
+}
+
+#define PATH(var, arg)                         \
+    char var[256];                             \
+    {                                          \
+        int e_ = user_path(arg, var, sizeof var); \
+        if (e_ < 0) return e_;                 \
+    }
+
+static int64_t sys_open(uint64_t upath, uint64_t flags, uint64_t mode, uint64_t, uint64_t, uint64_t) {
+    PATH(path, upath);
+    fs::File* f;
+    int r = fs::open(path, (uint32_t)flags, (uint32_t)mode, &f);
+    if (r) return r;
+    int fd = proc::fd_alloc(proc::current(), f);
+    if (fd < 0) fs::file_unref(f);
+    return fd;
+}
+
+static int64_t sys_stat(uint64_t upath, uint64_t ust, uint64_t, uint64_t, uint64_t, uint64_t) {
+    PATH(path, upath);
+    mos_stat st;
+    int r = fs::stat(path, &st);
+    if (r) return r;
+    return copy_to_user((void*)ust, &st, sizeof st);
+}
+
+static int64_t sys_mkdir(uint64_t upath, uint64_t mode, uint64_t, uint64_t, uint64_t, uint64_t) {
+    PATH(path, upath);
+    return fs::mkdir(path, (uint32_t)mode);
+}
+
+static int64_t sys_rmdir(uint64_t upath, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+    PATH(path, upath);
+    return fs::rmdir(path);
+}
+
+static int64_t sys_unlink(uint64_t upath, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+    PATH(path, upath);
+    return fs::unlink(path);
+}
+
+static int64_t sys_rename(uint64_t ua, uint64_t ub, uint64_t, uint64_t, uint64_t, uint64_t) {
+    PATH(a, ua);
+    PATH(b, ub);
+    return fs::rename(a, b);
+}
+
+static int64_t sys_truncate(uint64_t upath, uint64_t len, uint64_t, uint64_t, uint64_t, uint64_t) {
+    PATH(path, upath);
+    return fs::truncate(path, len);
+}
+
+static int64_t sys_chdir(uint64_t upath, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+    PATH(path, upath);
+    mos_stat st;
+    int r = fs::stat(path, &st);
+    if (r) return r;
+    if (st.type != MOS_FT_DIR) return -MOS_ENOTDIR;
+    strlcpy(proc::current()->cwd, path, sizeof proc::current()->cwd);
+    return 0;
+}
+
+static int64_t sys_getcwd(uint64_t ubuf, uint64_t n, uint64_t, uint64_t, uint64_t, uint64_t) {
+    const char* cwd = proc::current()->cwd;
+    size_t len = strlen(cwd) + 1;
+    if (n < len) return -MOS_ERANGE;
+    int r = copy_to_user((void*)ubuf, cwd, len);
+    return r < 0 ? r : (int64_t)len;
+}
+
+static int64_t sys_pipe(uint64_t ufds, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+    fs::File *r, *w;
+    int e = fs::pipe_create(&r, &w);
+    if (e) return e;
+    proc::Process* p = proc::current();
+    int fds[2] = {proc::fd_alloc(p, r), -1};
+    if (fds[0] >= 0) fds[1] = proc::fd_alloc(p, w);
+    if (fds[0] < 0 || fds[1] < 0) {
+        if (fds[0] >= 0) proc::fd_close(p, fds[0]);
+        else fs::file_unref(r);
+        fs::file_unref(w);
+        return -MOS_EMFILE;
+    }
+    if (copy_to_user((void*)ufds, fds, sizeof fds) < 0) {
+        proc::fd_close(p, fds[0]);
+        proc::fd_close(p, fds[1]);
+        return -MOS_EFAULT;
+    }
+    return 0;
+}
+
+void register_fs_syscalls() {
+    register_fd_syscalls();
+    register_syscall(SYS_OPEN, sys_open);
+    register_syscall(SYS_STAT, sys_stat);
+    register_syscall(SYS_MKDIR, sys_mkdir);
+    register_syscall(SYS_RMDIR, sys_rmdir);
+    register_syscall(SYS_UNLINK, sys_unlink);
+    register_syscall(SYS_RENAME, sys_rename);
+    register_syscall(SYS_TRUNCATE, sys_truncate);
+    register_syscall(SYS_CHDIR, sys_chdir);
+    register_syscall(SYS_GETCWD, sys_getcwd);
+    register_syscall(SYS_PIPE, sys_pipe);
+}
+
+} // namespace sys

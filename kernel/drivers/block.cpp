@@ -1,0 +1,76 @@
+#include "drivers/block.h"
+#include "core/log.h"
+#include "mm/mm.h"
+#include "mos_common.h"
+#include <mos/syscall.h>
+
+namespace dev {
+
+static BlockDevice* g_devs[32];
+static int g_count;
+
+int block_read(BlockDevice* d, uint64_t lba, uint32_t count, void* buf) {
+    if (lba + count > d->sectors) return -MOS_EIO;
+    if (d->parent) return block_read(d->parent, lba + d->offset, count, buf);
+    return d->read(d, lba, count, buf);
+}
+
+int block_write(BlockDevice* d, uint64_t lba, uint32_t count, const void* buf) {
+    if (lba + count > d->sectors) return -MOS_EIO;
+    if (d->parent) return block_write(d->parent, lba + d->offset, count, buf);
+    return d->write(d, lba, count, buf);
+}
+
+struct __attribute__((packed)) MbrPart {
+    uint8_t status;
+    uint8_t chs1[3];
+    uint8_t type;
+    uint8_t chs2[3];
+    uint32_t lba;
+    uint32_t count;
+};
+
+static void scan_mbr(BlockDevice* d) {
+    uint8_t* sec = (uint8_t*)mm::kmalloc(512);
+    if (!sec) return;
+    if (block_read(d, 0, 1, sec) == 0 && sec[510] == 0x55 && sec[511] == 0xAA) {
+        auto* parts = (MbrPart*)(sec + 446);
+        for (int i = 0; i < 4; i++) {
+            if (!parts[i].type || !parts[i].count) continue;
+            if ((uint64_t)parts[i].lba + parts[i].count > d->sectors) continue;
+            auto* p = (BlockDevice*)mm::kcalloc(1, sizeof(BlockDevice));
+            kern::ksnprintf(p->name, sizeof p->name, "%sp%d", d->name, i + 1);
+            p->sectors = parts[i].count;
+            p->part_type = parts[i].type;
+            p->parent = d;
+            p->offset = parts[i].lba;
+            block_register(p);
+        }
+    }
+    mm::kfree(sec);
+}
+
+void block_register(BlockDevice* d) {
+    if (g_count >= 32) return;
+    g_devs[g_count++] = d;
+    LOG("block", "%s: %lu sectors (%lu MiB)%s", d->name, d->sectors, d->sectors / 2048,
+        d->part_type ? ", partition" : "");
+    if (!d->parent) scan_mbr(d);
+}
+
+BlockDevice* block_find(const char* name) {
+    for (int i = 0; i < g_count; i++)
+        if (!strcmp(g_devs[i]->name, name)) return g_devs[i];
+    return nullptr;
+}
+
+BlockDevice* block_find_partition(uint8_t type) {
+    for (int i = 0; i < g_count; i++)
+        if (g_devs[i]->part_type == type) return g_devs[i];
+    return nullptr;
+}
+
+int block_count() { return g_count; }
+BlockDevice* block_get(int i) { return i < g_count ? g_devs[i] : nullptr; }
+
+} // namespace dev
