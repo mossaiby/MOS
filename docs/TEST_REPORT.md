@@ -1,6 +1,6 @@
 # MOS test report
 
-Generated 2026-11-15 07:45:01
+Generated 2026-11-15 07:55:22
 
 | Test | Subsystem | Result | Details |
 |---|---|---|---|
@@ -40,6 +40,8 @@ Generated 2026-11-15 07:45:01
 | heap_aligned_realloc | kernel | PASS |  |
 | format_strings | kernel | PASS |  |
 | timer_ticks | kernel | PASS |  |
+| ata_dma_io | kernel | PASS |  |
+| ahci_io | kernel | PASS |  |
 | usb_uhci_hid_enumeration | kernel | PASS |  |
 | virtio_blk_io | kernel | PASS |  |
 | virtio_net_present | kernel | PASS |  |
@@ -57,7 +59,7 @@ Generated 2026-11-15 07:45:01
 | user_process_from_disk | kernel | PASS |  |
 | user_fault_kills_process | kernel | PASS |  |
 | user_cxx_runtime | kernel | PASS |  |
-| boot-smp1 | boot | PASS | 3.7s |
+| boot-smp1 | boot | PASS | 3.4s |
 | pmm_alloc_free | kernel | PASS |  |
 | pmm_contiguous | kernel | PASS |  |
 | vmm_map_translate | kernel | PASS |  |
@@ -66,6 +68,8 @@ Generated 2026-11-15 07:45:01
 | heap_aligned_realloc | kernel | PASS |  |
 | format_strings | kernel | PASS |  |
 | timer_ticks | kernel | PASS |  |
+| ata_dma_io | kernel | PASS |  |
+| ahci_io | kernel | PASS |  |
 | usb_uhci_hid_enumeration | kernel | PASS |  |
 | virtio_blk_io | kernel | PASS |  |
 | virtio_net_present | kernel | PASS |  |
@@ -83,10 +87,13 @@ Generated 2026-11-15 07:45:01
 | user_process_from_disk | kernel | PASS |  |
 | user_fault_kills_process | kernel | PASS |  |
 | user_cxx_runtime | kernel | PASS |  |
-| boot-smp4 | boot | PASS | 3.6s |
+| boot-smp4 | boot | PASS | 3.3s |
 | virtio_blk_io@virtio | kernel | PASS |  |
 | virtio_net_present@virtio | kernel | PASS |  |
-| boot-virtio | boot | PASS | 2.4s |
+| boot-virtio | boot | PASS | 2.5s |
+| ahci_io@ahci | kernel | PASS |  |
+| boot-ahci | boot | PASS | 3.0s |
+| boot-q35 | boot | PASS | 2.9s |
 | shell_prompt | shell | PASS |  |
 | sh: echo hello-from-mos | shell | PASS |  |
 | sh: cd /tmp; pwd | shell | PASS |  |
@@ -119,6 +126,6 @@ Generated 2026-11-15 07:45:01
 | sh: nc -l 7 -e & | shell | PASS |  |
 | tcp_inbound_hostfwd | net | PASS | b'inbound-test' |
 | shell_poweroff | shell | PASS | qemu exit 1 |
-| disk_persistence_reboot | fs | PASS | boot counts [1, 2, 3] |
+| disk_persistence_reboot | fs | PASS | boot counts [6, 7, 8, 9, 10] |
 
-**116 passed, 0 failed**
+**123 passed, 0 failed**

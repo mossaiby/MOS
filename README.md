@@ -25,7 +25,8 @@ make test            # host unit tests + QEMU boot tests (1 and 4 CPUs) + shell/
 
 `make BUILD=release` builds an optimised image under `build/release`.
 `make run-headless` boots without a display (serial console only).
-`make run-virtio` boots from a virtio-blk disk with a virtio-net NIC (eth1) next to the e1000.
+`make run-virtio` boots from a virtio-blk disk with a virtio-net NIC (eth1) next to the e1000;
+`make run-ahci` boots from a SATA disk on an AHCI controller.
 
 ## Writing applications
 

@@ -11,6 +11,7 @@
 #include "arch/x86_64/idt.h"
 #include "arch/x86_64/gdt.h"
 #include "arch/x86_64/cpu.h"
+#include "arch/x86_64/apic.h"
 #include "core/spinlock.h"
 #include "core/time.h"
 #include "core/log.h"
@@ -50,9 +51,26 @@ void unlock(uint64_t f) {
     arch::irq_restore(f);
 }
 
+// Idle CPUs halt until an interrupt arrives. When work becomes ready, one idle CPU (other
+// than this one) is woken with a reschedule IPI instead of waiting for its next timer tick.
+static bool g_resched_pending[arch::MAX_CPUS];
+
+static void kick_idle_cpu_locked() {
+    int self = arch::this_cpu()->id;
+    for (int i = 0; i < arch::g_cpu_count && i < arch::MAX_CPUS; i++) {
+        arch::Cpu& c = arch::g_cpus[i];
+        if (i == self || !c.online || !c.idle || c.current != c.idle) continue;
+        if (g_resched_pending[i]) return;   // already on its way to pick up work
+        g_resched_pending[i] = true;
+        arch::lapic_send_ipi(c.apic_id, arch::VEC_IPI_RESCHED);
+        return;
+    }
+}
+
 static void enqueue_locked(Thread* t) {
     t->state = State::Ready;
     g_rq[t->priority].push_back(&t->run_link);
+    kick_idle_cpu_locked();
 }
 
 static Thread* pick_locked() {
@@ -246,6 +264,16 @@ void wake_all(WaitQueue* wq) {
     unlock(f);
 }
 
+static void resched_ipi(arch::InterruptFrame*) {
+    arch::Cpu* c = arch::this_cpu();
+    g_lock.lock();
+    g_resched_pending[c->id] = false;
+    bool work = false;
+    for (int p = 0; p < PRIO_LEVELS; p++) work |= !g_rq[p].empty();
+    if (c->current == c->idle && work) reschedule_locked();
+    g_lock.unlock();
+}
+
 void on_tick(arch::InterruptFrame* frame) {
     arch::Cpu* c = arch::this_cpu();
     Thread* cur = c->current;
@@ -353,6 +381,7 @@ void init() {
     *(uint32_t*)(g_fx_template + 24) = 0x1F80; // MXCSR default
     make_idle(0, (uint64_t)boot_stack_top);
     kern::timer_tick_hook(on_tick);
+    arch::set_handler(arch::VEC_IPI_RESCHED, resched_ipi);
     start(create_kernel_thread("reaper", reaper, nullptr, PRIO_HIGH));
     LOG("sched", "scheduler initialised (%d priority levels, %d ms slice)", PRIO_LEVELS, TIME_SLICE_TICKS);
 }

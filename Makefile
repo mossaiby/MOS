@@ -42,7 +42,7 @@ KCOMMON_C  := $(COMMON_C) common/mosfs_core.c
 KERNEL_OBJ := $(KERNEL_ASM:%.asm=$(OUT)/%.asm.o) $(KERNEL_CXX:%.cpp=$(OUT)/%.o) \
               $(KCOMMON_C:common/%.c=$(OUT)/kernel/common/%.o)
 
-.PHONY: all kernel boot image run run-virtio run-headless test clean debug libc sdk
+.PHONY: all kernel boot image run run-virtio run-ahci run-headless test clean debug libc sdk
 .SECONDARY:
 
 all: image
@@ -260,6 +260,10 @@ run: $(OUT)/mos.img
 # VirtIO disk and NIC (the virtio NIC becomes eth1 next to the e1000 eth0)
 run-virtio: $(OUT)/mos.img
 	$(QEMU_BASE) -drive file=$<,format=raw,if=virtio -netdev user,id=n1 -device virtio-net-pci,netdev=n1 -serial stdio
+
+# SATA disk on an AHCI controller
+run-ahci: $(OUT)/mos.img
+	$(QEMU_BASE) -device ahci,id=ahci -drive id=d0,file=$<,if=none,format=raw -device ide-hd,drive=d0,bus=ahci.0 -serial stdio
 
 run-headless: $(OUT)/mos.img
 	$(QEMU_BASE) -drive file=$<,format=raw,if=ide -serial stdio -display none

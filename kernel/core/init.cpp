@@ -31,8 +31,9 @@ static void mount_root() {
 
 static void kinit(void*) {
     dev::rtc::init();
-    dev::ata_init();
     dev::pci::enumerate();     // PCI disks must be known before the root mount
+    dev::ata_init();
+    dev::ahci_init();
     dev::virtio_blk_init();
     mount_root();
     fs::devfs_init();

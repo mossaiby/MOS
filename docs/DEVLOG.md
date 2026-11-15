@@ -57,11 +57,22 @@ order bug in key-release handling.
 
 Final state: 109/109 automated tests pass (`make test`).
 
-**Phase 8 � VirtIO.** Modern PCI transport (capability list walk added to the PCI
+**Phase 8 — VirtIO.** Modern PCI transport (capability list walk added to the PCI
 layer), split virtqueues, virtio-blk and virtio-net. PCI INTx handling became a shared
-per-line handler chain (`pci::register_irq`), now also used by e1000 � in QEMU both
+per-line handler chain (`pci::register_irq`), now also used by e1000 — in QEMU both
 VirtIO devices and the e1000 sit on IRQ 11. `NetIf` gained an optional `poll` hook so
 the net thread no longer calls the e1000 directly. PCI enumeration moved before the
 root mount so MOS can boot from a virtio disk. Both drivers worked on the first boot;
 the runner now boots the test image a third time on VirtIO and checks that the
 persistence counter written over virtio-blk continues the IDE count. 116/116 tests pass.
+
+**Phase 8 — disk DMA.** AHCI driver (one command slot per port, bounce-buffered
+DMA, FLUSH after writes, shared-INTx completion) and bus-master DMA for the IDE
+driver (PIO kept as fallback). PCI enumeration now precedes `ata_init`. Both worked
+on the first boot; the same test image also boots unchanged on QEMU `q35`, so q35
+became a test configuration. Faster boots exposed two timing issues: (1) the shell
+test saw the late `[dhcp]` kernel log line inside a command's output — the runner now
+waits for DHCP before driving the shell; (2) `sched_mutex_threads` failed on 2 CPUs
+because idle CPUs only noticed new work on their next timer tick, so short threads all
+ran on one CPU — the scheduler now wakes an idle CPU with a reschedule IPI when it
+enqueues work. 123/123 tests pass.

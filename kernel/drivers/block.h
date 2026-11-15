@@ -25,6 +25,7 @@ BlockDevice* block_get(int i);
 int block_read(BlockDevice* d, uint64_t lba, uint32_t count, void* buf);
 int block_write(BlockDevice* d, uint64_t lba, uint32_t count, const void* buf);
 
-void ata_init();  // probe the legacy IDE channels
+void ata_init();   // probe the legacy IDE channels (bus-master DMA when available); needs PCI
+void ahci_init();  // probe AHCI SATA controllers (sda, sdb, ...)
 
 } // namespace dev

@@ -11,7 +11,7 @@ devices to device-independent layers:
 
 | Layer | Interface | Drivers |
 |---|---|---|
-| block (`drivers/block.h`) | `read/write(lba, count, buf)`, MBR partitions | ATA, virtio-blk |
+| block (`drivers/block.h`) | `read/write(lba, count, buf)`, MBR partitions | ATA (PIO + bus-master DMA), AHCI, virtio-blk |
 | input (`drivers/input.h`) | `key(...)`, `mouse_relative/absolute(...)` | PS/2, USB HID |
 | network (`net/net.h`) | `NetIf::transmit`, optional `NetIf::poll`, `net::receive()` | e1000, virtio-net |
 | display | framebuffer descriptor from the boot protocol | VBE (bootloader) |
@@ -34,6 +34,18 @@ and several devices may share one line through `dev::pci::register_irq`.
 - **virtio-net**: RX queue of 64 2 KiB buffers, TX queue of 64 single-descriptor
   requests (descriptor id = buffer slot); MAC and link status from device config;
   no offloads. The net thread polls every interface as an interrupt fallback.
+
+### Disk controllers
+
+| Driver | Devices | Notes |
+|---|---|---|
+| `ata.cpp` | legacy IDE channels → `hd0..hd3` | bus-master DMA (SFF-8038i/PIIX BMIDE in BAR4 of the PCI IDE function) when the controller and drive support it, else PIO; one 64 KiB bounce buffer per channel below 4 GiB (PRD regions must not cross 64 KiB); completion by polling the bus-master active bit (device interrupts stay masked with nIEN) |
+| `ahci.cpp` | AHCI 1.x HBA (class 01.06.01, ABAR = BAR5) → `sda, sdb, ...` | ports with an active PHY and SATA signature; command list + received-FIS + one command table per port; slot 0 only; READ/WRITE DMA EXT with one PRD over a 64 KiB bounce buffer; FLUSH CACHE EXT after writes; port interrupts on shared INTx with polling fallback; error recovery restarts the port's command engine. ATAPI and port multipliers are not supported |
+| `virtio_blk.cpp` | virtio-blk → `vda, ...` | see above |
+
+All disk drivers are probed after PCI enumeration and before the root mount; the first
+partition of type 0x4D on any of them becomes `/`. Tested machines: QEMU `pc` with IDE,
+virtio-blk or a PCI AHCI controller, and QEMU `q35` (ICH9 built-in AHCI).
 
 ## Reusing Linux drivers
 
@@ -60,13 +72,13 @@ A thin compatibility header (`linuxcompat.h`) mapping the most common helpers
 is justified once two or more translated drivers need the same mappings; MOS
 will not implement the Linux driver API wholesale.
 
-The existing drivers (ATA, e1000, UHCI, PS/2, VirtIO) were written from the hardware
+The existing drivers (ATA, AHCI, e1000, UHCI, PS/2, VirtIO) were written from the hardware
 specifications and contain no Linux code.
 
 ## Priorities for new drivers
 
 1. ~~VirtIO block and network~~ (done).
-2. ATA bus-master DMA (PIIX IDE) and AHCI (SATA, QEMU q35 and real PCs).
+2. ~~ATA bus-master DMA (PIIX IDE) and AHCI~~ (done; NCQ and multiple slots are future work).
 3. xHCI + USB hubs (modern machines), EHCI.
 4. RTL8139 / RTL8169 and Intel I219 (common real NICs; Linux `r8169`/`e1000e` as references).
 5. UEFI GOP framebuffer (with a UEFI loader).
