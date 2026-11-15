@@ -1,0 +1,51 @@
+/* ABI shims for prebuilt toolchain archives (GCC's libsupc++ / libgcc_eh are built
+ * against glibc). Only what those archives reference is provided here. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdarg.h>
+#include <unistd.h>
+#include <stdint.h>
+#include "libc_internal.h"
+
+char* secure_getenv(const char* name) { return getenv(name); }
+unsigned long __isoc23_strtoul(const char* s, char** end, int base) { return strtoul(s, end, base); }
+long __isoc23_strtol(const char* s, char** end, int base) { return strtol(s, end, base); }
+
+int __sprintf_chk(char* buf, int flag, size_t len, const char* fmt, ...) {
+    (void)flag;
+    va_list ap;
+    va_start(ap, fmt);
+    int r = vsnprintf(buf, len, fmt, ap);
+    va_end(ap);
+    return r;
+}
+
+void __stack_chk_fail(void) {
+    static const char msg[] = "*** stack smashing detected ***\n";
+    write(2, msg, sizeof msg - 1);
+    _exit(134);
+}
+
+/* glibc 2.35 _dl_find_object: lets the libgcc unwinder locate .eh_frame_hdr.
+ * MOS programs are single static images, so every PC maps to the main program. */
+struct dl_find_object {
+    unsigned long long dlfo_flags;
+    void* dlfo_map_start;
+    void* dlfo_map_end;
+    void* dlfo_link_map;
+    void* dlfo_eh_frame;
+    unsigned long long reserved[7];
+};
+
+extern uintptr_t __mos_image_start, __mos_image_end, __mos_eh_frame_hdr;
+
+int _dl_find_object(void* pc, struct dl_find_object* out) {
+    uintptr_t p = (uintptr_t)pc;
+    if (!__mos_eh_frame_hdr || p < __mos_image_start || p >= __mos_image_end) return -1;
+    out->dlfo_flags = 0;
+    out->dlfo_map_start = (void*)__mos_image_start;
+    out->dlfo_map_end = (void*)__mos_image_end;
+    out->dlfo_link_map = 0;
+    out->dlfo_eh_frame = (void*)__mos_eh_frame_hdr;
+    return 0;
+}

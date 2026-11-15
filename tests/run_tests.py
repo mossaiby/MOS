@@ -126,6 +126,13 @@ def run_shell_session(build, results):
         ("free", "Mem:"),
         ("ps", "sh"),
         ("export MOS_TEST=1; utest hello > /tmp/u.log; grep -c FAIL /tmp/u.log", "\n0\n"),
+        # SDK examples, compiled on the host with moscc / mosc++
+        ("hello a b", "Hello from C on MOS"),
+        ("hellocpp", "caught: exceptions work"),
+        ("threads", "(correct)"),
+        ("process", "said: message from child"),
+        ("files", "files demo done"),
+        ("memory", "mapped 8 MiB"),
     ]
     for c, expect in script:
         if not booted:

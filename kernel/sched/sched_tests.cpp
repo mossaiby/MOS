@@ -157,3 +157,31 @@ KTEST("late", user_fault_kills_process) {
     KEXPECT(status == 128 + 14);
     return true;
 }
+
+// Run a program from disk and wait (with a watchdog) for its exit status.
+static bool run_program(const char* path, const char* const* argv, int* status, int timeout_ms) {
+    const char* envp[] = {"PATH=/bin", nullptr};
+    proc::SpawnArgs a{};
+    a.argv = argv;
+    a.envp = envp;
+    int pid = proc::spawn_path(path, a);
+    if (pid <= 0) return false;
+    for (int t = 0; t < timeout_ms; t += 10) {
+        int r = proc::wait(pid, status, MOS_WNOHANG);
+        if (r == pid) return true;
+        sched::sleep_ms(10);
+    }
+    kern::kprintf("  %s timed out\n", path);
+    sched::dump();
+    proc::kill(pid);
+    return false;
+}
+
+KTEST("late", user_cxx_runtime) {
+    const char* argv[] = {"cxxtest", nullptr};
+    int status = -1;
+    KEXPECT(run_program("/bin/cxxtest", argv, &status, 30000));
+    kern::kprintf("  cxxtest exited with status %d\n", status);
+    KEXPECT(status == 0);
+    return true;
+}

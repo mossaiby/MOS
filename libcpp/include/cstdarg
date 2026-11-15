@@ -1,0 +1,6 @@
+// MOS libc++ <cstdarg>: C library names in namespace std.
+#pragma once
+#include <stdarg.h>
+namespace std {
+using ::va_list;
+} // namespace std

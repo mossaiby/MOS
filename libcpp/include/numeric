@@ -1,0 +1,8 @@
+// MOS libc++ <numeric>
+#pragma once
+namespace std {
+template <class It, class T> constexpr T accumulate(It f, It l, T init) { for (; f != l; ++f) init = init + *f; return init; }
+template <class It, class T, class Op> constexpr T accumulate(It f, It l, T init, Op op) { for (; f != l; ++f) init = op(init, *f); return init; }
+template <class It, class T> constexpr void iota(It f, It l, T v) { for (; f != l; ++f, ++v) *f = v; }
+template <class T> constexpr T gcd(T a, T b) { while (b) { T t = a % b; a = b; b = t; } return a < 0 ? -a : a; }
+} // namespace std

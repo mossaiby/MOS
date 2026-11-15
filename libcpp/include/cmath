@@ -1,0 +1,40 @@
+// MOS libc++ <cmath>: C library names in namespace std.
+#pragma once
+#include <math.h>
+namespace std {
+using ::fabs;
+using ::sqrt;
+using ::floor;
+using ::ceil;
+using ::round;
+using ::trunc;
+using ::fmod;
+using ::sin;
+using ::cos;
+using ::tan;
+using ::atan;
+using ::atan2;
+using ::asin;
+using ::acos;
+using ::exp;
+using ::log;
+using ::log10;
+using ::log2;
+using ::pow;
+using ::hypot;
+using ::fmin;
+using ::fmax;
+using ::ldexp;
+using ::frexp;
+using ::modf;
+using ::sqrtf;
+using ::floorf;
+using ::ceilf;
+using ::fabsf;
+using ::powf;
+using ::sinf;
+using ::cosf;
+inline float abs(float x) { return __builtin_fabsf(x); }
+inline double abs(double x) { return __builtin_fabs(x); }
+
+} // namespace std

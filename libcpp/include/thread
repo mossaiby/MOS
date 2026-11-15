@@ -1,0 +1,70 @@
+// MOS libc++ <thread>
+#pragma once
+#include <pthread.h>
+#include <unistd.h>
+#include <mos/mos.h>
+#include <memory>
+#include <functional>
+#include <chrono>
+#include <system_error>
+
+namespace std {
+
+class thread {
+public:
+    class id {
+    public:
+        id() noexcept = default;
+        explicit id(pthread_t t) : m_t(t) {}
+        bool operator==(const id& o) const { return m_t == o.m_t; }
+        bool operator!=(const id& o) const { return m_t != o.m_t; }
+
+    private:
+        pthread_t m_t = nullptr;
+    };
+
+    thread() noexcept = default;
+    template <class F, class... A> explicit thread(F&& f, A&&... a) {
+        auto* fn = new function<void()>([f = std::forward<F>(f), ... a = std::forward<A>(a)]() mutable { f(a...); });
+        if (pthread_create(&m_t, nullptr, trampoline, fn) != 0) {
+            delete fn;
+            __throw_system_error("thread creation failed");
+        }
+    }
+    thread(thread&& o) noexcept : m_t(o.m_t) { o.m_t = nullptr; }
+    thread& operator=(thread&& o) noexcept {
+        if (joinable()) terminate();
+        m_t = o.m_t;
+        o.m_t = nullptr;
+        return *this;
+    }
+    thread(const thread&) = delete;
+    ~thread() { if (joinable()) terminate(); }
+    bool joinable() const noexcept { return m_t != nullptr; }
+    void join() { pthread_join(m_t, nullptr); m_t = nullptr; }
+    void detach() { pthread_detach(m_t); m_t = nullptr; }
+    id get_id() const noexcept { return id(m_t); }
+    static unsigned hardware_concurrency() noexcept {
+        mos_sysinfo s;
+        return mos_get_sysinfo(&s) == 0 ? s.cpus : 1;
+    }
+
+private:
+    static void* trampoline(void* p) {
+        unique_ptr<function<void()>> fn(static_cast<function<void()>*>(p));
+        (*fn)();
+        return nullptr;
+    }
+    pthread_t m_t = nullptr;
+};
+
+namespace this_thread {
+inline thread::id get_id() noexcept { return thread::id(pthread_self()); }
+inline void yield() noexcept { sched_yield(); }
+template <class R, class P> void sleep_for(const chrono::duration<R, P>& d) {
+    chrono::milliseconds ms = d;
+    if (ms.count() > 0) mos_sleep_ms((unsigned)ms.count());
+}
+} // namespace this_thread
+
+} // namespace std

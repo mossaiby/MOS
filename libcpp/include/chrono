@@ -1,0 +1,72 @@
+// MOS libc++ <chrono> (subset: durations in integer ticks, steady/system clock with ms resolution)
+#pragma once
+#include <cstdint>
+#include <ctime>
+
+namespace std {
+template <long long N, long long D = 1> struct ratio { static constexpr long long num = N, den = D; };
+using milli = ratio<1, 1000>;
+using micro = ratio<1, 1000000>;
+using nano = ratio<1, 1000000000>;
+
+namespace chrono {
+template <class Rep, class Period = ratio<1>> class duration {
+public:
+    using rep = Rep;
+    using period = Period;
+    constexpr duration() = default;
+    constexpr explicit duration(Rep r) : m_r(r) {}
+    template <class R2, class P2>
+    constexpr duration(const duration<R2, P2>& d)
+        : m_r((Rep)((long long)d.count() * P2::num * Period::den / (P2::den * Period::num))) {}
+    constexpr Rep count() const { return m_r; }
+    constexpr duration operator+(const duration& o) const { return duration(m_r + o.m_r); }
+    constexpr duration operator-(const duration& o) const { return duration(m_r - o.m_r); }
+    constexpr bool operator<(const duration& o) const { return m_r < o.m_r; }
+    constexpr bool operator>=(const duration& o) const { return m_r >= o.m_r; }
+
+private:
+    Rep m_r = 0;
+};
+using nanoseconds = duration<long long, nano>;
+using microseconds = duration<long long, micro>;
+using milliseconds = duration<long long, milli>;
+using seconds = duration<long long>;
+using minutes = duration<long long, ratio<60>>;
+
+template <class To, class R, class P> constexpr To duration_cast(const duration<R, P>& d) { return To(d); }
+
+template <class Clock, class Dur = typename Clock::duration> class time_point {
+public:
+    constexpr time_point() = default;
+    constexpr explicit time_point(Dur d) : m_d(d) {}
+    constexpr Dur time_since_epoch() const { return m_d; }
+    constexpr Dur operator-(const time_point& o) const { return m_d - o.m_d; }
+    constexpr time_point operator+(const Dur& d) const { return time_point(m_d + d); }
+    constexpr bool operator<(const time_point& o) const { return m_d < o.m_d; }
+
+private:
+    Dur m_d{};
+};
+
+struct steady_clock {
+    using duration = milliseconds;
+    using time_point = chrono::time_point<steady_clock>;
+    static constexpr bool is_steady = true;
+    static time_point now() noexcept {
+        timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        return time_point(milliseconds(ts.tv_sec * 1000 + ts.tv_nsec / 1000000));
+    }
+};
+using system_clock = steady_clock;
+using high_resolution_clock = steady_clock;
+} // namespace chrono
+
+inline namespace literals {
+inline namespace chrono_literals {
+constexpr chrono::milliseconds operator""ms(unsigned long long v) { return chrono::milliseconds((long long)v); }
+constexpr chrono::seconds operator""s(unsigned long long v) { return chrono::seconds((long long)v); }
+} // namespace chrono_literals
+} // namespace literals
+} // namespace std

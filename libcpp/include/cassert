@@ -1,0 +1,3 @@
+// MOS libc++ <cassert>: C library names in namespace std.
+#pragma once
+#include <assert.h>

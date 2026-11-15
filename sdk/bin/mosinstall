@@ -1,0 +1,16 @@
+#!/bin/sh
+# mosinstall: copy files into the MOSFS root partition of a MOS disk image.
+#   mosinstall IMAGE HOSTFILE [MOS_PATH]     (default MOS_PATH: /bin/<name without .mos>)
+#   mosinstall IMAGE --ls [DIR]
+# The MOSFS partition starts at LBA 16384 (docs/BOOT.md).
+SDK=$(cd "$(dirname "$0")/.." && pwd)
+TOOL="$SDK/bin/mosfs"
+OFFSET=$((16384 * 512))
+[ $# -ge 2 ] || { echo "usage: mosinstall IMAGE HOSTFILE [MOS_PATH] | IMAGE --ls [DIR]" >&2; exit 2; }
+img=$1
+if [ "$2" = "--ls" ]; then
+    exec "$TOOL" --offset $OFFSET ls "$img" "${3:-/}"
+fi
+src=$2
+dst=${3:-/bin/$(basename "$src" .mos)}
+exec "$TOOL" --offset $OFFSET put "$img" "$src" "$dst"

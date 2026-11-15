@@ -21,8 +21,11 @@ struct __mos_tcb {
     struct __mos_tcb* self;   /* %fs:0 must point to the TCB itself */
     void* dtv;
     struct __mos_thread* thread;
-    uint64_t pad[5];
+    uint64_t pad0, pad1;
+    uint64_t stack_guard;     /* %fs:0x28: GCC stack-protector canary (x86-64 ABI convention) */
+    uint64_t pad3, pad4;
 };
+_Static_assert(__builtin_offsetof(struct __mos_tcb, stack_guard) == 0x28, "stack guard offset");
 
 static inline struct __mos_tcb* __mos_tcb_self(void) {
     struct __mos_tcb* t;

@@ -1,0 +1,52 @@
+// MOS libc++ <atomic> (GCC __atomic built-ins; lock-free for sizes 1..8)
+#pragma once
+#include <cstddef>
+
+namespace std {
+
+enum class memory_order : int { relaxed = __ATOMIC_RELAXED, consume = __ATOMIC_CONSUME, acquire = __ATOMIC_ACQUIRE,
+                                release = __ATOMIC_RELEASE, acq_rel = __ATOMIC_ACQ_REL, seq_cst = __ATOMIC_SEQ_CST };
+inline constexpr memory_order memory_order_relaxed = memory_order::relaxed;
+inline constexpr memory_order memory_order_acquire = memory_order::acquire;
+inline constexpr memory_order memory_order_release = memory_order::release;
+inline constexpr memory_order memory_order_acq_rel = memory_order::acq_rel;
+inline constexpr memory_order memory_order_seq_cst = memory_order::seq_cst;
+
+template <class T> struct atomic {
+    static_assert(sizeof(T) <= 8, "MOS atomic<T> supports types up to 8 bytes");
+    constexpr atomic() noexcept : m_v() {}
+    constexpr atomic(T v) noexcept : m_v(v) {}
+    atomic(const atomic&) = delete;
+    atomic& operator=(const atomic&) = delete;
+#define O(o) static_cast<int>(o)
+    T load(memory_order o = memory_order_seq_cst) const noexcept { return __atomic_load_n(&m_v, O(o)); }
+    void store(T v, memory_order o = memory_order_seq_cst) noexcept { __atomic_store_n(&m_v, v, O(o)); }
+    T exchange(T v, memory_order o = memory_order_seq_cst) noexcept { return __atomic_exchange_n(&m_v, v, O(o)); }
+    bool compare_exchange_strong(T& e, T d, memory_order o = memory_order_seq_cst) noexcept {
+        return __atomic_compare_exchange_n(&m_v, &e, d, false, O(o), __ATOMIC_SEQ_CST == O(o) ? __ATOMIC_SEQ_CST : __ATOMIC_RELAXED);
+    }
+    bool compare_exchange_weak(T& e, T d, memory_order o = memory_order_seq_cst) noexcept { return compare_exchange_strong(e, d, o); }
+    T fetch_add(T v, memory_order o = memory_order_seq_cst) noexcept { return __atomic_fetch_add(&m_v, v, O(o)); }
+    T fetch_sub(T v, memory_order o = memory_order_seq_cst) noexcept { return __atomic_fetch_sub(&m_v, v, O(o)); }
+    T fetch_and(T v, memory_order o = memory_order_seq_cst) noexcept { return __atomic_fetch_and(&m_v, v, O(o)); }
+    T fetch_or(T v, memory_order o = memory_order_seq_cst) noexcept { return __atomic_fetch_or(&m_v, v, O(o)); }
+#undef O
+    operator T() const noexcept { return load(); }
+    T operator=(T v) noexcept { store(v); return v; }
+    T operator++() noexcept { return fetch_add(1) + 1; }
+    T operator++(int) noexcept { return fetch_add(1); }
+    T operator--() noexcept { return fetch_sub(1) - 1; }
+    T operator--(int) noexcept { return fetch_sub(1); }
+    T operator+=(T v) noexcept { return fetch_add(v) + v; }
+    T operator-=(T v) noexcept { return fetch_sub(v) - v; }
+
+private:
+    alignas(sizeof(T)) T m_v;
+};
+
+using atomic_int = atomic<int>;
+using atomic_bool = atomic<bool>;
+using atomic_long = atomic<long>;
+inline void atomic_thread_fence(memory_order o) noexcept { __atomic_thread_fence(static_cast<int>(o)); }
+
+} // namespace std

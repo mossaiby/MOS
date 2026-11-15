@@ -44,10 +44,12 @@ struct __mos_tcb* __mos_tls_init(void* mem) {
     struct __mos_tcb* tcb = (struct __mos_tcb*)tp;
     memset(tcb, 0, sizeof *tcb);
     tcb->self = tcb;
+    tcb->stack_guard = 0x5e4d6f53a9c3d217ull ^ (uintptr_t)tcb;
     return tcb;
 }
 
 static struct __mos_thread g_main_thread;
+uintptr_t __mos_image_start, __mos_image_end, __mos_eh_frame_hdr; /* for the C++ unwinder */
 
 static void setup_tls(char** envp) {
     char** p = envp;
@@ -60,6 +62,11 @@ static void setup_tls(char** envp) {
         if (auxv[0] == MOS_AT_PHNUM) phnum = auxv[1];
     }
     for (uint64_t i = 0; ph && i < phnum; i++) {
+        if (ph[i].type == 1 /* PT_LOAD */) {
+            if (!__mos_image_start || ph[i].vaddr < __mos_image_start) __mos_image_start = ph[i].vaddr;
+            if (ph[i].vaddr + ph[i].memsz > __mos_image_end) __mos_image_end = ph[i].vaddr + ph[i].memsz;
+        }
+        if (ph[i].type == 0x6474e550 /* PT_GNU_EH_FRAME */) __mos_eh_frame_hdr = ph[i].vaddr;
         if (ph[i].type == 7 /* PT_TLS */) {
             g_tls_image = (const void*)ph[i].vaddr;
             g_tls_filesz = ph[i].filesz;

@@ -1,0 +1,34 @@
+// MOS libc++ <cstdio>: C library names in namespace std.
+#pragma once
+#include <stdio.h>
+namespace std {
+using ::FILE;
+using ::printf;
+using ::fprintf;
+using ::sprintf;
+using ::snprintf;
+using ::vprintf;
+using ::vfprintf;
+using ::vsnprintf;
+using ::puts;
+using ::fputs;
+using ::fputc;
+using ::putchar;
+using ::getchar;
+using ::fgetc;
+using ::fgets;
+using ::fopen;
+using ::fclose;
+using ::fflush;
+using ::fread;
+using ::fwrite;
+using ::fseek;
+using ::ftell;
+using ::rewind;
+using ::feof;
+using ::ferror;
+using ::perror;
+using ::remove;
+using ::rename;
+using ::sscanf;
+} // namespace std

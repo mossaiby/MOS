@@ -1,0 +1,3 @@
+// MOS libc++ <set> (std::set is defined together with std::map).
+#pragma once
+#include <map>

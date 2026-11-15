@@ -42,7 +42,7 @@ KCOMMON_C  := $(COMMON_C) common/mosfs_core.c
 KERNEL_OBJ := $(KERNEL_ASM:%.asm=$(OUT)/%.asm.o) $(KERNEL_CXX:%.cpp=$(OUT)/%.o) \
               $(KCOMMON_C:common/%.c=$(OUT)/kernel/common/%.o)
 
-.PHONY: all kernel boot image run run-headless test clean debug libc
+.PHONY: all kernel boot image run run-headless test clean debug libc sdk
 .SECONDARY:
 
 all: image
@@ -86,10 +86,35 @@ $(CRT0): libc/crt/crt0.asm
 
 libc: $(LIBC_A) $(CRT0)
 
-# link a C program: $(call link_c,out,objs)
+# link a C program: $(call link_user,out,objs)
 define link_user
 	$(LD) $(ULDFLAGS) -o $(1) $(CRT0) $(2) $(LIBC_A) $(LIBGCC)
 endef
+
+# ---- C++: own headers (libcpp/include) + MOS libc++ runtime + GCC libsupc++/libgcc_eh (EH, RTTI)
+LIBSUPCXX  := $(shell $(CC) -print-file-name=libsupc++.a)
+LIBGCC_EH  := $(shell $(CC) -print-file-name=libgcc_eh.a)
+UCXXFLAGS  := -std=c++20 -nostdinc++ -isystem libcpp/include $(UCFLAGS_COMMON) -fno-threadsafe-statics
+LIBCPP_SRC := $(wildcard libcpp/src/*.cpp)
+LIBCPP_OBJ := $(patsubst %.cpp,$(OUT)/user/%.o,$(LIBCPP_SRC))
+LIBCPP_A   := $(OUT)/sdk/lib/libc++.a
+
+$(OUT)/user/%.o: %.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(UCXXFLAGS) -MMD -MP -c -o $@ $<
+
+$(LIBCPP_A): $(LIBCPP_OBJ)
+	@mkdir -p $(dir $@)
+	rm -f $@
+	ar rcs $@ $^
+
+define link_user_cxx
+	$(LD) $(ULDFLAGS) --eh-frame-hdr -o $(1) $(CRT0) $(2) --start-group $(LIBCPP_A) $(LIBSUPCXX) $(LIBC_A) \
+	    $(LIBGCC_EH) $(LIBGCC) --end-group
+endef
+
+$(OUT)/user/cxxtest.elf: $(OUT)/user/user/tests/cxxtest.o $(LIBCPP_A) $(LIBC_A) $(CRT0)
+	$(call link_user_cxx,$@,$<)
 
 $(OUT)/user/utest.elf: $(OUT)/user/user/tests/utest.o $(LIBC_A) $(CRT0)
 	$(call link_user,$@,$<)
@@ -142,6 +167,39 @@ $(OUT)/kernel.bin: $(OUT)/kernel.elf
 kernel: $(OUT)/kernel.bin
 boot: $(OUT)/boot/stage1.bin $(OUT)/boot/stage2.bin
 
+
+# ---------------------------------------------------------------- SDK (sdk/bin wrappers use these)
+MOSGUI_SRC := $(wildcard libgui/*.c)
+MOSGUI_OBJ := $(patsubst %.c,$(OUT)/user/%.o,$(MOSGUI_SRC))
+MOSGUI_A   := $(OUT)/sdk/lib/libmosgui.a
+
+$(MOSGUI_A): $(MOSGUI_OBJ)
+	@mkdir -p $(dir $@)
+	rm -f $@
+	ar rcs $@ $^
+
+SDK_STAMP := sdk/lib/.stamp
+$(SDK_STAMP): $(LIBC_A) $(CRT0) $(LIBCPP_A) $(MOSGUI_A) libc/mos.ld $(MOSFS_TOOL) \
+              $(shell find libc/include libcpp/include include/mos -type f) $(wildcard libgui/*.h)
+	mkdir -p sdk/lib sdk/include/c++ sdk/include/mos
+	cp -r libc/include/. sdk/include/
+	cp include/mos/*.h sdk/include/mos/
+	if ls libgui/*.h >/dev/null 2>&1; then cp libgui/*.h sdk/include/mos/; fi
+	cp -r libcpp/include/. sdk/include/c++/
+	cp $(LIBC_A) $(CRT0) $(LIBCPP_A) $(MOSGUI_A) libc/mos.ld sdk/lib/
+	cp $(MOSFS_TOOL) sdk/bin/mosfs
+	chmod +x sdk/bin/moscc sdk/bin/mosc++ sdk/bin/mosinstall
+	touch $@
+
+sdk: $(SDK_STAMP)
+
+EXAMPLE_SRC  := $(wildcard sdk/examples/*.c sdk/examples/*.cpp)
+EXAMPLE_PROGS := $(patsubst %.cpp,%.mos,$(patsubst %.c,%.mos,$(EXAMPLE_SRC)))
+EXAMPLES_STAMP := $(OUT)/examples.stamp
+$(EXAMPLES_STAMP): $(SDK_STAMP) $(EXAMPLE_SRC)
+	$(MAKE) -C sdk/examples
+	touch $@
+
 # ---------------------------------------------------------------- root file system
 # Directory tree sysroot/ plus every program in USER_PROGS (installed as /bin/<name>).
 # Programs: user/bin/NAME.c -> /bin/NAME. Multi-call binaries are installed under several names.
@@ -149,7 +207,7 @@ USER_BIN_SRC := $(wildcard user/bin/*.c)
 USER_BINS    := $(patsubst user/bin/%.c,$(OUT)/user/bin/%.elf,$(USER_BIN_SRC))
 FILEUTILS    := cat cp mv rm mkdir rmdir touch echo wc head grep hexdump sleep
 SYSUTILS     := ps kill free meminfo cpuinfo uname poweroff env
-USER_PROGS   := $(OUT)/user/utest.elf $(USER_BINS)
+USER_PROGS   := $(OUT)/user/utest.elf $(OUT)/user/cxxtest.elf $(USER_BINS)
 FS_MB      := $(shell echo $$(( $(IMG_MB) - 8 )))
 MOSFS_TOOL := $(OUT)/host/mosfs
 
@@ -157,13 +215,14 @@ $(OUT)/user/bin/%.elf: $(OUT)/user/user/bin/%.o $(LIBC_A) $(CRT0)
 	@mkdir -p $(dir $@)
 	$(call link_user,$@,$<)
 
-$(OUT)/rootfs.img: $(USER_PROGS) $(MOSFS_TOOL) $(shell find sysroot -type f 2>/dev/null)
+$(OUT)/rootfs.img: $(USER_PROGS) $(EXAMPLES_STAMP) $(MOSFS_TOOL) $(shell find sysroot -type f 2>/dev/null)
 	$(MOSFS_TOOL) mkfs $@ $(FS_MB) MOSROOT
 	$(MOSFS_TOOL) import $@ sysroot /
 	$(MOSFS_TOOL) mkdir $@ /bin
 	for p in $(USER_PROGS); do $(MOSFS_TOOL) put $@ $$p /bin/$$(basename $$p .elf) || exit 1; done
 	for t in $(FILEUTILS); do $(MOSFS_TOOL) put $@ $(OUT)/user/bin/fileutils.elf /bin/$$t || exit 1; done
 	for t in $(SYSUTILS); do $(MOSFS_TOOL) put $@ $(OUT)/user/bin/sysutils.elf /bin/$$t || exit 1; done
+	for p in $(EXAMPLE_PROGS); do $(MOSFS_TOOL) put $@ $$p /bin/$$(basename $$p .mos) || exit 1; done
 	$(MOSFS_TOOL) check $@
 
 IMAGE_DEPS := $(OUT)/boot/stage1.bin $(OUT)/boot/stage2.bin $(OUT)/kernel.bin tools/mkimage.py $(OUT)/rootfs.img

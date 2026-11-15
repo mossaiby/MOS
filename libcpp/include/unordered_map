@@ -1,0 +1,125 @@
+// MOS libc++ <unordered_map>: separate chaining; nodes are also linked in insertion order.
+#pragma once
+#include <vector>
+#include <utility>
+#include <functional>
+#include <stdexcept>
+
+namespace std {
+
+template <class K, class V, class H = hash<K>, class E = equal_to<K>> class unordered_map {
+    struct Node {
+        pair<K, V> kv;
+        Node* chain;
+        Node* prev;
+        Node* next;
+        size_t h;
+    };
+
+public:
+    using value_type = pair<K, V>;
+    class iterator {
+    public:
+        iterator(Node* n = nullptr) : m_n(n) {}
+        pair<K, V>& operator*() const { return m_n->kv; }
+        pair<K, V>* operator->() const { return &m_n->kv; }
+        iterator& operator++() { m_n = m_n->next; return *this; }
+        bool operator==(const iterator& o) const { return m_n == o.m_n; }
+        bool operator!=(const iterator& o) const { return m_n != o.m_n; }
+        Node* m_n;
+    };
+    using const_iterator = iterator;
+
+    unordered_map() : m_buckets(16, nullptr) {}
+    unordered_map(initializer_list<value_type> il) : unordered_map() { for (auto& v : il) insert(v); }
+    unordered_map(const unordered_map& o) : unordered_map() { for (auto& kv : o) insert(kv); }
+    unordered_map& operator=(const unordered_map& o) {
+        if (this != &o) { clear(); for (auto& kv : o) insert(kv); }
+        return *this;
+    }
+    ~unordered_map() { clear(); }
+
+    iterator begin() const { return iterator(m_head); }
+    iterator end() const { return iterator(nullptr); }
+    size_t size() const { return m_size; }
+    bool empty() const { return m_size == 0; }
+
+    iterator find(const K& k) const {
+        size_t h = H()(k);
+        for (Node* n = m_buckets[h % m_buckets.size()]; n; n = n->chain)
+            if (n->h == h && E()(n->kv.first, k)) return iterator(n);
+        return end();
+    }
+    size_t count(const K& k) const { return find(k) != end(); }
+    bool contains(const K& k) const { return find(k) != end(); }
+
+    pair<iterator, bool> insert(const value_type& v) {
+        iterator it = find(v.first);
+        if (it != end()) return {it, false};
+        return {iterator(add(v.first, v.second)), true};
+    }
+    template <class... A> pair<iterator, bool> emplace(A&&... a) { return insert(value_type(std::forward<A>(a)...)); }
+    V& operator[](const K& k) {
+        iterator it = find(k);
+        if (it != end()) return it->second;
+        return add(k, V())->kv.second;
+    }
+    V& at(const K& k) {
+        iterator it = find(k);
+        if (it == end()) __throw_out_of_range("unordered_map::at");
+        return it->second;
+    }
+    size_t erase(const K& k) {
+        iterator it = find(k);
+        if (it == end()) return 0;
+        erase(it);
+        return 1;
+    }
+    iterator erase(iterator it) {
+        Node* n = it.m_n;
+        Node* nx = n->next;
+        Node** pp = &m_buckets[n->h % m_buckets.size()];
+        while (*pp != n) pp = &(*pp)->chain;
+        *pp = n->chain;
+        if (n->prev) n->prev->next = n->next; else m_head = n->next;
+        if (n->next) n->next->prev = n->prev; else m_tail = n->prev;
+        delete n;
+        m_size--;
+        return iterator(nx);
+    }
+    void clear() {
+        Node* n = m_head;
+        while (n) { Node* x = n->next; delete n; n = x; }
+        m_head = m_tail = nullptr;
+        m_size = 0;
+        for (auto& b : m_buckets) b = nullptr;
+    }
+
+private:
+    Node* add(const K& k, const V& v) {
+        if (m_size + 1 > m_buckets.size()) rehash(m_buckets.size() * 2);
+        Node* n = new Node{pair<K, V>(k, v), nullptr, m_tail, nullptr, H()(k)};
+        size_t b = n->h % m_buckets.size();
+        n->chain = m_buckets[b];
+        m_buckets[b] = n;
+        if (m_tail) m_tail->next = n; else m_head = n;
+        m_tail = n;
+        m_size++;
+        return n;
+    }
+    void rehash(size_t nb) {
+        vector<Node*> b(nb, nullptr);
+        for (Node* n = m_head; n; n = n->next) {
+            size_t i = n->h % nb;
+            n->chain = b[i];
+            b[i] = n;
+        }
+        m_buckets.swap(b);
+    }
+    vector<Node*> m_buckets;
+    Node* m_head = nullptr;
+    Node* m_tail = nullptr;
+    size_t m_size = 0;
+};
+
+} // namespace std

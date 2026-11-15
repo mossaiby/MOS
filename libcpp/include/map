@@ -1,0 +1,117 @@
+// MOS libc++ <map>: std::map / std::set as sorted vectors (O(log n) lookup, O(n) insert/erase).
+// Difference from ISO C++: insert/erase invalidate iterators; elements are pair<K, V> (key not const).
+#pragma once
+#include <vector>
+#include <utility>
+#include <functional>
+#include <algorithm>
+#include <stdexcept>
+
+namespace std {
+
+template <class K, class V, class C = less<K>> class map {
+public:
+    using key_type = K;
+    using mapped_type = V;
+    using value_type = pair<K, V>;
+    using iterator = typename vector<value_type>::iterator;
+    using const_iterator = typename vector<value_type>::const_iterator;
+
+    map() = default;
+    map(initializer_list<value_type> il) { for (auto& v : il) insert(v); }
+
+    iterator begin() { return m_v.begin(); }
+    iterator end() { return m_v.end(); }
+    const_iterator begin() const { return m_v.begin(); }
+    const_iterator end() const { return m_v.end(); }
+    size_t size() const { return m_v.size(); }
+    bool empty() const { return m_v.empty(); }
+    void clear() { m_v.clear(); }
+
+    iterator lower_bound(const K& k) {
+        return std::lower_bound(m_v.begin(), m_v.end(), k, [this](const value_type& a, const K& b) { return m_c(a.first, b); });
+    }
+    const_iterator lower_bound(const K& k) const {
+        return std::lower_bound(m_v.begin(), m_v.end(), k, [this](const value_type& a, const K& b) { return m_c(a.first, b); });
+    }
+    iterator find(const K& k) {
+        auto it = lower_bound(k);
+        return it != end() && !m_c(k, it->first) ? it : end();
+    }
+    const_iterator find(const K& k) const {
+        auto it = lower_bound(k);
+        return it != end() && !m_c(k, it->first) ? it : end();
+    }
+    size_t count(const K& k) const { return find(k) != end() ? 1 : 0; }
+    bool contains(const K& k) const { return find(k) != end(); }
+
+    pair<iterator, bool> insert(const value_type& v) {
+        auto it = lower_bound(v.first);
+        if (it != end() && !m_c(v.first, it->first)) return {it, false};
+        return {m_v.insert(it, v), true};
+    }
+    template <class... A> pair<iterator, bool> emplace(A&&... a) { return insert(value_type(std::forward<A>(a)...)); }
+    V& operator[](const K& k) {
+        auto it = lower_bound(k);
+        if (it == end() || m_c(k, it->first)) it = m_v.insert(it, value_type(k, V()));
+        return it->second;
+    }
+    V& at(const K& k) {
+        auto it = find(k);
+        if (it == end()) __throw_out_of_range("map::at");
+        return it->second;
+    }
+    const V& at(const K& k) const {
+        auto it = find(k);
+        if (it == end()) __throw_out_of_range("map::at");
+        return it->second;
+    }
+    iterator erase(const_iterator it) { return m_v.erase(it); }
+    size_t erase(const K& k) {
+        auto it = find(k);
+        if (it == end()) return 0;
+        m_v.erase(it);
+        return 1;
+    }
+
+private:
+    vector<value_type> m_v;
+    C m_c;
+};
+
+template <class K, class C = less<K>> class set {
+public:
+    using value_type = K;
+    using iterator = typename vector<K>::const_iterator;
+    using const_iterator = iterator;
+    set() = default;
+    set(initializer_list<K> il) { for (auto& v : il) insert(v); }
+    iterator begin() const { return m_v.begin(); }
+    iterator end() const { return m_v.end(); }
+    size_t size() const { return m_v.size(); }
+    bool empty() const { return m_v.empty(); }
+    void clear() { m_v.clear(); }
+    iterator find(const K& k) const {
+        auto it = std::lower_bound(m_v.begin(), m_v.end(), k, m_c);
+        return it != end() && !m_c(k, *it) ? it : end();
+    }
+    size_t count(const K& k) const { return find(k) != end(); }
+    bool contains(const K& k) const { return find(k) != end(); }
+    pair<iterator, bool> insert(const K& k) {
+        auto it = std::lower_bound(m_v.begin(), m_v.end(), k, m_c);
+        if (it != m_v.end() && !m_c(k, *it)) return {it, false};
+        return {m_v.insert(it, k), true};
+    }
+    size_t erase(const K& k) {
+        auto it = find(k);
+        if (it == end()) return 0;
+        m_v.erase(it);
+        return 1;
+    }
+
+private:
+    vector<K> m_v;
+    C m_c;
+};
+
+} // namespace std

@@ -1,0 +1,56 @@
+// MOS libc++ <new> — operator new/delete come from libsupc++ (built on malloc/free).
+#pragma once
+#include <cstddef>
+#include <exception>
+
+namespace std {
+
+class bad_alloc : public exception {
+public:
+    bad_alloc() noexcept {}
+    bad_alloc(const bad_alloc&) = default;
+    bad_alloc& operator=(const bad_alloc&) = default;
+    virtual ~bad_alloc() noexcept;
+    virtual const char* what() const noexcept;
+};
+
+class bad_array_new_length : public bad_alloc {
+public:
+    bad_array_new_length() noexcept {}
+    virtual ~bad_array_new_length() noexcept;
+    virtual const char* what() const noexcept;
+};
+
+struct nothrow_t {
+    explicit nothrow_t() = default;
+};
+extern const nothrow_t nothrow;
+enum class align_val_t : size_t {};
+
+typedef void (*new_handler)();
+new_handler set_new_handler(new_handler) noexcept;
+
+template <class T>
+[[nodiscard]] constexpr T* launder(T* p) noexcept { return __builtin_launder(p); }
+
+} // namespace std
+
+[[nodiscard]] void* operator new(std::size_t);
+[[nodiscard]] void* operator new[](std::size_t);
+[[nodiscard]] void* operator new(std::size_t, const std::nothrow_t&) noexcept;
+[[nodiscard]] void* operator new[](std::size_t, const std::nothrow_t&) noexcept;
+[[nodiscard]] void* operator new(std::size_t, std::align_val_t);
+[[nodiscard]] void* operator new[](std::size_t, std::align_val_t);
+void operator delete(void*) noexcept;
+void operator delete[](void*) noexcept;
+void operator delete(void*, std::size_t) noexcept;
+void operator delete[](void*, std::size_t) noexcept;
+void operator delete(void*, std::align_val_t) noexcept;
+void operator delete[](void*, std::align_val_t) noexcept;
+void operator delete(void*, std::size_t, std::align_val_t) noexcept;
+void operator delete(void*, const std::nothrow_t&) noexcept;
+void operator delete[](void*, const std::nothrow_t&) noexcept;
+[[nodiscard]] inline void* operator new(std::size_t, void* p) noexcept { return p; }
+[[nodiscard]] inline void* operator new[](std::size_t, void* p) noexcept { return p; }
+inline void operator delete(void*, void*) noexcept {}
+inline void operator delete[](void*, void*) noexcept {}

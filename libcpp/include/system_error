@@ -1,0 +1,10 @@
+// MOS libc++ <system_error> (minimal)
+#pragma once
+#include <stdexcept>
+namespace std {
+class system_error : public runtime_error {
+public:
+    explicit system_error(const char* w) : runtime_error(w) {}
+};
+[[noreturn]] void __throw_system_error(const char* what);
+} // namespace std

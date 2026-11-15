@@ -1,0 +1,3 @@
+// MOS libc++ <climits>: C library names in namespace std.
+#pragma once
+#include <limits.h>

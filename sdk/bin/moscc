@@ -1,0 +1,22 @@
+#!/bin/sh
+# moscc: compile and link C programs for MOS.
+#   moscc hello.c -o hello.mos        compile + link a static MOS ELF64 executable
+#   moscc -c foo.c -o foo.o           compile only
+# Uses the host GCC in freestanding mode with the MOS headers, crt0, libc and linker script.
+SDK=$(cd "$(dirname "$0")/.." && pwd)
+CC=${MOS_CC:-gcc}
+GCC_INC=$("$CC" -print-file-name=include)
+CFLAGS="-nostdinc -isystem $SDK/include -isystem $GCC_INC -fno-pic -fno-pie -fno-stack-protector -D__MOS__"
+link=1
+for a in "$@"; do
+    case "$a" in -c|-S|-E|-M|-MM) link=0 ;; esac
+done
+if [ ! -f "$SDK/lib/libc.a" ]; then
+    echo "moscc: SDK not built ($SDK/lib/libc.a missing); run 'make sdk' in the MOS tree" >&2
+    exit 1
+fi
+if [ $link = 0 ]; then
+    exec "$CC" $CFLAGS "$@"
+fi
+exec "$CC" $CFLAGS -nostdlib -static -no-pie -Wl,-T,"$SDK/lib/mos.ld" -Wl,-z,max-page-size=0x1000 -Wl,--build-id=none \
+    "$SDK/lib/crt0.o" "$@" "$SDK/lib/libmosgui.a" "$SDK/lib/libc.a" -lgcc

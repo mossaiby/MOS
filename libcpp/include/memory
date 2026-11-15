@@ -1,0 +1,195 @@
+// MOS libc++ <memory>: unique_ptr, shared_ptr, weak_ptr (thread-safe reference counts).
+#pragma once
+#include <cstddef>
+#include <new>
+#include <utility>
+#include <type_traits>
+
+namespace std {
+
+template <class T> struct default_delete {
+    constexpr default_delete() noexcept = default;
+    template <class U> default_delete(const default_delete<U>&) noexcept {}
+    void operator()(T* p) const { delete p; }
+};
+template <class T> struct default_delete<T[]> {
+    void operator()(T* p) const { delete[] p; }
+};
+
+template <class T, class D = default_delete<T>> class unique_ptr {
+public:
+    using pointer = T*;
+    using element_type = T;
+    constexpr unique_ptr() noexcept = default;
+    constexpr unique_ptr(decltype(nullptr)) noexcept {}
+    explicit unique_ptr(T* p) noexcept : m_p(p) {}
+    unique_ptr(T* p, D d) noexcept : m_p(p), m_d(std::move(d)) {}
+    unique_ptr(unique_ptr&& o) noexcept : m_p(o.release()), m_d(std::move(o.m_d)) {}
+    template <class U, class E> unique_ptr(unique_ptr<U, E>&& o) noexcept : m_p(o.release()) {}
+    unique_ptr(const unique_ptr&) = delete;
+    unique_ptr& operator=(const unique_ptr&) = delete;
+    ~unique_ptr() { reset(); }
+    unique_ptr& operator=(unique_ptr&& o) noexcept { reset(o.release()); m_d = std::move(o.m_d); return *this; }
+    template <class U, class E> unique_ptr& operator=(unique_ptr<U, E>&& o) noexcept { reset(o.release()); return *this; }
+    unique_ptr& operator=(decltype(nullptr)) noexcept { reset(); return *this; }
+    T* get() const noexcept { return m_p; }
+    T& operator*() const { return *m_p; }
+    T* operator->() const noexcept { return m_p; }
+    explicit operator bool() const noexcept { return m_p != nullptr; }
+    T* release() noexcept { T* p = m_p; m_p = nullptr; return p; }
+    void reset(T* p = nullptr) noexcept {
+        T* old = m_p;
+        m_p = p;
+        if (old) m_d(old);
+    }
+    void swap(unique_ptr& o) noexcept { std::swap(m_p, o.m_p); }
+    D& get_deleter() noexcept { return m_d; }
+
+private:
+    T* m_p = nullptr;
+    [[no_unique_address]] D m_d{};
+};
+
+template <class T, class D> class unique_ptr<T[], D> {
+public:
+    constexpr unique_ptr() noexcept = default;
+    explicit unique_ptr(T* p) noexcept : m_p(p) {}
+    unique_ptr(unique_ptr&& o) noexcept : m_p(o.release()) {}
+    unique_ptr(const unique_ptr&) = delete;
+    unique_ptr& operator=(const unique_ptr&) = delete;
+    unique_ptr& operator=(unique_ptr&& o) noexcept { reset(o.release()); return *this; }
+    ~unique_ptr() { reset(); }
+    T& operator[](size_t i) const { return m_p[i]; }
+    T* get() const noexcept { return m_p; }
+    explicit operator bool() const noexcept { return m_p != nullptr; }
+    T* release() noexcept { T* p = m_p; m_p = nullptr; return p; }
+    void reset(T* p = nullptr) noexcept { T* old = m_p; m_p = p; if (old) D()(old); }
+
+private:
+    T* m_p = nullptr;
+};
+
+template <class T, class... A> enable_if_t<!is_array_v<T>, unique_ptr<T>> make_unique(A&&... a) {
+    return unique_ptr<T>(new T(std::forward<A>(a)...));
+}
+template <class T> enable_if_t<is_array_v<T>, unique_ptr<T>> make_unique(size_t n) {
+    return unique_ptr<T>(new typename remove_extent<T>::type[n]());
+}
+template <class T, class D> bool operator==(const unique_ptr<T, D>& p, decltype(nullptr)) { return !p; }
+
+// ---- shared ownership
+struct __shared_count {
+    long strong = 1;
+    long weak = 1; // +1 while any strong reference exists
+    virtual ~__shared_count() {}
+    virtual void dispose() noexcept = 0;
+    void add_ref() noexcept { __atomic_add_fetch(&strong, 1, __ATOMIC_RELAXED); }
+    void add_weak() noexcept { __atomic_add_fetch(&weak, 1, __ATOMIC_RELAXED); }
+    void release() noexcept {
+        if (__atomic_sub_fetch(&strong, 1, __ATOMIC_ACQ_REL) == 0) {
+            dispose();
+            release_weak();
+        }
+    }
+    void release_weak() noexcept {
+        if (__atomic_sub_fetch(&weak, 1, __ATOMIC_ACQ_REL) == 0) delete this;
+    }
+    bool try_lock() noexcept {
+        long c = __atomic_load_n(&strong, __ATOMIC_RELAXED);
+        while (c > 0)
+            if (__atomic_compare_exchange_n(&strong, &c, c + 1, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) return true;
+        return false;
+    }
+};
+
+template <class T, class D> struct __shared_ptr_owner : __shared_count {
+    T* p;
+    D d;
+    __shared_ptr_owner(T* x, D y) : p(x), d(y) {}
+    void dispose() noexcept override { d(p); }
+};
+
+template <class T> struct __shared_inplace : __shared_count {
+    alignas(T) unsigned char storage[sizeof(T)];
+    template <class... A> explicit __shared_inplace(A&&... a) { new (storage) T(std::forward<A>(a)...); }
+    T* get() { return reinterpret_cast<T*>(storage); }
+    void dispose() noexcept override { get()->~T(); }
+};
+
+template <class T> class weak_ptr;
+
+template <class T> class shared_ptr {
+public:
+    using element_type = T;
+    constexpr shared_ptr() noexcept = default;
+    constexpr shared_ptr(decltype(nullptr)) noexcept {}
+    template <class U> explicit shared_ptr(U* p) : m_p(p), m_c(new __shared_ptr_owner<U, default_delete<U>>(p, {})) {}
+    template <class U, class D> shared_ptr(U* p, D d) : m_p(p), m_c(new __shared_ptr_owner<U, D>(p, d)) {}
+    shared_ptr(const shared_ptr& o) noexcept : m_p(o.m_p), m_c(o.m_c) { if (m_c) m_c->add_ref(); }
+    template <class U> shared_ptr(const shared_ptr<U>& o) noexcept : m_p(o.m_p), m_c(o.m_c) { if (m_c) m_c->add_ref(); }
+    shared_ptr(shared_ptr&& o) noexcept : m_p(o.m_p), m_c(o.m_c) { o.m_p = nullptr; o.m_c = nullptr; }
+    template <class U> shared_ptr(shared_ptr<U>&& o) noexcept : m_p(o.m_p), m_c(o.m_c) { o.m_p = nullptr; o.m_c = nullptr; }
+    template <class U, class D> shared_ptr(unique_ptr<U, D>&& u) : shared_ptr(u.release()) {}
+    template <class U> shared_ptr(const shared_ptr<U>& o, T* alias) noexcept : m_p(alias), m_c(o.m_c) { if (m_c) m_c->add_ref(); }
+    ~shared_ptr() { if (m_c) m_c->release(); }
+    shared_ptr& operator=(shared_ptr o) noexcept { swap(o); return *this; }
+    void swap(shared_ptr& o) noexcept { std::swap(m_p, o.m_p); std::swap(m_c, o.m_c); }
+    void reset() noexcept { shared_ptr().swap(*this); }
+    template <class U> void reset(U* p) { shared_ptr(p).swap(*this); }
+    T* get() const noexcept { return m_p; }
+    T& operator*() const noexcept { return *m_p; }
+    T* operator->() const noexcept { return m_p; }
+    explicit operator bool() const noexcept { return m_p != nullptr; }
+    long use_count() const noexcept { return m_c ? __atomic_load_n(&m_c->strong, __ATOMIC_RELAXED) : 0; }
+    friend bool operator==(const shared_ptr& a, const shared_ptr& b) { return a.m_p == b.m_p; }
+    friend bool operator==(const shared_ptr& a, decltype(nullptr)) { return !a.m_p; }
+
+private:
+    template <class U> friend class shared_ptr;
+    template <class U> friend class weak_ptr;
+    template <class U, class... A> friend shared_ptr<U> make_shared(A&&... a);
+    template <class U, class V> friend shared_ptr<U> static_pointer_cast(const shared_ptr<V>& p) noexcept;
+    template <class U, class V> friend shared_ptr<U> dynamic_pointer_cast(const shared_ptr<V>& p) noexcept;
+    T* m_p = nullptr;
+    __shared_count* m_c = nullptr;
+};
+
+template <class T, class... A> shared_ptr<T> make_shared(A&&... a) {
+    auto* c = new __shared_inplace<T>(std::forward<A>(a)...);
+    shared_ptr<T> r;
+    r.m_p = c->get();
+    r.m_c = c;
+    return r;
+}
+
+template <class T, class U> shared_ptr<T> static_pointer_cast(const shared_ptr<U>& p) noexcept {
+    return shared_ptr<T>(p, static_cast<T*>(p.get()));
+}
+template <class T, class U> shared_ptr<T> dynamic_pointer_cast(const shared_ptr<U>& p) noexcept {
+    T* t = dynamic_cast<T*>(p.get());
+    return t ? shared_ptr<T>(p, t) : shared_ptr<T>();
+}
+
+template <class T> class weak_ptr {
+public:
+    constexpr weak_ptr() noexcept = default;
+    weak_ptr(const shared_ptr<T>& s) noexcept : m_p(s.m_p), m_c(s.m_c) { if (m_c) m_c->add_weak(); }
+    weak_ptr(const weak_ptr& o) noexcept : m_p(o.m_p), m_c(o.m_c) { if (m_c) m_c->add_weak(); }
+    ~weak_ptr() { if (m_c) m_c->release_weak(); }
+    weak_ptr& operator=(const weak_ptr& o) noexcept { weak_ptr(o).swap(*this); return *this; }
+    void swap(weak_ptr& o) noexcept { std::swap(m_p, o.m_p); std::swap(m_c, o.m_c); }
+    bool expired() const noexcept { return !m_c || __atomic_load_n(&m_c->strong, __ATOMIC_RELAXED) == 0; }
+    shared_ptr<T> lock() const noexcept {
+        shared_ptr<T> r;
+        if (m_c && m_c->try_lock()) { r.m_p = m_p; r.m_c = m_c; }
+        return r;
+    }
+
+private:
+    T* m_p = nullptr;
+    __shared_count* m_c = nullptr;
+};
+
+template <class T> constexpr T* addressof(T& v) noexcept { return __builtin_addressof(v); }
+
+} // namespace std

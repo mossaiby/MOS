@@ -6,3 +6,5 @@
 *.mos
 /sdk/lib/
 /sdk/include/
+/sdk/bin/mosfs
+/sdk/examples/*.mos

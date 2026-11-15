@@ -1,0 +1,8 @@
+// MOS libc++ <csetjmp>: C library names in namespace std.
+#pragma once
+#include <setjmp.h>
+namespace std {
+using ::jmp_buf;
+using ::setjmp;
+using ::longjmp;
+} // namespace std

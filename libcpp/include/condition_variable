@@ -1,0 +1,39 @@
+// MOS libc++ <condition_variable>
+#pragma once
+#include <mutex>
+#include <chrono>
+
+namespace std {
+
+enum class cv_status { no_timeout, timeout };
+
+class condition_variable {
+public:
+    condition_variable() noexcept : c(PTHREAD_COND_INITIALIZER) {}
+    void notify_one() noexcept { pthread_cond_signal(&c); }
+    void notify_all() noexcept { pthread_cond_broadcast(&c); }
+    void wait(unique_lock<mutex>& l) { pthread_cond_wait(&c, l.mutex()->native_handle()); }
+    template <class P> void wait(unique_lock<mutex>& l, P pred) { while (!pred()) wait(l); }
+    template <class R, class Per> cv_status wait_for(unique_lock<mutex>& l, const chrono::duration<R, Per>& d) {
+        chrono::milliseconds ms = d;
+        timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        long long t = now.tv_sec * 1000LL + now.tv_nsec / 1000000 + ms.count();
+        timespec abs{(time_t)(t / 1000), (long)(t % 1000) * 1000000L};
+        return pthread_cond_timedwait(&c, l.mutex()->native_handle(), &abs) ? cv_status::timeout : cv_status::no_timeout;
+    }
+    template <class R, class Per, class P> bool wait_for(unique_lock<mutex>& l, const chrono::duration<R, Per>& d, P pred) {
+        auto end = chrono::steady_clock::now() + chrono::milliseconds(d);
+        while (!pred()) {
+            auto now = chrono::steady_clock::now();
+            if (!(now < end)) return pred();
+            wait_for(l, end - now);
+        }
+        return true;
+    }
+
+private:
+    pthread_cond_t c;
+};
+
+} // namespace std

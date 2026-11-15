@@ -1,0 +1,26 @@
+// MOS libc++ <initializer_list> — layout required by the compiler (pointer + length).
+#pragma once
+#include <cstddef>
+
+namespace std {
+template <class E> class initializer_list {
+public:
+    using value_type = E;
+    using reference = const E&;
+    using const_reference = const E&;
+    using size_type = size_t;
+    using iterator = const E*;
+    using const_iterator = const E*;
+    constexpr initializer_list() noexcept : m_array(nullptr), m_len(0) {}
+    constexpr size_t size() const noexcept { return m_len; }
+    constexpr const E* begin() const noexcept { return m_array; }
+    constexpr const E* end() const noexcept { return m_array + m_len; }
+
+private:
+    constexpr initializer_list(const E* a, size_t l) : m_array(a), m_len(l) {}
+    const E* m_array;
+    size_t m_len;
+};
+template <class E> constexpr const E* begin(initializer_list<E> il) noexcept { return il.begin(); }
+template <class E> constexpr const E* end(initializer_list<E> il) noexcept { return il.end(); }
+} // namespace std

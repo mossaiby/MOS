@@ -1,0 +1,18 @@
+// MOS libc++ <cctype>: C library names in namespace std.
+#pragma once
+#include <ctype.h>
+namespace std {
+using ::isalnum;
+using ::isalpha;
+using ::isdigit;
+using ::isxdigit;
+using ::isspace;
+using ::isupper;
+using ::islower;
+using ::isprint;
+using ::ispunct;
+using ::iscntrl;
+using ::isgraph;
+using ::toupper;
+using ::tolower;
+} // namespace std

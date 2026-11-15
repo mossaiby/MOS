@@ -1,0 +1,138 @@
+// MOS libc++ <algorithm> (subset)
+#pragma once
+#include <utility>
+#include <iterator>
+#include <functional>
+
+namespace std {
+
+template <class T> constexpr const T& min(const T& a, const T& b) { return b < a ? b : a; }
+template <class T> constexpr const T& max(const T& a, const T& b) { return a < b ? b : a; }
+template <class T> constexpr T min(initializer_list<T> l) { T m = *l.begin(); for (auto& v : l) if (v < m) m = v; return m; }
+template <class T> constexpr T max(initializer_list<T> l) { T m = *l.begin(); for (auto& v : l) if (m < v) m = v; return m; }
+template <class T> constexpr const T& clamp(const T& v, const T& lo, const T& hi) { return v < lo ? lo : hi < v ? hi : v; }
+
+template <class It, class T> constexpr It find(It f, It l, const T& v) { for (; f != l; ++f) if (*f == v) return f; return l; }
+template <class It, class P> constexpr It find_if(It f, It l, P p) { for (; f != l; ++f) if (p(*f)) return f; return l; }
+template <class It, class P> constexpr It find_if_not(It f, It l, P p) { for (; f != l; ++f) if (!p(*f)) return f; return l; }
+template <class It, class T> constexpr ptrdiff_t count(It f, It l, const T& v) { ptrdiff_t n = 0; for (; f != l; ++f) if (*f == v) n++; return n; }
+template <class It, class P> constexpr ptrdiff_t count_if(It f, It l, P p) { ptrdiff_t n = 0; for (; f != l; ++f) if (p(*f)) n++; return n; }
+template <class It, class P> constexpr bool all_of(It f, It l, P p) { return find_if_not(f, l, p) == l; }
+template <class It, class P> constexpr bool any_of(It f, It l, P p) { return find_if(f, l, p) != l; }
+template <class It, class P> constexpr bool none_of(It f, It l, P p) { return find_if(f, l, p) == l; }
+template <class It, class F> constexpr F for_each(It f, It l, F fn) { for (; f != l; ++f) fn(*f); return fn; }
+template <class I, class O> constexpr O copy(I f, I l, O o) { for (; f != l; ++f, ++o) *o = *f; return o; }
+template <class I, class O, class P> constexpr O copy_if(I f, I l, O o, P p) { for (; f != l; ++f) if (p(*f)) { *o = *f; ++o; } return o; }
+template <class I, class O> constexpr O move(I f, I l, O o) { for (; f != l; ++f, ++o) *o = std::move(*f); return o; }
+template <class I, class O> constexpr O copy_backward(I f, I l, O o) { while (f != l) *--o = *--l; return o; }
+template <class I, class O> constexpr O move_backward(I f, I l, O o) { while (f != l) *--o = std::move(*--l); return o; }
+template <class It, class T> constexpr void fill(It f, It l, const T& v) { for (; f != l; ++f) *f = v; }
+template <class I, class O, class F> constexpr O transform(I f, I l, O o, F fn) { for (; f != l; ++f, ++o) *o = fn(*f); return o; }
+template <class I1, class I2> constexpr bool equal(I1 f1, I1 l1, I2 f2) { for (; f1 != l1; ++f1, ++f2) if (!(*f1 == *f2)) return false; return true; }
+template <class It> constexpr void reverse(It f, It l) { while (f != l && f != --l) { swap(*f, *l); ++f; } }
+template <class It, class T> constexpr It remove(It f, It l, const T& v) {
+    It o = f;
+    for (; f != l; ++f) if (!(*f == v)) { *o = std::move(*f); ++o; }
+    return o;
+}
+template <class It, class P> constexpr It remove_if(It f, It l, P p) {
+    It o = f;
+    for (; f != l; ++f) if (!p(*f)) { *o = std::move(*f); ++o; }
+    return o;
+}
+template <class It> constexpr It unique(It f, It l) {
+    if (f == l) return l;
+    It o = f;
+    while (++f != l) if (!(*o == *f)) *++o = std::move(*f);
+    return ++o;
+}
+template <class It, class C> constexpr It max_element(It f, It l, C c) { It b = f; for (; f != l; ++f) if (c(*b, *f)) b = f; return b; }
+template <class It> constexpr It max_element(It f, It l) { return max_element(f, l, less<>()); }
+template <class It, class C> constexpr It min_element(It f, It l, C c) { It b = f; for (; f != l; ++f) if (c(*f, *b)) b = f; return b; }
+template <class It> constexpr It min_element(It f, It l) { return min_element(f, l, less<>()); }
+
+template <class It, class T, class C> constexpr It lower_bound(It f, It l, const T& v, C c) {
+    auto n = l - f;
+    while (n > 0) {
+        auto h = n / 2;
+        It m = f + h;
+        if (c(*m, v)) { f = m + 1; n -= h + 1; } else n = h;
+    }
+    return f;
+}
+template <class It, class T> constexpr It lower_bound(It f, It l, const T& v) { return lower_bound(f, l, v, less<>()); }
+template <class It, class T, class C> constexpr It upper_bound(It f, It l, const T& v, C c) {
+    auto n = l - f;
+    while (n > 0) {
+        auto h = n / 2;
+        It m = f + h;
+        if (!c(v, *m)) { f = m + 1; n -= h + 1; } else n = h;
+    }
+    return f;
+}
+template <class It, class T> constexpr It upper_bound(It f, It l, const T& v) { return upper_bound(f, l, v, less<>()); }
+template <class It, class T> constexpr bool binary_search(It f, It l, const T& v) {
+    It i = lower_bound(f, l, v);
+    return i != l && !(v < *i);
+}
+
+namespace detail {
+template <class It, class C> void insertion_sort(It f, It l, C c) {
+    if (f == l) return;
+    for (It i = f + 1; i != l; ++i) {
+        auto v = std::move(*i);
+        It j = i;
+        while (j != f && c(v, *(j - 1))) { *j = std::move(*(j - 1)); --j; }
+        *j = std::move(v);
+    }
+}
+template <class It, class C> void heap_sift(It f, ptrdiff_t i, ptrdiff_t n, C c) {
+    for (;;) {
+        ptrdiff_t m = i, a = 2 * i + 1, b = a + 1;
+        if (a < n && c(*(f + m), *(f + a))) m = a;
+        if (b < n && c(*(f + m), *(f + b))) m = b;
+        if (m == i) return;
+        swap(*(f + i), *(f + m));
+        i = m;
+    }
+}
+template <class It, class C> void heap_sort(It f, It l, C c) {
+    ptrdiff_t n = l - f;
+    for (ptrdiff_t i = n / 2 - 1; i >= 0; i--) heap_sift(f, i, n, c);
+    for (ptrdiff_t e = n - 1; e > 0; e--) { swap(*f, *(f + e)); heap_sift(f, 0, e, c); }
+}
+template <class It, class C> void intro_sort(It f, It l, C c, int depth) {
+    while (l - f > 16) {
+        if (depth-- == 0) { heap_sort(f, l, c); return; }
+        It m = f + (l - f) / 2;
+        // median of three into *f
+        if (c(*m, *f)) swap(*m, *f);
+        if (c(*(l - 1), *m)) { swap(*(l - 1), *m); if (c(*m, *f)) swap(*m, *f); }
+        swap(*f, *m);
+        It i = f + 1, j = l - 1;
+        for (;;) {
+            while (c(*i, *f)) ++i;
+            while (c(*f, *j)) --j;
+            if (!(i < j)) break;
+            swap(*i, *j);
+            ++i;
+            --j;
+        }
+        swap(*f, *j);
+        if (j - f < l - j) { intro_sort(f, j, c, depth); f = j + 1; }
+        else { intro_sort(j + 1, l, c, depth); l = j; }
+    }
+    insertion_sort(f, l, c);
+}
+} // namespace detail
+
+template <class It, class C> void sort(It f, It l, C c) {
+    int depth = 0;
+    for (auto n = l - f; n > 1; n >>= 1) depth += 2;
+    detail::intro_sort(f, l, c, depth);
+}
+template <class It> void sort(It f, It l) { sort(f, l, less<>()); }
+template <class It, class C> void stable_sort(It f, It l, C c) { detail::insertion_sort(f, l, c); }
+template <class It> void stable_sort(It f, It l) { stable_sort(f, l, less<>()); }
+
+} // namespace std

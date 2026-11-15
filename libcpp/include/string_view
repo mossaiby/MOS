@@ -1,0 +1,54 @@
+// MOS libc++ <string_view>
+#pragma once
+#include <cstddef>
+#include <cstring>
+
+namespace std {
+
+class string_view {
+public:
+    static constexpr size_t npos = (size_t)-1;
+    constexpr string_view() noexcept : m_p(""), m_n(0) {}
+    constexpr string_view(const char* s, size_t n) noexcept : m_p(s), m_n(n) {}
+    constexpr string_view(const char* s) noexcept : m_p(s), m_n(__builtin_strlen(s)) {}
+    constexpr const char* data() const noexcept { return m_p; }
+    constexpr size_t size() const noexcept { return m_n; }
+    constexpr size_t length() const noexcept { return m_n; }
+    constexpr bool empty() const noexcept { return m_n == 0; }
+    constexpr const char* begin() const noexcept { return m_p; }
+    constexpr const char* end() const noexcept { return m_p + m_n; }
+    constexpr char operator[](size_t i) const { return m_p[i]; }
+    constexpr char front() const { return m_p[0]; }
+    constexpr char back() const { return m_p[m_n - 1]; }
+    constexpr void remove_prefix(size_t n) { m_p += n; m_n -= n; }
+    constexpr void remove_suffix(size_t n) { m_n -= n; }
+    constexpr string_view substr(size_t pos, size_t n = npos) const {
+        if (pos > m_n) pos = m_n;
+        return string_view(m_p + pos, n < m_n - pos ? n : m_n - pos);
+    }
+    constexpr int compare(string_view o) const noexcept {
+        size_t n = m_n < o.m_n ? m_n : o.m_n;
+        int r = n ? __builtin_memcmp(m_p, o.m_p, n) : 0;
+        if (r) return r;
+        return m_n < o.m_n ? -1 : m_n > o.m_n ? 1 : 0;
+    }
+    constexpr bool starts_with(string_view s) const noexcept { return m_n >= s.m_n && substr(0, s.m_n).compare(s) == 0; }
+    constexpr bool ends_with(string_view s) const noexcept { return m_n >= s.m_n && substr(m_n - s.m_n).compare(s) == 0; }
+    constexpr size_t find(char c, size_t pos = 0) const noexcept {
+        for (size_t i = pos; i < m_n; i++) if (m_p[i] == c) return i;
+        return npos;
+    }
+    constexpr size_t find(string_view s, size_t pos = 0) const noexcept {
+        for (size_t i = pos; i + s.m_n <= m_n; i++) if (substr(i, s.m_n).compare(s) == 0) return i;
+        return npos;
+    }
+    friend constexpr bool operator==(string_view a, string_view b) noexcept { return a.compare(b) == 0; }
+    friend constexpr bool operator!=(string_view a, string_view b) noexcept { return a.compare(b) != 0; }
+    friend constexpr bool operator<(string_view a, string_view b) noexcept { return a.compare(b) < 0; }
+
+private:
+    const char* m_p;
+    size_t m_n;
+};
+
+} // namespace std

@@ -1,0 +1,62 @@
+// MOS libc++ <iostream>: small ostream/istream on top of stdio (not template-based).
+#pragma once
+#include <cstdio>
+#include <string>
+#include <string_view>
+
+namespace std {
+
+class ostream {
+public:
+    explicit ostream(FILE* f) : m_f(f) {}
+    ostream& operator<<(const char* s) { fputs(s ? s : "(null)", m_f); return *this; }
+    ostream& operator<<(const string& s) { fwrite(s.data(), 1, s.size(), m_f); return *this; }
+    ostream& operator<<(string_view s) { fwrite(s.data(), 1, s.size(), m_f); return *this; }
+    ostream& operator<<(char c) { fputc(c, m_f); return *this; }
+    ostream& operator<<(bool b) { fputs(b ? "true" : "false", m_f); return *this; }
+    ostream& operator<<(int v) { fprintf(m_f, "%d", v); return *this; }
+    ostream& operator<<(unsigned v) { fprintf(m_f, "%u", v); return *this; }
+    ostream& operator<<(long v) { fprintf(m_f, "%ld", v); return *this; }
+    ostream& operator<<(unsigned long v) { fprintf(m_f, "%lu", v); return *this; }
+    ostream& operator<<(long long v) { fprintf(m_f, "%lld", v); return *this; }
+    ostream& operator<<(unsigned long long v) { fprintf(m_f, "%llu", v); return *this; }
+    ostream& operator<<(double v) { fprintf(m_f, "%g", v); return *this; }
+    ostream& operator<<(const void* p) { fprintf(m_f, "%p", p); return *this; }
+    ostream& operator<<(ostream& (*manip)(ostream&)) { return manip(*this); }
+    ostream& write(const char* s, size_t n) { fwrite(s, 1, n, m_f); return *this; }
+    ostream& put(char c) { fputc(c, m_f); return *this; }
+    ostream& flush() { fflush(m_f); return *this; }
+
+private:
+    FILE* m_f;
+};
+
+inline ostream& endl(ostream& o) { o.put('\n'); return o.flush(); }
+inline ostream& flush(ostream& o) { return o.flush(); }
+
+class istream {
+public:
+    explicit istream(FILE* f) : m_f(f) {}
+    istream& operator>>(string& s);
+    istream& operator>>(int& v);
+    istream& operator>>(long& v);
+    istream& operator>>(double& v);
+    explicit operator bool() const { return !m_fail; }
+    bool eof() const { return feof(m_f); }
+    friend istream& getline(istream& in, string& s, char delim);
+    friend istream& getline(istream& in, string& s);
+
+private:
+    bool read_token(string& s);
+    FILE* m_f;
+    bool m_fail = false;
+};
+
+istream& getline(istream& in, string& s, char delim);
+istream& getline(istream& in, string& s);
+
+extern ostream cout;
+extern ostream cerr;
+extern istream cin;
+
+} // namespace std

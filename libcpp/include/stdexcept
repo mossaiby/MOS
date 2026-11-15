@@ -1,0 +1,56 @@
+// MOS libc++ <stdexcept> (implemented in libcpp/src/stdexcept.cpp).
+#pragma once
+#include <exception>
+
+namespace std {
+class string;
+
+class logic_error : public exception {
+public:
+    explicit logic_error(const char* what);
+    explicit logic_error(const string& what);
+    logic_error(const logic_error& o);
+    logic_error& operator=(const logic_error& o);
+    ~logic_error() noexcept override;
+    const char* what() const noexcept override;
+
+private:
+    char* m_msg;
+};
+
+class runtime_error : public exception {
+public:
+    explicit runtime_error(const char* what);
+    explicit runtime_error(const string& what);
+    runtime_error(const runtime_error& o);
+    runtime_error& operator=(const runtime_error& o);
+    ~runtime_error() noexcept override;
+    const char* what() const noexcept override;
+
+private:
+    char* m_msg;
+};
+
+#define MOS_DERIVED_ERROR(name, base)                                 \
+    class name : public base {                                        \
+    public:                                                           \
+        explicit name(const char* w) : base(w) {}                     \
+        explicit name(const string& w) : base(w) {}                   \
+    };
+MOS_DERIVED_ERROR(invalid_argument, logic_error)
+MOS_DERIVED_ERROR(domain_error, logic_error)
+MOS_DERIVED_ERROR(length_error, logic_error)
+MOS_DERIVED_ERROR(out_of_range, logic_error)
+MOS_DERIVED_ERROR(range_error, runtime_error)
+MOS_DERIVED_ERROR(overflow_error, runtime_error)
+MOS_DERIVED_ERROR(underflow_error, runtime_error)
+#undef MOS_DERIVED_ERROR
+
+class bad_function_call : public exception {
+public:
+    const char* what() const noexcept override { return "bad_function_call"; }
+};
+
+[[noreturn]] void __throw_out_of_range(const char* what);
+[[noreturn]] void __throw_length_error(const char* what);
+} // namespace std
