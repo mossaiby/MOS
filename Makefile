@@ -43,6 +43,7 @@ KERNEL_OBJ := $(KERNEL_ASM:%.asm=$(OUT)/%.asm.o) $(KERNEL_CXX:%.cpp=$(OUT)/%.o) 
               $(KCOMMON_C:common/%.c=$(OUT)/kernel/common/%.o)
 
 .PHONY: all kernel boot image run run-headless test clean debug libc
+.SECONDARY:
 
 all: image
 
@@ -143,15 +144,26 @@ boot: $(OUT)/boot/stage1.bin $(OUT)/boot/stage2.bin
 
 # ---------------------------------------------------------------- root file system
 # Directory tree sysroot/ plus every program in USER_PROGS (installed as /bin/<name>).
-USER_PROGS := $(OUT)/user/utest.elf
+# Programs: user/bin/NAME.c -> /bin/NAME. Multi-call binaries are installed under several names.
+USER_BIN_SRC := $(wildcard user/bin/*.c)
+USER_BINS    := $(patsubst user/bin/%.c,$(OUT)/user/bin/%.elf,$(USER_BIN_SRC))
+FILEUTILS    := cat cp mv rm mkdir rmdir touch echo wc head grep hexdump sleep
+SYSUTILS     := ps kill free meminfo cpuinfo uname poweroff env
+USER_PROGS   := $(OUT)/user/utest.elf $(USER_BINS)
 FS_MB      := $(shell echo $$(( $(IMG_MB) - 8 )))
 MOSFS_TOOL := $(OUT)/host/mosfs
+
+$(OUT)/user/bin/%.elf: $(OUT)/user/user/bin/%.o $(LIBC_A) $(CRT0)
+	@mkdir -p $(dir $@)
+	$(call link_user,$@,$<)
 
 $(OUT)/rootfs.img: $(USER_PROGS) $(MOSFS_TOOL) $(shell find sysroot -type f 2>/dev/null)
 	$(MOSFS_TOOL) mkfs $@ $(FS_MB) MOSROOT
 	$(MOSFS_TOOL) import $@ sysroot /
 	$(MOSFS_TOOL) mkdir $@ /bin
 	for p in $(USER_PROGS); do $(MOSFS_TOOL) put $@ $$p /bin/$$(basename $$p .elf) || exit 1; done
+	for t in $(FILEUTILS); do $(MOSFS_TOOL) put $@ $(OUT)/user/bin/fileutils.elf /bin/$$t || exit 1; done
+	for t in $(SYSUTILS); do $(MOSFS_TOOL) put $@ $(OUT)/user/bin/sysutils.elf /bin/$$t || exit 1; done
 	$(MOSFS_TOOL) check $@
 
 IMAGE_DEPS := $(OUT)/boot/stage1.bin $(OUT)/boot/stage2.bin $(OUT)/kernel.bin tools/mkimage.py $(OUT)/rootfs.img
@@ -179,7 +191,7 @@ run-headless: $(OUT)/mos.img
 debug: $(OUT)/mos.img
 	$(QEMU_BASE) -drive file=$<,format=raw,if=ide -serial stdio -s -S
 
-test: $(OUT)/mos-test.img
+test: $(OUT)/mos-test.img $(OUT)/mos.img
 	$(PY) tests/run_tests.py --build $(OUT)
 
 clean:

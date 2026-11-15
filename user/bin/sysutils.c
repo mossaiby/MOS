@@ -1,0 +1,75 @@
+/* Multi-call system utilities (argv[0] selects): ps kill free meminfo cpuinfo uname poweroff env */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <signal.h>
+#include <mos/mos.h>
+
+static int ps(void) {
+    mos_procinfo p[128];
+    int n = mos_proc_list(p, 128);
+    if (n < 0) { perror("ps"); return 1; }
+    printf("  PID  PPID THR STATE    CPU(ms) NAME\n");
+    for (int i = 0; i < n; i++)
+        printf("%5d %5d %3u %-7s %8lu %s\n", p[i].pid, p[i].ppid, p[i].threads, p[i].state ? "zombie" : "running",
+               (unsigned long)p[i].cpu_ticks, p[i].name);
+    return 0;
+}
+
+static int kill_cmd(int argc, char** argv) {
+    int r = 0;
+    for (int i = 1; i < argc; i++) {
+        if (argv[i][0] == '-') continue;
+        if (kill(atoi(argv[i]), SIGTERM)) { perror(argv[i]); r = 1; }
+    }
+    return r;
+}
+
+static int free_cmd(int verbose) {
+    mos_sysinfo s;
+    if (mos_get_sysinfo(&s)) { perror("sysinfo"); return 1; }
+    unsigned long total = s.total_mem >> 10, freek = s.free_mem >> 10;
+    if (!verbose) {
+        printf("            total       used       free\n");
+        printf("Mem: %12lu %10lu %10lu  KiB\n", total, total - freek, freek);
+        return 0;
+    }
+    printf("MemTotal:     %10lu KiB\n", total);
+    printf("MemFree:      %10lu KiB\n", freek);
+    printf("MemUsed:      %10lu KiB\n", total - freek);
+    printf("KernelHeap:   %10lu KiB\n", (unsigned long)(s.kernel_heap >> 10));
+    printf("Processes:    %10u\n", s.procs);
+    printf("Uptime:       %10lu s\n", (unsigned long)(s.uptime_ms / 1000));
+    return 0;
+}
+
+static int cpuinfo(void) {
+    mos_sysinfo s;
+    if (mos_get_sysinfo(&s)) { perror("sysinfo"); return 1; }
+    printf("CPUs:    %u\nVendor:  %s\nModel:   %s\n", s.cpus, s.cpu_vendor, s.cpu_brand[0] ? s.cpu_brand : "(unknown)");
+    return 0;
+}
+
+static int uname_cmd(int argc, char** argv) {
+    mos_utsname u;
+    mos_uname(&u);
+    if (argc > 1 && !strcmp(argv[1], "-a")) printf("%s %s %s %s\n", u.sysname, u.release, u.version, u.machine);
+    else puts(u.sysname);
+    return 0;
+}
+
+int main(int argc, char** argv) {
+    const char* n = strrchr(argv[0], '/');
+    n = n ? n + 1 : argv[0];
+    if (!strcmp(n, "sysutils") && argc > 1) { argv++; argc--; n = argv[0]; }
+    if (!strcmp(n, "ps")) return ps();
+    if (!strcmp(n, "kill")) return kill_cmd(argc, argv);
+    if (!strcmp(n, "free")) return free_cmd(0);
+    if (!strcmp(n, "meminfo")) return free_cmd(1);
+    if (!strcmp(n, "cpuinfo")) return cpuinfo();
+    if (!strcmp(n, "uname")) return uname_cmd(argc, argv);
+    if (!strcmp(n, "env")) { for (char** e = environ; *e; e++) puts(*e); return 0; }
+    if (!strcmp(n, "poweroff")) { fflush(stdout); return mos_poweroff(argc > 1 ? atoi(argv[1]) : 0); }
+    fprintf(stderr, "sysutils: unknown tool '%s'\n", n);
+    return 2;
+}

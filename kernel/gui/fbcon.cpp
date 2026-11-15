@@ -12,7 +12,12 @@ static uint32_t* g_fb;
 static uint32_t g_w, g_h, g_pitch; // pitch in pixels
 static uint32_t g_cols, g_rows, g_cx, g_cy;
 static bool g_enabled;
-static constexpr uint32_t FG = 0xD0D0D0, BG = 0x101828;
+static constexpr uint32_t DEF_FG = 0xD0D0D0, BG = 0x101828;
+static uint32_t FG = DEF_FG;
+static const uint32_t k_ansi[16] = {0x000000, 0xCD3131, 0x0DBC79, 0xE5E510, 0x2472C8, 0xBC3FBC, 0x11A8CD, 0xE5E5E5,
+                                    0x666666, 0xF14C4C, 0x23D18B, 0xF5F543, 0x3B8EEA, 0xD670D6, 0x29B8DB, 0xFFFFFF};
+static int g_esc;            // 0 none, 1 got ESC, 2 in CSI
+static int g_params[4], g_nparams;
 
 static void draw_glyph(uint32_t col, uint32_t row, unsigned char c) {
     const uint8_t* g = &kern::g_font[c * 16];
@@ -24,6 +29,11 @@ static void draw_glyph(uint32_t col, uint32_t row, unsigned char c) {
     }
 }
 
+static void fill_rows(uint32_t r0, uint32_t r1) {
+    for (uint32_t y = r0 * 16; y < r1 * 16 && y < g_h; y++)
+        for (uint32_t x = 0; x < g_w; x++) g_fb[y * g_pitch + x] = BG;
+}
+
 static void scroll() {
     uint32_t line = 16 * g_pitch;
     memmove(g_fb, g_fb + line, (size_t)(g_rows - 1) * line * 4);
@@ -32,8 +42,58 @@ static void scroll() {
     g_cy = g_rows - 1;
 }
 
+// Minimal ANSI/VT100: CSI n J (clear), H (home/position), K (erase line), m (SGR colours).
+static void csi(char final) {
+    int p0 = g_nparams ? g_params[0] : 0;
+    switch (final) {
+    case 'J':
+        if (p0 == 2) { fill_rows(0, g_rows); g_cx = g_cy = 0; }
+        break;
+    case 'H':
+        g_cy = g_nparams > 0 && g_params[0] ? g_params[0] - 1 : 0;
+        g_cx = g_nparams > 1 && g_params[1] ? g_params[1] - 1 : 0;
+        if (g_cy >= g_rows) g_cy = g_rows - 1;
+        if (g_cx >= g_cols) g_cx = g_cols - 1;
+        break;
+    case 'K':
+        for (uint32_t x = g_cx; x < g_cols; x++) draw_glyph(x, g_cy, ' ');
+        break;
+    case 'm':
+        if (!g_nparams) FG = DEF_FG;
+        for (int i = 0; i < g_nparams; i++) {
+            int v = g_params[i];
+            if (v == 0) FG = DEF_FG;
+            else if (v >= 30 && v <= 37) FG = k_ansi[v - 30];
+            else if (v >= 90 && v <= 97) FG = k_ansi[v - 90 + 8];
+            else if (v == 39) FG = DEF_FG;
+        }
+        break;
+    }
+}
+
 static void putc(char c) {
     if (!g_enabled) return;
+    if (g_esc == 1) {
+        g_esc = c == '[' ? 2 : 0;
+        g_nparams = 0;
+        g_params[0] = 0;
+        return;
+    }
+    if (g_esc == 2) {
+        if (c >= '0' && c <= '9') {
+            if (!g_nparams) g_nparams = 1;
+            g_params[g_nparams - 1] = g_params[g_nparams - 1] * 10 + (c - '0');
+        } else if (c == ';') {
+            if (!g_nparams) g_nparams = 1;
+            if (g_nparams < 4) g_params[g_nparams++] = 0;
+        } else {
+            csi(c);
+            g_esc = 0;
+        }
+        return;
+    }
+    if (c == 27) { g_esc = 1; return; }
+    if (c == 8) { if (g_cx) g_cx--; return; }
     if (c == '\n') {
         g_cx = 0;
         if (++g_cy >= g_rows) scroll();

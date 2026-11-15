@@ -66,6 +66,93 @@ def run_qemu(image, smp, mem, timeout, log_path, extra, results, label):
     results.append(Result("boot-" + label, "boot", ok, detail))
 
 
+ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def run_shell_session(build, results):
+    """Boot the normal image, drive /bin/sh over the serial console, check outputs."""
+    import shutil
+    import threading
+    src = os.path.join(build, "mos.img")
+    img = os.path.join(build, "mos-shelltest.img")
+    if not os.path.exists(src):
+        results.append(Result("shell-image", "shell", False, "mos.img missing"))
+        return
+    shutil.copyfile(src, img)
+    cmd = ["qemu-system-x86_64", "-machine", "pc", "-smp", "2", "-m", "512M",
+           "-drive", "file=%s,format=raw,if=ide" % img, "-serial", "stdio", "-display", "none",
+           "-no-reboot", "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"]
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    buf = bytearray()
+    lock = threading.Lock()
+
+    def reader():
+        while True:
+            b = p.stdout.read1(4096) if hasattr(p.stdout, "read1") else p.stdout.read(1)
+            if not b:
+                break
+            with lock:
+                buf.extend(b)
+
+    threading.Thread(target=reader, daemon=True).start()
+
+    def text():
+        with lock:
+            return ANSI.sub("", buf.decode("utf-8", "replace")).replace("\r", "")
+
+    def wait_for(s, timeout=30):
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            if s in text():
+                return True
+            time.sleep(0.1)
+        return False
+
+    booted = wait_for("$ ", 60)
+    results.append(Result("shell_prompt", "shell", booted, "" if booted else text()[-300:]))
+    # (command, expected substring in the output that follows)
+    script = [
+        ("echo hello-from-mos", "hello-from-mos"),
+        ("cd /tmp; pwd", "/tmp"),
+        ("echo 'line one' > a.txt; echo two >> a.txt; cat a.txt", "line one\ntwo"),
+        ("cat a.txt | grep two | wc", "1 1 4"),
+        ("mkdir -p d1/d2; cp a.txt d1/d2/b.txt; ls d1/d2", "b.txt"),
+        ("mv d1/d2/b.txt c.txt; cat c.txt | head -n 1", "line one"),
+        ("rm -r d1; ls", "c.txt"),
+        ("export GREETING=hi; echo \"$GREETING there\" $?", "hi there 0"),
+        ("nosuchcmd", "command not found"),
+        ("uname -a", "MOS"),
+        ("cpuinfo", "CPUs:    2"),
+        ("free", "Mem:"),
+        ("ps", "sh"),
+        ("export MOS_TEST=1; utest hello > /tmp/u.log; grep -c FAIL /tmp/u.log", "\n0\n"),
+    ]
+    for c, expect in script:
+        if not booted:
+            break
+        mark = len(text())
+        p.stdin.write((c + "\r").encode())
+        p.stdin.flush()
+        t0 = time.time()
+        ok = False
+        while time.time() - t0 < 30:
+            out = text()[mark:]
+            if expect in out and out.rstrip().endswith("$"):
+                ok = True
+                break
+            time.sleep(0.1)
+        results.append(Result("sh: " + c, "shell", ok, "" if ok else repr(text()[mark:][-200:])))
+    p.stdin.write(b"poweroff 0\r")
+    p.stdin.flush()
+    try:
+        code = p.wait(timeout=20)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        code = None
+    results.append(Result("shell_poweroff", "shell", code == 1, "qemu exit %s" % code))
+    open(os.path.join(build, "shell-session.log"), "w").write(text())
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--build", default="build/debug")
@@ -80,6 +167,8 @@ def main():
     for smp in (1, 4):
         run_qemu(image, smp, "512M", a.timeout, os.path.join(build, "serial-smp%d.log" % smp), [], results,
                  "smp%d" % smp)
+
+    run_shell_session(build, results)
 
     # Disk persistence: both boots used the same image; the boot counter must have advanced.
     counts = []
