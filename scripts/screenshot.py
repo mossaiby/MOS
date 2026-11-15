@@ -41,6 +41,8 @@ def main():
     while i < len(a):
         steps.append((a[i], a[i + 1]))
         i += 2
+    extra = [v for k, v in steps if k == "--qemu"]
+    steps = [st for st in steps if st[0] != "--qemu"]
     if not any(s[0] == "--shot" for s in steps):
         steps.append(("--wait", "8"))
         steps.append(("--shot", out))
@@ -51,7 +53,7 @@ def main():
     qemu = subprocess.Popen(["qemu-system-x86_64", "-machine", "pc", "-smp", "2", "-m", "512M",
                              "-drive", "file=%s,format=raw,if=ide" % disk, "-display", "none",
                              "-serial", "file:" + os.path.join(tmp, "serial.log"),
-                             "-monitor", "unix:%s,server,nowait" % sock, "-no-reboot"])
+                             "-monitor", "unix:%s,server,nowait" % sock, "-no-reboot"] + " ".join(extra).split())
     for _ in range(50):
         if os.path.exists(sock):
             break

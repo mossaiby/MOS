@@ -3,11 +3,13 @@
 #include "drivers/pci.h"
 #include "gui/gui.h"
 #include "net/net.h"
+#include "drivers/usb.h"
 
 namespace kern {
 void subsystems_late_init() {
     dev::pci::enumerate();
     input::ps2_init();
+    usb::init();
     gui::init();
     net::init();
 }

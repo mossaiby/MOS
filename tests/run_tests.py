@@ -41,7 +41,9 @@ def run_qemu(image, smp, mem, timeout, log_path, extra, results, label):
            "-drive", "file=%s,format=raw,if=ide" % image,
            "-serial", "file:" + log_path, "-display", "none", "-no-reboot",
            "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04",
-           "-netdev", "user,id=n0", "-device", "e1000,netdev=n0"] + extra
+           "-netdev", "user,id=n0", "-device", "e1000,netdev=n0",
+           "-device", "piix3-usb-uhci,id=uhci", "-device", "usb-kbd,bus=uhci.0,port=1",
+           "-device", "usb-tablet,bus=uhci.0,port=2"] + extra
     t0 = time.time()
     try:
         p = subprocess.run(cmd, timeout=timeout, capture_output=True, text=True)
