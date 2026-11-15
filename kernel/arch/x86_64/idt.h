@@ -30,6 +30,9 @@ void set_handler(int vector, InterruptHandler h);
 extern bool (*user_fault_hook)(InterruptFrame* f);
 // Called for page faults before panicking; returns true if resolved.
 extern bool (*page_fault_hook)(InterruptFrame* f, uint64_t addr);
+// Called (interrupts disabled) before every return to user mode from an interrupt or
+// exception: signal delivery.
+extern void (*user_return_hook)(InterruptFrame* f);
 
 void dump_frame(const InterruptFrame* f);
 

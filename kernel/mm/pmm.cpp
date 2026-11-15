@@ -1,4 +1,6 @@
-// Physical page allocator: one bit per 4 KiB frame (1 = used).
+// Physical page allocator: one bit per 4 KiB frame (1 = used), plus a 16-bit share count per
+// frame for copy-on-write. A used frame with share count 0 has exactly one owner; page_ref()
+// adds owners and free_page() drops one owner, releasing the frame when the last one goes.
 #include "mm/mm.h"
 #include "core/log.h"
 #include "core/spinlock.h"
@@ -10,6 +12,7 @@ extern "C" char __kernel_end[];
 namespace mm {
 
 static uint64_t* g_bitmap;     // accessed through the boot identity/kernel map, then direct map
+static uint16_t* g_refs;       // extra owners per frame (same placement rules as the bitmap)
 static uint64_t g_frames;      // number of frames covered
 static uint64_t g_free;
 static uint64_t g_total_usable;
@@ -37,8 +40,13 @@ void pmm_init() {
     uint64_t kend_phys = align_up(kernel_virt_to_phys(__kernel_end), PAGE_SIZE);
     uint64_t bitmap_phys = kend_phys;
     if (bitmap_phys + bitmap_bytes > 0x40000000) kern::panic("pmm: bitmap does not fit in first GiB");
+    uint64_t refs_bytes = align_up(g_frames * sizeof(uint16_t), PAGE_SIZE);
+    if (bitmap_phys + bitmap_bytes + refs_bytes > 0x40000000) kern::panic("pmm: share counts do not fit in first GiB");
     g_bitmap = reinterpret_cast<uint64_t*>(bitmap_phys + KERNEL_VMA);
     memset(g_bitmap, 0xFF, bitmap_bytes);
+    g_refs = reinterpret_cast<uint16_t*>(bitmap_phys + bitmap_bytes + KERNEL_VMA);
+    memset(g_refs, 0, refs_bytes);
+    bitmap_bytes += refs_bytes; // reserved together below
 
     for (uint32_t i = 0; i < bi.mmap_count; i++) {
         auto& e = kern::g_mmap[i];
@@ -68,6 +76,7 @@ void pmm_init() {
 // Called by vmm_init once the direct map is live.
 void pmm_relocate_bitmap() {
     g_bitmap = phys_to_virt<uint64_t>((uint64_t)g_bitmap - KERNEL_VMA);
+    g_refs = phys_to_virt<uint16_t>((uint64_t)g_refs - KERNEL_VMA);
 }
 
 static uint64_t find_run(size_t n) {
@@ -114,15 +123,36 @@ uint64_t alloc_page() { return alloc_pages(1); }
 void free_pages(uint64_t phys, size_t n) {
     kern::IrqLockGuard g(g_lock);
     uint64_t f = phys / PAGE_SIZE;
+    size_t freed = 0;
     for (size_t i = 0; i < n; i++) {
         if (f + i >= g_frames || !is_used(f + i)) kern::panic("pmm: double free of frame %lx", (f + i) * PAGE_SIZE);
+        if (g_refs[f + i]) {   // shared: drop one owner only
+            g_refs[f + i]--;
+            continue;
+        }
         set_free(f + i);
+        freed++;
     }
-    g_free += n;
-    if (f < g_hint) g_hint = f;
+    g_free += freed;
+    if (freed && f < g_hint) g_hint = f;
 }
 
 void free_page(uint64_t phys) { free_pages(phys, 1); }
+
+bool page_ref(uint64_t phys) {
+    kern::IrqLockGuard g(g_lock);
+    uint64_t f = phys / PAGE_SIZE;
+    if (f >= g_frames || !is_used(f) || g_refs[f] == 0xFFFF) return false;
+    g_refs[f]++;
+    return true;
+}
+
+uint32_t page_owners(uint64_t phys) {
+    kern::IrqLockGuard g(g_lock);
+    uint64_t f = phys / PAGE_SIZE;
+    if (f >= g_frames || !is_used(f)) return 0;
+    return 1u + g_refs[f];
+}
 uint64_t total_pages() { return g_total_usable; }
 uint64_t free_page_count() { return g_free; }
 uint64_t max_phys_addr() { return g_max_phys; }

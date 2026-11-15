@@ -9,6 +9,7 @@
 #include <mos/syscall.h>
 
 namespace fs { struct File; }
+namespace arch { struct InterruptFrame; }
 
 namespace proc {
 
@@ -39,6 +40,11 @@ struct Process {
     uint64_t image_end;          // end of loaded ELF segments
     uint64_t cpu_ticks;
     ListNode all_link;
+    // signals (signal.cpp); protected by the scheduler lock
+    mos_sigaction sigact[MOS_NSIG];
+    mos_siginfo siginfo[MOS_NSIG];
+    uint64_t sig_pending;        // bit (sig - 1)
+    int term_signal;             // signal that terminated the process (0: normal exit)
 };
 
 void init();
@@ -58,8 +64,16 @@ int spawn_image(const char* name, const uint8_t* elf, size_t len, const SpawnArg
 // Load path from the file system and spawn it.
 int spawn_path(const char* path, const SpawnArgs& args);
 
-int wait(int pid, int* status, int flags);  // pid -1: any child
-int kill(int pid);
+// pid -1: any child. *status = exit code (128 + signal when killed); *term_signal = the
+// terminating signal or 0. Returns pid, 0 (WNOHANG), -ECHILD or -EINTR.
+int wait(int pid, int* status, int flags, int* term_signal = nullptr);
+int kill(int pid);                            // SIGKILL
+// fork(): duplicate the calling process (copy-on-write); the child resumes from `frame`
+// with rax = 0. Returns the child's pid.
+int fork(arch::InterruptFrame* frame);
+// execve(): replace the image of the (single-threaded) calling process. On success the
+// frame is rewritten to enter the new program and 0 is returned.
+int exec(const char* path, const char* const* argv, const char* const* envp, arch::InterruptFrame* frame);
 void on_thread_exit(sched::Thread* t);        // called by sched::exit_current
 [[noreturn]] void exit_process(int code);     // terminate all threads of the current process
 
@@ -70,7 +84,25 @@ int fd_close(Process* p, int fd);
 int list(mos_procinfo* out, int max);
 int count();
 
-// Demand paging for user stacks; returns true if the fault was handled.
+// Demand paging for user stacks and copy-on-write; returns true if the fault was handled.
 bool handle_user_page_fault(uint64_t addr, uint64_t err);
+
+// ---- signals (signal.cpp)
+void signals_init();
+int send_signal(int pid, int sig, int code);  // kill(2): sig 0 = existence check
+void signal_current(int sig);                 // e.g. SIGPIPE for the calling process
+// True if the current thread should abandon a blocking wait (killed, or a deliverable signal).
+bool interrupted();
+void deliver_signals(arch::InterruptFrame* user_frame); // before returning to user mode
+int sys_sigaction(int sig, uint64_t uact, uint64_t uold);
+int sys_sigprocmask(int how, uint64_t uset, uint64_t uold);
+int sys_sigpending(uint64_t uset);
+int sys_sigsuspend(uint64_t mask);
+int64_t sys_sigreturn(arch::InterruptFrame* frame);
+
+// internal (scheduler lock held)
+Process* find_locked(int pid);
+void kill_locked(Process* p, int code);
+void post_signal_locked(Process* p, int sig, const mos_siginfo* info);
 
 } // namespace proc

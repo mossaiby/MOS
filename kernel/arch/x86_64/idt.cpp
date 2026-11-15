@@ -22,6 +22,7 @@ static IdtEntry g_idt[256];
 static InterruptHandler g_handlers[256];
 bool (*user_fault_hook)(InterruptFrame*) = nullptr;
 bool (*page_fault_hook)(InterruptFrame*, uint64_t) = nullptr;
+void (*user_return_hook)(InterruptFrame*) = nullptr;
 
 static const char* const k_exc_names[32] = {
     "#DE divide error", "#DB debug", "NMI", "#BP breakpoint", "#OF overflow", "#BR bound range",
@@ -86,17 +87,21 @@ extern "C" void interrupt_dispatch(arch::InterruptFrame* f) {
     using namespace arch;
     uint64_t v = f->vector;
     if (v < 32) {
-        if (v == 14 && page_fault_hook && page_fault_hook(f, read_cr2())) return;
-        if ((f->cs & 3) && user_fault_hook && user_fault_hook(f)) return;
-        kern::kprintf("\n*** CPU exception: %s\n", k_exc_names[v]);
-        dump_frame(f);
-        kern::panic("unhandled exception %lu (%s) at %lx", v, k_exc_names[v], f->rip);
+        bool handled = (v == 14 && page_fault_hook && page_fault_hook(f, read_cr2())) ||
+                       ((f->cs & 3) && user_fault_hook && user_fault_hook(f));
+        if (!handled) {
+            kern::kprintf("\n*** CPU exception: %s\n", k_exc_names[v]);
+            dump_frame(f);
+            kern::panic("unhandled exception %lu (%s) at %lx", v, k_exc_names[v], f->rip);
+        }
+    } else {
+        // EOI first: handlers may context-switch away (interrupts stay masked via IF=0).
+        if (v >= VEC_IRQ_BASE && v != VEC_SPURIOUS && v != VEC_SYSCALL) lapic_eoi();
+        if (g_handlers[v]) {
+            g_handlers[v](f);
+        } else if (v != VEC_SPURIOUS) {
+            kern::kprintf("[irq] unexpected interrupt vector %lu\n", v);
+        }
     }
-    // EOI first: handlers may context-switch away (interrupts stay masked via IF=0).
-    if (v >= VEC_IRQ_BASE && v != VEC_SPURIOUS && v != VEC_SYSCALL) lapic_eoi();
-    if (g_handlers[v]) {
-        g_handlers[v](f);
-    } else if (v != VEC_SPURIOUS) {
-        kern::kprintf("[irq] unexpected interrupt vector %lu\n", v);
-    }
+    if ((f->cs & 3) && user_return_hook) user_return_hook(f);
 }

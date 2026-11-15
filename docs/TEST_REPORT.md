@@ -1,6 +1,6 @@
 # MOS test report
 
-Generated 2026-11-15 07:55:22
+Generated 2026-11-15 08:12:24
 
 | Test | Subsystem | Result | Details |
 |---|---|---|---|
@@ -32,6 +32,33 @@ Generated 2026-11-15 07:55:22
 | check_final | mosfs | PASS |  |
 | remount_persist | mosfs | PASS |  |
 | check_detects_corruption | mosfs | PASS |  |
+| fork_returns_child_pid@smp1 | process | PASS |  |
+| fork_child_exit_status@smp1 | process | PASS |  |
+| cow_child_sees_its_writes@smp1 | process | PASS |  |
+| cow_parent_memory_intact@smp1 | process | PASS |  |
+| cow_parent_write_after_exit@smp1 | process | PASS |  |
+| fork_exit_releases_memory@smp1 | process | PASS |  |
+| exec_replaces_image@smp1 | process | PASS |  |
+| execvp_path_search@smp1 | process | PASS |  |
+| exec_failure_returns@smp1 | process | PASS |  |
+| handler_runs@smp1 | process | PASS |  |
+| siginfo_delivered@smp1 | process | PASS |  |
+| blocked_signal_pending_then_delivered@smp1 | process | PASS |  |
+| ignored_signal_discarded@smp1 | process | PASS |  |
+| sigkill_not_catchable@smp1 | process | PASS |  |
+| kill_sig0_probe@smp1 | process | PASS |  |
+| fpu_state_preserved@smp1 | process | PASS |  |
+| segv_handler_and_siglongjmp@smp1 | process | PASS |  |
+| segv_default_terminates@smp1 | process | PASS |  |
+| sigterm_default_terminates@smp1 | process | PASS |  |
+| sigkill_terminates@smp1 | process | PASS |  |
+| abort_raises_sigabrt@smp1 | process | PASS |  |
+| sigpipe_default_terminates@smp1 | process | PASS |  |
+| sigpipe_ignored_gives_epipe@smp1 | process | PASS |  |
+| sigstop_ignored@smp1 | process | PASS |  |
+| blocking_read_eintr@smp1 | process | PASS |  |
+| sigsuspend_waits_and_restores_mask@smp1 | process | PASS |  |
+| sigchld_on_child_exit@smp1 | process | PASS |  |
 | pmm_alloc_free | kernel | PASS |  |
 | pmm_contiguous | kernel | PASS |  |
 | vmm_map_translate | kernel | PASS |  |
@@ -59,7 +86,35 @@ Generated 2026-11-15 07:55:22
 | user_process_from_disk | kernel | PASS |  |
 | user_fault_kills_process | kernel | PASS |  |
 | user_cxx_runtime | kernel | PASS |  |
-| boot-smp1 | boot | PASS | 3.4s |
+| user_fork_exec_signals | kernel | PASS |  |
+| boot-smp1 | boot | PASS | 4.2s |
+| fork_returns_child_pid@smp4 | process | PASS |  |
+| fork_child_exit_status@smp4 | process | PASS |  |
+| cow_child_sees_its_writes@smp4 | process | PASS |  |
+| cow_parent_memory_intact@smp4 | process | PASS |  |
+| cow_parent_write_after_exit@smp4 | process | PASS |  |
+| fork_exit_releases_memory@smp4 | process | PASS |  |
+| exec_replaces_image@smp4 | process | PASS |  |
+| execvp_path_search@smp4 | process | PASS |  |
+| exec_failure_returns@smp4 | process | PASS |  |
+| handler_runs@smp4 | process | PASS |  |
+| siginfo_delivered@smp4 | process | PASS |  |
+| blocked_signal_pending_then_delivered@smp4 | process | PASS |  |
+| ignored_signal_discarded@smp4 | process | PASS |  |
+| sigkill_not_catchable@smp4 | process | PASS |  |
+| kill_sig0_probe@smp4 | process | PASS |  |
+| fpu_state_preserved@smp4 | process | PASS |  |
+| segv_handler_and_siglongjmp@smp4 | process | PASS |  |
+| segv_default_terminates@smp4 | process | PASS |  |
+| sigterm_default_terminates@smp4 | process | PASS |  |
+| sigkill_terminates@smp4 | process | PASS |  |
+| abort_raises_sigabrt@smp4 | process | PASS |  |
+| sigpipe_default_terminates@smp4 | process | PASS |  |
+| sigpipe_ignored_gives_epipe@smp4 | process | PASS |  |
+| sigstop_ignored@smp4 | process | PASS |  |
+| blocking_read_eintr@smp4 | process | PASS |  |
+| sigsuspend_waits_and_restores_mask@smp4 | process | PASS |  |
+| sigchld_on_child_exit@smp4 | process | PASS |  |
 | pmm_alloc_free | kernel | PASS |  |
 | pmm_contiguous | kernel | PASS |  |
 | vmm_map_translate | kernel | PASS |  |
@@ -87,13 +142,14 @@ Generated 2026-11-15 07:55:22
 | user_process_from_disk | kernel | PASS |  |
 | user_fault_kills_process | kernel | PASS |  |
 | user_cxx_runtime | kernel | PASS |  |
-| boot-smp4 | boot | PASS | 3.3s |
+| user_fork_exec_signals | kernel | PASS |  |
+| boot-smp4 | boot | PASS | 5.3s |
 | virtio_blk_io@virtio | kernel | PASS |  |
 | virtio_net_present@virtio | kernel | PASS |  |
-| boot-virtio | boot | PASS | 2.5s |
+| boot-virtio | boot | PASS | 4.3s |
 | ahci_io@ahci | kernel | PASS |  |
-| boot-ahci | boot | PASS | 3.0s |
-| boot-q35 | boot | PASS | 2.9s |
+| boot-ahci | boot | PASS | 4.8s |
+| boot-q35 | boot | PASS | 4.8s |
 | shell_prompt | shell | PASS |  |
 | sh: echo hello-from-mos | shell | PASS |  |
 | sh: cd /tmp; pwd | shell | PASS |  |
@@ -109,6 +165,10 @@ Generated 2026-11-15 07:55:22
 | sh: free | shell | PASS |  |
 | sh: ps | shell | PASS |  |
 | sh: export MOS_TEST=1; utest hello > /tmp/u.log; grep -c FAIL /tmp/u.log | shell | PASS |  |
+| sh: ptest > /tmp/p.log; grep -c FAIL /tmp/p.log | shell | PASS |  |
+| sh: kill -l | shell | PASS |  |
+| sh: sleep 25 | shell | PASS |  |
+| sh: echo status=$? | shell | PASS |  |
 | sh: hello a b | shell | PASS |  |
 | sh: hellocpp | shell | PASS |  |
 | sh: threads | shell | PASS |  |
@@ -128,4 +188,4 @@ Generated 2026-11-15 07:55:22
 | shell_poweroff | shell | PASS | qemu exit 1 |
 | disk_persistence_reboot | fs | PASS | boot counts [6, 7, 8, 9, 10] |
 
-**123 passed, 0 failed**
+**183 passed, 0 failed**

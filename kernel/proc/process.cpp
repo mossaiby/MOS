@@ -6,9 +6,12 @@
 #include "gui/gui.h"
 #include "arch/x86_64/idt.h"
 #include "arch/x86_64/cpu.h"
+#include "arch/x86_64/percpu.h"
 #include "core/log.h"
 #include "core/new.h"
 #include "mos_common.h"
+
+extern "C" void fx_save(void*);
 
 namespace proc {
 
@@ -21,7 +24,7 @@ Process* current() {
     return t ? t->process : nullptr;
 }
 
-static Process* find_locked(int pid) {
+Process* find_locked(int pid) {
     list_for_each(n, g_procs) {
         Process* p = container_of(n, Process, all_link);
         if (p->pid == pid) return p;
@@ -40,16 +43,6 @@ static void free_process(Process* p) {
     mm::kfree(p);
 }
 
-static bool user_fault(arch::InterruptFrame* f) {
-    Process* p = current();
-    if (!p) return false;
-    kern::kprintf("[proc] %s (pid %d): %s at rip %lx, addr %lx, error %lx -> killed\n", p->name, p->pid,
-                  f->vector == 14 ? "page fault" : f->vector == 13 ? "general protection fault" : "exception",
-                  f->rip, arch::read_cr2(), f->error);
-    arch::sti();
-    exit_process(128 + (int)f->vector);
-}
-
 static bool page_fault(arch::InterruptFrame* f, uint64_t addr) {
     if (!(f->cs & 3) && addr >= 0x800000000000ull) return false; // kernel fault on kernel address
     return handle_user_page_fault(addr, f->error);
@@ -57,13 +50,14 @@ static bool page_fault(arch::InterruptFrame* f, uint64_t addr) {
 
 void init() {
     g_procs.init();
-    arch::user_fault_hook = user_fault;
     arch::page_fault_hook = page_fault;
+    signals_init();
 }
 
 bool handle_user_page_fault(uint64_t addr, uint64_t err) {
     Process* p = current();
-    if (!p || (err & 1)) return false; // protection violation, not a missing page
+    if (!p) return false;
+    if (err & 1) return (err & 2) && mm::cow_fault(p->as, addr); // write to a present page
     if (addr >= USER_STACK_TOP - USER_STACK_SIZE && addr < USER_STACK_TOP) {
         uint64_t page = mm::align_down(addr, mm::PAGE_SIZE);
         uint64_t f = mm::alloc_page();
@@ -232,7 +226,15 @@ void on_thread_exit(sched::Thread* t) {
     }
     Process* parent = p->ppid ? find_locked(p->ppid) : nullptr;
     bool free_now = p->detached || (p->ppid != 0 && !parent); // ppid 0: kernel waits
-    if (parent) sched::wake_all_locked(&parent->child_wq);
+    if (parent) {
+        sched::wake_all_locked(&parent->child_wq);
+        mos_siginfo info{};
+        info.si_signo = MOS_SIGCHLD;
+        info.si_code = MOS_SI_KERNEL;
+        info.si_pid = p->pid;
+        info.si_status = p->term_signal ? p->term_signal : MOS_WSTATUS_EXIT(p->exit_code);
+        post_signal_locked(parent, MOS_SIGCHLD, &info);
+    }
     if (free_now) {
         g_procs.remove(&p->all_link);
         g_count--;
@@ -243,7 +245,7 @@ void on_thread_exit(sched::Thread* t) {
     if (free_now) free_process(p);
 }
 
-static void kill_locked(Process* p, int code) {
+void kill_locked(Process* p, int code) {
     if (p->zombie) return;
     if (!p->killed) p->exit_code = code;
     p->killed = true;
@@ -269,12 +271,118 @@ int kill(int pid) {
         sched::unlock(f);
         return -MOS_ESRCH;
     }
-    kill_locked(p, 137);
+    if (!p->killed) p->term_signal = MOS_SIGKILL;
+    kill_locked(p, 128 + MOS_SIGKILL);
     sched::unlock(f);
     return 0;
 }
 
-int wait(int pid, int* status, int flags) {
+int fork(arch::InterruptFrame* frame) {
+    Process* p = current();
+    sched::Thread* t = sched::current();
+    void* mem = mm::kcalloc(1, sizeof(Process));
+    if (!mem) return -MOS_ENOMEM;
+    Process* c = new (mem) Process();
+    c->threads.init();
+    strlcpy(c->name, p->name, sizeof c->name);
+    strlcpy(c->cwd, p->cwd, sizeof c->cwd);
+    c->image_end = p->image_end;
+    c->mmap_next = p->mmap_next;
+    c->thread_stack_next = p->thread_stack_next;
+    c->ppid = p->pid;
+    {
+        sched::MutexGuard g(p->fd_lock);
+        for (int i = 0; i < MAX_FDS; i++) {
+            c->fds[i] = p->fds[i];
+            if (c->fds[i]) fs::file_ref(c->fds[i]);
+        }
+    }
+    uint64_t f = sched::lock();
+    memcpy(c->sigact, p->sigact, sizeof c->sigact); // dispositions inherited, pending signals not
+    sched::unlock(f);
+    c->as = mm::clone_address_space(p->as);
+    sched::Thread* ct = nullptr;
+    if (c->as) {
+        // the parent's writable pages just became read-only: drop stale TLB entries
+        arch::write_cr3(arch::read_cr3());
+        if (p->live_threads > 1) arch::tlb_shootdown();
+        alignas(16) uint8_t fx[512];
+        fx_save(fx);
+        arch::InterruptFrame cf = *frame;
+        cf.rax = 0; // fork() returns 0 in the child
+        ct = sched::create_user_thread_from(c, t->name, cf, fx, arch::rdmsr(arch::MSR_FS_BASE));
+    }
+    if (!ct) {
+        for (int i = 0; i < MAX_FDS; i++)
+            if (c->fds[i]) fs::file_unref(c->fds[i]);
+        if (c->as) mm::destroy_address_space(c->as);
+        free_process(c);
+        return -MOS_ENOMEM;
+    }
+    ct->sig_blocked = t->sig_blocked;
+    f = sched::lock();
+    c->pid = g_next_pid++;
+    c->threads.push_back(&ct->proc_link);
+    c->live_threads = 1;
+    g_procs.push_back(&c->all_link);
+    g_count++;
+    int pid = c->pid;
+    sched::unlock(f);
+    sched::start(ct);
+    return pid;
+}
+
+int exec(const char* path, const char* const* argv, const char* const* envp, arch::InterruptFrame* frame) {
+    Process* p = current();
+    if (p->live_threads > 1) return -MOS_EBUSY; // MOS does not tear down sibling threads
+    uint8_t* data = nullptr;
+    size_t len = 0;
+    int r = fs::read_whole_file(path, &data, &len);
+    if (r < 0) return r;
+    mm::AddressSpace* as = mm::create_address_space();
+    if (!as) {
+        mm::kfree(data);
+        return -MOS_ENOMEM;
+    }
+    ElfInfo info;
+    r = elf_load(as, data, len, &info);
+    uint64_t rsp = r == 0 ? setup_stack(as, argv, envp, info) : 0;
+    mm::kfree(data);
+    if (r == 0 && !rsp) r = -MOS_E2BIG;
+    if (r < 0) { // the old image is untouched
+        mm::destroy_address_space(as);
+        return r;
+    }
+    // point of no return
+    gui::on_process_exit(p); // windows belong to the old image
+    mm::AddressSpace* old = p->as;
+    uint64_t f = sched::lock();
+    p->as = as;
+    sched::unlock(f);
+    mm::switch_space(as);
+    mm::destroy_address_space(old);
+    const char* base = strrchr(path, '/');
+    strlcpy(p->name, base ? base + 1 : path, sizeof p->name);
+    p->image_end = info.image_end;
+    p->mmap_next = USER_MMAP_BASE;
+    p->thread_stack_next = USER_THREAD_STACKS;
+    f = sched::lock();
+    for (int s = 1; s < MOS_NSIG; s++) // caught signals revert to the default, ignored stay ignored
+        if (p->sigact[s].handler > MOS_SIG_IGN) memset(&p->sigact[s], 0, sizeof(mos_sigaction));
+    sched::unlock(f);
+    memset(frame, 0, sizeof *frame);
+    frame->rip = info.entry;
+    frame->rsp = rsp;
+    frame->cs = arch::USER_CS;
+    frame->ss = arch::USER_DS;
+    frame->rflags = 0x202;
+    arch::wrmsr(arch::MSR_FS_BASE, 0);
+    sched::current()->fs_base = 0;
+    sched::fpu_reset();
+    return 0;
+}
+
+int wait(int pid, int* status, int flags, int* term_signal) {
     Process* me = current();
     int mypid = me ? me->pid : 0;
     uint64_t f = sched::lock();
@@ -294,6 +402,7 @@ int wait(int pid, int* status, int flags) {
             sched::unlock(f);
             int r = found->pid;
             if (status) *status = found->exit_code;
+            if (term_signal) *term_signal = found->term_signal;
             free_process(found);
             return r;
         }
@@ -306,7 +415,7 @@ int wait(int pid, int* status, int flags) {
             continue;
         }
         sched::block_locked(&me->child_wq);
-        if (me->killed) { sched::unlock(f); return -MOS_EINTR; }
+        if (interrupted()) { sched::unlock(f); return -MOS_EINTR; }
     }
 }
 

@@ -76,3 +76,17 @@ waits for DHCP before driving the shell; (2) `sched_mutex_threads` failed on 2 C
 because idle CPUs only noticed new work on their next timer tick, so short threads all
 ran on one CPU — the scheduler now wakes an idle CPU with a reschedule IPI when it
 enqueues work. 123/123 tests pass.
+
+**Phase 8 — fork, exec, signals.** Frame share counts in the PMM, copy-on-write
+`clone_address_space` and `cow_fault` (also reached from `copy_to_user`, since the
+kernel runs with CR0.WP), `PTE_SHARED` for window surfaces. `fork` copies the
+caller's system-call frame into a new thread (RAX = 0); `execve` builds the new
+image before tearing down the old one. Signals: per-process dispositions and
+pending set, per-thread masks, delivery on every return to user mode via a new
+`user_return_hook` in the interrupt path and at the end of `syscall_dispatch`,
+`mos_ucontext` frames with the FXSAVE image, libc restorer + `SYS_SIGRETURN`.
+CPU exceptions became synchronous signals; ^C now sends SIGINT; pipes raise
+SIGPIPE; exiting children send SIGCHLD; every blocking wait that used to check
+"killed" now checks for any deliverable signal. Wait status switched to the POSIX
+layout (shell `$?` = 128 + signal for killed commands). The 28-check `ptest`
+program passed on its first run on 4 CPUs. 183/183 tests pass.

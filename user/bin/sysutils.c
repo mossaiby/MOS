@@ -16,11 +16,27 @@ static int ps(void) {
     return 0;
 }
 
+static int parse_signal(const char* s) {
+    if (*s >= '0' && *s <= '9') return atoi(s);
+    if (!strncmp(s, "SIG", 3)) s += 3;
+    for (int i = 1; i < NSIG; i++)
+        if (!strcmp(strsignal_name(i) + 3, s)) return i;
+    return -1;
+}
+
 static int kill_cmd(int argc, char** argv) {
-    int r = 0;
+    int r = 0, sig = SIGTERM;
+    if (argc > 1 && !strcmp(argv[1], "-l")) {
+        for (int i = 1; i < NSIG; i++) printf("%2d %s\n", i, strsignal_name(i));
+        return 0;
+    }
     for (int i = 1; i < argc; i++) {
-        if (argv[i][0] == '-') continue;
-        if (kill(atoi(argv[i]), SIGTERM)) { perror(argv[i]); r = 1; }
+        if (argv[i][0] == '-') {
+            sig = parse_signal(argv[i] + 1);
+            if (sig < 0) { fprintf(stderr, "kill: unknown signal %s\n", argv[i]); return 1; }
+            continue;
+        }
+        if (kill(atoi(argv[i]), sig)) { perror(argv[i]); r = 1; }
     }
     return r;
 }

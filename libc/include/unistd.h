@@ -30,6 +30,15 @@ pid_t getppid(void);
 unsigned sleep(unsigned seconds);
 int usleep(unsigned long usec);
 void _exit(int code) __attribute__((noreturn));
+pid_t fork(void);
+int execve(const char* path, char* const argv[], char* const envp[]);
+int execv(const char* path, char* const argv[]);
+int execvp(const char* file, char* const argv[]);
+int execvpe(const char* file, char* const argv[], char* const envp[]);
+int execl(const char* path, const char* arg0, ...);
+int execlp(const char* file, const char* arg0, ...);
+int execle(const char* path, const char* arg0, ...);
+int pause(void);
 int isatty(int fd);
 int access(const char* path, int mode);
 #ifdef __cplusplus

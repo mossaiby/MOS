@@ -17,10 +17,7 @@ struct Pipe {
     sched::WaitQueue rq, wq;
 };
 
-static bool interrupted() {
-    proc::Process* p = proc::current();
-    return p && p->killed;
-}
+static bool interrupted() { return proc::interrupted(); }
 
 static int64_t p_read(File* f, void* out, size_t n) {
     Pipe* p = (Pipe*)f->priv;
@@ -45,7 +42,12 @@ static int64_t p_write(File* f, const void* in, size_t n) {
     size_t done = 0;
     uint64_t fl = sched::lock();
     while (done < n) {
-        if (p->readers == 0) { sched::unlock(fl); return done ? (int64_t)done : -MOS_EPIPE; }
+        if (p->readers == 0) {
+            sched::unlock(fl);
+            if (done) return (int64_t)done;
+            proc::signal_current(MOS_SIGPIPE);
+            return -MOS_EPIPE;
+        }
         if (p->count == PIPE_SIZE) {
             if (f->flags & MOS_O_NONBLOCK) break;
             sched::block_locked(&p->wq);

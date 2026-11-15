@@ -3,8 +3,16 @@ bits 64
 section .text
 global setjmp
 global longjmp
+global __mos_sigreturn
 global _setjmp
 global _longjmp
+; Signal handlers return here (installed as sa_restorer by sigaction()): rsp points at the
+; mos_ucontext pushed by the kernel, which SYS_SIGRETURN (57) restores.
+__mos_sigreturn:
+    mov eax, 57
+    syscall
+    ud2
+
 setjmp:
 _setjmp:
     mov [rdi], rbx

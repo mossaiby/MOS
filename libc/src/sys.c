@@ -28,7 +28,6 @@ int chdir(const char* p) { return (int)R(mos_syscall1(SYS_CHDIR, p)); }
 int truncate(const char* p, off_t len) { return (int)R(mos_syscall2(SYS_TRUNCATE, p, len)); }
 pid_t getpid(void) { return (pid_t)mos_syscall0(SYS_GETPID); }
 pid_t getppid(void) { return (pid_t)mos_syscall0(SYS_GETPPID); }
-int kill(pid_t pid, int sig) { (void)sig; return (int)R(mos_syscall1(SYS_KILL, pid)); }
 int rename(const char* a, const char* b) { return (int)R(mos_syscall2(SYS_RENAME, a, b)); }
 int remove(const char* p) {
     struct stat st;

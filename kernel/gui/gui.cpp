@@ -667,7 +667,7 @@ static int alloc_surface(proc::Process* p, Window* w, uint32_t width, uint32_t h
             return -MOS_ENOMEM;
         }
         mm::map_page(mm::kernel_space(), kva + i * mm::PAGE_SIZE, frames[i], mm::PTE_WRITE | mm::PTE_NX);
-        mm::map_page(p->as, uva + i * mm::PAGE_SIZE, frames[i], mm::PTE_WRITE | mm::PTE_USER | mm::PTE_NX);
+        mm::map_page(p->as, uva + i * mm::PAGE_SIZE, frames[i], mm::PTE_WRITE | mm::PTE_USER | mm::PTE_NX | mm::PTE_SHARED);
     }
     w->surface = (uint32_t*)kva;
     w->frames = frames;
@@ -804,7 +804,7 @@ int next_event(proc::Process* p, int wid, mos_event* ev, uint32_t timeout_ms) {
         uint64_t gen = g_event_gen;
         sched::unlock(f);
         g_lock.unlock();
-        if (p->killed) return -MOS_EINTR;
+        if (proc::interrupted()) return -MOS_EINTR;
         uint64_t now = kern::uptime_ms();
         if (timeout_ms && now >= deadline) return 0;
         f = sched::lock();

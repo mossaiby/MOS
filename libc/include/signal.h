@@ -1,14 +1,115 @@
 #ifndef _SIGNAL_H
 #define _SIGNAL_H
-/* MOS has no POSIX signal delivery yet: kill() terminates the target process. */
+/* POSIX signals on MOS (see docs/KERNEL.md "Signals"). Linux signal numbers; no job
+ * control (stop signals are ignored by default); SA_RESTART is accepted but blocking
+ * calls always fail with EINTR when a handler runs. */
 #include <sys/types.h>
-#define SIGINT 2
-#define SIGKILL 9
-#define SIGTERM 15
+#include <mos/syscall.h>
+
+#define SIGHUP    MOS_SIGHUP
+#define SIGINT    MOS_SIGINT
+#define SIGQUIT   MOS_SIGQUIT
+#define SIGILL    MOS_SIGILL
+#define SIGTRAP   MOS_SIGTRAP
+#define SIGABRT   MOS_SIGABRT
+#define SIGIOT    MOS_SIGABRT
+#define SIGBUS    MOS_SIGBUS
+#define SIGFPE    MOS_SIGFPE
+#define SIGKILL   MOS_SIGKILL
+#define SIGUSR1   MOS_SIGUSR1
+#define SIGSEGV   MOS_SIGSEGV
+#define SIGUSR2   MOS_SIGUSR2
+#define SIGPIPE   MOS_SIGPIPE
+#define SIGALRM   MOS_SIGALRM
+#define SIGTERM   MOS_SIGTERM
+#define SIGSTKFLT MOS_SIGSTKFLT
+#define SIGCHLD   MOS_SIGCHLD
+#define SIGCONT   MOS_SIGCONT
+#define SIGSTOP   MOS_SIGSTOP
+#define SIGTSTP   MOS_SIGTSTP
+#define SIGTTIN   MOS_SIGTTIN
+#define SIGTTOU   MOS_SIGTTOU
+#define SIGURG    MOS_SIGURG
+#define SIGXCPU   MOS_SIGXCPU
+#define SIGXFSZ   MOS_SIGXFSZ
+#define SIGVTALRM MOS_SIGVTALRM
+#define SIGPROF   MOS_SIGPROF
+#define SIGWINCH  MOS_SIGWINCH
+#define SIGIO     MOS_SIGIO
+#define SIGPOLL   MOS_SIGIO
+#define SIGPWR    MOS_SIGPWR
+#define SIGSYS    MOS_SIGSYS
+#define NSIG      MOS_NSIG
+
+#define SA_NOCLDSTOP MOS_SA_NOCLDSTOP
+#define SA_SIGINFO   MOS_SA_SIGINFO
+#define SA_ONSTACK   MOS_SA_ONSTACK
+#define SA_RESTART   MOS_SA_RESTART
+#define SA_NODEFER   MOS_SA_NODEFER
+#define SA_RESETHAND MOS_SA_RESETHAND
+
+#define SIG_BLOCK   MOS_SIG_BLOCK
+#define SIG_UNBLOCK MOS_SIG_UNBLOCK
+#define SIG_SETMASK MOS_SIG_SETMASK
+
+#define SI_USER   MOS_SI_USER
+#define SI_KERNEL MOS_SI_KERNEL
+
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+typedef void (*sighandler_t)(int);
+#define SIG_DFL ((sighandler_t)MOS_SIG_DFL)
+#define SIG_IGN ((sighandler_t)MOS_SIG_IGN)
+#define SIG_ERR ((sighandler_t)-1)
+
+typedef uint64_t sigset_t;
+typedef int sig_atomic_t;
+
+typedef struct {
+    int si_signo;
+    int si_errno;
+    int si_code;
+    pid_t si_pid;
+    void* si_addr;
+    int si_status;
+    int __pad;
+} siginfo_t;
+
+typedef struct {
+    void* ss_sp;
+    int ss_flags;
+    size_t ss_size;
+} stack_t;
+
+typedef mos_ucontext ucontext_t;
+
+struct sigaction {
+    union {
+        void (*sa_handler)(int);
+        void (*sa_sigaction)(int, siginfo_t*, void*);
+    };
+    sigset_t sa_mask;
+    int sa_flags;
+    void (*sa_restorer)(void);
+};
+
 int kill(pid_t pid, int sig);
+int raise(int sig);
+sighandler_t signal(int sig, sighandler_t handler);
+int sigaction(int sig, const struct sigaction* act, struct sigaction* old);
+int sigprocmask(int how, const sigset_t* set, sigset_t* old);
+int pthread_sigmask(int how, const sigset_t* set, sigset_t* old);
+int sigpending(sigset_t* set);
+int sigsuspend(const sigset_t* mask);
+int sigemptyset(sigset_t* set);
+int sigfillset(sigset_t* set);
+int sigaddset(sigset_t* set, int sig);
+int sigdelset(sigset_t* set, int sig);
+int sigismember(const sigset_t* set, int sig);
+const char* strsignal_name(int sig);   /* "SIGINT", ... (MOS extension) */
+
 #ifdef __cplusplus
 }
 #endif

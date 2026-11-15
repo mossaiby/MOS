@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <errno.h>
 #include <unistd.h>
+#include <signal.h>
 #include <mos/mos.h>
 #include <mos/usys.h>
 #include "libc_internal.h"
@@ -138,9 +139,13 @@ void _exit(int code) {
 void _Exit(int code) { _exit(code); }
 
 void abort(void) {
-    fputs("abort()\n", stderr);
     __mos_stdio_flush_all();
-    _exit(134);
+    raise(SIGABRT);                 /* default action terminates; a handler may not return */
+    signal(SIGABRT, SIG_DFL);
+    sigset_t s = 1ull << (SIGABRT - 1);
+    sigprocmask(SIG_UNBLOCK, &s, 0);
+    raise(SIGABRT);
+    _exit(128 + SIGABRT);
 }
 
 void __assert_fail(const char* expr, const char* file, int line, const char* func) {

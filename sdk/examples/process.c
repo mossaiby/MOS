@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/wait.h>
 #include <mos/mos.h>
 
 int main(void) {
@@ -18,6 +19,6 @@ int main(void) {
     buf[total] = 0;
     int status;
     waitpid(pid, &status, 0);
-    printf("child %d exited with %d, said: %s", pid, status, buf);
+    printf("child %d exited with %d, said: %s", pid, WEXITSTATUS(status), buf);
     return 0;
 }

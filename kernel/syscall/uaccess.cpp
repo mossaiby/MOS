@@ -18,7 +18,7 @@ bool user_range_ok(uint64_t addr, size_t n, bool write) {
             mm::translate(p->as, pg, &fl);
         }
         if (!(fl & mm::PTE_USER)) return false;
-        if (write && !(fl & mm::PTE_WRITE)) return false;
+        if (write && !(fl & mm::PTE_WRITE) && !((fl & mm::PTE_COW) && mm::cow_fault(p->as, pg))) return false;
     }
     return true;
 }

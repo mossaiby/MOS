@@ -30,10 +30,14 @@ void register_syscall(int num, SyscallFn fn) {
 extern "C" void syscall_dispatch(arch::InterruptFrame* f) {
     uint64_t n = f->rax;
     int64_t r = -MOS_ENOSYS;
+    sched::Thread* t = sched::current();
+    t->uframe = f;
     if (n < SYS_COUNT && g_table[n]) r = g_table[n](f->rdi, f->rsi, f->rdx, f->r10, f->r8, f->r9);
     f->rax = (uint64_t)r;
+    t->uframe = nullptr;
     proc::Process* p = proc::current();
     if (p && p->killed) sched::exit_current(-1);
+    if (p && proc::interrupted()) proc::deliver_signals(f);
 }
 
 static void int80_handler(arch::InterruptFrame* f) {
@@ -102,8 +106,46 @@ static int64_t sys_yield(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint6
 }
 
 static int64_t sys_sleep_ms(uint64_t ms, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
-    sched::sleep_ms(ms);
-    return 0;
+    if (proc::interrupted()) return -MOS_EINTR;
+    sched::sleep_ms(ms); // a signal wakes the sleeper early
+    return proc::interrupted() ? -MOS_EINTR : 0;
+}
+
+static int64_t sys_fork(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+    return proc::fork(sched::current()->uframe);
+}
+
+static int64_t sys_execve(uint64_t upath, uint64_t uargv, uint64_t uenvp, uint64_t, uint64_t, uint64_t) {
+    char path[256];
+    int64_t r = strncpy_from_user(path, (const char*)upath, sizeof path);
+    if (r < 0) return r;
+    char **argv, **envp;
+    r = copy_string_vector(uargv, &argv, 128, 64 * 1024);
+    if (r < 0) return r;
+    r = copy_string_vector(uenvp, &envp, 128, 64 * 1024);
+    if (r < 0) { mm::kfree(argv); return r; }
+    char full[512];
+    r = fs::path_resolve(proc::current()->cwd, path, full, sizeof full);
+    if (r >= 0) r = proc::exec(full, argv, envp, sched::current()->uframe);
+    mm::kfree(argv);
+    mm::kfree(envp);
+    return r;
+}
+
+static int64_t sys_sigaction(uint64_t sig, uint64_t act, uint64_t old, uint64_t, uint64_t, uint64_t) {
+    return proc::sys_sigaction((int)sig, act, old);
+}
+static int64_t sys_sigprocmask(uint64_t how, uint64_t set, uint64_t old, uint64_t, uint64_t, uint64_t) {
+    return proc::sys_sigprocmask((int)how, set, old);
+}
+static int64_t sys_sigpending(uint64_t set, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+    return proc::sys_sigpending(set);
+}
+static int64_t sys_sigsuspend(uint64_t mask, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+    return proc::sys_sigsuspend(mask);
+}
+static int64_t sys_sigreturn(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+    return proc::sys_sigreturn(sched::current()->uframe);
 }
 
 static int64_t sys_uptime(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
@@ -144,14 +186,15 @@ static int64_t sys_spawn(uint64_t upath, uint64_t uargv, uint64_t uenvp, uint64_
 }
 
 static int64_t sys_waitpid(uint64_t pid, uint64_t ustatus, uint64_t flags, uint64_t, uint64_t, uint64_t) {
-    int status = 0;
-    int r = proc::wait((int)pid, &status, (int)flags);
+    int code = 0, sig = 0;
+    int r = proc::wait((int)pid, &code, (int)flags, &sig);
+    int status = sig ? sig : MOS_WSTATUS_EXIT(code); // POSIX wait status layout
     if (r > 0 && ustatus && copy_to_user((void*)ustatus, &status, sizeof status) < 0) return -MOS_EFAULT;
     return r;
 }
 
-static int64_t sys_kill(uint64_t pid, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
-    return proc::kill((int)pid);
+static int64_t sys_kill(uint64_t pid, uint64_t sig, uint64_t, uint64_t, uint64_t, uint64_t) {
+    return proc::send_signal((int)pid, (int)sig, MOS_SI_USER);
 }
 
 static int64_t sys_mmap(uint64_t, uint64_t len, uint64_t prot, uint64_t, uint64_t, uint64_t) {
@@ -216,7 +259,7 @@ static int64_t sys_thread_join(uint64_t tid, uint64_t ucode, uint64_t, uint64_t,
     if (t->process != p && t->state != sched::State::Dead) { sched::unlock(f); return -MOS_ESRCH; }
     while (t->state != sched::State::Dead) {
         sched::block_locked(t->exit_wq);
-        if (p->killed) { sched::unlock(f); return -MOS_EINTR; }
+        if (proc::interrupted()) { sched::unlock(f); return -MOS_EINTR; }
     }
     sched::unlock(f);
     int code = t->exit_code;
@@ -353,6 +396,13 @@ void register_process_syscalls() {
     register_syscall(SYS_SPAWN, sys_spawn);
     register_syscall(SYS_WAITPID, sys_waitpid);
     register_syscall(SYS_KILL, sys_kill);
+    register_syscall(SYS_FORK, sys_fork);
+    register_syscall(SYS_EXECVE, sys_execve);
+    register_syscall(SYS_SIGACTION, sys_sigaction);
+    register_syscall(SYS_SIGPROCMASK, sys_sigprocmask);
+    register_syscall(SYS_SIGPENDING, sys_sigpending);
+    register_syscall(SYS_SIGSUSPEND, sys_sigsuspend);
+    register_syscall(SYS_SIGRETURN, sys_sigreturn);
     register_syscall(SYS_MMAP, sys_mmap);
     register_syscall(SYS_MUNMAP, sys_munmap);
     register_syscall(SYS_THREAD_CREATE, sys_thread_create);

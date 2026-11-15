@@ -73,11 +73,11 @@ void set_output_hook(void (*hook)(const char*, size_t)) { g_output_hook = hook; 
 
 static void tty_input(Tty* t, char c) {
     uint64_t f = sched::lock();
-    if (c == 3 && !t->raw) { // ^C kills the foreground process
+    if (c == 3 && !t->raw) { // ^C sends SIGINT to the foreground process
         int pid = t->fg_pid;
         t->line_len = 0;
         sched::unlock(f);
-        if (pid > 0) proc::kill(pid);
+        if (pid > 0) proc::send_signal(pid, MOS_SIGINT, MOS_SI_KERNEL);
         tty_output(t, "^C\n", 3);
         return;
     }
@@ -119,10 +119,7 @@ static void tty_input(Tty* t, char c) {
 
 void input_char(char c) { tty_input(&g_console, c); }
 
-static bool interrupted() {
-    proc::Process* p = proc::current();
-    return p && p->killed;
-}
+static bool interrupted() { return proc::interrupted(); }
 
 // ---- terminal (slave) side
 static int64_t tty_read(fs::File* f, void* buf, size_t n) {

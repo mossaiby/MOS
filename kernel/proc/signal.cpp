@@ -1,0 +1,325 @@
+// POSIX signals: generation (kill, faults, ^C, SIGCHLD, SIGPIPE), per-thread masks,
+// delivery on return to user mode, signal frames and sigreturn.
+//
+// Model: one pending set per process (standard, non-queued signals; the last siginfo
+// wins), one blocked mask per thread. A signal is delivered to the first thread that
+// does not block it. Handlers run on the thread's stack with a mos_ucontext frame
+// (include/mos/syscall.h). Blocking system calls return EINTR when a deliverable signal
+// arrives (SA_RESTART is accepted but not implemented). There is no job control: the
+// default action of the stop signals and of SIGCONT is to ignore them.
+#include "proc/process.h"
+#include "syscall/uaccess.h"
+#include "arch/x86_64/idt.h"
+#include "arch/x86_64/gdt.h"
+#include "arch/x86_64/cpu.h"
+#include "core/log.h"
+#include "mos_common.h"
+
+extern "C" void fx_save(void*);
+extern "C" void fx_restore(const void*);
+
+namespace proc {
+
+static inline uint64_t sigbit(int s) { return 1ull << (s - 1); }
+static constexpr uint64_t UNBLOCKABLE = (1ull << (MOS_SIGKILL - 1)) | (1ull << (MOS_SIGSTOP - 1));
+
+static bool default_ignores(int s) {
+    switch (s) {
+    case MOS_SIGCHLD: case MOS_SIGCONT: case MOS_SIGURG: case MOS_SIGWINCH:
+    case MOS_SIGSTOP: case MOS_SIGTSTP: case MOS_SIGTTIN: case MOS_SIGTTOU:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool is_ignored(Process* p, int s) {
+    uint64_t h = p->sigact[s].handler;
+    return h == MOS_SIG_IGN || (h == MOS_SIG_DFL && default_ignores(s));
+}
+
+// Generate a signal for a process. Scheduler lock held.
+void post_signal_locked(Process* p, int sig, const mos_siginfo* info) {
+    if (!p || p->zombie || sig <= 0 || sig >= MOS_NSIG) return;
+    if (sig == MOS_SIGKILL) {
+        if (!p->killed) p->term_signal = MOS_SIGKILL;
+        kill_locked(p, 128 + MOS_SIGKILL);
+        return;
+    }
+    if (is_ignored(p, sig)) return; // discarded at generation
+    p->sig_pending |= sigbit(sig);
+    if (info) p->siginfo[sig] = *info;
+    else {
+        memset(&p->siginfo[sig], 0, sizeof(mos_siginfo));
+        p->siginfo[sig].si_signo = sig;
+        p->siginfo[sig].si_code = MOS_SI_KERNEL;
+    }
+    // Interrupt one thread that can take it (blocked threads return EINTR; running ones see
+    // it on their next return to user mode, at the latest on the next timer tick).
+    list_for_each(n, p->threads) {
+        sched::Thread* t = container_of(n, sched::Thread, proc_link);
+        if (!(t->sig_blocked & sigbit(sig))) {
+            sched::wake_thread_locked(t, 2);
+            break;
+        }
+    }
+}
+
+int send_signal(int pid, int sig, int code) {
+    if (sig < 0 || sig >= MOS_NSIG) return -MOS_EINVAL;
+    if (pid <= 0) return -MOS_EINVAL; // no process groups
+    Process* me = current();
+    uint64_t f = sched::lock();
+    Process* p = find_locked(pid);
+    if (!p || p->zombie) {
+        sched::unlock(f);
+        return -MOS_ESRCH;
+    }
+    if (sig) {
+        mos_siginfo info{};
+        info.si_signo = sig;
+        info.si_code = code;
+        info.si_pid = me ? me->pid : 0;
+        post_signal_locked(p, sig, &info);
+    }
+    sched::unlock(f);
+    return 0;
+}
+
+void signal_current(int sig) {
+    Process* p = current();
+    if (!p) return;
+    uint64_t f = sched::lock();
+    post_signal_locked(p, sig, nullptr);
+    sched::unlock(f);
+}
+
+bool interrupted() {
+    sched::Thread* t = sched::current();
+    Process* p = t ? t->process : nullptr;
+    if (!p) return false;
+    return p->killed || (__atomic_load_n(&p->sig_pending, __ATOMIC_RELAXED) & ~t->sig_blocked);
+}
+
+[[noreturn]] static void terminate_by(int sig) {
+    Process* p = current();
+    uint64_t f = sched::lock();
+    if (!p->killed) p->term_signal = sig;
+    sched::unlock(f);
+    exit_process(128 + sig);
+}
+
+// Push a signal frame and redirect the user frame to the handler. Interrupts enabled.
+static bool setup_frame(arch::InterruptFrame* fr, int sig, const mos_sigaction& act, const mos_siginfo& info) {
+    sched::Thread* t = sched::current();
+    if (!(act.flags & MOS_SA_RESTORER) || !act.restorer) return false;
+    static_assert(sizeof(mos_ucontext) % 16 == 0, "ucontext keeps the stack aligned");
+    static_assert(__builtin_offsetof(mos_ucontext, fxstate) % 16 == 0, "FXSAVE area alignment");
+    auto* uc = (mos_ucontext*)mm::kmalloc_aligned(sizeof(mos_ucontext), 16);
+    if (!uc) return false;
+    memset(uc, 0, sizeof *uc);
+    memcpy(uc, fr, 15 * sizeof(uint64_t)); // r15 .. rax, same order as the interrupt frame
+    uc->rip = fr->rip;
+    uc->rflags = fr->rflags;
+    uc->rsp = fr->rsp;
+    uc->mask = t->sig_suspended ? t->sig_saved_mask : t->sig_blocked;
+    t->sig_suspended = false;
+    fx_save(uc->fxstate);
+    uc->info = info;
+    uint64_t sp = (fr->rsp - 128) & ~15ull;        // skip the red zone
+    uint64_t uc_addr = (sp - sizeof(mos_ucontext)) & ~15ull;
+    sp = uc_addr - 8;                              // return address slot
+    bool ok = sys::copy_to_user((void*)uc_addr, uc, sizeof *uc) == 0 &&
+              sys::copy_to_user((void*)sp, &act.restorer, 8) == 0;
+    mm::kfree(uc);
+    if (!ok) return false;
+    fr->rip = act.handler;
+    fr->rsp = sp;
+    fr->rdi = (uint64_t)sig;
+    fr->rsi = uc_addr + __builtin_offsetof(mos_ucontext, info);
+    fr->rdx = uc_addr;
+    fr->rax = 0;
+    fr->rflags &= ~0x500ull;                       // DF, TF
+    sched::fpu_reset();
+    uint64_t f = sched::lock();
+    t->sig_blocked |= act.mask;
+    if (!(act.flags & MOS_SA_NODEFER)) t->sig_blocked |= sigbit(sig);
+    t->sig_blocked &= ~UNBLOCKABLE;
+    if (act.flags & MOS_SA_RESETHAND) current()->sigact[sig].handler = MOS_SIG_DFL;
+    sched::unlock(f);
+    return true;
+}
+
+void deliver_signals(arch::InterruptFrame* fr) {
+    sched::Thread* t = sched::current();
+    Process* p = t ? t->process : nullptr;
+    if (!p || !(fr->cs & 3)) return;
+    for (int guard = 0; guard < MOS_NSIG; guard++) {
+        uint64_t f = sched::lock();
+        uint64_t ready = p->sig_pending & ~t->sig_blocked;
+        if (!ready || p->killed) {
+            sched::unlock(f);
+            break;
+        }
+        int sig = __builtin_ctzll(ready) + 1;
+        p->sig_pending &= ~sigbit(sig);
+        mos_sigaction act = p->sigact[sig];
+        mos_siginfo info = p->siginfo[sig];
+        sched::unlock(f);
+        if (act.handler == MOS_SIG_IGN) continue;
+        if (act.handler == MOS_SIG_DFL) {
+            if (default_ignores(sig)) continue;
+            terminate_by(sig);
+        }
+        if (!setup_frame(fr, sig, act, info)) {
+            LOG("signal", "%s (pid %d): cannot deliver signal %d (bad stack or no restorer)", p->name, p->pid, sig);
+            terminate_by(MOS_SIGSEGV);
+        }
+        break; // one handler per return; others follow when it returns
+    }
+    if (t->sig_suspended) { // sigsuspend ended without running a handler
+        t->sig_blocked = t->sig_saved_mask;
+        t->sig_suspended = false;
+    }
+}
+
+// Interrupt/exception return path (interrupts disabled on entry and exit).
+static void user_return_hook(arch::InterruptFrame* fr) {
+    if (!interrupted()) return;
+    arch::sti();
+    if (current()->killed) sched::exit_current(-1);
+    deliver_signals(fr);
+    arch::cli();
+}
+
+static int fault_signal(uint64_t vector) {
+    switch (vector) {
+    case 0: case 16: case 19: return MOS_SIGFPE;
+    case 1: case 3: return MOS_SIGTRAP;
+    case 6: return MOS_SIGILL;
+    case 17: return MOS_SIGBUS;
+    default: return MOS_SIGSEGV;
+    }
+}
+
+// CPU exception in user mode: deliver the synchronous signal or terminate.
+static bool user_fault(arch::InterruptFrame* fr) {
+    Process* p = current();
+    if (!p) return false;
+    int sig = fault_signal(fr->vector);
+    uint64_t addr = fr->vector == 14 ? arch::read_cr2() : fr->rip;
+    arch::sti();
+    mos_sigaction act = p->sigact[sig];
+    sched::Thread* t = sched::current();
+    bool catchable = act.handler != MOS_SIG_DFL && act.handler != MOS_SIG_IGN && !(t->sig_blocked & sigbit(sig));
+    if (catchable) {
+        mos_siginfo info{};
+        info.si_signo = sig;
+        info.si_code = MOS_SI_KERNEL;
+        info.si_addr = addr;
+        if (setup_frame(fr, sig, act, info)) {
+            arch::cli();
+            return true;
+        }
+    }
+    // ignored, blocked or default: a synchronous fault cannot be skipped -> terminate
+    kern::kprintf("[proc] %s (pid %d): %s at rip %lx, addr %lx, error %lx -> signal %d\n", p->name, p->pid,
+                  fr->vector == 14 ? "page fault" : fr->vector == 13 ? "general protection fault" : "exception",
+                  fr->rip, addr, fr->error, sig);
+    terminate_by(sig);
+}
+
+void signals_init() {
+    arch::user_fault_hook = user_fault;
+    arch::user_return_hook = user_return_hook;
+}
+
+// ---- system calls
+
+int sys_sigaction(int sig, uint64_t uact, uint64_t uold) {
+    if (sig <= 0 || sig >= MOS_NSIG) return -MOS_EINVAL;
+    Process* p = current();
+    mos_sigaction act;
+    if (uact) {
+        if (sig == MOS_SIGKILL || sig == MOS_SIGSTOP) return -MOS_EINVAL;
+        if (sys::copy_from_user(&act, (const void*)uact, sizeof act) < 0) return -MOS_EFAULT;
+        if (act.handler > MOS_SIG_IGN && act.handler >= mm::USER_TOP) return -MOS_EFAULT;
+    }
+    uint64_t f = sched::lock();
+    mos_sigaction old = p->sigact[sig];
+    if (uact) {
+        act.mask &= ~UNBLOCKABLE;
+        p->sigact[sig] = act;
+        if (is_ignored(p, sig)) p->sig_pending &= ~sigbit(sig);
+    }
+    sched::unlock(f);
+    if (uold && sys::copy_to_user((void*)uold, &old, sizeof old) < 0) return -MOS_EFAULT;
+    return 0;
+}
+
+int sys_sigprocmask(int how, uint64_t uset, uint64_t uold) {
+    sched::Thread* t = sched::current();
+    uint64_t set = 0;
+    if (uset && sys::copy_from_user(&set, (const void*)uset, 8) < 0) return -MOS_EFAULT;
+    uint64_t f = sched::lock();
+    uint64_t old = t->sig_blocked;
+    int r = 0;
+    if (uset) {
+        if (how == MOS_SIG_BLOCK) t->sig_blocked |= set;
+        else if (how == MOS_SIG_UNBLOCK) t->sig_blocked &= ~set;
+        else if (how == MOS_SIG_SETMASK) t->sig_blocked = set;
+        else r = -MOS_EINVAL;
+        t->sig_blocked &= ~UNBLOCKABLE;
+    }
+    sched::unlock(f);
+    if (r) return r;
+    if (uold && sys::copy_to_user((void*)uold, &old, 8) < 0) return -MOS_EFAULT;
+    return 0;
+}
+
+int sys_sigpending(uint64_t uset) {
+    sched::Thread* t = sched::current();
+    uint64_t v = current()->sig_pending & t->sig_blocked;
+    return sys::copy_to_user((void*)uset, &v, 8) < 0 ? -MOS_EFAULT : 0;
+}
+
+int sys_sigsuspend(uint64_t mask) {
+    sched::Thread* t = sched::current();
+    uint64_t f = sched::lock();
+    t->sig_saved_mask = t->sig_blocked;
+    t->sig_suspended = true;
+    t->sig_blocked = mask & ~UNBLOCKABLE;
+    sched::unlock(f);
+    while (!interrupted()) sched::sleep_ms(1000); // woken early by signal generation
+    return -MOS_EINTR;                             // mask restored by deliver_signals
+}
+
+int64_t sys_sigreturn(arch::InterruptFrame* fr) {
+    auto* uc = (mos_ucontext*)mm::kmalloc_aligned(sizeof(mos_ucontext), 16);
+    if (!uc) terminate_by(MOS_SIGSEGV);
+    if (sys::copy_from_user(uc, (const void*)fr->rsp, sizeof *uc) < 0 || uc->rip >= 0x800000000000ull ||
+        uc->rsp >= 0x800000000000ull) {
+        mm::kfree(uc);
+        terminate_by(MOS_SIGSEGV);
+    }
+    memcpy(fr, uc, 15 * sizeof(uint64_t));
+    fr->rip = uc->rip;
+    fr->rsp = uc->rsp;
+    fr->rflags = (uc->rflags & 0x40DD5) | 0x202;
+    fr->cs = arch::USER_CS;
+    fr->ss = arch::USER_DS;
+    // FXSAVE image: only MXCSR can make FXRSTOR fault; clear its reserved bits
+    uint32_t* mxcsr = (uint32_t*)(uc->fxstate + 24);
+    uint32_t mxcsr_mask = *(uint32_t*)(uc->fxstate + 28);
+    *mxcsr &= mxcsr_mask ? mxcsr_mask : 0xFFBF;
+    fx_restore(uc->fxstate);
+    sched::Thread* t = sched::current();
+    uint64_t f = sched::lock();
+    t->sig_blocked = uc->mask & ~UNBLOCKABLE;
+    sched::unlock(f);
+    int64_t rax = (int64_t)uc->rax;
+    mm::kfree(uc);
+    return rax; // the dispatcher stores this in rax: the interrupted context's value
+}
+
+} // namespace proc

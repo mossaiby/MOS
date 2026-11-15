@@ -46,14 +46,21 @@ make -C sdk/examples install IMG=../../build/debug/mos.img
 | pthread.h, semaphore.h | threads, mutexes (recursive), condvars (timed), once, TLS keys, semaphores |
 | time.h | time (RTC), clock_gettime, nanosleep, gmtime/localtime, strftime |
 | sys/socket.h, netinet/in.h, arpa/inet.h, netdb.h | BSD sockets, address conversion, DNS |
-| setjmp.h, errno.h, assert.h, signal.h (kill only), limits.h, stdint.h, inttypes.h | |
+| unistd.h, sys/wait.h | fork, execve/execv/execvp/execvpe/execl/execlp/execle, pause, wait/waitpid with POSIX status macros |
+| signal.h | sigaction (SA_SIGINFO, SA_NODEFER, SA_RESETHAND), signal, kill, raise, sigprocmask, pthread_sigmask, sigpending, sigsuspend, sigset operations |
+| setjmp.h, errno.h, assert.h, limits.h, stdint.h, inttypes.h | setjmp/longjmp, sigsetjmp/siglongjmp |
 | mos/mos.h | spawn, waitpid, sysinfo, process list, uname, futex, mmap, PTY, network config, ping |
 | mos/mosgui.h | GUI client library (libmosgui) |
 
 `__thread` TLS works (static TLS from `PT_TLS`, variant II). errno is per thread.
 
-**Not supported**: `fork`/`exec` (use `mos_spawn`), POSIX signal handlers,
-`select`/`poll`, locales, wide characters, `long double` printf, dynamic linking.
+`mos_spawn` (create a process from a file in one call) remains the cheapest way
+to start a program; `fork` + `exec*` work as on POSIX systems. `abort()` raises
+SIGABRT.
+
+**Not supported**: `select`/`poll`, close-on-exec, job control and process
+groups, `alarm`, `sigaltstack`, locales, wide characters, `long double` printf,
+dynamic linking.
 
 ## MOS libc++ (`libcpp/`)
 

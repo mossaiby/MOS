@@ -103,7 +103,7 @@ static void free_level(uint64_t tphys, int level) {
         uint64_t e = t[i];
         if (!(e & PTE_PRESENT)) continue;
         if (level == 1) {
-            free_page(e & PTE_ADDR_MASK);
+            if (!(e & PTE_SHARED)) free_page(e & PTE_ADDR_MASK);
         } else if (!(e & PTE_HUGE)) {
             free_level(e & PTE_ADDR_MASK, level - 1);
         }
@@ -208,19 +208,48 @@ AddressSpace* clone_address_space(AddressSpace* src) {
                 for (int i1 = 0; i1 < 512; i1++) {
                     uint64_t e = p1[i1];
                     if (!(e & PTE_PRESENT)) continue;
+                    if (e & PTE_SHARED) continue;
                     uint64_t va = ((uint64_t)i4 << 39) | ((uint64_t)i3 << 30) | ((uint64_t)i2 << 21) | ((uint64_t)i1 << 12);
-                    uint64_t np = alloc_page();
-                    if (!np) {
+                    uint64_t pa = e & PTE_ADDR_MASK;
+                    uint64_t ce = e;
+                    if (e & (PTE_WRITE | PTE_COW)) ce = (e & ~PTE_WRITE) | PTE_COW;
+                    uint64_t* cpte = walk(as->pml4_phys, va, true, true);
+                    if (!cpte || !page_ref(pa)) {
                         destroy_address_space(as);
                         return nullptr;
                     }
-                    memcpy(phys_to_virt(np), phys_to_virt(e & PTE_ADDR_MASK), PAGE_SIZE);
-                    map_page(as, va, np, e & ~PTE_ADDR_MASK);
+                    p1[i1] = ce;   // source loses write access too (TLB flushed by the caller)
+                    *cpte = ce & ~(PTE_ACCESSED | PTE_DIRTY);
                 }
             }
         }
     }
     return as;
+}
+
+static kern::Spinlock g_cow_lock;   // serialises COW resolution (threads of one space)
+
+bool cow_fault(AddressSpace* as, uint64_t va) {
+    va = align_down(va, PAGE_SIZE);
+    kern::LockGuard g(g_cow_lock);
+    uint64_t* pte = walk(as->pml4_phys, va, false, false);
+    if (!pte || !(*pte & PTE_PRESENT)) return false;
+    uint64_t e = *pte;
+    if (e & PTE_WRITE) return true;          // another thread resolved it already
+    if (!(e & PTE_COW)) return false;        // genuinely read-only
+    uint64_t pa = e & PTE_ADDR_MASK;
+    uint64_t flags = (e & ~PTE_ADDR_MASK & ~PTE_COW) | PTE_WRITE;
+    if (page_owners(pa) == 1) {               // last owner: take the frame over
+        *pte = pa | flags;
+    } else {
+        uint64_t np = alloc_page();
+        if (!np) return false;
+        memcpy(phys_to_virt(np), phys_to_virt(pa), PAGE_SIZE);
+        *pte = np | flags;
+        free_page(pa);                       // drop our share of the old frame
+    }
+    arch::invlpg(va);
+    return true;
 }
 
 uint64_t alloc_kernel_stack(size_t pages, uint64_t* base_out) {

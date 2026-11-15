@@ -154,7 +154,7 @@ KTEST("late", user_fault_kills_process) {
     KEXPECT(pid > 0);
     int status = 0;
     KEXPECT(proc::wait(pid, &status, 0) == pid);
-    KEXPECT(status == 128 + 14);
+    KEXPECT(status == 128 + MOS_SIGSEGV);
     return true;
 }
 
@@ -182,6 +182,15 @@ KTEST("late", user_cxx_runtime) {
     int status = -1;
     KEXPECT(run_program("/bin/cxxtest", argv, &status, 30000));
     kern::kprintf("  cxxtest exited with status %d\n", status);
+    KEXPECT(status == 0);
+    return true;
+}
+
+KTEST("late", user_fork_exec_signals) {
+    const char* argv[] = {"ptest", nullptr};
+    int status = -1;
+    KEXPECT(run_program("/bin/ptest", argv, &status, 60000));
+    kern::kprintf("  ptest exited with status %d\n", status);
     KEXPECT(status == 0);
     return true;
 }

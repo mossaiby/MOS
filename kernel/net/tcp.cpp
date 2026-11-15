@@ -435,10 +435,7 @@ void tcp_input(NetIf*, ip4 src, ip4 dst, const uint8_t* data, size_t len) {
 }
 
 // ---------------------------------------------------------------- user operations
-static bool interrupted() {
-    proc::Process* p = proc::current();
-    return p && p->killed;
-}
+static bool interrupted() { return proc::interrupted(); }
 
 int tcp_connect(Tcb* t, ip4 dst, uint16_t port, uint16_t lport, bool nonblock) {
     NetIf* nif = default_if();

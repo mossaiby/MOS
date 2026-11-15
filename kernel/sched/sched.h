@@ -43,6 +43,11 @@ struct Thread {
     int wake_reason;              // 0 normal, 1 timeout, 2 interrupted
     WaitQueue* exit_wq;           // joiners (joinable threads only)
     uint64_t futex_key;           // address being waited on (futex)
+    // signals (proc/signal.cpp); bit (sig - 1)
+    uint64_t sig_blocked = 0;
+    uint64_t sig_saved_mask = 0;  // sigsuspend: mask to restore after delivery
+    bool sig_suspended = false;
+    arch::InterruptFrame* uframe = nullptr; // user frame of the system call in progress
     char name[24];
     alignas(16) uint8_t fxstate[512];
 };
@@ -55,6 +60,11 @@ Thread* current();
 Thread* create_kernel_thread(const char* name, void (*fn)(void*), void* arg, int prio = PRIO_NORMAL);
 // User thread entering ring 3 at rip with stack rsp, rdi = arg.
 Thread* create_user_thread(proc::Process* p, const char* name, uint64_t rip, uint64_t rsp, uint64_t arg);
+// User thread resuming a copy of a saved user frame (fork); FPU state and FS base given.
+Thread* create_user_thread_from(proc::Process* p, const char* name, const arch::InterruptFrame& f,
+                                const uint8_t* fxstate, uint64_t fs_base);
+// Load the initial FPU/SSE state into the registers of the running thread (exec, signal handlers).
+void fpu_reset();
 void start(Thread* t);             // make runnable
 [[noreturn]] void exit_current(int code);
 

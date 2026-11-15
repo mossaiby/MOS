@@ -66,6 +66,10 @@ def run_qemu(image, smp, mem, timeout, log_path, extra, results, label, variant=
         timed_out = True
     dt = time.time() - t0
     log = open(log_path, errors="replace").read() if os.path.exists(log_path) else ""
+    if not virtio:   # user-mode process-model tests (fork/exec/signals) print PTEST lines
+        for m in re.finditer(r"^PTEST (\S+) (PASS|FAIL)", log, re.M):
+            results.append(Result(m.group(1) + "@" + label, "process", m.group(2) == "PASS",
+                                  "" if m.group(2) == "PASS" else "see %s" % log_path))
     for m in re.finditer(r"^KTEST (\S+) (PASS|FAIL)", log, re.M):
         if virtio and m.group(2) == "PASS" and not m.group(1).startswith(variant):
             continue   # variant boots rerun every test; report only failures and their own tests
@@ -227,6 +231,11 @@ def run_shell_session(build, results):
         ("free", "Mem:"),
         ("ps", "sh"),
         ("export MOS_TEST=1; utest hello > /tmp/u.log; grep -c FAIL /tmp/u.log", "\n0\n"),
+        # process model: fork/exec/signals run as a child of the shell; ^C sends SIGINT
+        ("ptest > /tmp/p.log; grep -c FAIL /tmp/p.log", "\n0\n"),
+        ("kill -l", "15 SIGTERM"),
+        ("sleep 25", "^C", 1.0),
+        ("echo status=$?", "status=130"),
         # SDK examples, compiled on the host with moscc / mosc++
         ("hello a b", "Hello from C on MOS"),
         ("hellocpp", "caught: exceptions work"),
@@ -245,7 +254,9 @@ def run_shell_session(build, results):
         ("nc 10.0.2.2 %d < /bin/sh > /tmp/sh.copy; cmp /bin/sh /tmp/sh.copy" % TCP_ECHO_PORT, "identical"),
         ("nc -l 7 -e &", "["),
     ]
-    for c, expect in script:
+    for step in script:
+        c, expect = step[0], step[1]
+        interrupt_after = step[2] if len(step) > 2 else None
         if not booted:
             break
         mark = len(text())
@@ -253,7 +264,11 @@ def run_shell_session(build, results):
         p.stdin.flush()
         t0 = time.time()
         ok = False
-        while time.time() - t0 < 30:
+        if interrupt_after is not None:   # type ^C while the command runs
+            time.sleep(interrupt_after)
+            p.stdin.write(b"\x03")
+            p.stdin.flush()
+        while time.time() - t0 < (10 if interrupt_after is not None else 30):
             out = text()[mark:]
             if expect in out and (out.rstrip().endswith("$") or c.endswith("&")):
                 ok = True

@@ -11,6 +11,8 @@
 #include <errno.h>
 #include <ctype.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <signal.h>
 #include <mos/mos.h>
 
 #define MAX_LINE 1024
@@ -363,7 +365,11 @@ static int execute(pipeline_t* pl) {
     if (npids) mos_ioctl(0, MOS_TTY_SET_FG, pids[npids - 1]);
     for (int i = 0; i < npids; i++) {
         int st = 0;
-        if (waitpid(pids[i], &st, 0) > 0 && i == npids - 1) g_status = st;
+        if (waitpid(pids[i], &st, 0) > 0 && i == npids - 1) {
+            g_status = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
+            if (WIFSIGNALED(st) && WTERMSIG(st) != SIGINT && WTERMSIG(st) != SIGPIPE)
+                fprintf(stderr, "%s\n", strsignal_name(WTERMSIG(st)));
+        }
     }
     mos_ioctl(0, MOS_TTY_SET_FG, 0);
     if (failed && g_status == 0) g_status = 1;

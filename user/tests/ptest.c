@@ -1,0 +1,353 @@
+/* Process model tests: fork (copy-on-write), exec, wait status, POSIX signals.
+ * Output: "PTEST name PASS|FAIL" lines, then "PTEST-DONE fail=N"; exit status = N. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <errno.h>
+#include <signal.h>
+#include <setjmp.h>
+#include <sys/wait.h>
+#include <mos/mos.h>
+
+static int g_fail;
+#define CHECK(name, cond)                                     \
+    do {                                                      \
+        int ok_ = (cond);                                     \
+        printf("PTEST %s %s\n", name, ok_ ? "PASS" : "FAIL"); \
+        if (!ok_) g_fail++;                                   \
+    } while (0)
+
+static int wait_status(pid_t pid) {
+    int st = -1;
+    if (waitpid(pid, &st, 0) != pid) return -1;
+    return st;
+}
+
+static int g_global = 42;
+static volatile sig_atomic_t g_hits, g_last_sig;
+static volatile int g_info_ok;
+
+static void on_signal(int sig) {
+    g_hits++;
+    g_last_sig = sig;
+}
+
+static void on_siginfo(int sig, siginfo_t* si, void* uc) {
+    g_info_ok = sig == SIGUSR2 && si->si_signo == SIGUSR2 && si->si_pid == getpid() && si->si_code == SI_USER &&
+                uc != 0;
+    g_hits++;
+}
+
+static sigjmp_buf g_jb;
+static volatile int* volatile g_bad_ptr = (volatile int*)0x10; // unmapped
+static void* volatile g_fault_addr;
+static void on_segv(int sig, siginfo_t* si, void* uc) {
+    (void)sig; (void)uc;
+    g_fault_addr = si->si_addr;
+    siglongjmp(g_jb, 1);
+}
+
+static volatile double g_fpu_in_handler;
+static void on_fpu(int sig) {
+    (void)sig;
+    double x = 1.0;
+    for (int i = 0; i < 10; i++) x = x * 3.0 + 0.5; // clobbers xmm registers
+    g_fpu_in_handler = x;
+}
+
+static void set_handler(int sig, void (*fn)(int), int flags) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = fn;
+    sa.sa_flags = flags;
+    sigaction(sig, &sa, 0);
+}
+
+static void test_fork_basic(void) {
+    pid_t parent = getpid();
+    pid_t pid = fork();
+    if (pid == 0) _exit(getppid() == parent ? 7 : 1);
+    int st = wait_status(pid);
+    CHECK("fork_returns_child_pid", pid > parent);
+    CHECK("fork_child_exit_status", WIFEXITED(st) && WEXITSTATUS(st) == 7);
+}
+
+static void test_cow(void) {
+    size_t n = 1 << 20;
+    unsigned char* buf = malloc(n);
+    for (size_t i = 0; i < n; i++) buf[i] = (unsigned char)(i * 7);
+    int fds[2];
+    pipe(fds);
+    pid_t pid = fork();
+    if (pid == 0) {
+        close(fds[0]);
+        g_global = 1000;
+        for (size_t i = 0; i < n; i++) buf[i] ^= 0xFF;     // every page copied on write
+
+
+        int ok = g_global == 1000 && buf[1] == (unsigned char)(7 ^ 0xFF);
+        write(fds[1], &ok, sizeof ok);
+        _exit(0);
+    }
+    close(fds[1]);
+    int child_ok = 0;
+    read(fds[0], &child_ok, sizeof child_ok);
+    close(fds[0]);
+    int st = wait_status(pid);
+    int intact = g_global == 42;
+    for (size_t i = 0; i < n && intact; i++) intact = buf[i] == (unsigned char)(i * 7);
+    CHECK("cow_child_sees_its_writes", child_ok && WEXITSTATUS(st) == 0);
+    CHECK("cow_parent_memory_intact", intact);
+    // parent writes after the child exited: pages are exclusively owned again
+    buf[0] = 1;
+    CHECK("cow_parent_write_after_exit", buf[0] == 1);
+    free(buf);
+}
+
+static void test_fork_memory_returned(void) {
+    mos_sysinfo before, after;
+    mos_get_sysinfo(&before);
+    for (int k = 0; k < 16; k++) {
+        pid_t pid = fork();
+        if (pid == 0) {
+            char* p = malloc(256 * 1024);
+            memset(p, k, 256 * 1024);
+            g_global = k;
+            _exit(0);
+        }
+        wait_status(pid);
+    }
+    mos_sleep_ms(30); // reaper returns kernel stacks
+    mos_get_sysinfo(&after);
+    long lost_kib = ((long)before.free_mem - (long)after.free_mem) / 1024;
+    printf("  16 forks: %ld KiB not returned\n", lost_kib);
+    CHECK("fork_exit_releases_memory", lost_kib < 256);
+}
+
+static void test_exec(void) {
+    int fds[2];
+    pipe(fds);
+    pid_t pid = fork();
+    if (pid == 0) {
+        dup2(fds[1], 1);
+        close(fds[0]);
+        close(fds[1]);
+        execl("/bin/echo", "echo", "exec", "works", (char*)0);
+        _exit(99);
+    }
+    close(fds[1]);
+    char out[64] = {0};
+    int total = 0, r;
+    while ((r = read(fds[0], out + total, sizeof out - 1 - total)) > 0) total += r;
+    close(fds[0]);
+    int st = wait_status(pid);
+    CHECK("exec_replaces_image", !strcmp(out, "exec works\n") && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+
+    pid = fork();
+    if (pid == 0) {
+        char* argv[] = {"sh", "-c", "exit 5", 0};
+        execvp("sh", argv);               // PATH search
+        _exit(98);
+    }
+    st = wait_status(pid);
+    CHECK("execvp_path_search", WIFEXITED(st) && WEXITSTATUS(st) == 5);
+
+    errno = 0;
+    int er = execl("/bin/does-not-exist", "x", (char*)0);
+    CHECK("exec_failure_returns", er == -1 && errno == ENOENT);
+}
+
+static void test_handlers(void) {
+    set_handler(SIGUSR1, on_signal, 0);
+    g_hits = 0;
+    raise(SIGUSR1);
+    CHECK("handler_runs", g_hits == 1 && g_last_sig == SIGUSR1);
+
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = on_siginfo;
+    sa.sa_flags = SA_SIGINFO;
+    sigaction(SIGUSR2, &sa, 0);
+    g_hits = 0;
+    kill(getpid(), SIGUSR2);
+    CHECK("siginfo_delivered", g_hits == 1 && g_info_ok);
+
+    // blocked signals stay pending until unblocked
+    sigset_t s, pend;
+    sigemptyset(&s);
+    sigaddset(&s, SIGUSR1);
+    sigprocmask(SIG_BLOCK, &s, 0);
+    g_hits = 0;
+    raise(SIGUSR1);
+    sigpending(&pend);
+    int was_pending = sigismember(&pend, SIGUSR1) == 1 && g_hits == 0;
+    sigprocmask(SIG_UNBLOCK, &s, 0);
+    CHECK("blocked_signal_pending_then_delivered", was_pending && g_hits == 1);
+
+    signal(SIGUSR1, SIG_IGN);
+    g_hits = 0;
+    raise(SIGUSR1);
+    CHECK("ignored_signal_discarded", g_hits == 0);
+    signal(SIGUSR1, SIG_DFL);
+
+    errno = 0;
+    CHECK("sigkill_not_catchable", sigaction(SIGKILL, &sa, 0) == -1 && errno == EINVAL);
+    CHECK("kill_sig0_probe", kill(getpid(), 0) == 0 && kill(99999, 0) == -1 && errno == ESRCH);
+
+    // FPU/SSE state survives a handler that uses it
+    set_handler(SIGUSR1, on_fpu, 0);
+    volatile double acc = 0.25;
+    for (int i = 0; i < 5; i++) acc = acc * 1.5;
+    raise(SIGUSR1);
+    for (int i = 0; i < 5; i++) acc = acc * 1.5;
+    double expect = 0.25;
+    for (int i = 0; i < 10; i++) expect *= 1.5;
+    CHECK("fpu_state_preserved", acc == expect && g_fpu_in_handler > 1000.0);
+    signal(SIGUSR1, SIG_DFL);
+}
+
+static void test_fault_signal(void) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = on_segv;
+    sa.sa_flags = SA_SIGINFO;
+    sigaction(SIGSEGV, &sa, 0);
+    int caught = 0;
+    for (int round = 0; round < 2; round++) {   // twice: the mask must be restored by siglongjmp
+        if (sigsetjmp(g_jb, 1) == 0) {
+            *g_bad_ptr = 1;
+        } else if (g_fault_addr == (void*)0x10) {
+            caught++;
+        }
+    }
+    CHECK("segv_handler_and_siglongjmp", caught == 2);
+    signal(SIGSEGV, SIG_DFL);
+
+    pid_t pid = fork();
+    if (pid == 0) {
+        *g_bad_ptr = 1; // default action: terminate
+        _exit(0);
+    }
+    int st = wait_status(pid);
+    CHECK("segv_default_terminates", WIFSIGNALED(st) && WTERMSIG(st) == SIGSEGV);
+}
+
+static void test_default_actions(void) {
+    pid_t pid = fork();
+    if (pid == 0) {
+        for (;;) pause();
+    }
+    mos_sleep_ms(20);
+    kill(pid, SIGTERM);
+    int st = wait_status(pid);
+    CHECK("sigterm_default_terminates", WIFSIGNALED(st) && WTERMSIG(st) == SIGTERM);
+
+    pid = fork();
+    if (pid == 0) {
+        for (;;) mos_sleep_ms(1000);
+    }
+    kill(pid, SIGKILL);
+    st = wait_status(pid);
+    CHECK("sigkill_terminates", WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL);
+
+    pid = fork();
+    if (pid == 0) abort();
+    st = wait_status(pid);
+    CHECK("abort_raises_sigabrt", WIFSIGNALED(st) && WTERMSIG(st) == SIGABRT);
+
+    // SIGPIPE: default terminates, ignored -> EPIPE
+    int fds[2];
+    pipe(fds);
+    close(fds[0]);
+    pid = fork();
+    if (pid == 0) {
+        write(fds[1], "x", 1);
+        _exit(0);
+    }
+    st = wait_status(pid);
+    CHECK("sigpipe_default_terminates", WIFSIGNALED(st) && WTERMSIG(st) == SIGPIPE);
+    signal(SIGPIPE, SIG_IGN);
+    errno = 0;
+    CHECK("sigpipe_ignored_gives_epipe", write(fds[1], "x", 1) == -1 && errno == EPIPE);
+    signal(SIGPIPE, SIG_DFL);
+    close(fds[1]);
+
+    // stop signals are ignored (no job control)
+    pid = fork();
+    if (pid == 0) {
+        mos_sleep_ms(50);
+        _exit(3);
+    }
+    kill(pid, SIGSTOP);
+    st = wait_status(pid);
+    CHECK("sigstop_ignored", WIFEXITED(st) && WEXITSTATUS(st) == 3);
+}
+
+static void test_eintr_and_sigchld(void) {
+    set_handler(SIGUSR1, on_signal, 0);
+    int fds[2];
+    pipe(fds);
+    pid_t parent = getpid();
+    pid_t pid = fork();
+    if (pid == 0) {
+        close(fds[0]);
+        mos_sleep_ms(50);
+        kill(parent, SIGUSR1);
+        mos_sleep_ms(100); // keep the write end open: the parent's read stays blocked
+        _exit(0);
+    }
+    close(fds[1]);
+    g_hits = 0;
+    char c;
+    errno = 0;
+    ssize_t r = read(fds[0], &c, 1);
+    CHECK("blocking_read_eintr", r == -1 && errno == EINTR && g_hits == 1);
+    close(fds[0]);
+    wait_status(pid);
+
+    // sigsuspend with SIGUSR1 blocked outside it
+    sigset_t blk, empty, now;
+    sigemptyset(&blk);
+    sigaddset(&blk, SIGUSR1);
+    sigemptyset(&empty);
+    sigprocmask(SIG_BLOCK, &blk, 0);
+    pid = fork();
+    if (pid == 0) {
+        mos_sleep_ms(30);
+        kill(parent, SIGUSR1);
+        _exit(0);
+    }
+    g_hits = 0;
+    int sr = sigsuspend(&empty);
+    sigprocmask(SIG_BLOCK, 0, &now);
+    CHECK("sigsuspend_waits_and_restores_mask", sr == -1 && errno == EINTR && g_hits == 1 &&
+                                                    sigismember(&now, SIGUSR1) == 1);
+    sigprocmask(SIG_UNBLOCK, &blk, 0);
+    wait_status(pid);
+    signal(SIGUSR1, SIG_DFL);
+
+    // SIGCHLD on child exit
+    set_handler(SIGCHLD, on_signal, 0);
+    g_hits = 0;
+    pid = fork();
+    if (pid == 0) _exit(0);
+    for (int i = 0; i < 200 && !g_hits; i++) mos_sleep_ms(5);
+    CHECK("sigchld_on_child_exit", g_hits >= 1 && g_last_sig == SIGCHLD);
+    wait_status(pid);
+    signal(SIGCHLD, SIG_DFL);
+}
+
+int main(void) {
+    setvbuf(stdout, 0, _IONBF, 0); // forked children must not re-flush buffered output
+    test_fork_basic();
+    test_cow();
+    test_fork_memory_returned();
+    test_exec();
+    test_handlers();
+    test_fault_signal();
+    test_default_actions();
+    test_eintr_and_sigchld();
+    printf("PTEST-DONE fail=%d\n", g_fail);
+    return g_fail;
+}

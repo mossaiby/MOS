@@ -119,6 +119,9 @@ $(OUT)/user/cxxtest.elf: $(OUT)/user/user/tests/cxxtest.o $(LIBCPP_A) $(LIBC_A) 
 $(OUT)/user/utest.elf: $(OUT)/user/user/tests/utest.o $(LIBC_A) $(CRT0)
 	$(call link_user,$@,$<)
 
+$(OUT)/user/ptest.elf: $(OUT)/user/user/tests/ptest.o $(LIBC_A) $(CRT0)
+	$(call link_user,$@,$<)
+
 # ---------------------------------------------------------------- host tools and host unit tests
 HOSTCC     := gcc
 HOSTCFLAGS := -std=gnu11 -O2 -g -Wall -Wextra -Wno-unused-parameter -DMOS_HOST_TEST -DMOS_FORMAT_FLOAT \
@@ -210,7 +213,7 @@ SYSUTILS     := ps kill free meminfo cpuinfo uname poweroff env
 NETUTILS     := ifconfig ping nslookup nc udpsend
 GUI_SRC      := $(wildcard user/gui/*.c)
 GUI_BINS     := $(patsubst user/gui/%.c,$(OUT)/user/gui/%.elf,$(GUI_SRC))
-USER_PROGS   := $(OUT)/user/utest.elf $(OUT)/user/cxxtest.elf $(OUT)/user/gtest.elf $(USER_BINS) $(GUI_BINS)
+USER_PROGS   := $(OUT)/user/utest.elf $(OUT)/user/ptest.elf $(OUT)/user/cxxtest.elf $(OUT)/user/gtest.elf $(USER_BINS) $(GUI_BINS)
 FS_MB      := $(shell echo $$(( $(IMG_MB) - 8 )))
 MOSFS_TOOL := $(OUT)/host/mosfs
 

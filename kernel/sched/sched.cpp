@@ -201,6 +201,22 @@ Thread* create_user_thread(proc::Process* p, const char* name, uint64_t rip, uin
     return t;
 }
 
+Thread* create_user_thread_from(proc::Process* p, const char* name, const arch::InterruptFrame& frame,
+                                const uint8_t* fxstate, uint64_t fs_base) {
+    Thread* t = create_user_thread(p, name, frame.rip, frame.rsp, 0);
+    if (!t) return nullptr;
+    auto* fr = (arch::InterruptFrame*)(t->kstack_top - sizeof(arch::InterruptFrame));
+    *fr = frame;
+    fr->cs = arch::USER_CS;
+    fr->ss = arch::USER_DS;
+    fr->rflags = (frame.rflags & 0x40DD5) | 0x202;
+    memcpy(t->fxstate, fxstate, 512);
+    t->fs_base = fs_base;
+    return t;
+}
+
+void fpu_reset() { fx_restore(g_fx_template); }
+
 void start(Thread* t) {
     uint64_t f = lock();
     enqueue_locked(t);

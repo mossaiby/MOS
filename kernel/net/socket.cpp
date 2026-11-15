@@ -55,10 +55,7 @@ void udp_deliver(ip4 src, uint16_t sport, uint16_t dport, const uint8_t* data, s
     }
 }
 
-static bool interrupted() {
-    proc::Process* p = proc::current();
-    return p && p->killed;
-}
+static bool interrupted() { return proc::interrupted(); }
 
 static int64_t udp_recv(UdpSocket* u, uint8_t* out, size_t len, bool nonblock, bool peek, ip4* src, uint16_t* sport,
                         uint32_t timeout_ms = 0) {

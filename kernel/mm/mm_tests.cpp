@@ -59,8 +59,22 @@ KTEST("early", vmm_user_space_lifecycle) {
     KEXPECT(translate(as, 0x406000) == 0);
     // kernel half is shared
     KEXPECT(translate(as, (uint64_t)&before) == translate(kernel_space(), (uint64_t)&before));
+    // copy-on-write clone: same frame, read-only + COW in both; a write fault splits them
+    *phys_to_virt<uint32_t>(pa) = 0x1234;
     AddressSpace* c = clone_address_space(as);
-    KEXPECT(c && translate(c, 0x401000) && translate(c, 0x401000) != pa);
+    uint64_t cfl = 0, pfl = 0;
+    KEXPECT(c && translate(c, 0x401000, &cfl) == pa);
+    KEXPECT(translate(as, 0x401000, &pfl) == pa);
+    KEXPECT((cfl & PTE_COW) && !(cfl & PTE_WRITE) && (pfl & PTE_COW) && !(pfl & PTE_WRITE));
+    KEXPECT(page_owners(pa) == 2);
+    KEXPECT(cow_fault(c, 0x401000));
+    uint64_t cpa = translate(c, 0x401000, &cfl);
+    KEXPECT(cpa && cpa != pa && (cfl & PTE_WRITE) && !(cfl & PTE_COW));
+    KEXPECT(*phys_to_virt<uint32_t>(cpa) == 0x1234);
+    KEXPECT(page_owners(pa) == 1);
+    KEXPECT(cow_fault(as, 0x401000));         // sole owner again: no copy
+    KEXPECT(translate(as, 0x401000, &pfl) == pa && (pfl & PTE_WRITE));
+    KEXPECT(!cow_fault(as, 0x406000));
     destroy_address_space(c);
     destroy_address_space(as);
     KEXPECT(free_page_count() == before);

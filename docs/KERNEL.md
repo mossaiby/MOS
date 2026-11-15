@@ -33,10 +33,18 @@ space, so kernel mappings never need to be synchronised between processes.
 ## Memory management (`kernel/mm`)
 
 - **PMM**: one bit per 4 KiB frame, next-fit search, contiguous allocations
-  for DMA, double-free detection.
+  for DMA, double-free detection, and a 16-bit share count per frame
+  (`page_ref`, `page_owners`; `free_page` drops one owner).
 - **VMM**: 4-level paging; map/unmap/translate; user ranges; address-space
-  creation, destruction (frees all user frames and page tables) and eager clone.
-  NX and write-protect (CR0.WP) enabled. Copy-on-write is planned.
+  creation, destruction (frees all owned user frames and page tables) and
+  copy-on-write clone. NX and write-protect (CR0.WP) enabled.
+- **Copy-on-write** (`fork`): `clone_address_space` shares every user frame,
+  clearing the write bit and setting the software `PTE_COW` bit in both spaces;
+  the parent's TLB is flushed (all CPUs if it has other threads). A write fault
+  on a COW page (from user mode, or from the kernel through `copy_to_user`,
+  which also checks for COW) copies the frame, or just restores write access
+  when the faulting space is the last owner. `PTE_SHARED` marks mappings the
+  space does not own (GUI window surfaces): they are neither inherited nor freed.
 - **Heap**: boundary-tag allocator with explicit free list and coalescing in a
   dedicated VA region growing page by page; aligned allocations; magic
   numbers detect invalid frees, double frees and overflows; `heap_check()`
@@ -45,7 +53,7 @@ space, so kernel mappings never need to be synchronised between processes.
 ## Interrupts (`kernel/arch/x86_64`)
 
 256 assembly stubs build an `InterruptFrame`; `interrupt_dispatch` routes
-exceptions (user faults kill the process with status 128+vector; kernel
+exceptions (user faults raise SIGSEGV/SIGFPE/SIGILL/SIGTRAP/SIGBUS; kernel
 faults print registers and a frame-pointer backtrace and panic), IRQs
 (EOI sent before the handler so handlers may switch threads) and IPIs.
 Vectors: ISA IRQ n → 0x20+n through the IOAPIC (honouring ACPI overrides),
@@ -74,12 +82,55 @@ compiled without SSE. Per-CPU run queues are a possible optimisation.
 ## Processes and system calls (`kernel/proc`, `kernel/syscall`)
 
 A process owns an address space, threads, 64 file descriptors and a working
-directory. `spawn` (no fork) loads an ELF64 image from MOSFS, builds
+directory. `spawn` loads an ELF64 image from MOSFS, builds
 `argc/argv/envp/auxv` on the user stack (auxv carries the program headers for
 TLS), and inherits or redirects stdin/stdout/stderr. Exit closes descriptors,
-destroys windows and the address space, re-parents children and wakes
-`waitpid`. `kill` marks the process; threads exit at the next syscall return
-or timer tick in user mode.
+destroys windows and the address space, re-parents children, wakes
+`waitpid` and sends SIGCHLD to the parent. SIGKILL marks the process; threads
+exit at the next syscall return or timer tick in user mode.
+
+**fork** duplicates the calling process: copy-on-write address space, all file
+descriptors (shared open-file objects), working directory, signal dispositions
+and the calling thread's signal mask; pending signals, windows and other threads
+are not inherited. The child's single thread resumes from a copy of the
+caller's system-call frame with RAX = 0, with the caller's FPU state and FS base.
+
+**execve** builds the new image in a fresh address space first, so a failure
+(missing file, bad ELF, E2BIG) returns to the old program unchanged. Then it
+destroys the process's windows and old address space, resets caught signals
+to the default (ignored ones stay ignored), clears FS base and FPU state and
+rewrites the system-call frame to enter the new program. File descriptors are
+kept (there is no close-on-exec flag). Only single-threaded processes may exec
+(EBUSY otherwise).
+
+Wait status uses the POSIX layout: `(code & 0xff) << 8` for a normal exit,
+the signal number for a process terminated by a signal (`<sys/wait.h>`).
+
+### Signals (`kernel/proc/signal.cpp`)
+
+- Linux numbering, 31 signals; one pending set per process (non-queued, last
+  siginfo wins), a blocked mask per thread, dispositions per process.
+- Generation: `kill(pid, sig)` (sig 0 probes), CPU exceptions (synchronous,
+  delivered to the faulting thread; terminate if blocked or not caught), ^C on
+  a terminal (SIGINT to the foreground process), SIGCHLD on child exit, SIGPIPE
+  on writing to a pipe without readers. Ignored signals are discarded at
+  generation. SIGKILL and SIGSTOP cannot be caught or blocked.
+- Generation interrupts one thread that does not block the signal: blocking
+  calls (pipe/TTY/socket reads, waitpid, sleep, futex, GUI events, sigsuspend)
+  return EINTR. SA_RESTART is accepted but not implemented.
+- Delivery happens on every return to user mode (end of a system call, and
+  after interrupts/exceptions taken in user mode, so a busy thread sees a signal
+  within one timer tick). Default actions: terminate (exit code 128+sig) or
+  ignore (SIGCHLD, SIGURG, SIGWINCH, SIGCONT and — since there is no job
+  control — the stop signals).
+- Handler frame: below the red zone the kernel pushes a `mos_ucontext`
+  (general registers, rip/rflags/rsp, old mask, FXSAVE image, siginfo) and the
+  restorer address, then enters `handler(sig, &info, &uc)` with a clean FPU
+  state and the action's mask plus the signal blocked (unless SA_NODEFER).
+  The libc restorer issues `SYS_SIGRETURN`, which validates and restores the
+  context (canonical rip/rsp, user selectors, sanitised RFLAGS and MXCSR).
+- Not implemented: process groups/sessions and job control, `sigaltstack`,
+  real-time signals, `alarm`/interval timers, SA_RESTART.
 
 System call ABI (stable, see `include/mos/syscall.h`): `syscall` with RAX =
 number, arguments in RDI, RSI, RDX, R10, R8, R9; result in RAX, negative

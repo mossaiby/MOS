@@ -25,7 +25,9 @@ inline uint64_t kernel_virt_to_phys(const void* v) { return (uint64_t)v - KERNEL
 void pmm_init();
 uint64_t alloc_page();            // zeroed 4 KiB page, 0 if out of memory
 uint64_t alloc_pages(size_t n);   // physically contiguous, zeroed
-void free_page(uint64_t phys);
+void free_page(uint64_t phys);      // drops one owner of a shared frame
+bool page_ref(uint64_t phys);       // add an owner (copy-on-write sharing); false if not possible
+uint32_t page_owners(uint64_t phys);
 void free_pages(uint64_t phys, size_t n);
 uint64_t total_pages();
 uint64_t free_page_count();
@@ -42,7 +44,8 @@ enum PageFlags : uint64_t {
     PTE_DIRTY = 1ull << 6,
     PTE_HUGE = 1ull << 7,
     PTE_GLOBAL = 1ull << 8,
-    PTE_COW = 1ull << 9,   // software: copy-on-write (future)
+    PTE_COW = 1ull << 9,   // software: copy-on-write (read-only until the first write)
+    PTE_SHARED = 1ull << 10, // software: frame not owned by this space (not copied or freed)
     PTE_NX = 1ull << 63,
 };
 constexpr uint64_t PTE_ADDR_MASK = 0x000FFFFFFFFFF000ull;
@@ -64,8 +67,12 @@ void unmap_user_range(AddressSpace* as, uint64_t va, uint64_t len, bool free_fra
 void switch_space(AddressSpace* as);
 // Map physical MMIO into kernel VA (uncached). Returns kernel virtual address.
 void* map_mmio(uint64_t phys, uint64_t len);
-// Copy an address space's user part (eager copy; COW later).
+// Copy-on-write clone of a user address space (fork). Writable pages become read-only +
+// PTE_COW in both spaces and share their frame; PTE_SHARED mappings are not inherited.
+// The caller must flush the source's TLB entries (its CPU and any CPU running its threads).
 AddressSpace* clone_address_space(AddressSpace* src);
+// Resolve a write fault on a PTE_COW page. Returns false if va is not a COW page.
+bool cow_fault(AddressSpace* as, uint64_t va);
 
 // Kernel stacks with an unmapped guard page below.
 uint64_t alloc_kernel_stack(size_t pages, uint64_t* base_out = nullptr); // returns top
