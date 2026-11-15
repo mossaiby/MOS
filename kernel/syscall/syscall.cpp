@@ -13,6 +13,7 @@
 #include "core/log.h"
 #include "core/time.h"
 #include "core/version.h"
+#include "drivers/rtc.h"
 #include "mm/mm.h"
 #include "mos_common.h"
 
@@ -335,7 +336,12 @@ static int64_t sys_set_tls(uint64_t base, uint64_t, uint64_t, uint64_t, uint64_t
     return 0;
 }
 
+static int64_t sys_clock_realtime(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+    return (int64_t)dev::rtc::now();
+}
+
 void register_process_syscalls() {
+    register_syscall(SYS_CLOCK_REALTIME, sys_clock_realtime);
     register_syscall(SYS_SET_TLS, sys_set_tls);
     register_syscall(SYS_EXIT, sys_exit);
     register_syscall(SYS_GETPID, sys_getpid);

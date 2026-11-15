@@ -8,6 +8,7 @@
 #include <dirent.h>
 #include <signal.h>
 #include <time.h>
+#include <stdio.h>
 #include <sys/stat.h>
 #include <mos/mos.h>
 #include <mos/usys.h>
@@ -140,12 +141,16 @@ int closedir(DIR* d) {
 /* ---- time */
 clock_t clock(void) { return (clock_t)mos_syscall0(SYS_UPTIME_MS); }
 time_t time(time_t* t) {
-    time_t v = (time_t)(mos_syscall0(SYS_UPTIME_MS) / 1000);
+    time_t v = (time_t)mos_syscall0(SYS_CLOCK_REALTIME);
     if (t) *t = v;
     return v;
 }
 int clock_gettime(int clk, struct timespec* ts) {
-    (void)clk;
+    if (clk == CLOCK_REALTIME) {
+        ts->tv_sec = (time_t)mos_syscall0(SYS_CLOCK_REALTIME);
+        ts->tv_nsec = 0;
+        return 0;
+    }
     long ms = mos_syscall0(SYS_UPTIME_MS);
     ts->tv_sec = ms / 1000;
     ts->tv_nsec = (ms % 1000) * 1000000L;
@@ -159,14 +164,47 @@ int nanosleep(const struct timespec* req, struct timespec* rem) {
 }
 struct tm* gmtime(const time_t* t) {
     static struct tm tm;
-    time_t v = *t;
+    long v = (long)*t;
+    long days = v / 86400, rem = v % 86400;
     memset(&tm, 0, sizeof tm);
-    tm.tm_sec = (int)(v % 60);
-    tm.tm_min = (int)(v / 60 % 60);
-    tm.tm_hour = (int)(v / 3600 % 24);
-    tm.tm_mday = 1 + (int)(v / 86400);
-    tm.tm_year = 70;
+    tm.tm_sec = (int)(rem % 60);
+    tm.tm_min = (int)(rem / 60 % 60);
+    tm.tm_hour = (int)(rem / 3600);
+    tm.tm_wday = (int)((days + 4) % 7);
+    long z = days + 719468, era = (z >= 0 ? z : z - 146096) / 146097;
+    long doe = z - era * 146097, yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    long doy = doe - (365 * yoe + yoe / 4 - yoe / 100), mp = (5 * doy + 2) / 153;
+    long m = mp < 10 ? mp + 3 : mp - 9;
+    tm.tm_mday = (int)(doy - (153 * mp + 2) / 5 + 1);
+    tm.tm_mon = (int)m - 1;
+    tm.tm_year = (int)(yoe + era * 400 + (m <= 2)) - 1900;
     return &tm;
+}
+struct tm* localtime(const time_t* t) { return gmtime(t); }
+size_t strftime(char* s, size_t max, const char* fmt, const struct tm* tm) {
+    static const char* const wd[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+    static const char* const mn[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    size_t o = 0;
+    for (; *fmt && o + 1 < max; fmt++) {
+        if (*fmt != '%') { s[o++] = *fmt; continue; }
+        fmt++;
+        char tmp[32];
+        tmp[0] = 0;
+        switch (*fmt) {
+        case 'Y': snprintf(tmp, sizeof tmp, "%d", tm->tm_year + 1900); break;
+        case 'm': snprintf(tmp, sizeof tmp, "%02d", tm->tm_mon + 1); break;
+        case 'd': snprintf(tmp, sizeof tmp, "%02d", tm->tm_mday); break;
+        case 'H': snprintf(tmp, sizeof tmp, "%02d", tm->tm_hour); break;
+        case 'M': snprintf(tmp, sizeof tmp, "%02d", tm->tm_min); break;
+        case 'S': snprintf(tmp, sizeof tmp, "%02d", tm->tm_sec); break;
+        case 'a': snprintf(tmp, sizeof tmp, "%s", wd[tm->tm_wday % 7]); break;
+        case 'b': snprintf(tmp, sizeof tmp, "%s", mn[tm->tm_mon % 12]); break;
+        case '%': tmp[0] = '%'; tmp[1] = 0; break;
+        }
+        for (char* q = tmp; *q && o + 1 < max; q++) s[o++] = *q;
+    }
+    s[o] = 0;
+    return o;
 }
 
 /* ---- MOS API */
@@ -199,6 +237,7 @@ int mos_readdir(int fd, mos_dirent* out, int max) { return (int)R(mos_syscall3(S
 void mos_debug_log(const char* s) { mos_syscall1(SYS_DEBUG_LOG, s); }
 int mos_poweroff(int code) { return (int)R(mos_syscall1(SYS_POWEROFF, code)); }
 int mos_set_tls(void* tp) { return (int)R(mos_syscall1(SYS_SET_TLS, tp)); }
+int mos_pty_open(int fds[2]) { return (int)R(mos_syscall1(SYS_PTY_OPEN, fds)); }
 
 /* ---- internal lock */
 void __mos_lock_acquire(__mos_lock* l) {

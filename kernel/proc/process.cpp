@@ -3,6 +3,7 @@
 #include "fs/file.h"
 #include "fs/vfs.h"
 #include "drivers/console.h"
+#include "gui/gui.h"
 #include "arch/x86_64/idt.h"
 #include "arch/x86_64/cpu.h"
 #include "core/log.h"
@@ -202,6 +203,7 @@ void on_thread_exit(sched::Thread* t) {
             p->fds[i] = nullptr;
         }
     }
+    gui::on_process_exit(p); // unmaps window surfaces before the address space goes away
     mm::switch_space(mm::kernel_space());
     mm::AddressSpace* as = p->as;
     f = sched::lock();

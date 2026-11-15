@@ -1,12 +1,13 @@
-// System console TTY: output goes to the kernel log sinks (serial + screen),
-// input comes from the serial port and the keyboard through a line discipline.
+// Terminals: a TTY line discipline shared by the system console and pseudo-terminals.
+//   console: output -> kernel log sinks (serial + screen); input <- serial port / keyboard
+//   pty:     output -> ring buffer read by the master fd; input <- writes to the master fd
 #include "drivers/console.h"
 #include "drivers/serial.h"
 #include "fs/file.h"
 #include "sched/sched.h"
 #include "proc/process.h"
 #include "core/log.h"
-#include "core/spinlock.h"
+#include "mm/mm.h"
 #include "arch/x86_64/apic.h"
 #include "arch/x86_64/idt.h"
 #include "arch/x86_64/cpu.h"
@@ -15,43 +16,74 @@
 namespace dev::console {
 
 static constexpr size_t BUF = 4096;
-static char g_in[BUF];          // characters ready for read()
-static size_t g_head, g_tail;   // ring indices
-static char g_line[512];        // cooked-mode line being edited
-static size_t g_line_len;
-static bool g_raw;
-static int g_fg_pid;
-static sched::WaitQueue g_readers;
+
+struct Ring {
+    char data[BUF];
+    size_t head, tail;
+    size_t avail() const { return (tail - head) & (BUF - 1); }
+    bool full() const { return avail() == BUF - 1; }
+    void push(char c) {
+        if (full()) return;
+        data[tail] = c;
+        tail = (tail + 1) & (BUF - 1);
+    }
+    char pop() {
+        char c = data[head];
+        head = (head + 1) & (BUF - 1);
+        return c;
+    }
+};
+
+struct Tty {
+    Ring in;                       // characters ready for read() on the terminal side
+    char line[512];                // cooked-mode line being edited
+    size_t line_len;
+    bool raw;
+    int fg_pid;
+    sched::WaitQueue readers;
+    bool is_console;
+    // pty only
+    Ring out;                      // terminal output waiting for the master
+    sched::WaitQueue master_readers;
+    int refs;                      // open master + slave files
+    bool master_open;
+};
+
+static Tty g_console = {};
 static void (*g_output_hook)(const char*, size_t);
 
-static size_t avail() { return (g_tail - g_head) & (BUF - 1); }
-
-static void push_ready_locked(char c) {
-    if (avail() == BUF - 1) return;
-    g_in[g_tail] = c;
-    g_tail = (g_tail + 1) & (BUF - 1);
-}
-
-void write(const char* s, size_t n) {
-    if (g_output_hook) g_output_hook(s, n);
-    kern::console_write(s, n);
-}
-
-void set_output_hook(void (*hook)(const char*, size_t)) { g_output_hook = hook; }
-
-// Feed one input character (from IRQ context or a thread).
-void input_char(char c) {
-    uint64_t f = sched::lock();
-    if (c == 3) { // ^C
-        int pid = g_fg_pid;
-        sched::unlock(f);
-        if (pid > 0) proc::kill(pid);
-        write("^C\n", 3);
+// Output from the terminal side (program writes, echo).
+static void tty_output(Tty* t, const char* s, size_t n) {
+    if (t->is_console) {
+        if (g_output_hook) g_output_hook(s, n);
+        kern::console_write(s, n);
         return;
     }
-    if (g_raw) {
-        push_ready_locked(c);
-        sched::wake_all_locked(&g_readers);
+    uint64_t f = sched::lock();
+    for (size_t i = 0; i < n; i++) {
+        if (s[i] == '\n') t->out.push('\r');
+        t->out.push(s[i]);
+    }
+    sched::wake_all_locked(&t->master_readers);
+    sched::unlock(f);
+}
+
+void write(const char* s, size_t n) { tty_output(&g_console, s, n); }
+void set_output_hook(void (*hook)(const char*, size_t)) { g_output_hook = hook; }
+
+static void tty_input(Tty* t, char c) {
+    uint64_t f = sched::lock();
+    if (c == 3 && !t->raw) { // ^C kills the foreground process
+        int pid = t->fg_pid;
+        t->line_len = 0;
+        sched::unlock(f);
+        if (pid > 0) proc::kill(pid);
+        tty_output(t, "^C\n", 3);
+        return;
+    }
+    if (t->raw) {
+        t->in.push(c);
+        sched::wake_all_locked(&t->readers);
         sched::unlock(f);
         return;
     }
@@ -59,93 +91,168 @@ void input_char(char c) {
     size_t en = 0;
     if (c == '\r') c = '\n';
     if (c == 8 || c == 127) {
-        if (g_line_len) {
-            g_line_len--;
+        if (t->line_len) {
+            t->line_len--;
             echo[0] = 8; echo[1] = ' '; echo[2] = 8;
             en = 3;
         }
     } else if (c == '\n') {
-        for (size_t i = 0; i < g_line_len; i++) push_ready_locked(g_line[i]);
-        push_ready_locked('\n');
-        g_line_len = 0;
+        for (size_t i = 0; i < t->line_len; i++) t->in.push(t->line[i]);
+        t->in.push('\n');
+        t->line_len = 0;
         echo[0] = '\n';
         en = 1;
-        sched::wake_all_locked(&g_readers);
-    } else if (c == 4) { // ^D: flush line (EOF if empty)
-        for (size_t i = 0; i < g_line_len; i++) push_ready_locked(g_line[i]);
-        if (!g_line_len) push_ready_locked(4);
-        g_line_len = 0;
-        sched::wake_all_locked(&g_readers);
-    } else if ((uint8_t)c >= 32 && g_line_len < sizeof g_line - 1) {
-        g_line[g_line_len++] = c;
+        sched::wake_all_locked(&t->readers);
+    } else if (c == 4) { // ^D: flush line, EOF if empty
+        for (size_t i = 0; i < t->line_len; i++) t->in.push(t->line[i]);
+        if (!t->line_len) t->in.push(4);
+        t->line_len = 0;
+        sched::wake_all_locked(&t->readers);
+    } else if ((uint8_t)c >= 32 && t->line_len < sizeof t->line - 1) {
+        t->line[t->line_len++] = c;
         echo[0] = c;
         en = 1;
     }
     sched::unlock(f);
-    if (en) write(echo, en);
+    if (en) tty_output(t, echo, en);
 }
 
-static int64_t con_read(fs::File* f, void* buf, size_t n) {
+void input_char(char c) { tty_input(&g_console, c); }
+
+static bool interrupted() {
+    proc::Process* p = proc::current();
+    return p && p->killed;
+}
+
+// ---- terminal (slave) side
+static int64_t tty_read(fs::File* f, void* buf, size_t n) {
+    Tty* t = (Tty*)f->priv;
     char* out = (char*)buf;
     uint64_t fl = sched::lock();
-    while (avail() == 0) {
-        if (f->flags & MOS_O_NONBLOCK) {
-            sched::unlock(fl);
-            return -MOS_EAGAIN;
-        }
-        sched::block_locked(&g_readers);
-        sched::Thread* t = sched::current();
-        if (t->process && t->process->killed) {
-            sched::unlock(fl);
-            return -MOS_EINTR;
-        }
+    while (t->in.avail() == 0) {
+        if (!t->is_console && !t->master_open) { sched::unlock(fl); return 0; }
+        if (f->flags & MOS_O_NONBLOCK) { sched::unlock(fl); return -MOS_EAGAIN; }
+        sched::block_locked(&t->readers);
+        if (interrupted()) { sched::unlock(fl); return -MOS_EINTR; }
     }
     size_t i = 0;
-    while (i < n && avail()) {
-        char c = g_in[g_head];
-        if (c == 4 && !g_raw) { // EOF marker
-            if (i == 0) g_head = (g_head + 1) & (BUF - 1);
+    while (i < n && t->in.avail()) {
+        char c = t->in.data[t->in.head];
+        if (c == 4 && !t->raw) {
+            if (i == 0) t->in.pop();
             break;
         }
-        g_head = (g_head + 1) & (BUF - 1);
+        t->in.pop();
         out[i++] = c;
-        if (c == '\n' && !g_raw) break;
+        if (c == '\n' && !t->raw) break;
     }
     sched::unlock(fl);
     return (int64_t)i;
 }
 
-static int64_t con_write(fs::File*, const void* buf, size_t n) {
-    write((const char*)buf, n);
+static int64_t tty_write(fs::File* f, const void* buf, size_t n) {
+    tty_output((Tty*)f->priv, (const char*)buf, n);
     return (int64_t)n;
 }
 
-static int con_ioctl(fs::File*, uint64_t req, uint64_t arg) {
+static int tty_ioctl(fs::File* f, uint64_t req, uint64_t arg) {
+    Tty* t = (Tty*)f->priv;
     switch (req) {
-    case fs::IOCTL_TTY_SET_RAW: g_raw = arg != 0; return 0;
-    case fs::IOCTL_TTY_GET_RAW: return g_raw ? 1 : 0;
-    case IOCTL_TTY_SET_FG: g_fg_pid = (int)arg; return 0;
+    case fs::IOCTL_TTY_SET_RAW: t->raw = arg != 0; return 0;
+    case fs::IOCTL_TTY_GET_RAW: return t->raw ? 1 : 0;
+    case IOCTL_TTY_SET_FG: t->fg_pid = (int)arg; return 0;
     }
     return -MOS_ENOTTY;
 }
 
-static int con_stat(fs::File*, mos_stat* st) {
+static int tty_stat(fs::File*, mos_stat* st) {
     memset(st, 0, sizeof *st);
     st->type = MOS_FT_DEV;
-    st->mode = 0666;
+    st->mode = 0620;
     return 0;
 }
 
-static const fs::FileOps g_ops = {con_read, con_write, nullptr, nullptr, con_stat, con_ioctl, nullptr};
+static void pty_release(Tty* t) {
+    uint64_t f = sched::lock();
+    bool dead = --t->refs == 0;
+    sched::unlock(f);
+    if (dead) mm::kfree(t);
+}
 
-fs::File* open() { return fs::file_new(&g_ops, nullptr, MOS_O_RDWR, MOS_FT_DEV); }
+static void slave_close(fs::File* f) {
+    Tty* t = (Tty*)f->priv;
+    if (!t->is_console) {
+        sched::wake_all(&t->master_readers);
+        pty_release(t);
+    }
+}
 
+static const fs::FileOps g_tty_ops = {tty_read, tty_write, nullptr, nullptr, tty_stat, tty_ioctl, slave_close};
+
+fs::File* open() {
+    g_console.is_console = true;
+    return fs::file_new(&g_tty_ops, &g_console, MOS_O_RDWR, MOS_FT_DEV);
+}
+
+// ---- pty master side
+static int64_t master_read(fs::File* f, void* buf, size_t n) {
+    Tty* t = (Tty*)f->priv;
+    char* out = (char*)buf;
+    uint64_t fl = sched::lock();
+    while (t->out.avail() == 0) {
+        if (t->refs < 2) { sched::unlock(fl); return 0; } // slave closed
+        if (f->flags & MOS_O_NONBLOCK) { sched::unlock(fl); return -MOS_EAGAIN; }
+        sched::block_locked(&t->master_readers);
+        if (interrupted()) { sched::unlock(fl); return -MOS_EINTR; }
+    }
+    size_t i = 0;
+    while (i < n && t->out.avail()) out[i++] = t->out.pop();
+    sched::unlock(fl);
+    return (int64_t)i;
+}
+
+static int64_t master_write(fs::File* f, const void* buf, size_t n) {
+    Tty* t = (Tty*)f->priv;
+    for (size_t i = 0; i < n; i++) tty_input(t, ((const char*)buf)[i]);
+    return (int64_t)n;
+}
+
+static int master_stat(fs::File*, mos_stat* st) {
+    memset(st, 0, sizeof *st);
+    st->type = MOS_FT_PIPE;
+    st->mode = 0600;
+    return 0;
+}
+
+static void master_close(fs::File* f) {
+    Tty* t = (Tty*)f->priv;
+    uint64_t fl = sched::lock();
+    t->master_open = false;
+    sched::wake_all_locked(&t->readers);
+    sched::unlock(fl);
+    pty_release(t);
+}
+
+static const fs::FileOps g_master_ops = {master_read, master_write, nullptr, nullptr, master_stat, nullptr, master_close};
+
+int pty_open(fs::File** master, fs::File** slave) {
+    Tty* t = (Tty*)mm::kcalloc(1, sizeof(Tty));
+    if (!t) return -MOS_ENOMEM;
+    t->refs = 2;
+    t->master_open = true;
+    *master = fs::file_new(&g_master_ops, t, MOS_O_RDWR, MOS_FT_PIPE);
+    *slave = fs::file_new(&g_tty_ops, t, MOS_O_RDWR, MOS_FT_DEV);
+    return 0;
+}
+
+// ---- serial input
 static void serial_irq(arch::InterruptFrame*) {
     int c;
     while ((c = serial::getc()) >= 0) input_char((char)c);
 }
 
 void init() {
+    g_console.is_console = true;
     arch::set_handler(arch::VEC_IRQ_BASE + 4, serial_irq);
     arch::outb(0x3F8 + 1, 0x01); // UART: interrupt on received data
     arch::ioapic_route_isa(4, arch::VEC_IRQ_BASE + 4, 0);

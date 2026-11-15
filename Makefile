@@ -48,7 +48,7 @@ KERNEL_OBJ := $(KERNEL_ASM:%.asm=$(OUT)/%.asm.o) $(KERNEL_CXX:%.cpp=$(OUT)/%.o) 
 all: image
 
 # ---------------------------------------------------------------- user space (SDK)
-UCFLAGS_COMMON := -nostdinc -isystem libc/include -isystem include -isystem $(GCC_INC) -Icommon                   -fno-pic -fno-pie -fno-stack-protector -fno-omit-frame-pointer -O2 -g                   -Wall -Wextra -Wno-unused-parameter -DMOS_FORMAT_FLOAT -D__MOS__
+UCFLAGS_COMMON := -nostdinc -isystem libc/include -isystem include -isystem libgui -isystem $(GCC_INC) -Icommon                   -fno-pic -fno-pie -fno-stack-protector -fno-omit-frame-pointer -O2 -g                   -Wall -Wextra -Wno-unused-parameter -Wno-format-truncation -Wno-stringop-truncation -DMOS_FORMAT_FLOAT -D__MOS__
 UCFLAGS   := -std=gnu11 $(UCFLAGS_COMMON)
 ULDFLAGS  := -nostdlib -static -z max-page-size=0x1000 -T libc/mos.ld
 
@@ -180,11 +180,11 @@ $(MOSGUI_A): $(MOSGUI_OBJ)
 
 SDK_STAMP := sdk/lib/.stamp
 $(SDK_STAMP): $(LIBC_A) $(CRT0) $(LIBCPP_A) $(MOSGUI_A) libc/mos.ld $(MOSFS_TOOL) \
-              $(shell find libc/include libcpp/include include/mos -type f) $(wildcard libgui/*.h)
+              $(shell find libc/include libcpp/include include/mos libgui/mos -type f)
 	mkdir -p sdk/lib sdk/include/c++ sdk/include/mos
 	cp -r libc/include/. sdk/include/
 	cp include/mos/*.h sdk/include/mos/
-	if ls libgui/*.h >/dev/null 2>&1; then cp libgui/*.h sdk/include/mos/; fi
+	cp libgui/mos/*.h sdk/include/mos/
 	cp -r libcpp/include/. sdk/include/c++/
 	cp $(LIBC_A) $(CRT0) $(LIBCPP_A) $(MOSGUI_A) libc/mos.ld sdk/lib/
 	cp $(MOSFS_TOOL) sdk/bin/mosfs
@@ -207,13 +207,22 @@ USER_BIN_SRC := $(wildcard user/bin/*.c)
 USER_BINS    := $(patsubst user/bin/%.c,$(OUT)/user/bin/%.elf,$(USER_BIN_SRC))
 FILEUTILS    := cat cp mv rm mkdir rmdir touch echo wc head grep hexdump sleep
 SYSUTILS     := ps kill free meminfo cpuinfo uname poweroff env
-USER_PROGS   := $(OUT)/user/utest.elf $(OUT)/user/cxxtest.elf $(USER_BINS)
+GUI_SRC      := $(wildcard user/gui/*.c)
+GUI_BINS     := $(patsubst user/gui/%.c,$(OUT)/user/gui/%.elf,$(GUI_SRC))
+USER_PROGS   := $(OUT)/user/utest.elf $(OUT)/user/cxxtest.elf $(OUT)/user/gtest.elf $(USER_BINS) $(GUI_BINS)
 FS_MB      := $(shell echo $$(( $(IMG_MB) - 8 )))
 MOSFS_TOOL := $(OUT)/host/mosfs
 
 $(OUT)/user/bin/%.elf: $(OUT)/user/user/bin/%.o $(LIBC_A) $(CRT0)
 	@mkdir -p $(dir $@)
 	$(call link_user,$@,$<)
+
+$(OUT)/user/gui/%.elf: $(OUT)/user/user/gui/%.o $(MOSGUI_A) $(LIBC_A) $(CRT0)
+	@mkdir -p $(dir $@)
+	$(call link_user,$@,$< $(MOSGUI_A))
+
+$(OUT)/user/gtest.elf: $(OUT)/user/user/tests/gtest.o $(MOSGUI_A) $(LIBC_A) $(CRT0)
+	$(call link_user,$@,$< $(MOSGUI_A))
 
 $(OUT)/rootfs.img: $(USER_PROGS) $(EXAMPLES_STAMP) $(MOSFS_TOOL) $(shell find sysroot -type f 2>/dev/null)
 	$(MOSFS_TOOL) mkfs $@ $(FS_MB) MOSROOT

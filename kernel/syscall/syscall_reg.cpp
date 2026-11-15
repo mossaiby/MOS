@@ -2,6 +2,5 @@
 #include "syscall/syscall.h"
 
 namespace sys {
-void register_gui_syscalls() {}
 void register_net_syscalls() {}
 } // namespace sys

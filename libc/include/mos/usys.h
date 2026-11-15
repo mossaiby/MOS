@@ -20,5 +20,6 @@ static inline long __mos_syscall6(long n, long a0, long a1, long a2, long a3, lo
 #define mos_syscall3(n, a, b, c) __mos_syscall6((n), (long)(a), (long)(b), (long)(c), 0, 0, 0)
 #define mos_syscall4(n, a, b, c, d) __mos_syscall6((n), (long)(a), (long)(b), (long)(c), (long)(d), 0, 0)
 #define mos_syscall5(n, a, b, c, d, e) __mos_syscall6((n), (long)(a), (long)(b), (long)(c), (long)(d), (long)(e), 0)
+#define mos_syscall6(n, a, b, c, d, e, f) __mos_syscall6((n), (long)(a), (long)(b), (long)(c), (long)(d), (long)(e), (long)(f))
 
 #endif

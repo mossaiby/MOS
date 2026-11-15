@@ -60,6 +60,10 @@
 #define SYS_GET_FONT      46
 #define SYS_WIN_MOVE      47
 #define SYS_SET_TLS       48   /* set FS base of calling thread */
+#define SYS_WIN_LIST      49
+#define SYS_WIN_ACTIVATE  50
+#define SYS_PTY_OPEN      51   /* fds[0] = master, fds[1] = slave (a terminal) */
+#define SYS_CLOCK_REALTIME 52  /* seconds since the Unix epoch (CMOS RTC based) */
 /* networking */
 #define SYS_SOCKET        60
 #define SYS_BIND          61
