@@ -36,7 +36,10 @@ def run_host_tests(build, results):
         results.append(Result("host-tests", "host", False, "exit %d" % r.returncode))
 
 
-def run_qemu(image, smp, mem, timeout, log_path, extra, results, label, variant=None):
+SECURE_CPU = "qemu64,+apic,+smep,+smap,+rdrand"   # SMEP/SMAP/RDRAND enabled (TCG supports them)
+
+
+def run_qemu(image, smp, mem, timeout, log_path, extra, results, label, variant=None, cpu="qemu64,+apic"):
     virtio = variant is not None
     if variant == "virtio":   # VirtIO disk + NIC instead of IDE + e1000 (no USB controller)
         devices = ["-drive", "file=%s,format=raw,if=virtio" % image,
@@ -53,7 +56,7 @@ def run_qemu(image, smp, mem, timeout, log_path, extra, results, label, variant=
                    "-netdev", "user,id=n0", "-device", "e1000,netdev=n0",
                    "-device", "piix3-usb-uhci,id=uhci", "-device", "usb-kbd,bus=uhci.0,port=1",
                    "-device", "usb-tablet,bus=uhci.0,port=2"]
-    cmd = ["qemu-system-x86_64", "-machine", "q35" if variant == "q35" else "pc", "-cpu", "qemu64,+apic", "-smp", str(smp), "-m", mem,
+    cmd = ["qemu-system-x86_64", "-machine", "q35" if variant == "q35" else "pc", "-cpu", cpu, "-smp", str(smp), "-m", mem,
            "-serial", "file:" + log_path, "-display", "none", "-no-reboot",
            "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"] + devices + extra
     t0 = time.time()
@@ -247,7 +250,7 @@ def run_shell_session(build, results):
         results.append(Result("shell-image", "shell", False, "mos.img missing"))
         return
     shutil.copyfile(src, img)
-    cmd = ["qemu-system-x86_64", "-machine", "pc", "-smp", "2", "-m", "512M",
+    cmd = ["qemu-system-x86_64", "-machine", "pc", "-cpu", SECURE_CPU, "-smp", "2", "-m", "512M",
            "-drive", "file=%s,format=raw,if=ide" % img, "-serial", "stdio", "-display", "none",
            "-no-reboot", "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04",
            "-netdev", "user,id=n0,hostfwd=tcp:127.0.0.1:%d-:7" % HOSTFWD_PORT, "-device", "e1000,netdev=n0"]
@@ -367,12 +370,12 @@ def main():
     if not a.no_host and os.path.exists(os.path.join(ROOT, "tests", "host")):
         run_host_tests(a.build, results)
     image = os.path.join(build, "mos-test.img")
-    for smp in (1, 4):
+    for smp in (1, 4):   # 1 CPU without SMEP/SMAP/RDRAND (fallback paths), 4 CPUs with them
         run_qemu(image, smp, "512M", a.timeout, os.path.join(build, "serial-smp%d.log" % smp), [], results,
-                 "smp%d" % smp)
+                 "smp%d" % smp, cpu="qemu64,+apic" if smp == 1 else SECURE_CPU)
     for variant in ("virtio", "ahci", "q35"):
         run_qemu(image, 2, "512M", a.timeout, os.path.join(build, "serial-%s.log" % variant), [], results,
-                 variant, variant=variant)
+                 variant, variant=variant, cpu=SECURE_CPU if variant == "q35" else "qemu64,+apic")
 
     run_shell_session(build, results)
     run_crash_recovery(build, results)

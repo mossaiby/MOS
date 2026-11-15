@@ -27,7 +27,7 @@ static int64_t sys_write(uint64_t fd, uint64_t ubuf, uint64_t n, uint64_t, uint6
     int64_t done = 0;
     while ((uint64_t)done < n) {
         size_t c = n - done < IO_CHUNK ? n - done : IO_CHUNK;
-        memcpy(tmp, (void*)(ubuf + done), c);
+        user_memcpy(tmp, (void*)(ubuf + done), c);
         int64_t w = r.f->ops->write(r.f, tmp, c);
         if (w < 0) { if (!done) done = w; break; }
         done += w;
@@ -46,7 +46,7 @@ static int64_t sys_read(uint64_t fd, uint64_t ubuf, uint64_t n, uint64_t, uint64
     uint8_t* tmp = (uint8_t*)mm::kmalloc(c ? c : 1);
     if (!tmp) return -MOS_ENOMEM;
     int64_t got = r.f->ops->read(r.f, tmp, c);
-    if (got > 0) memcpy((void*)ubuf, tmp, got);
+    if (got > 0) user_memcpy((void*)ubuf, tmp, got);
     mm::kfree(tmp);
     return got;
 }

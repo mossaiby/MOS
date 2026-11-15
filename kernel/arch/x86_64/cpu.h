@@ -40,6 +40,21 @@ static inline void write_cr0(uint64_t v) { asm volatile("mov %0, %%cr0" ::"r"(v)
 static inline void write_cr3(uint64_t v) { asm volatile("mov %0, %%cr3" ::"r"(v) : "memory"); }
 static inline void write_cr4(uint64_t v) { asm volatile("mov %0, %%cr4" ::"r"(v) : "memory"); }
 static inline void invlpg(uint64_t va) { asm volatile("invlpg (%0)" ::"r"(va) : "memory"); }
+// Supervisor-mode protections (cpu_setup): SMEP forbids executing user pages in ring 0,
+// SMAP forbids ring-0 data access to user pages unless RFLAGS.AC is set (stac/clac).
+extern "C" bool g_smap_enabled;
+extern bool g_smep_enabled;
+extern bool g_rdrand;
+static inline void user_access_begin() { if (g_smap_enabled) asm volatile("stac" ::: "memory", "cc"); }
+static inline void user_access_end() { if (g_smap_enabled) asm volatile("clac" ::: "memory", "cc"); }
+// Recovery point for deliberately faulting probes (tests): a page fault in ring 0 at
+// fault_rip resumes at resume_rip (or, with resume_rip == 0, returns to the caller).
+struct FaultFixup {
+    uint64_t fault_rip, resume_rip;
+    volatile int hits;
+};
+extern FaultFixup g_fixup;
+
 static inline uint64_t rdtsc() { uint32_t lo, hi; asm volatile("rdtsc" : "=a"(lo), "=d"(hi)); return ((uint64_t)hi << 32) | lo; }
 
 static inline void cpuid(uint32_t leaf, uint32_t sub, uint32_t& a, uint32_t& b, uint32_t& c, uint32_t& d) {

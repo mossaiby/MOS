@@ -84,6 +84,10 @@
 #define SYS_DNS_RESOLVE   69
 #define SYS_PING          70
 #define SYS_SOCK_SHUTDOWN 71
+#define SYS_SET_AFFINITY  72   /* (tid or 0, mask): CPUs the thread may run on */
+#define SYS_GET_AFFINITY  73   /* (tid or 0) -> mask */
+#define SYS_GETCPU        74   /* -> CPU the caller runs on */
+#define SYS_GETRANDOM     75   /* (buf, len, flags) -> bytes (kernel RNG: RDRAND or TSC-seeded) */
 #define SYS_COUNT         80
 
 /* error codes (returned negated) */

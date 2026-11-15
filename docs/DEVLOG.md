@@ -106,3 +106,13 @@ found a real bug elsewhere: the SDK example `files` was installed over the GUI
 file manager `/bin/files`, so the desktop's Files launcher ran the demo; the
 example is now `fileio` and the build rejects duplicate `/bin` names.
 `poweroff` now syncs the file systems. 202/202 tests pass.
+
+**Phase 8 — scheduler and hardening.** Per-CPU run queues (placement by last
+CPU and load, cross-CPU priority stealing, idle stealing, periodic balancing,
+affinity masks), an idle loop that cannot miss work queued by interrupts, SMEP
+and SMAP (with `stac`/`clac` helpers, AC cleared on every kernel entry and a
+fault-recovery probe test), ASLR for stack, mmap and thread stacks with a
+RDRAND-backed kernel RNG, and syscalls for affinity, getcpu and getrandom. The
+whole suite ran under SMAP on the first try: every user access already went
+through the uaccess helpers or the bounce buffers in read/write. The user ASLR
+test exposed a libc gap: `sscanf` did not support `%p`. 220/220 tests pass.

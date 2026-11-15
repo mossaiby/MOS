@@ -4,6 +4,7 @@ bits 64
 section .text
 
 extern interrupt_dispatch
+extern g_smap_enabled
 
 %macro ISR_NOERR 1
 isr_stub_%1:
@@ -36,6 +37,10 @@ isr_common:
     jz .k1
     swapgs
 .k1:
+    cmp byte [abs g_smap_enabled], 0 ; never run handlers with RFLAGS.AC set
+    je .k1b
+    clac
+.k1b:
     push rax
     push rbx
     push rcx

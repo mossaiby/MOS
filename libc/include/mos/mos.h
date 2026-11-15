@@ -22,6 +22,9 @@ int mos_thread_join(int tid, int* code);
 int mos_gettid(void);
 void mos_yield(void);
 int mos_sleep_ms(unsigned ms);
+/* CPU affinity of a thread of this process (tid 0 = caller); bit n = CPU n */
+int mos_set_affinity(int tid, unsigned long mask);
+long mos_get_affinity(int tid);
 int mos_futex_wait(volatile int* addr, int val, unsigned timeout_ms);
 int mos_futex_wake(volatile int* addr, int count);
 void* mos_mmap(size_t len, int prot);

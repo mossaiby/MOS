@@ -38,7 +38,7 @@ make -C sdk/examples install IMG=../../build/debug/mos.img
 
 | Header | Contents |
 |---|---|
-| stdio.h | buffered FILE streams, printf family (incl. floating point), scanf subset, getline |
+| stdio.h | buffered FILE streams, printf family (incl. floating point), scanf subset (incl. `%p`), getline |
 | stdlib.h | malloc/calloc/realloc/free/aligned_alloc (thread-safe), strto*, qsort, bsearch, rand, env, system, exit/atexit |
 | string.h, strings.h, ctype.h | full set of common functions |
 | math.h | sqrt, trig, exp/log/pow, floor/ceil/round, fmod, frexp/ldexp, ... |
@@ -49,7 +49,8 @@ make -C sdk/examples install IMG=../../build/debug/mos.img
 | unistd.h, sys/wait.h | fork, execve/execv/execvp/execvpe/execl/execlp/execle, pause, wait/waitpid with POSIX status macros |
 | signal.h | sigaction (SA_SIGINFO, SA_NODEFER, SA_RESETHAND), signal, kill, raise, sigprocmask, pthread_sigmask, sigpending, sigsuspend, sigset operations |
 | setjmp.h, errno.h, assert.h, limits.h, stdint.h, inttypes.h | setjmp/longjmp, sigsetjmp/siglongjmp |
-| mos/mos.h | spawn, waitpid, sysinfo, process list, uname, futex, mmap, PTY, network config, ping |
+| sched.h, sys/random.h | sched_yield, sched_getcpu; getrandom |
+| mos/mos.h | spawn, waitpid, sysinfo, process list, uname, futex, mmap, PTY, network config, ping, CPU affinity (`mos_set_affinity`, `mos_get_affinity`) |
 | mos/mosgui.h | GUI client library (libmosgui) |
 
 `__thread` TLS works (static TLS from `PT_TLS`, variant II). errno is per thread.

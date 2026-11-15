@@ -8,6 +8,8 @@
 #include <signal.h>
 #include <setjmp.h>
 #include <sys/wait.h>
+#include <sys/random.h>
+#include <sched.h>
 #include <mos/mos.h>
 
 static int g_fail;
@@ -338,7 +340,83 @@ static void test_eintr_and_sigchld(void) {
     signal(SIGCHLD, SIG_DFL);
 }
 
-int main(void) {
+/* ---- address space layout, CPU affinity, random bytes */
+static int print_addresses(void) {
+    int local = 0;
+    void* heap = malloc(64);
+    printf("%p %p %p\n", (void*)&local, heap, (void*)print_addresses);
+    return 0;
+}
+
+static int exec_addresses(char* out, size_t n) {
+    int fds[2];
+    pipe(fds);
+    pid_t pid = fork();
+    if (pid == 0) {
+        dup2(fds[1], 1);
+        close(fds[0]);
+        close(fds[1]);
+        execl("/bin/ptest", "ptest", "--addr", (char*)0);
+        _exit(99);
+    }
+    close(fds[1]);
+    int total = 0, r;
+    while ((r = read(fds[0], out + total, (int)n - 1 - total)) > 0) total += r;
+    out[total] = 0;
+    close(fds[0]);
+    return wait_status(pid);
+}
+
+static void test_layout(void) {
+    char a[128], b[128];
+    exec_addresses(a, sizeof a);
+    exec_addresses(b, sizeof b);
+    void *sa, *ha, *ca, *sb, *hb, *cb;
+    int ok = sscanf(a, "%p %p %p", &sa, &ha, &ca) == 3 && sscanf(b, "%p %p %p", &sb, &hb, &cb) == 3;
+    printf("  exec 1: %s  exec 2: %s", a, b);
+    CHECK("aslr_stack_and_heap_differ", ok && sa != sb && ha != hb);
+    CHECK("aslr_code_static", ok && ca == cb); // ET_EXEC images are not relocated
+    // fork keeps the layout (the child is a copy)
+    int local = 0;
+    int fds[2];
+    pipe(fds);
+    pid_t pid = fork();
+    if (pid == 0) {
+        void* p = (void*)&local;
+        write(fds[1], &p, sizeof p);
+        _exit(0);
+    }
+    void* child = 0;
+    read(fds[0], &child, sizeof child);
+    close(fds[0]);
+    close(fds[1]);
+    wait_status(pid);
+    CHECK("fork_keeps_layout", child == (void*)&local);
+}
+
+static void test_affinity(void) {
+    long mask = mos_get_affinity(0);
+    int cpus = 0, pinned_ok = 1;
+    for (int c = 0; c < 32; c++) {
+        if (!(mask & (1L << c))) continue;
+        cpus++;
+        if (mos_set_affinity(0, 1UL << c)) { pinned_ok = 0; break; }
+        for (int i = 0; i < 200 && pinned_ok; i++) {
+            if (sched_getcpu() != c) pinned_ok = 0;
+            sched_yield();
+        }
+    }
+    mos_set_affinity(0, (unsigned long)mask);
+    printf("  %d CPU(s) in the affinity mask\n", cpus);
+    CHECK("affinity_pins_thread", mask > 0 && cpus >= 1 && pinned_ok);
+    errno = 0;
+    CHECK("affinity_rejects_empty_mask", mos_set_affinity(0, 0) == -1 && errno == EINVAL);
+    unsigned char r1[32], r2[32];
+    CHECK("getrandom", getrandom(r1, sizeof r1, 0) == 32 && getrandom(r2, sizeof r2, 0) == 32 && memcmp(r1, r2, 32));
+}
+
+int main(int argc, char** argv) {
+    if (argc > 1 && !strcmp(argv[1], "--addr")) return print_addresses();
     setvbuf(stdout, 0, _IONBF, 0); // forked children must not re-flush buffered output
     test_fork_basic();
     test_cow();
@@ -348,6 +426,8 @@ int main(void) {
     test_fault_signal();
     test_default_actions();
     test_eintr_and_sigchld();
+    test_layout();
+    test_affinity();
     printf("PTEST-DONE fail=%d\n", g_fail);
     return g_fail;
 }

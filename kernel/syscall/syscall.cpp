@@ -12,6 +12,7 @@
 #include "arch/x86_64/percpu.h"
 #include "core/log.h"
 #include "core/time.h"
+#include "core/random.h"
 #include "core/version.h"
 #include "drivers/rtc.h"
 #include "mm/mm.h"
@@ -109,6 +110,40 @@ static int64_t sys_sleep_ms(uint64_t ms, uint64_t, uint64_t, uint64_t, uint64_t,
     if (proc::interrupted()) return -MOS_EINTR;
     sched::sleep_ms(ms); // a signal wakes the sleeper early
     return proc::interrupted() ? -MOS_EINTR : 0;
+}
+
+// Thread of the calling process by id (0 = caller).
+static sched::Thread* own_thread(uint64_t tid) {
+    if (!tid) return sched::current();
+    sched::Thread* t = sched::find_thread((int)tid);
+    return t && t->process == proc::current() ? t : nullptr;
+}
+
+static int64_t sys_set_affinity(uint64_t tid, uint64_t mask, uint64_t, uint64_t, uint64_t, uint64_t) {
+    sched::Thread* t = own_thread(tid);
+    if (!t) return -MOS_ESRCH;
+    return sched::set_affinity(t, mask);
+}
+
+static int64_t sys_get_affinity(uint64_t tid, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+    sched::Thread* t = own_thread(tid);
+    if (!t) return -MOS_ESRCH;
+    return (int64_t)(t->affinity & sched::online_mask());
+}
+
+static int64_t sys_getcpu(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+    return arch::this_cpu()->id;
+}
+
+static int64_t sys_getrandom(uint64_t ubuf, uint64_t len, uint64_t, uint64_t, uint64_t, uint64_t) {
+    if (len > 256) len = 256;
+    uint8_t tmp[256];
+    for (size_t i = 0; i < len; i += 8) {
+        uint64_t r = kern::random64();
+        memcpy(tmp + i, &r, len - i < 8 ? len - i : 8);
+    }
+    if (copy_to_user((void*)ubuf, tmp, len) < 0) return -MOS_EFAULT;
+    return (int64_t)len;
 }
 
 static int64_t sys_fork(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
@@ -281,7 +316,7 @@ static int64_t sys_futex_wait(uint64_t addr, uint64_t val, uint64_t timeout_ms, 
     uint64_t key = p->as->pml4_phys ^ addr;
     sched::WaitQueue* wq = &g_futex[(addr >> 2) % 64];
     uint64_t f = sched::lock();
-    if (*(volatile uint32_t*)addr != (uint32_t)val) { // page is present: checked above
+    if (user_read_u32((volatile uint32_t*)addr) != (uint32_t)val) { // page is present: checked above
         sched::unlock(f);
         return -MOS_EAGAIN;
     }
@@ -398,6 +433,10 @@ void register_process_syscalls() {
     register_syscall(SYS_WAITPID, sys_waitpid);
     register_syscall(SYS_KILL, sys_kill);
     register_syscall(SYS_FORK, sys_fork);
+    register_syscall(SYS_SET_AFFINITY, sys_set_affinity);
+    register_syscall(SYS_GET_AFFINITY, sys_get_affinity);
+    register_syscall(SYS_GETCPU, sys_getcpu);
+    register_syscall(SYS_GETRANDOM, sys_getrandom);
     register_syscall(SYS_EXECVE, sys_execve);
     register_syscall(SYS_SIGACTION, sys_sigaction);
     register_syscall(SYS_SIGPROCMASK, sys_sigprocmask);
@@ -431,7 +470,7 @@ void init() {
     arch::wrmsr(arch::MSR_EFER, arch::rdmsr(arch::MSR_EFER) | 1); // SCE
     arch::wrmsr(arch::MSR_STAR, (0x10ull << 48) | ((uint64_t)arch::KERNEL_CS << 32));
     arch::wrmsr(arch::MSR_LSTAR, (uint64_t)syscall_entry);
-    arch::wrmsr(arch::MSR_FMASK, 0x700); // clear TF, IF, DF on entry
+    arch::wrmsr(arch::MSR_FMASK, 0x40700); // clear TF, IF, DF and AC on entry
 }
 
 } // namespace sys

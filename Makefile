@@ -257,7 +257,7 @@ $(OUT)/mos-test.img: $(IMAGE_DEPS)
 
 image: $(OUT)/mos.img
 
-QEMU_BASE := qemu-system-x86_64 -machine pc -cpu qemu64,+apic -smp $(SMP) -m $(MEM) \
+QEMU_BASE := qemu-system-x86_64 -machine pc -cpu qemu64,+apic,+smep,+smap,+rdrand -smp $(SMP) -m $(MEM) \
              -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot \
              -netdev user,id=n0,hostfwd=tcp::5555-:7 -device e1000,netdev=n0 \
              -device piix3-usb-uhci,id=uhci -device usb-kbd,bus=uhci.0,port=1 -device usb-tablet,bus=uhci.0,port=2

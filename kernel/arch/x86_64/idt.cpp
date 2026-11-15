@@ -86,6 +86,25 @@ void dump_frame(const InterruptFrame* f) {
 extern "C" void interrupt_dispatch(arch::InterruptFrame* f) {
     using namespace arch;
     uint64_t v = f->vector;
+    if (v == 14 && !(f->cs & 3)) {
+        uint64_t cr2 = read_cr2();
+        if (g_fixup.fault_rip && (f->rip == g_fixup.fault_rip)) { // test probe
+            g_fixup.hits = g_fixup.hits + 1;
+            if (g_fixup.resume_rip) {
+                f->rip = g_fixup.resume_rip;
+            } else { // the faulting code was a call target: return to the caller
+                f->rip = *(uint64_t*)f->rsp;
+                f->rsp += 8;
+            }
+            return;
+        }
+        if (cr2 < 0x800000000000ull && (f->error & 1)) {
+            if (g_smep_enabled && (f->error & 0x10))
+                kern::panic("SMEP violation: kernel executed user page %lx", cr2);
+            if (g_smap_enabled && !(f->rflags & (1ull << 18)))
+                kern::panic("SMAP violation: kernel accessed user address %lx at rip %lx without stac", cr2, f->rip);
+        }
+    }
     if (v < 32) {
         bool handled = (v == 14 && page_fault_hook && page_fault_hook(f, read_cr2())) ||
                        ((f->cs & 3) && user_fault_hook && user_fault_hook(f));

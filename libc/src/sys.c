@@ -224,6 +224,18 @@ int mos_gettid(void) { return (int)mos_syscall0(SYS_GETTID); }
 void mos_yield(void) { mos_syscall0(SYS_YIELD); }
 int sched_yield(void) { mos_syscall0(SYS_YIELD); return 0; }
 int mos_sleep_ms(unsigned ms) { return (int)mos_syscall1(SYS_SLEEP_MS, ms); }
+int mos_set_affinity(int tid, unsigned long mask) { return (int)R(mos_syscall2(SYS_SET_AFFINITY, tid, mask)); }
+long mos_get_affinity(int tid) { return R(mos_syscall1(SYS_GET_AFFINITY, tid)); }
+int sched_getcpu(void) { return (int)mos_syscall0(SYS_GETCPU); }
+ssize_t getrandom(void* buf, size_t len, unsigned flags) {
+    size_t done = 0;
+    while (done < len) {
+        long r = mos_syscall3(SYS_GETRANDOM, (char*)buf + done, len - done, flags);
+        if (r < 0) return R(r);
+        done += (size_t)r;
+    }
+    return (ssize_t)done;
+}
 int mos_futex_wait(volatile int* a, int v, unsigned t) { return (int)mos_syscall3(SYS_FUTEX_WAIT, a, v, t); }
 int mos_futex_wake(volatile int* a, int n) { return (int)mos_syscall2(SYS_FUTEX_WAKE, a, n); }
 void* mos_mmap(size_t len, int prot) {

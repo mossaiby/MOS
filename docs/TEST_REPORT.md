@@ -1,6 +1,6 @@
 # MOS test report
 
-Generated 2026-11-15 09:06:07
+Generated 2026-11-15 09:18:49
 
 | Test | Subsystem | Result | Details |
 |---|---|---|---|
@@ -68,6 +68,12 @@ Generated 2026-11-15 09:06:07
 | blocking_read_eintr@smp1 | process | PASS |  |
 | sigsuspend_waits_and_restores_mask@smp1 | process | PASS |  |
 | sigchld_on_child_exit@smp1 | process | PASS |  |
+| aslr_stack_and_heap_differ@smp1 | process | PASS |  |
+| aslr_code_static@smp1 | process | PASS |  |
+| fork_keeps_layout@smp1 | process | PASS |  |
+| affinity_pins_thread@smp1 | process | PASS |  |
+| affinity_rejects_empty_mask@smp1 | process | PASS |  |
+| getrandom@smp1 | process | PASS |  |
 | pmm_alloc_free | kernel | PASS |  |
 | pmm_contiguous | kernel | PASS |  |
 | vmm_map_translate | kernel | PASS |  |
@@ -76,6 +82,9 @@ Generated 2026-11-15 09:06:07
 | heap_aligned_realloc | kernel | PASS |  |
 | format_strings | kernel | PASS |  |
 | timer_ticks | kernel | PASS |  |
+| smep_smap_enforced | kernel | PASS |  |
+| aslr_layouts_differ | kernel | PASS |  |
+| sched_per_cpu_balance_and_affinity | kernel | PASS |  |
 | ata_dma_io | kernel | PASS |  |
 | ahci_io | kernel | PASS |  |
 | usb_uhci_hid_enumeration | kernel | PASS |  |
@@ -97,7 +106,7 @@ Generated 2026-11-15 09:06:07
 | user_fault_kills_process | kernel | PASS |  |
 | user_cxx_runtime | kernel | PASS |  |
 | user_fork_exec_signals | kernel | PASS |  |
-| boot-smp1 | boot | PASS | 4.3s |
+| boot-smp1 | boot | PASS | 4.4s |
 | fork_returns_child_pid@smp4 | process | PASS |  |
 | fork_child_exit_status@smp4 | process | PASS |  |
 | cow_child_sees_its_writes@smp4 | process | PASS |  |
@@ -125,6 +134,12 @@ Generated 2026-11-15 09:06:07
 | blocking_read_eintr@smp4 | process | PASS |  |
 | sigsuspend_waits_and_restores_mask@smp4 | process | PASS |  |
 | sigchld_on_child_exit@smp4 | process | PASS |  |
+| aslr_stack_and_heap_differ@smp4 | process | PASS |  |
+| aslr_code_static@smp4 | process | PASS |  |
+| fork_keeps_layout@smp4 | process | PASS |  |
+| affinity_pins_thread@smp4 | process | PASS |  |
+| affinity_rejects_empty_mask@smp4 | process | PASS |  |
+| getrandom@smp4 | process | PASS |  |
 | pmm_alloc_free | kernel | PASS |  |
 | pmm_contiguous | kernel | PASS |  |
 | vmm_map_translate | kernel | PASS |  |
@@ -133,6 +148,9 @@ Generated 2026-11-15 09:06:07
 | heap_aligned_realloc | kernel | PASS |  |
 | format_strings | kernel | PASS |  |
 | timer_ticks | kernel | PASS |  |
+| smep_smap_enforced | kernel | PASS |  |
+| aslr_layouts_differ | kernel | PASS |  |
+| sched_per_cpu_balance_and_affinity | kernel | PASS |  |
 | ata_dma_io | kernel | PASS |  |
 | ahci_io | kernel | PASS |  |
 | usb_uhci_hid_enumeration | kernel | PASS |  |
@@ -154,13 +172,13 @@ Generated 2026-11-15 09:06:07
 | user_fault_kills_process | kernel | PASS |  |
 | user_cxx_runtime | kernel | PASS |  |
 | user_fork_exec_signals | kernel | PASS |  |
-| boot-smp4 | boot | PASS | 4.2s |
+| boot-smp4 | boot | PASS | 5.7s |
 | virtio_blk_io@virtio | kernel | PASS |  |
 | virtio_net_present@virtio | kernel | PASS |  |
-| boot-virtio | boot | PASS | 4.2s |
+| boot-virtio | boot | PASS | 5.0s |
 | ahci_io@ahci | kernel | PASS |  |
-| boot-ahci | boot | PASS | 4.7s |
-| boot-q35 | boot | PASS | 3.7s |
+| boot-ahci | boot | PASS | 5.1s |
+| boot-q35 | boot | PASS | 4.0s |
 | shell_prompt | shell | PASS |  |
 | sh: echo hello-from-mos | shell | PASS |  |
 | sh: cd /tmp; pwd | shell | PASS |  |
@@ -205,6 +223,6 @@ Generated 2026-11-15 09:06:07
 | crash_boot_after_cut_3 | fs | PASS | MOS: replayed 38 transaction(s), check 0 problem(s) |
 | crash_host_recovery_4 | fs | PASS | cut after 6.5s: mosfs: journal replayed 0 transaction(s), 0 problem(s) |
 | crash_boot_after_cut_4 | fs | PASS | MOS: replayed 0 transaction(s), check 0 problem(s) |
-| disk_persistence_reboot | fs | PASS | boot counts [1, 2, 3, 4, 5] |
+| disk_persistence_reboot | fs | PASS | boot counts [6, 7, 8, 9, 10] |
 
-**202 passed, 0 failed**
+**220 passed, 0 failed**

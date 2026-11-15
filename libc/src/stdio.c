@@ -426,7 +426,7 @@ int vsscanf(const char* s, const char* fmt, va_list ap) {
         if (c != 'c' && c != '[' && c != 'n') while (isspace((unsigned char)*s)) s++;
         if (!*s && c != 'n') return count ? count : EOF;
         switch (c) {
-        case 'd': case 'i': case 'u': case 'x': case 'X': case 'o': {
+        case 'd': case 'i': case 'u': case 'x': case 'X': case 'o': case 'p': {
             char tmp[64];
             int n = 0;
             int maxw = width ? width : 63;
@@ -435,12 +435,13 @@ int vsscanf(const char* s, const char* fmt, va_list ap) {
                 tmp[n++] = *s++;
             tmp[n] = 0;
             char* end;
-            int base = c == 'x' || c == 'X' ? 16 : c == 'o' ? 8 : c == 'i' ? 0 : 10;
-            long long v = (c == 'u') ? (long long)strtoull(tmp, &end, base) : strtoll(tmp, &end, base);
+            int base = c == 'x' || c == 'X' || c == 'p' ? 16 : c == 'o' ? 8 : c == 'i' ? 0 : 10;
+            long long v = (c == 'u' || c == 'p') ? (long long)strtoull(tmp, &end, base) : strtoll(tmp, &end, base);
             if (end == tmp) return count;
             s -= (tmp + n) - end;
             if (!suppress) {
-                if (lng >= 1) *va_arg(ap, long*) = (long)v;
+                if (c == 'p') *va_arg(ap, void**) = (void*)(unsigned long)v;
+                else if (lng >= 1) *va_arg(ap, long*) = (long)v;
                 else if (lng == -1) *va_arg(ap, short*) = (short)v;
                 else if (lng <= -2) *va_arg(ap, char*) = (char)v;
                 else *va_arg(ap, int*) = (int)v;

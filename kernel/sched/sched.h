@@ -1,4 +1,4 @@
-// Threads and the preemptive priority scheduler (global run queue, SMP-safe).
+// Threads and the preemptive priority scheduler (per-CPU run queues, SMP-safe).
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
@@ -28,6 +28,8 @@ struct Thread {
     State state;
     bool user;                    // has a ring-3 context
     int cpu;                      // last CPU
+    int rq_cpu = -1;              // run queue the thread is on while Ready
+    uint64_t affinity = ~0ull;    // CPUs the thread may run on (bit n = CPU n)
     int slice;
     uint64_t wake_tick;
     uint64_t cpu_ticks;
@@ -84,6 +86,16 @@ void wake_one_locked(WaitQueue* wq);
 void wake_all_locked(WaitQueue* wq);
 void wake_all(WaitQueue* wq);
 void wake_thread_locked(Thread* t, int reason);
+
+// CPU affinity: mask of allowed CPUs (restricted to online CPUs). Moves the thread at once
+// if it is queued or running elsewhere. Returns 0 or -EINVAL (no allowed online CPU).
+int set_affinity(Thread* t, uint64_t mask);
+uint64_t online_mask();
+struct SchedStats {
+    uint64_t steals, balance_moves, migrations;
+    int queued[32];
+};
+void get_stats(SchedStats* out);
 
 Thread* find_thread(int tid);
 void release_thread(Thread* t);    // free a joined, dead, non-detached thread

@@ -19,6 +19,11 @@ constexpr uint64_t USER_STACK_SIZE = 8ull << 20;          // grows on demand up 
 constexpr uint64_t USER_STACK_INITIAL = 64 * 1024;
 constexpr uint64_t USER_MMAP_BASE = 0x0000100000000000ull;
 constexpr uint64_t USER_THREAD_STACKS = 0x0000600000000000ull;
+// ASLR (per exec): the stack top moves down by up to 2^18 pages (1 GiB), the mmap and
+// thread-stack bases move up by up to 2^28 / 2^24 pages. The ELF image itself is static
+// (ET_EXEC at its link address) and is not randomised.
+constexpr uint64_t ASLR_STACK_PAGES = 1ull << 18, ASLR_MMAP_PAGES = 1ull << 28, ASLR_TSTACK_PAGES = 1ull << 24;
+extern bool g_aslr;  // default on
 
 struct Process {
     int pid;
@@ -37,6 +42,7 @@ struct Process {
     char cwd[256];
     uint64_t mmap_next;
     uint64_t thread_stack_next;
+    uint64_t stack_top;          // randomised main-thread stack top
     uint64_t image_end;          // end of loaded ELF segments
     uint64_t cpu_ticks;
     ListNode all_link;

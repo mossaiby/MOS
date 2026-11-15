@@ -15,7 +15,7 @@ documented limitations; **planned** = not implemented.
 | 5 Libraries & shell | libc, libc++, shell, utilities, SDK | done |
 | 6 Graphics & input | framebuffer, compositor, WM, PS/2, USB HID, apps | done |
 | 7 Networking | e1000, ARP/IPv4/ICMP/UDP/TCP, DHCP, DNS, sockets | done |
-| 8 Driver expansion | VirtIO, DMA, Linux driver adaptation, optimisation | in progress: virtio-blk, virtio-net, ATA DMA, AHCI, copy-on-write fork, exec, POSIX signals, MOSFS journal + write-back cache done; q35 machine supported |
+| 8 Driver expansion | VirtIO, DMA, Linux driver adaptation, optimisation | in progress: virtio-blk, virtio-net, ATA DMA, AHCI, copy-on-write fork, exec, POSIX signals, MOSFS journal + write-back cache, per-CPU scheduling, SMEP/SMAP, ASLR done; q35 machine supported |
 
 ## Definition-of-success checklist
 
@@ -42,10 +42,10 @@ documented limitations; **planned** = not implemented.
 
 - Kernel: no swapping; signals without job control, process groups,
   `sigaltstack`, `alarm` or SA_RESTART; `exec` only from single-threaded
-  processes and without close-on-exec; single global run queue (idle CPUs
-  are woken by a reschedule IPI); kernel stacks' virtual range is not recycled.
-- Security: single user, no permission checks, no ASLR; user pointers are
-  validated but there is no SMAP/SMEP yet.
+  processes and without close-on-exec; per-CPU run queues but one global
+  scheduler lock; kernel stacks' virtual range is not recycled.
+- Security: single user, no permission checks; SMEP/SMAP when the CPU has
+  them; ASLR for stack, mmap and thread stacks but not for the (static) program image.
 - Storage: all disk drivers use DMA through bounce buffers with one request in flight per disk; metadata journal with ordered data, 5 s write-back, no `fsync` yet.
 - GUI: compositor in the kernel; no alpha blending; fixed 8×16 bitmap font.
 - USB: UHCI only, root-hub ports only, polling.
@@ -57,7 +57,7 @@ documented limitations; **planned** = not implemented.
 1. ~~VirtIO-blk and VirtIO-net drivers, ATA bus-master DMA, AHCI~~ done; next: multiple outstanding requests (AHCI NCQ, virtqueue depth) and zero-copy DMA.
 2. ~~Copy-on-write, `fork`/`exec`, POSIX signals~~ done; next: process groups and job control, `alarm`/timers, close-on-exec, `poll`.
 3. ~~MOSFS journal (metadata write-ahead log) and write-back cache with periodic sync~~ done; next: `fsync`, extents, delayed allocation.
-4. Per-CPU run queues with load balancing; SMEP/SMAP; ASLR.
+4. ~~Per-CPU run queues with load balancing; SMEP/SMAP; ASLR~~ done; next: per-CPU scheduler locks, PIE executables, KASLR.
 5. User-space compositor with shared-memory surfaces; TrueType font rendering.
 6. xHCI + hub support; UEFI loader producing the same `BootInfo`.
 7. Login/user accounts and file permission enforcement.

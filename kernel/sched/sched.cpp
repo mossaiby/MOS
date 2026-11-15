@@ -1,9 +1,18 @@
-// Preemptive priority round-robin scheduler with a single global run queue.
+// Preemptive priority round-robin scheduler with per-CPU run queues.
+//
+// Each CPU has its own queue per priority level. Placement: a ready thread goes to
+// its last CPU unless another allowed CPU is less loaded (load = queued + running).
+// Picking keeps priorities strict machine-wide: a CPU first takes higher-priority work
+// queued anywhere, then its own queue, then steals from the busiest CPU when idle.
+// Every BALANCE_TICKS each CPU pulls one thread from a CPU with at least two more
+// queued threads. Threads carry an affinity mask.
 //
 // Locking: g_lock (raw spinlock, taken with interrupts disabled) protects run
 // queues, wait queues, the sleep list and thread states. It is held across
 // switch_context and released by the thread that runs next (sched_finish_switch),
 // so a thread can never be picked by another CPU before its context is saved.
+// (Splitting it per CPU is future work; the per-CPU queues give locality, affinity
+// and balancing, not lock scalability.)
 #include "sched/sched.h"
 #include "proc/process.h"
 #include "arch/x86_64/percpu.h"
@@ -29,7 +38,13 @@ extern "C" uint64_t boot_stack_top[];
 namespace sched {
 
 static kern::Spinlock g_lock;
-static List g_rq[PRIO_LEVELS];
+struct RunQueue {
+    List q[PRIO_LEVELS];
+    int queued;
+};
+static RunQueue g_rqs[arch::MAX_CPUS];
+static constexpr int BALANCE_TICKS = 50;
+static uint64_t g_steals, g_balance_moves, g_migrations;
 static List g_sleepers;          // sorted by wake_tick
 static List g_all;
 static List g_reap;              // dead threads awaiting stack release
@@ -51,34 +66,158 @@ void unlock(uint64_t f) {
     arch::irq_restore(f);
 }
 
-// Idle CPUs halt until an interrupt arrives. When work becomes ready, one idle CPU (other
-// than this one) is woken with a reschedule IPI instead of waiting for its next timer tick.
+// A CPU that is halted in its idle loop is woken with a reschedule IPI when work is
+// queued for it (or when a higher-priority thread is queued for a busy CPU).
 static bool g_resched_pending[arch::MAX_CPUS];
+static void reschedule_locked();
 
-static void kick_idle_cpu_locked() {
-    int self = arch::this_cpu()->id;
-    for (int i = 0; i < arch::g_cpu_count && i < arch::MAX_CPUS; i++) {
-        arch::Cpu& c = arch::g_cpus[i];
-        if (i == self || !c.online || !c.idle || c.current != c.idle) continue;
-        if (g_resched_pending[i]) return;   // already on its way to pick up work
-        g_resched_pending[i] = true;
-        arch::lapic_send_ipi(c.apic_id, arch::VEC_IPI_RESCHED);
-        return;
+static bool cpu_usable(int i) {
+    arch::Cpu& c = arch::g_cpus[i];
+    return c.idle && (i == 0 || c.online);
+}
+static bool allowed(const Thread* t, int cpu) { return (t->affinity >> cpu) & 1; }
+static int cpu_load(int i) {
+    arch::Cpu& c = arch::g_cpus[i];
+    return g_rqs[i].queued + (c.current && c.current != c.idle ? 1 : 0);
+}
+
+uint64_t online_mask() {
+    uint64_t m = 0;
+    for (int i = 0; i < arch::MAX_CPUS; i++)
+        if (cpu_usable(i)) m |= 1ull << i;
+    return m;
+}
+
+static int choose_cpu(const Thread* t) {
+    int prev = t->cpu, best = -1, best_load = 1 << 30;
+    for (int i = 0; i < arch::MAX_CPUS; i++) {
+        if (!cpu_usable(i) || !allowed(t, i)) continue;
+        int l = cpu_load(i);
+        if (l < best_load) { best = i; best_load = l; }
     }
+    if (best < 0) return arch::this_cpu()->id; // affinity names no online CPU (cannot happen via set_affinity)
+    if (prev >= 0 && prev < arch::MAX_CPUS && cpu_usable(prev) && allowed(t, prev) && cpu_load(prev) <= best_load)
+        return prev; // stay where the caches are warm
+    return best;
+}
+
+static void kick_cpu_locked(int cpu) {
+    if (cpu == arch::this_cpu()->id || g_resched_pending[cpu]) return;
+    g_resched_pending[cpu] = true;
+    arch::lapic_send_ipi(arch::g_cpus[cpu].apic_id, arch::VEC_IPI_RESCHED);
+}
+
+static void rq_remove_locked(Thread* t) {
+    g_rqs[t->rq_cpu].q[t->priority].remove(&t->run_link);
+    g_rqs[t->rq_cpu].queued--;
+    t->rq_cpu = -1;
 }
 
 static void enqueue_locked(Thread* t) {
     t->state = State::Ready;
-    g_rq[t->priority].push_back(&t->run_link);
-    kick_idle_cpu_locked();
+    int cpu = choose_cpu(t);
+    if (cpu != t->cpu && t->cpu >= 0) g_migrations++;
+    g_rqs[cpu].q[t->priority].push_back(&t->run_link);
+    g_rqs[cpu].queued++;
+    t->rq_cpu = cpu;
+    arch::Cpu& c = arch::g_cpus[cpu];
+    if (c.current == c.idle || (c.current && t->priority < c.current->priority)) kick_cpu_locked(cpu);
+}
+
+static int best_queued_prio(int cpu) {
+    for (int p = 0; p < PRIO_LEVELS; p++)
+        if (!g_rqs[cpu].q[p].empty()) return p;
+    return PRIO_LEVELS;
+}
+
+// First thread on (cpu, prio) allowed on `me`, removed from its queue.
+static Thread* take_from(int cpu, int prio, int me, bool from_tail) {
+    List& l = g_rqs[cpu].q[prio];
+    if (from_tail) {
+        for (ListNode* n = l.head.prev; n != &l.head; n = n->prev) {
+            Thread* t = container_of(n, Thread, run_link);
+            if (allowed(t, me)) { rq_remove_locked(t); return t; }
+        }
+    } else {
+        list_for_each(n, l) {
+            Thread* t = container_of(n, Thread, run_link);
+            if (allowed(t, me)) { rq_remove_locked(t); return t; }
+        }
+    }
+    return nullptr;
 }
 
 static Thread* pick_locked() {
-    for (int p = 0; p < PRIO_LEVELS; p++) {
-        ListNode* n = g_rq[p].pop_front();
-        if (n) return container_of(n, Thread, run_link);
-    }
+    int me = arch::this_cpu()->id;
+    int own = best_queued_prio(me);
+    // strict priority across CPUs: higher-priority work queued elsewhere comes first
+    for (int p = 0; p < own; p++)
+        for (int i = 0; i < arch::MAX_CPUS; i++) {
+            if (i == me || !g_rqs[i].queued) continue;
+            if (Thread* t = take_from(i, p, me, false)) { g_steals++; return t; }
+        }
+    if (own < PRIO_LEVELS) return take_from(me, own, me, false);
+    // nothing here: steal from the busiest CPU
+    int busiest = -1, most = 0;
+    for (int i = 0; i < arch::MAX_CPUS; i++)
+        if (i != me && g_rqs[i].queued > most) { most = g_rqs[i].queued; busiest = i; }
+    if (busiest < 0) return nullptr;
+    for (int p = 0; p < PRIO_LEVELS; p++)
+        if (Thread* t = take_from(busiest, p, me, true)) { g_steals++; return t; }
     return nullptr;
+}
+
+static bool work_for_locked(int me) {
+    if (g_rqs[me].queued) return true;
+    for (int i = 0; i < arch::MAX_CPUS; i++)
+        if (i != me && g_rqs[i].queued) return true; // may be stealable
+    return false;
+}
+
+// Periodic balancing: pull one thread from a CPU with at least two more queued threads.
+static void balance_locked(int me) {
+    int busiest = -1, most = g_rqs[me].queued + 1;
+    for (int i = 0; i < arch::MAX_CPUS; i++)
+        if (i != me && g_rqs[i].queued > most) { most = g_rqs[i].queued; busiest = i; }
+    if (busiest < 0) return;
+    for (int p = PRIO_LEVELS - 1; p >= 0; p--) {
+        if (Thread* t = take_from(busiest, p, me, true)) {
+            g_rqs[me].q[t->priority].push_back(&t->run_link);
+            g_rqs[me].queued++;
+            t->rq_cpu = me;
+            g_balance_moves++;
+            return;
+        }
+    }
+}
+
+int set_affinity(Thread* t, uint64_t mask) {
+    uint64_t f = lock();
+    mask &= online_mask();
+    if (!mask) { unlock(f); return -MOS_EINVAL; }
+    t->affinity = mask;
+    if (t->state == State::Ready && t->rq_cpu >= 0 && !allowed(t, t->rq_cpu)) {
+        rq_remove_locked(t);
+        enqueue_locked(t);
+    } else if (t->state == State::Running && !allowed(t, t->cpu)) {
+        if (t == current()) {
+            t->slice = 0;
+            reschedule_locked();
+        } else {
+            kick_cpu_locked(t->cpu); // its CPU reschedules and re-places it
+        }
+    }
+    unlock(f);
+    return 0;
+}
+
+void get_stats(SchedStats* out) {
+    uint64_t f = lock();
+    out->steals = g_steals;
+    out->balance_moves = g_balance_moves;
+    out->migrations = g_migrations;
+    for (int i = 0; i < 32; i++) out->queued[i] = i < arch::MAX_CPUS ? g_rqs[i].queued : 0;
+    unlock(f);
 }
 
 // Runs in the context of the thread that has just been switched to, lock held.
@@ -284,9 +423,11 @@ static void resched_ipi(arch::InterruptFrame*) {
     arch::Cpu* c = arch::this_cpu();
     g_lock.lock();
     g_resched_pending[c->id] = false;
-    bool work = false;
-    for (int p = 0; p < PRIO_LEVELS; p++) work |= !g_rq[p].empty();
-    if (c->current == c->idle && work) reschedule_locked();
+    Thread* cur = c->current;
+    bool go = false;
+    if (cur == c->idle) go = work_for_locked(c->id);
+    else go = !allowed(cur, c->id) || best_queued_prio(c->id) < cur->priority;
+    if (go) reschedule_locked();
     g_lock.unlock();
 }
 
@@ -310,10 +451,11 @@ void on_tick(arch::InterruptFrame* frame) {
             wake_thread_locked(t, t->state == State::Blocked ? 1 : 0);
         }
     }
+    if ((c->idle_ticks + c->busy_ticks + (uint64_t)c->id * 7) % BALANCE_TICKS == 0) balance_locked(c->id);
     bool resched = false;
     if (cur == c->idle) {
-        for (int p = 0; p < PRIO_LEVELS; p++) resched |= !g_rq[p].empty();
-    } else if (--cur->slice <= 0) {
+        resched = work_for_locked(c->id);
+    } else if (--cur->slice <= 0 || !allowed(cur, c->id)) {
         resched = true;
     }
     if (resched) reschedule_locked();
@@ -387,7 +529,8 @@ static Thread* make_idle(int cpu, uint64_t stack_top) {
 }
 
 void init() {
-    for (auto& q : g_rq) q.init();
+    for (auto& rq : g_rqs)
+        for (auto& q : rq.q) q.init();
     g_sleepers.init();
     g_all.init();
     g_reap.init();
@@ -405,9 +548,15 @@ void init() {
 void init_ap(int cpu, uint64_t stack_top) { make_idle(cpu, stack_top); }
 
 [[noreturn]] void idle_loop() {
+    int me = arch::this_cpu()->id;
     for (;;) {
-        arch::sti();
-        arch::hlt();
+        arch::cli();
+        if (__atomic_load_n(&g_rqs[me].queued, __ATOMIC_RELAXED)) { // queued for us after an IRQ
+            arch::sti();
+            schedule();
+            continue;
+        }
+        asm volatile("sti; hlt" ::: "memory"); // no wake-up lost between the check and hlt
     }
 }
 

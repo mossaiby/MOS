@@ -9,4 +9,7 @@ int copy_from_user(void* dst, const void* usrc, size_t n);   // 0 or -EFAULT
 int copy_to_user(void* udst, const void* src, size_t n);     // 0 or -EFAULT
 // Copies a NUL-terminated string; returns its length, -EFAULT or -ENAMETOOLONG.
 int64_t strncpy_from_user(char* dst, const char* usrc, size_t max);
+// Raw copies for ranges already checked with user_range_ok (SMAP-aware).
+void user_memcpy(void* dst, const void* src, size_t n);
+uint32_t user_read_u32(const volatile uint32_t* p);
 } // namespace sys

@@ -70,14 +70,49 @@ TLB shootdown flushes all CPUs (toggle CR4.PGE) when kernel mappings are removed
 
 ## Scheduling (`kernel/sched`)
 
-Single global run queue with four strict priority levels (round robin, 10 ms
-slices within a level), shared by all CPUs. The scheduler lock is held
-across `switch_context` and released by the next thread, so a thread can
-never run on two CPUs. Sleeping (sorted timer list), wait queues with
-timeouts, kernel mutex / semaphore / condition variable (with timed wait),
-futexes for user space, a reaper thread that frees dead threads' stacks.
-FPU/SSE state is saved with `fxsave` for user threads; the kernel itself is
-compiled without SSE. Per-CPU run queues are a possible optimisation.
+Per-CPU run queues, each with four strict priority levels (round robin,
+10 ms slices within a level).
+
+- **Placement**: a thread that becomes ready goes to its last CPU (warm
+  caches) unless another CPU it may use has a lower load (queued + running).
+  The target CPU is woken with a reschedule IPI if it is idle or running
+  lower-priority work.
+- **Picking**: a CPU first takes higher-priority work queued on any CPU (so
+  priorities stay strict machine-wide), then its own queue, and when that is
+  empty steals from the busiest CPU.
+- **Balancing**: every 50 ticks each CPU pulls one thread from a CPU with at
+  least two more queued threads.
+- **Affinity**: per-thread CPU mask (`sched::set_affinity`, syscalls
+  `SYS_SET_AFFINITY`/`SYS_GET_AFFINITY`, `SYS_GETCPU`); changing it moves a
+  queued or running thread immediately.
+- **Idle**: the idle loop checks its queue with interrupts disabled and halts
+  with `sti; hlt`, so work queued by an interrupt handler is picked up at once.
+
+One scheduler lock still protects all queues, wait queues and the sleep list;
+it is held across `switch_context` and released by the next thread, so a
+thread can never run on two CPUs. Splitting it per CPU is future work. Sleeping
+(sorted timer list), wait queues with timeouts, kernel mutex / semaphore /
+condition variable (with timed wait), futexes for user space, a reaper thread
+that frees dead threads' stacks. FPU/SSE state is saved with `fxsave` for user
+threads; the kernel itself is compiled without SSE.
+
+## Hardening
+
+- **SMEP** (CR4.20) and **SMAP** (CR4.21) are enabled on every CPU that has
+  them. All kernel accesses to user memory go through `copy_from_user`,
+  `copy_to_user`, `strncpy_from_user`, `user_memcpy` and `user_read_u32`,
+  which bracket the access with `stac`/`clac`. RFLAGS.AC is cleared on every
+  kernel entry (`FMASK` for SYSCALL, `clac` in the interrupt stub). A
+  violation panics with a message naming the address and instruction. The
+  kernel test `smep_smap_enforced` proves enforcement with a fault-recovery
+  probe: a read of a user page without `stac` faults, with `stac` succeeds,
+  and executing a user page faults.
+- **ASLR**: every exec gets a random stack top (up to 1 GiB below the
+  default, 18 bits), mmap base (28 bits of pages) and thread-stack base
+  (24 bits). The randomness comes from `kern::random64`: RDRAND when
+  available, otherwise a TSC-seeded mixer (also `SYS_GETRANDOM`). `fork` keeps
+  the parent's layout. Programs are static ET_EXEC images, so the code itself
+  is not randomised (that needs position-independent executables).
 
 ## Processes and system calls (`kernel/proc`, `kernel/syscall`)
 
@@ -137,7 +172,8 @@ number, arguments in RDI, RSI, RDX, R10, R8, R9; result in RAX, negative
 `MOS_E*` on error. The entry stub builds the same frame as interrupts and
 returns with `iretq`, so system calls can block and switch threads.
 All user pointers are validated page by page (present, user, writable)
-before use; strings are copied with explicit limits.
+before use and accessed only through the SMAP-aware helpers; strings are
+copied with explicit limits.
 
 ## Devices and drivers
 

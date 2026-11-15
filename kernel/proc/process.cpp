@@ -8,12 +8,31 @@
 #include "arch/x86_64/cpu.h"
 #include "arch/x86_64/percpu.h"
 #include "core/log.h"
+#include "core/random.h"
 #include "core/new.h"
 #include "mos_common.h"
 
 extern "C" void fx_save(void*);
 
 namespace proc {
+
+bool g_aslr = true;
+
+// Randomised layout for a new image.
+struct Layout {
+    uint64_t stack_top, mmap_base, thread_stacks;
+};
+static Layout random_layout() {
+    uint64_t r1 = g_aslr ? kern::random64() : 0, r2 = g_aslr ? kern::random64() : 0, r3 = g_aslr ? kern::random64() : 0;
+    return {USER_STACK_TOP - (r1 % ASLR_STACK_PAGES) * mm::PAGE_SIZE,
+            USER_MMAP_BASE + (r2 % ASLR_MMAP_PAGES) * mm::PAGE_SIZE,
+            USER_THREAD_STACKS + (r3 % ASLR_TSTACK_PAGES) * mm::PAGE_SIZE};
+}
+static void apply_layout(Process* p, const Layout& l) {
+    p->stack_top = l.stack_top;
+    p->mmap_next = l.mmap_base;
+    p->thread_stack_next = l.thread_stacks;
+}
 
 static List g_procs;          // protected by the scheduler lock
 static int g_next_pid = 1;
@@ -58,7 +77,7 @@ bool handle_user_page_fault(uint64_t addr, uint64_t err) {
     Process* p = current();
     if (!p) return false;
     if (err & 1) return (err & 2) && mm::cow_fault(p->as, addr); // write to a present page
-    if (addr >= USER_STACK_TOP - USER_STACK_SIZE && addr < USER_STACK_TOP) {
+    if (addr >= p->stack_top - USER_STACK_SIZE && addr < p->stack_top) {
         uint64_t page = mm::align_down(addr, mm::PAGE_SIZE);
         uint64_t f = mm::alloc_page();
         if (!f) return false;
@@ -69,8 +88,7 @@ bool handle_user_page_fault(uint64_t addr, uint64_t err) {
 
 // Build argc/argv/envp on the new process's stack. Returns initial rsp.
 static uint64_t setup_stack(mm::AddressSpace* as, const char* const* argv, const char* const* envp,
-                            const ElfInfo& info) {
-    uint64_t top = USER_STACK_TOP;
+                            const ElfInfo& info, uint64_t top) {
     if (!mm::map_user_range(as, top - USER_STACK_INITIAL, USER_STACK_INITIAL, mm::PTE_WRITE | mm::PTE_NX))
         return 0;
     int argc = 0, envc = 0;
@@ -128,8 +146,9 @@ int spawn_image(const char* name, const uint8_t* elf, size_t len, const SpawnArg
         return -MOS_ENOMEM;
     }
     ElfInfo info;
+    apply_layout(p, random_layout());
     int r = elf_load(p->as, elf, len, &info);
-    uint64_t rsp = r == 0 ? setup_stack(p->as, args.argv, args.envp, info) : 0;
+    uint64_t rsp = r == 0 ? setup_stack(p->as, args.argv, args.envp, info, p->stack_top) : 0;
     if (r == 0 && !rsp) r = -MOS_E2BIG;
     if (r < 0) {
         mm::destroy_address_space(p->as);
@@ -137,8 +156,6 @@ int spawn_image(const char* name, const uint8_t* elf, size_t len, const SpawnArg
         return r;
     }
     p->image_end = info.image_end;
-    p->mmap_next = USER_MMAP_BASE;
-    p->thread_stack_next = USER_THREAD_STACKS;
     p->ppid = args.ppid;
     p->detached = args.detach;
     Process* parent = args.ppid ? find(args.ppid) : nullptr;
@@ -289,6 +306,7 @@ int fork(arch::InterruptFrame* frame) {
     c->image_end = p->image_end;
     c->mmap_next = p->mmap_next;
     c->thread_stack_next = p->thread_stack_next;
+    c->stack_top = p->stack_top;            // same layout as the parent (copy of its memory)
     c->ppid = p->pid;
     {
         sched::MutexGuard g(p->fd_lock);
@@ -345,8 +363,9 @@ int exec(const char* path, const char* const* argv, const char* const* envp, arc
         return -MOS_ENOMEM;
     }
     ElfInfo info;
+    Layout layout = random_layout();        // a fresh layout for the new image
     r = elf_load(as, data, len, &info);
-    uint64_t rsp = r == 0 ? setup_stack(as, argv, envp, info) : 0;
+    uint64_t rsp = r == 0 ? setup_stack(as, argv, envp, info, layout.stack_top) : 0;
     mm::kfree(data);
     if (r == 0 && !rsp) r = -MOS_E2BIG;
     if (r < 0) { // the old image is untouched
@@ -364,8 +383,7 @@ int exec(const char* path, const char* const* argv, const char* const* envp, arc
     const char* base = strrchr(path, '/');
     strlcpy(p->name, base ? base + 1 : path, sizeof p->name);
     p->image_end = info.image_end;
-    p->mmap_next = USER_MMAP_BASE;
-    p->thread_stack_next = USER_THREAD_STACKS;
+    apply_layout(p, layout);
     f = sched::lock();
     for (int s = 1; s < MOS_NSIG; s++) // caught signals revert to the default, ignored stay ignored
         if (p->sigact[s].handler > MOS_SIG_IGN) memset(&p->sigact[s], 0, sizeof(mos_sigaction));
