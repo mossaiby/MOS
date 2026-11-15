@@ -420,6 +420,7 @@ static void configure_thread(void*) {
 
 void init() {
     e1000_init();
+    mos_e1000e_init(); // 82574L: Linux e1000e adapted (kernel/drivers/linux/e1000e, GPL-2.0)
     virtio_net_init();
     if (!default_if()) {
         LOG("net", "no network interface");

@@ -101,6 +101,9 @@ def run_qemu(image, smp, mem, timeout, log_path, extra, results, label, variant=
                    "-drive", "if=pflash,format=raw,file=%s" % vars_copy,
                    "-drive", "file=%s,format=raw,if=ide" % image,
                    "-netdev", "user,id=n0", "-device", "e1000,netdev=n0"]
+    elif variant == "e1000e":  # Intel 82574L, driven by the adapted Linux e1000e driver
+        devices = ["-drive", "file=%s,format=raw,if=ide" % image,
+                   "-netdev", "user,id=n0", "-device", "e1000e,netdev=n0"]
     elif variant == "q35":    # ICH9 chipset: built-in AHCI (disk on its first port), e1000, xHCI + hub
         devices = ["-drive", "file=%s,format=raw,if=none,id=d0" % image, "-device", "ide-hd,drive=d0,bus=ide.0",
                    "-netdev", "user,id=n0", "-device", "e1000,netdev=n0",
@@ -497,7 +500,7 @@ def main():
     for smp in (1, 4):   # 1 CPU without SMEP/SMAP/RDRAND (fallback paths), 4 CPUs with them
         run_qemu(image, smp, "512M", a.timeout, os.path.join(build, "serial-smp%d.log" % smp), [], results,
                  "smp%d" % smp, cpu="qemu64,+apic" if smp == 1 else SECURE_CPU)
-    variants = ["virtio", "ahci", "q35"] + (["uefi"] if os.path.exists(OVMF_CODE) else [])
+    variants = ["virtio", "ahci", "e1000e", "q35"] + (["uefi"] if os.path.exists(OVMF_CODE) else [])
     for variant in variants:
         run_qemu(image, 2, "512M", a.timeout, os.path.join(build, "serial-%s.log" % variant), [], results,
                  variant, variant=variant, cpu=SECURE_CPU if variant in ("q35", "uefi") else "qemu64,+apic")

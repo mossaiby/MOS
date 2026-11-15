@@ -15,11 +15,12 @@
 | System tests | runner | normal image booted; console login as root, then `/bin/sh` driven over the serial console: accounts (`id`, `ls -l /etc/shadow`, `su user -c ...` with a denied read, `passwd user` then `login` with the new password, `su` with a wrong and the right root password, `exit`), utilities, pipes, redirection, env, `ptest` as a child of the shell, `kill -l`, ^C interrupting `sleep` (exit status 130), SDK example programs, networking against host peers (TCP/UDP echo, DNS), inbound TCP via port forward, power-off |
 | VirtIO boot | runner | test image booted with `-drive if=virtio` and `virtio-net-pci` (no IDE disk, no e1000): root mount, programs, DHCP/ping all over VirtIO; only failures and VirtIO tests are listed separately |
 | AHCI boot | runner | `pc` machine with a PCI AHCI controller and the disk on SATA port 0 (no IDE disk) |
+| e1000e boot | runner | `pc` machine with an Intel 82574L (`-device e1000e`) as the only NIC, driven by the adapted Linux e1000e driver; all kernel tests, `e1000e_linux_driver` listed separately |
 | q35 boot | runner | `q35` machine (ICH9: built-in AHCI, different PCI interrupt routing) with an xHCI controller, a hub, a keyboard behind it and a tablet |
 | UEFI boot | runner | the test image started by OVMF from its EFI system partition (`BOOTX64.EFI`); passes only if the loader's banner and the kernel's `UEFI boot` line appear |
 | USB input | runner + kernel | `usb_hid_reports` prints `USB-INPUT-READY`; the runner injects a key press and a tablet move through QMP (`input-send-event`); the kernel checks the decoded key and position. UHCI boots put the keyboard behind a hub too |
 | Power-cut recovery | runner | the normal image is killed (`SIGKILL` of QEMU) 0.5–6.5 s into a shell session that copies, renames and deletes files; after each cut the host tool recovers and checks a copy, then MOS boots the crashed disk (journal replay, kernel check with 0 problems, shell prompt); 4 cuts on one disk |
-| Reboot persistence | runner | all six test boots (IDE smp1, IDE smp4, virtio, AHCI, q35, UEFI) share one disk image; the on-disk boot counter must advance each time |
+| Reboot persistence | runner | all seven test boots (IDE smp1, IDE smp4, virtio, AHCI, e1000e, q35, UEFI) share one disk image; the on-disk boot counter must advance each time |
 
 ## QEMU configuration used by tests
 

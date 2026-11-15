@@ -162,3 +162,19 @@ specification. Hubs and xHCI enumerated on the first boot. The input test found 
 environment issues: QMP sockets cannot live on `/mnt/d`, and QEMU 10 aborts on
 `input-send-event` with a device argument under `-display none` (QEMU routes the
 events to the USB devices without it). 276/276 tests pass.
+
+**Phase 8 — a Linux driver: e1000e (82574L).** The unmodified 82571/82574 hardware
+layer of Linux 6.12.113's e1000e (`82571.c`, `mac.c`, `phy.c`, `nvm.c`, `manage.c`
+and headers) builds in `kernel/drivers/linux/` against a force-included
+`linuxcompat.h` and empty `linux/*.h` stubs; `mos_netdev.c` replaces `netdev.c`
+with the probe/reset/configure/interrupt/transmit sequences translated to MOS
+(copy buffers instead of sk_buffs, INTx plus net-thread polling instead of NAPI
+and MSI-X). An `extern "C"` bridge (`linux_bridge.cpp`, MOS code) is the only
+contact with the kernel. After the compat layer was written, only three symbols
+were missing at link time. The first boot probed the card, read the MAC from the
+NVM and got a 1000 Mbps link, but no DHCP reply: the transmitter stayed off,
+because upstream sets `TCTL.EN` in the watchdog task on link-up, which the glue
+had not translated. The old 8254x driver no longer claims the 82574L. A new
+`e1000e` test boot runs every kernel test with the 82574L as the only NIC.
+Kernel image 234 KiB. The kernel binary is now GPL-2.0 when built with this
+directory (see DRIVERS.md). 280/280 tests pass.

@@ -39,8 +39,14 @@ KERNEL_CXX := $(shell find kernel -name '*.cpp' | sort)
 KERNEL_ASM := $(shell find kernel -name '*.asm' | sort)
 COMMON_C   := common/format.c common/string.c
 KCOMMON_C  := $(COMMON_C) common/mosfs_core.c
+# Linux-derived drivers (GPL-2.0, see docs/DRIVERS.md): C sources under kernel/drivers/linux,
+# built against the MOS compatibility layer (linuxcompat.h, force-included).
+LINUX_C    := $(shell find kernel/drivers/linux -name '*.c' | sort)
+LINUX_CFLAGS := -std=gnu11 $(KFLAGS_COMMON) -fno-strict-aliasing -Wno-sign-compare -Wno-unused-function \
+             -Wno-implicit-fallthrough -Wno-missing-field-initializers -Wno-unused-but-set-variable \
+             -Ikernel/drivers/linux/include -Ikernel/drivers/linux/e1000e/upstream -include linuxcompat.h
 KERNEL_OBJ := $(KERNEL_ASM:%.asm=$(OUT)/%.asm.o) $(KERNEL_CXX:%.cpp=$(OUT)/%.o) \
-              $(KCOMMON_C:common/%.c=$(OUT)/kernel/common/%.o)
+              $(KCOMMON_C:common/%.c=$(OUT)/kernel/common/%.o) $(LINUX_C:%.c=$(OUT)/%.o)
 
 .PHONY: all kernel boot image run run-virtio run-ahci run-uefi run-headless test clean debug libc sdk
 .SECONDARY:
@@ -156,6 +162,10 @@ $(OUT)/%.asm.o: %.asm
 $(OUT)/%.o: %.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(KCXXFLAGS) -MMD -MP -c -o $@ $<
+
+$(OUT)/kernel/drivers/linux/%.o: kernel/drivers/linux/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(LINUX_CFLAGS) -MMD -MP -c -o $@ $<
 
 $(OUT)/kernel/common/%.o: common/%.c
 	@mkdir -p $(dir $@)

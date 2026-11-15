@@ -13,7 +13,7 @@ devices to device-independent layers:
 |---|---|---|
 | block (`drivers/block.h`) | `read/write(lba, count, buf)`, MBR partitions | ATA (PIO + bus-master DMA), AHCI, virtio-blk |
 | input (`drivers/input.h`) | `key(...)`, `mouse_relative/absolute(...)` | PS/2, USB HID (UHCI, xHCI) |
-| network (`net/net.h`) | `NetIf::transmit`, optional `NetIf::poll`, `net::receive()` | e1000, virtio-net |
+| network (`net/net.h`) | `NetIf::transmit`, optional `NetIf::poll`, `net::receive()` | e1000, e1000e (Linux-derived), virtio-net |
 | display | framebuffer descriptor from the boot protocol | VBE (bootloader) |
 | bus | `dev::pci` enumeration, BARs, bus mastering, capability list, shared INTx (`register_irq`) | PCI |
 | VirtIO (`drivers/virtio.h`) | modern PCI transport, feature negotiation, split virtqueues | virtio-blk, virtio-net |
@@ -84,21 +84,68 @@ The process for each candidate driver:
 4. Re-implement or translate the hardware logic against MOS interfaces.
 5. Keep the original copyright and SPDX headers on any translated file;
    GPL-2.0-derived code lives in a separate `kernel/drivers/linux/` directory
-   so the licensing boundary stays visible (none exists yet).
+   so the licensing boundary stays visible.
 6. Verify against the hardware datasheet, not only the Linux source.
 7. Add a driver-specific test (enumeration, loopback or data-path test in QEMU).
 
-A thin compatibility header (`linuxcompat.h`) mapping the most common helpers
-is justified once two or more translated drivers need the same mappings; MOS
-will not implement the Linux driver API wholesale.
+MOS will not implement the Linux driver API wholesale: the compatibility layer
+covers only what the adapted drivers use.
 
-The existing drivers (ATA, AHCI, e1000, UHCI, xHCI, USB hubs, PS/2, VirtIO) were written from the hardware
+The other drivers (ATA, AHCI, e1000, UHCI, xHCI, USB hubs, PS/2, VirtIO) were written from the hardware
 specifications and contain no Linux code.
+
+### Adapted driver: Intel e1000e (82574L)
+
+The first translated driver is Linux 6.12.113's `drivers/net/ethernet/intel/e1000e`, 82574L path
+(PCI 8086:10D3 and 8086:10F6; QEMU `-device e1000e`). Layout:
+
+| Path | Origin | Licence |
+|---|---|---|
+| `kernel/drivers/linux/e1000e/upstream/` | unmodified Linux files: `82571.c`, `mac.c`, `phy.c`, `nvm.c`, `manage.c` and their headers (`hw.h`, `regs.h`, `defines.h`, `e1000.h`, ...) | GPL-2.0 (Intel) |
+| `kernel/drivers/linux/e1000e/mos_netdev.c` | replaces `netdev.c`: `e1000_probe`, `e1000_sw_init`, `e1000e_reset`, `e1000_configure_tx`, `e1000_setup_rctl`, `e1000_configure_rx`, `e1000_intr`, `e1000_clean_rx_irq`, `e1000_xmit_frame`, the link part of `e1000_watchdog_task`, translated | GPL-2.0 (derived) |
+| `kernel/drivers/linux/include/linuxcompat.h`, `linux/*.h` | compatibility layer, force-included; the `linux/*.h` files are empty stubs | GPL-2.0 (only built into Linux-derived objects) |
+| `kernel/drivers/linux/include/linux_bridge.h`, `kernel/drivers/linux_bridge.cpp` | the only interface between the driver and MOS (`extern "C"`) | MOS code |
+| `kernel/drivers/linux/GPL-2.0` | licence text | |
+
+The hardware layer (MAC/PHY/NVM operation tables, `e1000_82574_info`, semaphores, PHY
+access through the BM PHY functions, link setup and flow control) runs unchanged. The glue
+keeps the upstream sequences and drops what MOS does not have: no NAPI (interrupt handler
+plus the net thread's `poll`), no MSI-X (legacy INTx, upstream's non-MSI-X branches), no
+sk_buffs (64 RX and 64 TX descriptors with fixed 2 KiB copy buffers), no offloads, no PTP,
+no runtime PM, standard MTU only. The watchdog timer becomes a link check from the interrupt
+(LSC) and the poll, which also enables the transmitter on link-up as the watchdog does.
+The C files build with `-std=gnu11` and the kernel flags plus a few warnings relaxed
+(`LINUX_CFLAGS` in the Makefile).
+
+Linux API mapping (linuxcompat.h → linux_bridge.cpp):
+
+| Linux | MOS |
+|---|---|
+| `readl`/`writel`, `ioremap` | volatile MMIO; `mm::map_mmio` |
+| `dma_alloc_coherent` | `mm::alloc_pages` (contiguous, zeroed) + direct map |
+| `udelay`, `usleep_range`, `msleep`, `mdelay` | `arch::udelay` (drivers probe at boot, before threads) |
+| `jiffies`, `HZ` | `kern::uptime_ms() / 10`, 100 |
+| `spin_lock*`, `mutex_*` | no-ops for the hardware layer (single caller); the glue has its own IRQ-safe lock around rings |
+| `request_irq` | `dev::pci::register_irq` (shared INTx) |
+| `pcie_capability_read_word`, `pci_pcie_cap` | `dev::pci::find_capability` + config reads |
+| `register_netdev`, `netif_receive_skb`, `netif_carrier_on/off` | `net::register_netif`, `net::receive`, `NetIf::up` |
+| `netdev_dbg/info/err`, `dev_*`, `pr_*` | `kern::kprintf` with a `[linux]` prefix (debug output compiled out) |
+| `BIT`, `GENMASK`, `FIELD_GET/PREP`, `set_bit`/`test_bit`, `cpu_to_le*` | inline equivalents |
+
+Licensing: the upstream files and `mos_netdev.c` are GPL-2.0, so a kernel binary that links
+them is a GPL-2.0 combined work. Building without them means deleting `kernel/drivers/linux/`
+and the `mos_e1000e_init()` call in `net::init`; the 8254x driver (`e1000.cpp`) no longer
+claims the 82574L. MOS itself has no project licence yet.
+
+Tests: the `e1000e` test boot (`pc` machine, IDE disk, `-device e1000e`) runs every kernel
+test with the 82574L as the only NIC; `e1000e_linux_driver` checks the PHY id read through
+the upstream PHY code, the MAC from the NVM, a 1000 Mbps full-duplex link, DHCP, a gateway
+ping, driver packet counters and interrupt delivery.
 
 ## Priorities for new drivers
 
 1. ~~VirtIO block and network~~ (done).
 2. ~~ATA bus-master DMA (PIIX IDE) and AHCI~~ (done; NCQ and multiple slots are future work).
 3. ~~xHCI + USB hubs~~ (done); EHCI, USB mass storage, hot-plug.
-4. RTL8139 / RTL8169 and Intel I219 (common real NICs; Linux `r8169`/`e1000e` as references).
+4. ~~Intel 82574L via Linux `e1000e`~~ (done); RTL8139 / RTL8169 and Intel I219 (the ich8lan path of the same e1000e code).
 5. ~~UEFI GOP framebuffer (with a UEFI loader)~~ (done, see BOOT.md).

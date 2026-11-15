@@ -117,7 +117,6 @@ static void e1000_poll(NetIf*) { rx_poll(); }
 
 void e1000_init() {
     const dev::pci::Device* pd = dev::pci::find(0x8086, 0x100E);
-    if (!pd) pd = dev::pci::find(0x8086, 0x10D3); // 82574L also speaks the legacy interface
     if (!pd) {
         LOG("e1000", "no device");
         return;
