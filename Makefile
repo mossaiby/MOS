@@ -205,8 +205,9 @@ $(EXAMPLES_STAMP): $(SDK_STAMP) $(EXAMPLE_SRC)
 # Programs: user/bin/NAME.c -> /bin/NAME. Multi-call binaries are installed under several names.
 USER_BIN_SRC := $(wildcard user/bin/*.c)
 USER_BINS    := $(patsubst user/bin/%.c,$(OUT)/user/bin/%.elf,$(USER_BIN_SRC))
-FILEUTILS    := cat cp mv rm mkdir rmdir touch echo wc head grep hexdump sleep
+FILEUTILS    := cat cp mv rm mkdir rmdir touch echo wc head grep hexdump sleep cmp
 SYSUTILS     := ps kill free meminfo cpuinfo uname poweroff env
+NETUTILS     := ifconfig ping nslookup nc udpsend
 GUI_SRC      := $(wildcard user/gui/*.c)
 GUI_BINS     := $(patsubst user/gui/%.c,$(OUT)/user/gui/%.elf,$(GUI_SRC))
 USER_PROGS   := $(OUT)/user/utest.elf $(OUT)/user/cxxtest.elf $(OUT)/user/gtest.elf $(USER_BINS) $(GUI_BINS)
@@ -231,6 +232,7 @@ $(OUT)/rootfs.img: $(USER_PROGS) $(EXAMPLES_STAMP) $(MOSFS_TOOL) $(shell find sy
 	for p in $(USER_PROGS); do $(MOSFS_TOOL) put $@ $$p /bin/$$(basename $$p .elf) || exit 1; done
 	for t in $(FILEUTILS); do $(MOSFS_TOOL) put $@ $(OUT)/user/bin/fileutils.elf /bin/$$t || exit 1; done
 	for t in $(SYSUTILS); do $(MOSFS_TOOL) put $@ $(OUT)/user/bin/sysutils.elf /bin/$$t || exit 1; done
+	for t in $(NETUTILS); do $(MOSFS_TOOL) put $@ $(OUT)/user/bin/netutils.elf /bin/$$t || exit 1; done
 	for p in $(EXAMPLE_PROGS); do $(MOSFS_TOOL) put $@ $$p /bin/$$(basename $$p .mos) || exit 1; done
 	$(MOSFS_TOOL) check $@
 
@@ -248,7 +250,8 @@ $(OUT)/mos-test.img: $(IMAGE_DEPS)
 image: $(OUT)/mos.img
 
 QEMU_BASE := qemu-system-x86_64 -machine pc -cpu qemu64,+apic -smp $(SMP) -m $(MEM) \
-             -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot
+             -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot \
+             -netdev user,id=n0,hostfwd=tcp::5555-:7 -device e1000,netdev=n0
 
 run: $(OUT)/mos.img
 	$(QEMU_BASE) -drive file=$<,format=raw,if=ide -serial stdio

@@ -1,0 +1,232 @@
+/* BSD socket API, address conversion and a DNS stub resolver (RFC 1035 A records over UDP). */
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+#include <unistd.h>
+#include <mos/mos.h>
+#include <mos/usys.h>
+#include "libc_internal.h"
+
+#define R(x) __mos_ret(x)
+
+int socket(int domain, int type, int protocol) { (void)protocol; return (int)R(mos_syscall2(SYS_SOCKET, domain, type)); }
+int bind(int fd, const struct sockaddr* a, socklen_t l) { (void)l; return (int)R(mos_syscall2(SYS_BIND, fd, a)); }
+int connect(int fd, const struct sockaddr* a, socklen_t l) { (void)l; return (int)R(mos_syscall2(SYS_CONNECT, fd, a)); }
+int listen(int fd, int backlog) { return (int)R(mos_syscall2(SYS_LISTEN, fd, backlog)); }
+int accept(int fd, struct sockaddr* a, socklen_t* l) {
+    if (l) *l = sizeof(struct sockaddr_in);
+    return (int)R(mos_syscall2(SYS_ACCEPT, fd, a));
+}
+ssize_t sendto(int fd, const void* b, size_t n, int fl, const struct sockaddr* a, socklen_t al) {
+    (void)al;
+    return R(mos_syscall5(SYS_SENDTO, fd, b, n, fl, a));
+}
+ssize_t recvfrom(int fd, void* b, size_t n, int fl, struct sockaddr* a, socklen_t* al) {
+    if (al) *al = sizeof(struct sockaddr_in);
+    return R(mos_syscall6(SYS_RECVFROM, fd, b, n, fl, a, 0));
+}
+ssize_t mos_recvfrom_timeout(int fd, void* b, size_t n, struct sockaddr* a, unsigned timeout_ms) {
+    return R(mos_syscall6(SYS_RECVFROM, fd, b, n, 0, a, timeout_ms));
+}
+ssize_t send(int fd, const void* b, size_t n, int fl) { return sendto(fd, b, n, fl, 0, 0); }
+ssize_t recv(int fd, void* b, size_t n, int fl) { return recvfrom(fd, b, n, fl, 0, 0); }
+int shutdown(int fd, int how) { return (int)R(mos_syscall2(SYS_SOCK_SHUTDOWN, fd, how)); }
+int setsockopt(int fd, int level, int opt, const void* val, socklen_t len) {
+    (void)fd; (void)level; (void)opt; (void)val; (void)len;
+    return 0; /* accepted and ignored (SO_REUSEADDR is the default behaviour) */
+}
+
+int mos_net_info(mos_netinfo* out) { return (int)R(mos_syscall1(SYS_NET_INFO, out)); }
+int mos_net_config(const mos_netcfg* cfg) { return (int)R(mos_syscall1(SYS_NET_CONFIG, cfg)); }
+int mos_ping(uint32_t ip_be, int seq, unsigned timeout_ms, unsigned* rtt_ms) {
+    return (int)R(mos_syscall4(SYS_PING, ip_be, seq, timeout_ms, rtt_ms));
+}
+
+/* ---- address conversion */
+int inet_aton(const char* s, struct in_addr* out) {
+    unsigned parts[4];
+    int n = 0;
+    const char* p = s;
+    while (n < 4) {
+        if (*p < '0' || *p > '9') return 0;
+        unsigned v = 0;
+        while (*p >= '0' && *p <= '9') v = v * 10 + (unsigned)(*p++ - '0');
+        if (v > 255) return 0;
+        parts[n++] = v;
+        if (n < 4) {
+            if (*p != '.') return 0;
+            p++;
+        }
+    }
+    if (*p && *p != ':') return 0;
+    out->s_addr = htonl(parts[0] << 24 | parts[1] << 16 | parts[2] << 8 | parts[3]);
+    return 1;
+}
+in_addr_t inet_addr(const char* s) {
+    struct in_addr a;
+    return inet_aton(s, &a) ? a.s_addr : INADDR_BROADCAST;
+}
+char* inet_ntoa(struct in_addr a) {
+    static char buf[INET_ADDRSTRLEN];
+    uint32_t v = ntohl(a.s_addr);
+    snprintf(buf, sizeof buf, "%u.%u.%u.%u", v >> 24, (v >> 16) & 255, (v >> 8) & 255, v & 255);
+    return buf;
+}
+int inet_pton(int af, const char* src, void* dst) {
+    if (af != AF_INET) { errno = EINVAL; return -1; }
+    return inet_aton(src, (struct in_addr*)dst);
+}
+const char* inet_ntop(int af, const void* src, char* dst, socklen_t size) {
+    if (af != AF_INET) { errno = EINVAL; return 0; }
+    uint32_t v = ntohl(*(const uint32_t*)src);
+    snprintf(dst, size, "%u.%u.%u.%u", v >> 24, (v >> 16) & 255, (v >> 8) & 255, v & 255);
+    return dst;
+}
+
+/* ---- DNS */
+static int put_name(uint8_t* p, const char* name) {
+    int o = 0;
+    while (*name) {
+        const char* dot = strchr(name, '.');
+        int l = dot ? (int)(dot - name) : (int)strlen(name);
+        if (l == 0 || l > 63) return -1;
+        p[o++] = (uint8_t)l;
+        memcpy(p + o, name, (size_t)l);
+        o += l;
+        name += l;
+        if (*name == '.') name++;
+    }
+    p[o++] = 0;
+    return o;
+}
+
+static int skip_name(const uint8_t* msg, int len, int o) {
+    while (o < len) {
+        uint8_t l = msg[o];
+        if (l == 0) return o + 1;
+        if ((l & 0xC0) == 0xC0) return o + 2;
+        o += l + 1;
+    }
+    return -1;
+}
+
+int mos_dns_resolve(const char* name, uint32_t server_be, uint16_t port, uint32_t* out_be, unsigned timeout_ms) {
+    uint8_t q[512];
+    static uint16_t id = 0x1234;
+    id++;
+    memset(q, 0, 12);
+    q[0] = (uint8_t)(id >> 8);
+    q[1] = (uint8_t)id;
+    q[2] = 0x01; /* recursion desired */
+    q[5] = 1;    /* one question */
+    int n = put_name(q + 12, name);
+    if (n < 0) return -EINVAL;
+    n += 12;
+    q[n++] = 0; q[n++] = 1; /* type A */
+    q[n++] = 0; q[n++] = 1; /* class IN */
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return -errno;
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons(port ? port : 53);
+    sa.sin_addr.s_addr = server_be;
+    int result = -ETIMEDOUT;
+    for (int attempt = 0; attempt < 3 && result == -ETIMEDOUT; attempt++) {
+        if (sendto(fd, q, (size_t)n, 0, (struct sockaddr*)&sa, sizeof sa) < 0) { result = -errno; break; }
+        uint8_t r[512];
+        ssize_t rl = mos_recvfrom_timeout(fd, r, sizeof r, 0, timeout_ms / 3 + 1);
+        if (rl < 0) { if (errno != ETIMEDOUT) result = -errno; continue; }
+        if (rl < 12 || r[0] != q[0] || r[1] != q[1] || !(r[2] & 0x80)) continue;
+        if ((r[3] & 0x0F) == 3) { result = -ENOENT; break; } /* NXDOMAIN */
+        int qd = r[4] << 8 | r[5], an = r[6] << 8 | r[7];
+        int o = 12;
+        for (int i = 0; i < qd && o > 0; i++) { o = skip_name(r, (int)rl, o); o += 4; }
+        result = -ENOENT;
+        for (int i = 0; i < an && o > 0 && o + 10 <= rl; i++) {
+            o = skip_name(r, (int)rl, o);
+            if (o < 0 || o + 10 > rl) break;
+            int type = r[o] << 8 | r[o + 1], rdlen = r[o + 8] << 8 | r[o + 9];
+            o += 10;
+            if (type == 1 && rdlen == 4 && o + 4 <= rl) {
+                memcpy(out_be, r + o, 4);
+                result = 0;
+                break;
+            }
+            o += rdlen;
+        }
+    }
+    close(fd);
+    return result;
+}
+
+static int dns_server(uint32_t* ip_be, uint16_t* port) {
+    const char* env = getenv("MOS_DNS");
+    *port = 53;
+    if (env) {
+        struct in_addr a;
+        if (inet_aton(env, &a)) {
+            *ip_be = a.s_addr;
+            const char* c = strchr(env, ':');
+            if (c) *port = (uint16_t)atoi(c + 1);
+            return 0;
+        }
+    }
+    mos_netinfo ni;
+    if (mos_net_info(&ni) < 0 || !ni.dns) return -1;
+    *ip_be = ni.dns;
+    return 0;
+}
+
+struct hostent* gethostbyname(const char* name) {
+    static struct hostent he;
+    static char* addrs[2];
+    static uint32_t addr;
+    static char hname[128];
+    struct in_addr a;
+    if (inet_aton(name, &a)) {
+        addr = a.s_addr;
+    } else {
+        uint32_t server;
+        uint16_t port;
+        if (dns_server(&server, &port) < 0 || mos_dns_resolve(name, server, port, &addr, 3000) < 0) return 0;
+    }
+    strncpy(hname, name, sizeof hname - 1);
+    addrs[0] = (char*)&addr;
+    addrs[1] = 0;
+    he.h_name = hname;
+    he.h_aliases = 0;
+    he.h_addrtype = AF_INET;
+    he.h_length = 4;
+    he.h_addr_list = addrs;
+    return &he;
+}
+
+int getaddrinfo(const char* node, const char* service, const struct addrinfo* hints, struct addrinfo** res) {
+    uint32_t ip = 0;
+    if (node) {
+        struct hostent* he = gethostbyname(node);
+        if (!he) return EAI_NONAME;
+        memcpy(&ip, he->h_addr_list[0], 4);
+    }
+    struct addrinfo* ai = calloc(1, sizeof(struct addrinfo) + sizeof(struct sockaddr_in));
+    if (!ai) return EAI_MEMORY;
+    struct sockaddr_in* sa = (struct sockaddr_in*)(ai + 1);
+    sa->sin_family = AF_INET;
+    sa->sin_port = htons(service ? (uint16_t)atoi(service) : 0);
+    sa->sin_addr.s_addr = ip;
+    ai->ai_family = AF_INET;
+    ai->ai_socktype = hints && hints->ai_socktype ? hints->ai_socktype : SOCK_STREAM;
+    ai->ai_addrlen = sizeof *sa;
+    ai->ai_addr = (struct sockaddr*)sa;
+    *res = ai;
+    return 0;
+}
+
+void freeaddrinfo(struct addrinfo* ai) { free(ai); }
+const char* gai_strerror(int err) { return err == EAI_NONAME ? "name not found" : "resolver error"; }

@@ -1,0 +1,74 @@
+// MOS TCP/IP stack: shared definitions.
+//
+// Concurrency: all protocol state is protected by net::g_lock (a sleeping mutex).
+// NIC interrupt handlers only queue received frames; the "net" kernel thread
+// processes them and runs the protocol timers (TCP retransmission, TIME_WAIT,
+// ARP retries). Blocking socket calls wait on condition variables tied to g_lock.
+// Addresses and ports are kept in host byte order inside the stack.
+#pragma once
+#include <stdint.h>
+#include <stddef.h>
+#include <mos/net.h>
+#include <mos/syscall.h>
+#include "sched/sync.h"
+
+namespace net {
+
+using ip4 = uint32_t;
+
+inline uint16_t htons(uint16_t v) { return __builtin_bswap16(v); }
+inline uint16_t ntohs(uint16_t v) { return __builtin_bswap16(v); }
+inline uint32_t htonl(uint32_t v) { return __builtin_bswap32(v); }
+inline uint32_t ntohl(uint32_t v) { return __builtin_bswap32(v); }
+inline ip4 make_ip(int a, int b, int c, int d) { return ((ip4)a << 24) | (b << 16) | (c << 8) | d; }
+
+constexpr size_t MTU = 1500;
+constexpr ip4 BROADCAST = 0xFFFFFFFF;
+constexpr uint8_t PROTO_ICMP = 1, PROTO_TCP = 6, PROTO_UDP = 17;
+
+struct NetIf {
+    char name[8];
+    uint8_t mac[6];
+    ip4 ip, mask, gw, dns;
+    bool up;
+    bool dhcp;
+    int (*transmit)(NetIf* nif, const void* frame, size_t len);
+    void* priv;
+    uint64_t rx_packets, tx_packets, rx_bytes, tx_bytes, rx_dropped;
+};
+
+extern sched::Mutex g_lock;
+
+// core (net.cpp)
+void init();                                   // start the stack (after NIC drivers registered)
+void register_netif(NetIf* nif);
+NetIf* default_if();
+void receive(NetIf* nif, const void* frame, size_t len); // from drivers, any context
+uint16_t checksum(const void* data, size_t len, uint32_t initial = 0);
+uint32_t checksum_partial(const void* data, size_t len, uint32_t sum);
+uint16_t checksum_finish(uint32_t sum);
+uint32_t pseudo_header_sum(ip4 src, ip4 dst, uint8_t proto, uint16_t len);
+// Send an IPv4 packet (g_lock held). Resolves the next hop with ARP, queueing if needed.
+int ip_send(ip4 dst, uint8_t proto, const void* payload, size_t len, ip4 src = 0);
+int ping(ip4 dst, uint16_t seq, uint32_t timeout_ms, uint32_t* rtt_ms);
+void wake_net_thread();
+
+// UDP (udp.cpp)
+struct UdpSocket;
+void udp_input(NetIf* nif, ip4 src, ip4 dst, const uint8_t* data, size_t len);
+int udp_send_raw(ip4 src, ip4 dst, uint16_t sport, uint16_t dport, const void* data, size_t len);
+using UdpHook = void (*)(ip4 src, uint16_t sport, const uint8_t* data, size_t len);
+void udp_set_hook(uint16_t port, UdpHook hook);   // kernel-internal listeners (DHCP)
+
+// TCP (tcp.cpp)
+void tcp_input(NetIf* nif, ip4 src, ip4 dst, const uint8_t* data, size_t len);
+void tcp_timer(uint64_t now_ms);
+int tcp_connection_count();
+
+// DHCP (dhcp.cpp)
+int dhcp_configure(NetIf* nif, uint32_t timeout_ms);
+
+// drivers
+void e1000_init();
+
+} // namespace net

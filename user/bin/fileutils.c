@@ -228,6 +228,24 @@ static int hexdump(int argc, char** argv) {
     return 0;
 }
 
+static int cmp_cmd(int argc, char** argv) {
+    if (argc < 3) { fputs("usage: cmp FILE1 FILE2\n", stderr); return 2; }
+    FILE* a = fopen(argv[1], "rb");
+    FILE* b = fopen(argv[2], "rb");
+    if (!a || !b) return err(!a ? argv[1] : argv[2]);
+    long off = 0;
+    for (;; off++) {
+        int x = fgetc(a), y = fgetc(b);
+        if (x != y) {
+            printf("%s %s differ: byte %ld\n", argv[1], argv[2], off + 1);
+            return 1;
+        }
+        if (x == EOF) break;
+    }
+    printf("identical (%ld bytes)\n", off);
+    return 0;
+}
+
 static int sleep_cmd(int argc, char** argv) {
     if (argc < 2) return 2;
     double s = atof(argv[1]);
@@ -244,7 +262,8 @@ int main(int argc, char** argv) {
     }
     struct { const char* name; int (*fn)(int, char**); } tools[] = {
         {"cat", cat}, {"rm", rm}, {"mkdir", mkdir_cmd}, {"rmdir", rmdir_cmd}, {"touch", touch},
-        {"echo", echo}, {"wc", wc}, {"head", head}, {"grep", grep}, {"hexdump", hexdump}, {"sleep", sleep_cmd}};
+        {"echo", echo}, {"wc", wc}, {"head", head}, {"grep", grep}, {"hexdump", hexdump}, {"sleep", sleep_cmd},
+        {"cmp", cmp_cmd}};
     if (!strcmp(g_prog, "cp")) return cp_mv(argc, argv, 0);
     if (!strcmp(g_prog, "mv")) return cp_mv(argc, argv, 1);
     for (size_t i = 0; i < sizeof tools / sizeof tools[0]; i++)

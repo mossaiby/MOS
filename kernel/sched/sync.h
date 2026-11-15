@@ -97,6 +97,19 @@ public:
         m.m_owner = current();
         sched::unlock(f);
     }
+    // Returns false if the timeout expired before a signal.
+    bool wait_for(Mutex& m, uint64_t ms) {
+        uint64_t f = sched::lock();
+        m.m_locked = false;
+        m.m_owner = nullptr;
+        wake_one_locked(&m.m_wq);
+        int why = block_locked(&m_wq, ms);
+        while (m.m_locked) block_locked(&m.m_wq);
+        m.m_locked = true;
+        m.m_owner = current();
+        sched::unlock(f);
+        return why != 1;
+    }
     void signal() {
         uint64_t f = sched::lock();
         wake_one_locked(&m_wq);

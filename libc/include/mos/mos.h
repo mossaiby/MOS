@@ -3,6 +3,7 @@
 #define MOS_MOS_H
 #include <mos/syscall.h>
 #include <sys/types.h>
+#include <mos/net.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -31,6 +32,10 @@ void mos_debug_log(const char* s);
 int mos_poweroff(int code);
 int mos_set_tls(void* tp);
 int mos_pty_open(int fds[2]);   /* fds[0] master, fds[1] slave terminal */
+int mos_net_info(mos_netinfo* out);
+int mos_net_config(const mos_netcfg* cfg);
+/* ICMP echo: ip in network byte order; returns 0 and the round-trip time, or -1 (errno) */
+int mos_ping(uint32_t ip_be, int seq, unsigned timeout_ms, unsigned* rtt_ms);
 
 #define MOS_TTY_SET_RAW 0x5401
 #define MOS_TTY_GET_RAW 0x5402

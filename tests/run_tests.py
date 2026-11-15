@@ -40,7 +40,8 @@ def run_qemu(image, smp, mem, timeout, log_path, extra, results, label):
     cmd = ["qemu-system-x86_64", "-machine", "pc", "-cpu", "qemu64,+apic", "-smp", str(smp), "-m", mem,
            "-drive", "file=%s,format=raw,if=ide" % image,
            "-serial", "file:" + log_path, "-display", "none", "-no-reboot",
-           "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"] + extra
+           "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04",
+           "-netdev", "user,id=n0", "-device", "e1000,netdev=n0"] + extra
     t0 = time.time()
     try:
         p = subprocess.run(cmd, timeout=timeout, capture_output=True, text=True)
@@ -68,6 +69,85 @@ def run_qemu(image, smp, mem, timeout, log_path, extra, results, label):
 
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
+# Host-side network peers for the guest (reachable from MOS as 10.0.2.2:<port>)
+TCP_ECHO_PORT = 17777
+UDP_ECHO_PORT = 17778
+DNS_PORT = 15353
+HOSTFWD_PORT = 15555   # host 127.0.0.1:15555 -> guest port 7
+
+
+def start_host_servers():
+    import socket
+    import threading
+
+    def tcp_echo():
+        ls = socket.socket()
+        ls.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        ls.bind(("127.0.0.1", TCP_ECHO_PORT))
+        ls.listen(8)
+        while True:
+            c, _ = ls.accept()
+
+            def serve(c=c):
+                with c:
+                    while True:
+                        d = c.recv(65536)
+                        if not d:
+                            break
+                        c.sendall(d)
+            threading.Thread(target=serve, daemon=True).start()
+
+    def udp_echo():
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.bind(("127.0.0.1", UDP_ECHO_PORT))
+        while True:
+            d, a = s.recvfrom(2048)
+            s.sendto(d, a)
+
+    def dns():
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.bind(("127.0.0.1", DNS_PORT))
+        while True:
+            q, a = s.recvfrom(512)
+            # parse the question name
+            i, labels = 12, []
+            while q[i]:
+                labels.append(q[i + 1:i + 1 + q[i]].decode())
+                i += q[i] + 1
+            qend = i + 5
+            name = ".".join(labels)
+            hdr = q[:2] + b"\x81\x80" + q[4:6]
+            if name == "mos.test":
+                ans = b"\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x3c\x00\x04" + bytes([10, 1, 2, 3])
+                r = hdr + b"\x00\x01\x00\x00\x00\x00" + q[12:qend] + ans
+            else:
+                r = q[:2] + b"\x81\x83" + q[4:6] + b"\x00\x00\x00\x00\x00\x00" + q[12:qend]
+            s.sendto(r, a)
+
+    for fn in (tcp_echo, udp_echo, dns):
+        threading.Thread(target=fn, daemon=True).start()
+    time.sleep(0.2)
+
+
+def check_inbound_tcp(results):
+    """Host connects through the QEMU port forward to 'nc -l 7 -e' running on MOS."""
+    import socket
+    ok, detail = False, ""
+    for _ in range(20):
+        try:
+            c = socket.create_connection(("127.0.0.1", HOSTFWD_PORT), timeout=5)
+            c.sendall(b"inbound-test")
+            data = c.recv(100)
+            c.close()
+            ok = data == b"inbound-test"
+            detail = repr(data)
+            if ok:
+                break
+        except OSError as e:
+            detail = str(e)
+        time.sleep(0.5)
+    results.append(Result("tcp_inbound_hostfwd", "net", ok, detail))
+
 
 def run_shell_session(build, results):
     """Boot the normal image, drive /bin/sh over the serial console, check outputs."""
@@ -81,7 +161,9 @@ def run_shell_session(build, results):
     shutil.copyfile(src, img)
     cmd = ["qemu-system-x86_64", "-machine", "pc", "-smp", "2", "-m", "512M",
            "-drive", "file=%s,format=raw,if=ide" % img, "-serial", "stdio", "-display", "none",
-           "-no-reboot", "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"]
+           "-no-reboot", "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04",
+           "-netdev", "user,id=n0,hostfwd=tcp:127.0.0.1:%d-:7" % HOSTFWD_PORT, "-device", "e1000,netdev=n0"]
+    servers = start_host_servers()
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     buf = bytearray()
     lock = threading.Lock()
@@ -133,6 +215,16 @@ def run_shell_session(build, results):
         ("process", "said: message from child"),
         ("files", "files demo done"),
         ("memory", "mapped 8 MiB"),
+        # networking (QEMU user network: host is 10.0.2.2; peers started by start_host_servers)
+        ("ifconfig", "inet 10.0.2.15"),
+        ("ping -c 2 10.0.2.2", "2 received"),
+        ("nslookup mos.test 10.0.2.2:%d" % DNS_PORT, "Address: 10.1.2.3"),
+        ("echo hello-tcp | nc 10.0.2.2 %d" % TCP_ECHO_PORT, "hello-tcp"),
+        ("udpsend 10.0.2.2 %d hi-udp" % UDP_ECHO_PORT, "hi-udp"),
+        ("tcp_client 10.0.2.2 %d sdk-tcp" % TCP_ECHO_PORT, "sdk-tcp"),
+        ("udp_echo client 10.0.2.2 %d sdk-udp" % UDP_ECHO_PORT, "udp echo reply: sdk-udp"),
+        ("nc 10.0.2.2 %d < /bin/sh > /tmp/sh.copy; cmp /bin/sh /tmp/sh.copy" % TCP_ECHO_PORT, "identical"),
+        ("nc -l 7 -e &", "["),
     ]
     for c, expect in script:
         if not booted:
@@ -144,11 +236,13 @@ def run_shell_session(build, results):
         ok = False
         while time.time() - t0 < 30:
             out = text()[mark:]
-            if expect in out and out.rstrip().endswith("$"):
+            if expect in out and (out.rstrip().endswith("$") or c.endswith("&")):
                 ok = True
                 break
             time.sleep(0.1)
         results.append(Result("sh: " + c, "shell", ok, "" if ok else repr(text()[mark:][-200:])))
+    if booted:
+        check_inbound_tcp(results)
     p.stdin.write(b"poweroff 0\r")
     p.stdin.flush()
     try:

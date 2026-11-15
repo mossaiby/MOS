@@ -1,0 +1,430 @@
+// Ethernet, ARP, IPv4 and ICMP; receive queue and the network thread.
+#include "net/net.h"
+#include "core/log.h"
+#include "core/time.h"
+#include "core/spinlock.h"
+#include "mm/mm.h"
+#include "mos_common.h"
+
+namespace net {
+
+void e1000_poll();
+
+sched::Mutex g_lock;
+static NetIf* g_ifs[4];
+static int g_nifs;
+
+// ---------------------------------------------------------------- checksums
+uint32_t checksum_partial(const void* data, size_t len, uint32_t sum) {
+    const uint8_t* p = (const uint8_t*)data;
+    while (len > 1) {
+        sum += (uint32_t)(p[0] << 8 | p[1]);
+        p += 2;
+        len -= 2;
+    }
+    if (len) sum += (uint32_t)(p[0] << 8);
+    return sum;
+}
+uint16_t checksum_finish(uint32_t sum) {
+    while (sum >> 16) sum = (sum & 0xFFFF) + (sum >> 16);
+    return htons((uint16_t)~sum);
+}
+uint16_t checksum(const void* data, size_t len, uint32_t initial) {
+    return checksum_finish(checksum_partial(data, len, initial));
+}
+uint32_t pseudo_header_sum(ip4 src, ip4 dst, uint8_t proto, uint16_t len) {
+    return (src >> 16) + (src & 0xFFFF) + (dst >> 16) + (dst & 0xFFFF) + proto + len;
+}
+
+// ---------------------------------------------------------------- headers
+struct __attribute__((packed)) EthHdr {
+    uint8_t dst[6], src[6];
+    uint16_t type;
+};
+struct __attribute__((packed)) ArpPkt {
+    uint16_t htype, ptype;
+    uint8_t hlen, plen;
+    uint16_t op;
+    uint8_t sha[6];
+    uint32_t spa;
+    uint8_t tha[6];
+    uint32_t tpa;
+};
+struct __attribute__((packed)) IpHdr {
+    uint8_t ver_ihl, tos;
+    uint16_t len, id, frag;
+    uint8_t ttl, proto;
+    uint16_t csum;
+    uint32_t src, dst;
+};
+struct __attribute__((packed)) IcmpHdr {
+    uint8_t type, code;
+    uint16_t csum, id, seq;
+};
+
+constexpr uint16_t ETH_IP = 0x0800, ETH_ARP = 0x0806;
+
+// ---------------------------------------------------------------- interfaces
+void register_netif(NetIf* nif) {
+    if (g_nifs < 4) g_ifs[g_nifs++] = nif;
+}
+NetIf* default_if() { return g_nifs ? g_ifs[0] : nullptr; }
+
+static int eth_send(NetIf* nif, const uint8_t dst[6], uint16_t type, const void* payload, size_t len) {
+    uint8_t frame[MTU + sizeof(EthHdr)];
+    if (len > MTU) return -MOS_EINVAL;
+    EthHdr* e = (EthHdr*)frame;
+    memcpy(e->dst, dst, 6);
+    memcpy(e->src, nif->mac, 6);
+    e->type = htons(type);
+    memcpy(frame + sizeof(EthHdr), payload, len);
+    int r = nif->transmit(nif, frame, sizeof(EthHdr) + len);
+    if (r == 0) {
+        nif->tx_packets++;
+        nif->tx_bytes += sizeof(EthHdr) + len;
+    }
+    return r;
+}
+
+// ---------------------------------------------------------------- ARP
+struct Pending {
+    uint8_t* data;
+    size_t len;
+};
+struct ArpEntry {
+    ip4 ip;
+    uint8_t mac[6];
+    bool valid;
+    uint64_t updated, last_request;
+    int requests;
+    Pending pending[8];
+    int npending;
+};
+static ArpEntry g_arp[32];
+static const uint8_t k_bcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+
+static ArpEntry* arp_find(ip4 ip) {
+    for (auto& e : g_arp)
+        if (e.ip == ip && (e.valid || e.npending || e.requests)) return &e;
+    return nullptr;
+}
+
+static ArpEntry* arp_slot(ip4 ip) {
+    ArpEntry* e = arp_find(ip);
+    if (e) return e;
+    ArpEntry* oldest = &g_arp[0];
+    for (auto& x : g_arp) {
+        if (!x.valid && !x.npending && !x.requests) { oldest = &x; break; }
+        if (x.updated < oldest->updated) oldest = &x;
+    }
+    for (int i = 0; i < oldest->npending; i++) mm::kfree(oldest->pending[i].data);
+    memset(oldest, 0, sizeof *oldest);
+    oldest->ip = ip;
+    return oldest;
+}
+
+static void arp_request(NetIf* nif, ip4 ip) {
+    ArpPkt a;
+    a.htype = htons(1);
+    a.ptype = htons(ETH_IP);
+    a.hlen = 6;
+    a.plen = 4;
+    a.op = htons(1);
+    memcpy(a.sha, nif->mac, 6);
+    a.spa = htonl(nif->ip);
+    memset(a.tha, 0, 6);
+    a.tpa = htonl(ip);
+    eth_send(nif, k_bcast, ETH_ARP, &a, sizeof a);
+}
+
+static void arp_input(NetIf* nif, const uint8_t* data, size_t len) {
+    if (len < sizeof(ArpPkt)) return;
+    const ArpPkt* a = (const ArpPkt*)data;
+    if (ntohs(a->htype) != 1 || ntohs(a->ptype) != ETH_IP) return;
+    ip4 spa = ntohl(a->spa), tpa = ntohl(a->tpa);
+    uint16_t op = ntohs(a->op);
+    // learn the sender (if we are the target or already know it)
+    ArpEntry* e = arp_find(spa);
+    if (!e && tpa == nif->ip && nif->ip) e = arp_slot(spa);
+    if (e) {
+        memcpy(e->mac, a->sha, 6);
+        e->valid = true;
+        e->updated = kern::uptime_ms();
+        e->requests = 0;
+        for (int i = 0; i < e->npending; i++) {
+            eth_send(nif, e->mac, ETH_IP, e->pending[i].data, e->pending[i].len);
+            mm::kfree(e->pending[i].data);
+        }
+        e->npending = 0;
+    }
+    if (op == 1 && tpa == nif->ip && nif->ip) {
+        ArpPkt r;
+        r.htype = htons(1);
+        r.ptype = htons(ETH_IP);
+        r.hlen = 6;
+        r.plen = 4;
+        r.op = htons(2);
+        memcpy(r.sha, nif->mac, 6);
+        r.spa = htonl(nif->ip);
+        memcpy(r.tha, a->sha, 6);
+        r.tpa = a->spa;
+        eth_send(nif, a->sha, ETH_ARP, &r, sizeof r);
+    }
+}
+
+static void arp_timer(uint64_t now) {
+    NetIf* nif = default_if();
+    if (!nif) return;
+    for (auto& e : g_arp) {
+        if (e.valid || !e.npending) continue;
+        if (now - e.last_request < 1000) continue;
+        if (++e.requests > 3) { // give up: drop queued packets
+            for (int i = 0; i < e.npending; i++) mm::kfree(e.pending[i].data);
+            e.npending = 0;
+            e.requests = 0;
+            continue;
+        }
+        e.last_request = now;
+        arp_request(nif, e.ip);
+    }
+}
+
+// ---------------------------------------------------------------- IPv4
+static uint16_t g_ip_id = 1;
+
+int ip_send(ip4 dst, uint8_t proto, const void* payload, size_t len, ip4 src) {
+    NetIf* nif = default_if();
+    if (!nif || !nif->up) return -MOS_ENETUNREACH;
+    if (len + sizeof(IpHdr) > MTU) return -MOS_EINVAL;
+    uint8_t* pkt = (uint8_t*)mm::kmalloc(sizeof(IpHdr) + len);
+    if (!pkt) return -MOS_ENOMEM;
+    IpHdr* h = (IpHdr*)pkt;
+    h->ver_ihl = 0x45;
+    h->tos = 0;
+    h->len = htons((uint16_t)(sizeof(IpHdr) + len));
+    h->id = htons(g_ip_id++);
+    h->frag = htons(0x4000); // don't fragment
+    h->ttl = 64;
+    h->proto = proto;
+    h->csum = 0;
+    h->src = htonl(src ? src : nif->ip);
+    h->dst = htonl(dst);
+    h->csum = checksum(h, sizeof(IpHdr));
+    memcpy(pkt + sizeof(IpHdr), payload, len);
+    size_t total = sizeof(IpHdr) + len;
+    int r = 0;
+    if (dst == BROADCAST || (nif->mask && (dst | nif->mask) == BROADCAST && (dst & nif->mask) == (nif->ip & nif->mask))) {
+        r = eth_send(nif, k_bcast, ETH_IP, pkt, total);
+        mm::kfree(pkt);
+        return r;
+    }
+    if (dst == nif->ip || (dst >> 24) == 127) { // no loopback interface yet
+        mm::kfree(pkt);
+        return -MOS_ENETUNREACH;
+    }
+    ip4 hop = (nif->mask && (dst & nif->mask) == (nif->ip & nif->mask)) || !nif->gw ? dst : nif->gw;
+    ArpEntry* e = arp_slot(hop);
+    if (e->valid) {
+        r = eth_send(nif, e->mac, ETH_IP, pkt, total);
+        mm::kfree(pkt);
+        return r;
+    }
+    if (e->npending < 8) {
+        e->pending[e->npending++] = {pkt, total};
+    } else {
+        mm::kfree(pkt);
+    }
+    if (!e->requests) {
+        e->requests = 1;
+        e->last_request = kern::uptime_ms();
+        e->updated = e->last_request;
+        arp_request(nif, hop);
+    }
+    return 0;
+}
+
+// ---------------------------------------------------------------- ICMP
+struct PingWait {
+    uint16_t id, seq;
+    bool done;
+    uint64_t sent;
+    uint32_t rtt;
+    sched::CondVar cv;
+};
+static PingWait* g_ping[8];
+
+static void icmp_input(NetIf*, ip4 src, const uint8_t* data, size_t len) {
+    if (len < sizeof(IcmpHdr) || checksum(data, len) != 0) return;
+    const IcmpHdr* h = (const IcmpHdr*)data;
+    if (h->type == 8) { // echo request -> reply
+        uint8_t* r = (uint8_t*)mm::kmalloc(len);
+        if (!r) return;
+        memcpy(r, data, len);
+        IcmpHdr* rh = (IcmpHdr*)r;
+        rh->type = 0;
+        rh->csum = 0;
+        rh->csum = checksum(r, len);
+        ip_send(src, PROTO_ICMP, r, len);
+        mm::kfree(r);
+    } else if (h->type == 0) {
+        for (auto* w : g_ping) {
+            if (w && !w->done && ntohs(h->id) == w->id && ntohs(h->seq) == w->seq) {
+                w->done = true;
+                w->rtt = (uint32_t)(kern::uptime_ms() - w->sent);
+                w->cv.broadcast();
+            }
+        }
+    }
+}
+
+int ping(ip4 dst, uint16_t seq, uint32_t timeout_ms, uint32_t* rtt_ms) {
+    PingWait w;
+    w.id = 0x4D53;
+    w.seq = seq;
+    w.done = false;
+    sched::MutexGuard g(g_lock);
+    int slot = -1;
+    for (int i = 0; i < 8; i++) if (!g_ping[i]) { slot = i; break; }
+    if (slot < 0) return -MOS_EAGAIN;
+    g_ping[slot] = &w;
+    uint8_t pkt[sizeof(IcmpHdr) + 32];
+    IcmpHdr* h = (IcmpHdr*)pkt;
+    h->type = 8;
+    h->code = 0;
+    h->id = htons(w.id);
+    h->seq = htons(seq);
+    for (int i = 0; i < 32; i++) pkt[sizeof(IcmpHdr) + i] = (uint8_t)('a' + i % 26);
+    h->csum = 0;
+    h->csum = checksum(pkt, sizeof pkt);
+    w.sent = kern::uptime_ms();
+    int r = ip_send(dst, PROTO_ICMP, pkt, sizeof pkt);
+    uint64_t deadline = w.sent + timeout_ms;
+    while (r == 0 && !w.done) {
+        uint64_t now = kern::uptime_ms();
+        if (now >= deadline) break;
+        w.cv.wait_for(g_lock, deadline - now);
+    }
+    g_ping[slot] = nullptr;
+    if (r) return r;
+    if (!w.done) return -MOS_ETIMEDOUT;
+    if (rtt_ms) *rtt_ms = w.rtt;
+    return 0;
+}
+
+static void ip_input(NetIf* nif, const uint8_t* data, size_t len) {
+    if (len < sizeof(IpHdr)) return;
+    const IpHdr* h = (const IpHdr*)data;
+    size_t ihl = (h->ver_ihl & 0xF) * 4;
+    if ((h->ver_ihl >> 4) != 4 || ihl < 20 || len < ihl || checksum(h, ihl) != 0) return;
+    size_t total = ntohs(h->len);
+    if (total < ihl || total > len) return;
+    if (ntohs(h->frag) & 0x3FFF) return; // fragments not supported
+    ip4 src = ntohl(h->src), dst = ntohl(h->dst);
+    if (nif->ip && dst != nif->ip && dst != BROADCAST && (dst | nif->mask) != BROADCAST) return;
+    const uint8_t* payload = data + ihl;
+    size_t plen = total - ihl;
+    switch (h->proto) {
+    case PROTO_ICMP: icmp_input(nif, src, payload, plen); break;
+    case PROTO_UDP: udp_input(nif, src, dst, payload, plen); break;
+    case PROTO_TCP: tcp_input(nif, src, dst, payload, plen); break;
+    }
+}
+
+static void eth_input(NetIf* nif, const uint8_t* frame, size_t len) {
+    if (len < sizeof(EthHdr)) return;
+    const EthHdr* e = (const EthHdr*)frame;
+    nif->rx_packets++;
+    nif->rx_bytes += len;
+    switch (ntohs(e->type)) {
+    case ETH_ARP: arp_input(nif, frame + sizeof(EthHdr), len - sizeof(EthHdr)); break;
+    case ETH_IP: ip_input(nif, frame + sizeof(EthHdr), len - sizeof(EthHdr)); break;
+    }
+}
+
+// ---------------------------------------------------------------- receive queue + thread
+struct RxFrame {
+    NetIf* nif;
+    uint16_t len;
+    uint8_t data[1536];
+};
+static RxFrame* g_rxq;
+static int g_rx_head, g_rx_count;
+static constexpr int RXQ = 128;
+static kern::IrqSpinlock g_rx_lock;
+static sched::Semaphore g_net_wake(0);
+static volatile bool g_wake_pending;
+
+void wake_net_thread() {
+    if (!__atomic_exchange_n(&g_wake_pending, true, __ATOMIC_ACQ_REL)) g_net_wake.up();
+}
+
+void receive(NetIf* nif, const void* frame, size_t len) {
+    if (!frame || !len || !g_rxq || len > sizeof(RxFrame::data)) return;
+    {
+        kern::IrqLockGuard g(g_rx_lock);
+        if (g_rx_count == RXQ) {
+            nif->rx_dropped++;
+            return;
+        }
+        RxFrame& f = g_rxq[(g_rx_head + g_rx_count++) % RXQ];
+        f.nif = nif;
+        f.len = (uint16_t)len;
+        memcpy(f.data, frame, len);
+    }
+    wake_net_thread();
+}
+
+static void net_thread(void*) {
+    static RxFrame frame;
+    uint64_t last_timer = 0;
+    for (;;) {
+        g_net_wake.down_timeout(10);
+        __atomic_store_n(&g_wake_pending, false, __ATOMIC_RELEASE);
+        e1000_poll(); // interrupt fallback
+        for (;;) {
+            {
+                kern::IrqLockGuard g(g_rx_lock);
+                if (!g_rx_count) break;
+                frame = g_rxq[g_rx_head];
+                g_rx_head = (g_rx_head + 1) % RXQ;
+                g_rx_count--;
+            }
+            sched::MutexGuard g(g_lock);
+            eth_input(frame.nif, frame.data, frame.len);
+        }
+        uint64_t now = kern::uptime_ms();
+        if (now - last_timer >= 50) {
+            last_timer = now;
+            sched::MutexGuard g(g_lock);
+            arp_timer(now);
+            tcp_timer(now);
+        }
+    }
+}
+
+static void configure_thread(void*) {
+    NetIf* nif = default_if();
+    if (!nif) return;
+    for (int attempt = 0; attempt < 3; attempt++) {
+        if (dhcp_configure(nif, 3000) == 0) return;
+    }
+    LOG("net", "DHCP failed; using QEMU user-network defaults 10.0.2.15/24");
+    sched::MutexGuard g(g_lock);
+    nif->ip = make_ip(10, 0, 2, 15);
+    nif->mask = make_ip(255, 255, 255, 0);
+    nif->gw = make_ip(10, 0, 2, 2);
+    nif->dns = make_ip(10, 0, 2, 3);
+}
+
+void init() {
+    e1000_init();
+    if (!default_if()) {
+        LOG("net", "no network interface");
+        return;
+    }
+    g_rxq = (RxFrame*)mm::kcalloc(RXQ, sizeof(RxFrame));
+    sched::start(sched::create_kernel_thread("net", net_thread, nullptr, sched::PRIO_HIGH));
+    sched::start(sched::create_kernel_thread("dhcp", configure_thread, nullptr));
+}
+
+} // namespace net

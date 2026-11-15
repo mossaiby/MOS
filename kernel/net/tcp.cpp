@@ -1,0 +1,558 @@
+// TCP (RFC 793 state machine, RFC 6298 retransmission timer, RFC 5681 slow start /
+// congestion avoidance / fast retransmit). In-order reception only: out-of-order
+// segments are dropped and re-requested with duplicate ACKs. No window scaling,
+// SACK or timestamps. All functions run with net::g_lock held.
+#include "net/socket.h"
+#include "arch/x86_64/cpu.h"
+#include "proc/process.h"
+#include "core/time.h"
+#include "core/log.h"
+#include "core/new.h"
+#include "mm/mm.h"
+#include "mos_common.h"
+
+namespace net {
+
+struct __attribute__((packed)) TcpHdr {
+    uint16_t sport, dport;
+    uint32_t seq, ack;
+    uint16_t off_flags;
+    uint16_t window;
+    uint16_t csum, urg;
+};
+
+enum : uint16_t { FIN = 1, SYN = 2, RST = 4, PSH = 8, ACK = 16 };
+
+static List g_tcbs;
+static int g_count;
+
+static inline bool seq_lt(uint32_t a, uint32_t b) { return (int32_t)(a - b) < 0; }
+static inline bool seq_le(uint32_t a, uint32_t b) { return (int32_t)(a - b) <= 0; }
+
+int tcp_connection_count() { return g_count; }
+
+static size_t rbuf_free(const Tcb* t) { return TCP_BUF - t->rlen; }
+
+static int send_segment(Tcb* t, uint32_t seq, uint16_t flags, const uint8_t* data, size_t len) {
+    uint8_t pkt[sizeof(TcpHdr) + 4 + 1460];
+    size_t opt = (flags & SYN) ? 4 : 0;
+    TcpHdr* h = (TcpHdr*)pkt;
+    h->sport = htons(t->lport);
+    h->dport = htons(t->rport);
+    h->seq = htonl(seq);
+    h->ack = htonl((flags & ACK) ? t->rcv_nxt : 0);
+    h->off_flags = htons((uint16_t)(((sizeof(TcpHdr) + opt) / 4) << 12 | flags));
+    size_t win = rbuf_free(t);
+    h->window = htons((uint16_t)(win > 65535 ? 65535 : win));
+    h->csum = 0;
+    h->urg = 0;
+    if (opt) { // MSS option
+        pkt[sizeof(TcpHdr)] = 2;
+        pkt[sizeof(TcpHdr) + 1] = 4;
+        pkt[sizeof(TcpHdr) + 2] = 1460 >> 8;
+        pkt[sizeof(TcpHdr) + 3] = 1460 & 0xFF;
+    }
+    if (len) memcpy(pkt + sizeof(TcpHdr) + opt, data, len);
+    size_t total = sizeof(TcpHdr) + opt + len;
+    h->csum = checksum(pkt, total, pseudo_header_sum(t->lip, t->rip, PROTO_TCP, (uint16_t)total));
+    return ip_send(t->rip, PROTO_TCP, pkt, total, t->lip);
+}
+
+static void send_rst(ip4 src, ip4 dst, uint16_t sport, uint16_t dport, uint32_t seq, uint32_t ack, bool with_ack) {
+    Tcb tmp;
+    tmp.lip = dst;
+    tmp.rip = src;
+    tmp.lport = dport;
+    tmp.rport = sport;
+    tmp.rcv_nxt = ack;
+    tmp.rlen = TCP_BUF;
+    send_segment(&tmp, seq, RST | (with_ack ? ACK : 0), nullptr, 0);
+}
+
+static void arm_rtx(Tcb* t) { t->rtx_deadline = kern::uptime_ms() + t->rto; }
+
+Tcb* tcp_create() {
+    void* mem = mm::kcalloc(1, sizeof(Tcb));
+    if (!mem) return nullptr;
+    Tcb* t = new (mem) Tcb();
+    t->sbuf = (uint8_t*)mm::kmalloc(TCP_BUF);
+    t->rbuf = (uint8_t*)mm::kmalloc(TCP_BUF);
+    if (!t->sbuf || !t->rbuf) {
+        mm::kfree(t->sbuf);
+        mm::kfree(t->rbuf);
+        mm::kfree(t);
+        return nullptr;
+    }
+    t->state = TcpState::Closed;
+    t->mss = 536;
+    t->rto = 1000;
+    t->accept_q.init();
+    g_tcbs.push_back(&t->link);
+    g_count++;
+    return t;
+}
+
+static void destroy(Tcb* t) {
+    // abort children still waiting in the accept queue
+    while (ListNode* n = t->accept_q.pop_front()) {
+        Tcb* c = container_of(n, Tcb, qlink);
+        c->parent = nullptr;
+        send_rst(c->rip, c->lip, c->rport, c->lport, c->snd_nxt, 0, false);
+        c->state = TcpState::Closed;
+        c->user_closed = true;
+    }
+    if (t->parent) {
+        if (t->qlink.linked()) t->parent->accept_q.remove(&t->qlink);
+        t->parent->children--;
+    }
+    g_tcbs.remove(&t->link);
+    g_count--;
+    mm::kfree(t->sbuf);
+    mm::kfree(t->rbuf);
+    mm::kfree(t);
+}
+
+static uint32_t new_iss() { return (uint32_t)(arch::rdtsc() >> 4); }
+
+bool tcp_port_in_use(uint16_t port) {
+    list_for_each(n, g_tcbs) if (container_of(n, Tcb, link)->lport == port) return true;
+    return false;
+}
+
+static void become_closed(Tcb* t, int err) {
+    t->state = TcpState::Closed;
+    t->rtx_deadline = 0;
+    if (err) t->error = err;
+    t->cv.broadcast();
+}
+
+// Send new data / FIN as allowed by the windows.
+static void output(Tcb* t) {
+    if (t->state != TcpState::Established && t->state != TcpState::CloseWait && t->state != TcpState::FinWait1 &&
+        t->state != TcpState::LastAck && t->state != TcpState::Closing)
+        return;
+    for (;;) {
+        uint32_t in_flight = t->snd_nxt - t->snd_una;
+        size_t sent_data = in_flight - (t->fin_sent ? 1 : 0);
+        size_t unsent = t->slen - sent_data;
+        uint32_t window = t->snd_wnd < t->cwnd ? t->snd_wnd : t->cwnd;
+        if (unsent > 0 && in_flight < window) {
+            size_t n = unsent;
+            if (n > t->mss) n = t->mss;
+            if (n > window - in_flight) n = window - in_flight;
+            send_segment(t, t->snd_nxt, ACK | PSH, t->sbuf + sent_data, n);
+            if (!t->timing) {
+                t->timing = true;
+                t->timed_seq = t->snd_nxt;
+                t->timed_at = kern::uptime_ms();
+            }
+            t->snd_nxt += (uint32_t)n;
+            if (!t->rtx_deadline) arm_rtx(t);
+            continue;
+        }
+        if (unsent == 0 && t->fin_queued && !t->fin_sent) {
+            send_segment(t, t->snd_nxt, FIN | ACK, nullptr, 0);
+            t->snd_nxt++;
+            t->fin_sent = true;
+            if (t->state == TcpState::Established) t->state = TcpState::FinWait1;
+            else if (t->state == TcpState::CloseWait) t->state = TcpState::LastAck;
+            if (!t->rtx_deadline) arm_rtx(t);
+        }
+        if (unsent > 0 && t->snd_wnd == 0 && !t->rtx_deadline) arm_rtx(t); // persist timer
+        return;
+    }
+}
+
+static void retransmit(Tcb* t) {
+    switch (t->state) {
+    case TcpState::SynSent:
+        send_segment(t, t->iss, SYN, nullptr, 0);
+        break;
+    case TcpState::SynRcvd:
+        send_segment(t, t->iss, SYN | ACK, nullptr, 0);
+        break;
+    default: {
+        uint32_t in_flight = t->snd_nxt - t->snd_una;
+        if (in_flight == 0 && t->slen && t->snd_wnd == 0) { // zero-window probe: one byte
+            send_segment(t, t->snd_una, ACK, t->sbuf, 1);
+            break;
+        }
+        // go back to snd_una; output() resends from there under the reduced cwnd
+        uint32_t flight = in_flight;
+        t->ssthresh = flight / 2 > 2 * t->mss ? flight / 2 : 2 * t->mss;
+        t->cwnd = t->mss;
+        t->snd_nxt = t->snd_una;
+        t->fin_sent = false;
+        if (t->state == TcpState::FinWait1) t->state = TcpState::Established;
+        else if (t->state == TcpState::LastAck) t->state = TcpState::CloseWait;
+        t->timing = false; // Karn's algorithm
+        output(t);
+    }
+    }
+}
+
+void tcp_timer(uint64_t now) {
+    list_for_each(n, g_tcbs) {
+        Tcb* t = container_of(n, Tcb, link);
+        if (t->state == TcpState::TimeWait && now >= t->timewait_deadline) {
+            become_closed(t, 0);
+        }
+        if (t->state == TcpState::Closed) {
+            // free when the user has closed it, or it died before ever being accepted
+            if (t->user_closed || (t->parent && !t->qlink.linked())) destroy(t);
+            continue;
+        }
+        if (t->rtx_deadline && now >= t->rtx_deadline) {
+            if (++t->retries > 8) {
+                send_rst(t->rip, t->lip, t->rport, t->lport, t->snd_nxt, 0, false);
+                become_closed(t, t->state == TcpState::SynSent ? -MOS_ETIMEDOUT : -MOS_ECONNRESET);
+                continue;
+            }
+            t->rto = t->rto * 2 > 60000 ? 60000 : t->rto * 2;
+            t->rtx_deadline = 0;
+            retransmit(t);
+            if (!t->rtx_deadline) arm_rtx(t);
+        }
+    }
+}
+
+static void update_rtt(Tcb* t, uint64_t sample) {
+    if (!t->srtt) {
+        t->srtt = sample;
+        t->rttvar = sample / 2;
+    } else {
+        uint64_t diff = t->srtt > sample ? t->srtt - sample : sample - t->srtt;
+        t->rttvar = (3 * t->rttvar + diff) / 4;
+        t->srtt = (7 * t->srtt + sample) / 8;
+    }
+    t->rto = t->srtt + (4 * t->rttvar > 10 ? 4 * t->rttvar : 10);
+    if (t->rto < 200) t->rto = 200;
+    if (t->rto > 60000) t->rto = 60000;
+}
+
+static void process_ack(Tcb* t, uint32_t ack, uint16_t wnd) {
+    if (seq_lt(t->snd_una, ack) && seq_le(ack, t->snd_nxt)) {
+        uint32_t acked = ack - t->snd_una;
+        bool fin_acked = t->fin_sent && ack == t->snd_nxt;
+        size_t data_acked = acked - (fin_acked ? 1 : 0);
+        if (data_acked > t->slen) data_acked = t->slen;
+        memmove(t->sbuf, t->sbuf + data_acked, t->slen - data_acked);
+        t->slen -= data_acked;
+        t->snd_una = ack;
+        if (t->timing && seq_lt(t->timed_seq, ack)) {
+            update_rtt(t, kern::uptime_ms() - t->timed_at);
+            t->timing = false;
+        }
+        if (t->cwnd < t->ssthresh) t->cwnd += t->mss;               // slow start
+        else t->cwnd += t->mss * t->mss / (t->cwnd ? t->cwnd : 1);   // congestion avoidance
+        if (t->cwnd > TCP_BUF) t->cwnd = TCP_BUF;
+        t->retries = 0;
+        t->dupacks = 0;
+        t->rtx_deadline = t->snd_una == t->snd_nxt ? 0 : kern::uptime_ms() + t->rto;
+        if (fin_acked) {
+            if (t->state == TcpState::FinWait1) t->state = TcpState::FinWait2;
+            else if (t->state == TcpState::Closing) {
+                t->state = TcpState::TimeWait;
+                t->timewait_deadline = kern::uptime_ms() + 2000;
+            } else if (t->state == TcpState::LastAck) {
+                become_closed(t, 0);
+            }
+        }
+        t->cv.broadcast();
+    } else if (ack == t->snd_una && t->snd_una != t->snd_nxt) {
+        if (++t->dupacks == 3) { // fast retransmit
+            t->ssthresh = (t->snd_nxt - t->snd_una) / 2 > 2 * t->mss ? (t->snd_nxt - t->snd_una) / 2 : 2 * t->mss;
+            size_t n = t->slen < t->mss ? t->slen : t->mss;
+            if (n) send_segment(t, t->snd_una, ACK, t->sbuf, n);
+            t->cwnd = t->ssthresh;
+        }
+    }
+    t->snd_wnd = wnd;
+}
+
+static uint32_t parse_mss(const TcpHdr* h, size_t hlen) {
+    const uint8_t* o = (const uint8_t*)h + sizeof(TcpHdr);
+    const uint8_t* end = (const uint8_t*)h + hlen;
+    while (o < end) {
+        if (*o == 0) break;
+        if (*o == 1) { o++; continue; }
+        if (o + 1 >= end || o[1] < 2) break;
+        if (*o == 2 && o[1] == 4) return (uint32_t)(o[2] << 8 | o[3]);
+        o += o[1];
+    }
+    return 536;
+}
+
+void tcp_input(NetIf*, ip4 src, ip4 dst, const uint8_t* data, size_t len) {
+    if (len < sizeof(TcpHdr)) return;
+    const TcpHdr* h = (const TcpHdr*)data;
+    if (checksum(data, len, pseudo_header_sum(src, dst, PROTO_TCP, (uint16_t)len)) != 0) return;
+    uint16_t of = ntohs(h->off_flags);
+    size_t hlen = (of >> 12) * 4;
+    if (hlen < sizeof(TcpHdr) || hlen > len) return;
+    uint16_t flags = of & 0x3F;
+    uint16_t sport = ntohs(h->sport), dport = ntohs(h->dport);
+    uint32_t seq = ntohl(h->seq), ack = ntohl(h->ack);
+    uint16_t wnd = ntohs(h->window);
+    const uint8_t* payload = data + hlen;
+    size_t plen = len - hlen;
+
+    Tcb* t = nullptr;
+    Tcb* listener = nullptr;
+    list_for_each(n, g_tcbs) {
+        Tcb* c = container_of(n, Tcb, link);
+        if (c->lport != dport) continue;
+        if (c->state == TcpState::Listen) listener = c;
+        else if (c->state != TcpState::Closed && c->rport == sport && c->rip == src) { t = c; break; }
+    }
+    if (!t && listener) {
+        if (!(flags & SYN) || (flags & (ACK | RST))) {
+            if (!(flags & RST)) send_rst(src, dst, sport, dport, ack, seq + plen + 1, !(flags & ACK));
+            return;
+        }
+        if (listener->children >= listener->backlog) return; // drop; the peer retries
+        Tcb* c = tcp_create();
+        if (!c) return;
+        c->state = TcpState::SynRcvd;
+        c->lip = dst;
+        c->rip = src;
+        c->lport = dport;
+        c->rport = sport;
+        c->irs = seq;
+        c->rcv_nxt = seq + 1;
+        c->iss = new_iss();
+        c->snd_una = c->iss;
+        c->snd_nxt = c->iss + 1;
+        c->snd_wnd = wnd;
+        c->mss = parse_mss(h, hlen);
+        if (c->mss > 1460) c->mss = 1460;
+        c->cwnd = c->mss * 2;
+        c->ssthresh = 65535;
+        c->parent = listener;
+        listener->children++;
+        send_segment(c, c->iss, SYN | ACK, nullptr, 0);
+        arm_rtx(c);
+        return;
+    }
+    if (!t) {
+        if (!(flags & RST)) {
+            if (flags & ACK) send_rst(src, dst, sport, dport, ack, 0, false);
+            else send_rst(src, dst, sport, dport, 0, seq + plen + ((flags & SYN) ? 1 : 0), true);
+        }
+        return;
+    }
+
+    if (t->state == TcpState::SynSent) {
+        if ((flags & ACK) && ack != t->iss + 1) {
+            if (!(flags & RST)) send_rst(src, dst, sport, dport, ack, 0, false);
+            return;
+        }
+        if (flags & RST) {
+            if (flags & ACK) become_closed(t, -MOS_ECONNREFUSED);
+            return;
+        }
+        if ((flags & SYN) && (flags & ACK)) {
+            t->irs = seq;
+            t->rcv_nxt = seq + 1;
+            t->snd_una = ack;
+            t->snd_wnd = wnd;
+            t->mss = parse_mss(h, hlen);
+            if (t->mss > 1460) t->mss = 1460;
+            t->cwnd = t->mss * 2;
+            t->ssthresh = 65535;
+            t->state = TcpState::Established;
+            t->rtx_deadline = 0;
+            t->retries = 0;
+            send_segment(t, t->snd_nxt, ACK, nullptr, 0);
+            t->cv.broadcast();
+        }
+        return;
+    }
+
+    // sequence acceptability (simplified): reset must be in window
+    if (flags & RST) {
+        if (seq_le(t->rcv_nxt, seq) && seq_lt(seq, t->rcv_nxt + TCP_BUF)) {
+            Tcb* parent = t->parent;
+            become_closed(t, t->state == TcpState::SynRcvd ? -MOS_ECONNREFUSED : -MOS_ECONNRESET);
+            if (parent && t->qlink.linked() == false) t->user_closed = true; // never accepted
+        }
+        return;
+    }
+    if (flags & SYN) { // duplicate SYN (our SYN-ACK was lost): resend it
+        if (t->state == TcpState::SynRcvd) send_segment(t, t->iss, SYN | ACK, nullptr, 0);
+        else send_segment(t, t->snd_nxt, ACK, nullptr, 0);
+        return;
+    }
+    if (!(flags & ACK)) return;
+
+    if (t->state == TcpState::SynRcvd) {
+        if (ack != t->iss + 1) {
+            send_rst(src, dst, sport, dport, ack, 0, false);
+            return;
+        }
+        t->state = TcpState::Established;
+        t->snd_una = ack;
+        t->snd_wnd = wnd;
+        t->rtx_deadline = 0;
+        t->retries = 0;
+        if (t->parent) {
+            t->parent->accept_q.push_back(&t->qlink);
+            t->parent->cv.broadcast();
+        }
+    }
+    process_ack(t, ack, wnd);
+
+    bool need_ack = false;
+    if (plen) {
+        if (seq == t->rcv_nxt && (t->state == TcpState::Established || t->state == TcpState::FinWait1 ||
+                                  t->state == TcpState::FinWait2)) {
+            size_t n = plen < rbuf_free(t) ? plen : rbuf_free(t);
+            for (size_t i = 0; i < n; i++) t->rbuf[(t->rhead + t->rlen + i) % TCP_BUF] = payload[i];
+            t->rlen += n;
+            t->rcv_nxt += (uint32_t)n;
+            if (n) t->cv.broadcast();
+            if (n < plen) plen = n; // rest will be retransmitted; FIN (if any) is not yet in sequence
+        }
+        need_ack = true;
+    }
+    if ((flags & FIN) && seq + plen == t->rcv_nxt && !t->fin_rcvd) {
+        t->rcv_nxt++;
+        t->fin_rcvd = true;
+        need_ack = true;
+        switch (t->state) {
+        case TcpState::Established: t->state = TcpState::CloseWait; break;
+        case TcpState::FinWait1:
+            t->state = t->fin_sent && t->snd_una == t->snd_nxt ? TcpState::TimeWait : TcpState::Closing;
+            break;
+        case TcpState::FinWait2: t->state = TcpState::TimeWait; break;
+        default: break;
+        }
+        if (t->state == TcpState::TimeWait) t->timewait_deadline = kern::uptime_ms() + 2000;
+        t->cv.broadcast();
+    }
+    if (need_ack) send_segment(t, t->snd_nxt, ACK, nullptr, 0);
+    output(t);
+}
+
+// ---------------------------------------------------------------- user operations
+static bool interrupted() {
+    proc::Process* p = proc::current();
+    return p && p->killed;
+}
+
+int tcp_connect(Tcb* t, ip4 dst, uint16_t port, uint16_t lport, bool nonblock) {
+    NetIf* nif = default_if();
+    if (!nif || !nif->ip) return -MOS_ENETUNREACH;
+    if (t->state != TcpState::Closed) return -MOS_EINVAL;
+    t->lip = nif->ip;
+    t->rip = dst;
+    t->rport = port;
+    t->lport = lport ? lport : alloc_ephemeral_port(true);
+    t->iss = new_iss();
+    t->snd_una = t->iss;
+    t->snd_nxt = t->iss + 1;
+    t->state = TcpState::SynSent;
+    t->rto = 1000;
+    t->error = 0;
+    send_segment(t, t->iss, SYN, nullptr, 0);
+    arm_rtx(t);
+    if (nonblock) return -MOS_EAGAIN;
+    while (t->state == TcpState::SynSent) {
+        t->cv.wait(g_lock);
+        if (interrupted()) return -MOS_EINTR;
+    }
+    if (t->state == TcpState::Established || t->state == TcpState::CloseWait) return 0;
+    return t->error ? t->error : -MOS_ECONNREFUSED;
+}
+
+int tcp_listen(Tcb* t, uint16_t port, int backlog) {
+    if (t->state != TcpState::Closed) return -MOS_EINVAL;
+    NetIf* nif = default_if();
+    t->lip = nif ? nif->ip : 0;
+    t->lport = port;
+    t->backlog = backlog > 0 ? (backlog > 64 ? 64 : backlog) : 8;
+    t->state = TcpState::Listen;
+    return 0;
+}
+
+int tcp_accept(Tcb* l, Tcb** out, bool nonblock) {
+    if (l->state != TcpState::Listen) return -MOS_EINVAL;
+    while (l->accept_q.empty()) {
+        if (nonblock) return -MOS_EAGAIN;
+        l->cv.wait(g_lock);
+        if (interrupted()) return -MOS_EINTR;
+        if (l->state != TcpState::Listen) return -MOS_EINVAL;
+    }
+    Tcb* c = container_of(l->accept_q.pop_front(), Tcb, qlink);
+    c->parent = nullptr;
+    l->children--;
+    *out = c;
+    return 0;
+}
+
+int64_t tcp_send(Tcb* t, const uint8_t* data, size_t len, bool nonblock) {
+    size_t done = 0;
+    while (done < len) {
+        if (t->error) return done ? (int64_t)done : t->error;
+        if (t->state != TcpState::Established && t->state != TcpState::CloseWait)
+            return done ? (int64_t)done : (t->state == TcpState::SynSent ? -MOS_ENOTCONN : -MOS_EPIPE);
+        if (t->fin_queued) return done ? (int64_t)done : -MOS_EPIPE;
+        size_t space = TCP_BUF - t->slen;
+        if (space == 0) {
+            if (nonblock) return done ? (int64_t)done : -MOS_EAGAIN;
+            t->cv.wait(g_lock);
+            if (interrupted()) return done ? (int64_t)done : -MOS_EINTR;
+            continue;
+        }
+        size_t n = len - done < space ? len - done : space;
+        memcpy(t->sbuf + t->slen, data + done, n);
+        t->slen += n;
+        done += n;
+        output(t);
+    }
+    return (int64_t)done;
+}
+
+int64_t tcp_recv(Tcb* t, uint8_t* out, size_t len, bool nonblock, bool peek) {
+    while (t->rlen == 0) {
+        if (t->fin_rcvd || t->state == TcpState::Closed) return t->error && !t->fin_rcvd ? t->error : 0;
+        if (t->state == TcpState::SynSent) return -MOS_ENOTCONN;
+        if (t->state == TcpState::Listen) return -MOS_ENOTCONN;
+        if (nonblock) return -MOS_EAGAIN;
+        t->cv.wait(g_lock);
+        if (interrupted()) return -MOS_EINTR;
+    }
+    size_t n = len < t->rlen ? len : t->rlen;
+    for (size_t i = 0; i < n; i++) out[i] = t->rbuf[(t->rhead + i) % TCP_BUF];
+    if (!peek) {
+        bool was_small = rbuf_free(t) < t->mss;
+        t->rhead = (t->rhead + n) % TCP_BUF;
+        t->rlen -= n;
+        if (was_small && t->state != TcpState::Closed) send_segment(t, t->snd_nxt, ACK, nullptr, 0); // window update
+    }
+    return (int64_t)n;
+}
+
+void tcp_shutdown_write(Tcb* t) {
+    if (t->state == TcpState::Established || t->state == TcpState::CloseWait || t->state == TcpState::SynRcvd) {
+        t->fin_queued = true;
+        output(t);
+    }
+}
+
+void tcp_close(Tcb* t) {
+    t->user_closed = true;
+    switch (t->state) {
+    case TcpState::Closed:
+    case TcpState::Listen:
+    case TcpState::SynSent:
+        become_closed(t, 0);
+        destroy(t);
+        return;
+    default:
+        tcp_shutdown_write(t);
+        t->cv.broadcast();
+    }
+}
+
+} // namespace net

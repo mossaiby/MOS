@@ -1,0 +1,27 @@
+// PCI configuration space access (mechanism #1, ports 0xCF8/0xCFC) and device enumeration.
+#pragma once
+#include <stdint.h>
+
+namespace dev::pci {
+
+struct Device {
+    uint8_t bus, slot, func;
+    uint16_t vendor, device;
+    uint8_t class_code, subclass, prog_if;
+    uint8_t irq_line;
+    uint32_t bar[6];
+};
+
+uint32_t read32(uint8_t bus, uint8_t slot, uint8_t func, uint8_t off);
+void write32(uint8_t bus, uint8_t slot, uint8_t func, uint8_t off, uint32_t v);
+uint16_t read16(const Device& d, uint8_t off);
+void write16(const Device& d, uint8_t off, uint16_t v);
+void enumerate();                 // scans bus 0..255 once, logs devices
+int count();
+const Device* get(int i);
+const Device* find(uint16_t vendor, uint16_t device);
+const Device* find_class(uint8_t cls, uint8_t sub, uint8_t prog_if);
+void enable_bus_master(const Device& d);
+uint64_t bar_address(const Device& d, int i);   // memory BAR base (handles 64-bit BARs)
+
+} // namespace dev::pci
