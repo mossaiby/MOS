@@ -8,6 +8,9 @@
 #define TOOL_H 30
 #define STATUS_H 20
 #define LEFT 44
+/* text: DejaVu Sans Mono (the 8x16 bitmap font if it is missing); cell size in pixels */
+static mgui_font* g_font;
+static int g_cw = 8, g_ch = 16;
 
 static mgui_window* g_win;
 static char** g_lines;
@@ -75,8 +78,8 @@ static void title(void) {
     mgui_set_title(g_win, t);
 }
 
-static int rows(void) { return (g_win->h - TOOL_H - STATUS_H) / 16; }
-static int cols(void) { return (g_win->w - LEFT - 8) / 8; }
+static int rows(void) { return (g_win->h - TOOL_H - STATUS_H) / g_ch; }
+static int cols(void) { return (g_win->w - LEFT - 8) / g_cw; }
 
 static void draw(void) {
     mgui_canvas c = mgui_canvas_of(g_win);
@@ -86,22 +89,27 @@ static void draw(void) {
     mgui_button(&c, 72, 3, 80, 24, "Reload", 0);
     mgui_fill_rect(&c, 0, TOOL_H, LEFT - 4, c.h - TOOL_H - STATUS_H, 0xEEF0F4);
     for (int r = 0; r < rows() && g_top + r < g_n; r++) {
-        int i = g_top + r, y = TOOL_H + r * 16;
+        int i = g_top + r, y = TOOL_H + r * g_ch;
         char num[8];
         snprintf(num, sizeof num, "%4d", i + 1);
-        mgui_text(&c, 2, y, num, 0x9098A8);
+        mgui_draw_text(&c, g_font, 2, y, num, 0x9098A8);
         const char* s = g_lines[i];
         int len = (int)strlen(s);
         mgui_canvas clip = mgui_canvas_sub(&c, LEFT, TOOL_H, c.w - LEFT, c.h - TOOL_H - STATUS_H);
         for (int k = g_left; k < len && k - g_left < cols() + 1; k++)
-            mgui_char(&clip, LEFT + (k - g_left) * 8, y, (unsigned char)s[k], MGUI_FG, 0, 0);
+            if (g_font && (unsigned char)s[k] < 128) {
+                char ch[2] = {s[k], 0};
+                mgui_draw_text(&clip, g_font, LEFT + (k - g_left) * g_cw, y, ch, MGUI_FG);
+            } else {
+                mgui_char(&clip, LEFT + (k - g_left) * g_cw, y + (g_ch - 16) / 2, (unsigned char)s[k], MGUI_FG, 0, 0);
+            }
     }
-    int cy = TOOL_H + (g_cy - g_top) * 16, cx = LEFT + (g_cx - g_left) * 8;
-    mgui_fill_rect(&c, cx, cy, 2, 16, MGUI_ACCENT);
+    int cy = TOOL_H + (g_cy - g_top) * g_ch, cx = LEFT + (g_cx - g_left) * g_cw;
+    mgui_fill_rect(&c, cx, cy, 2, g_ch, MGUI_ACCENT);
     mgui_fill_rect(&c, 0, c.h - STATUS_H, c.w, STATUS_H, 0xD8DAE0);
     char st[200];
     snprintf(st, sizeof st, "Ln %d, Col %d   %s", g_cy + 1, g_cx + 1, g_status);
-    mgui_text(&c, 6, c.h - STATUS_H + 2, st, 0x303040);
+    mgui_draw_text(&c, mgui_font_ui(), 6, c.h - STATUS_H + (STATUS_H - mgui_font_height(mgui_font_ui())) / 2, st, 0x303040);
     mgui_present(g_win);
 }
 
@@ -187,7 +195,12 @@ static void key(const mos_event* e) {
 
 int main(int argc, char** argv) {
     if (argc > 1) strncpy(g_path, argv[1], sizeof g_path - 1);
-    g_win = mgui_create("Editor", -1, -1, 600, 440, MOS_WIN_DECORATED | MOS_WIN_RESIZABLE);
+    g_font = mgui_font_open(MGUI_FONT_MONO, 15);
+    if (g_font) {
+        g_cw = mgui_text_width(g_font, "M");
+        g_ch = mgui_font_height(g_font);
+    }
+    g_win = mgui_create("Editor", -1, -1, 680, 480, MOS_WIN_DECORATED | MOS_WIN_RESIZABLE);
     if (!g_win) return 1;
     load();
     title();
@@ -203,8 +216,8 @@ int main(int argc, char** argv) {
                 if (ev.x >= 4 && ev.x < 68) { save(); title(); }
                 else if (ev.x >= 72 && ev.x < 152) { for (int i = g_n - 1; i >= 0; i--) delete_line(i); load(); g_modified = 0; title(); clamp(); }
             } else if (ev.y < g_win->h - STATUS_H) {
-                g_cy = g_top + (ev.y - TOOL_H) / 16;
-                g_cx = g_left + (ev.x - LEFT + 4) / 8;
+                g_cy = g_top + (ev.y - TOOL_H) / g_ch;
+                g_cx = g_left + (ev.x - LEFT + g_cw / 2) / g_cw;
                 clamp();
             }
         } else if (ev.type == MOS_EV_MOUSE_WHEEL) {

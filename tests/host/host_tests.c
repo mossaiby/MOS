@@ -413,7 +413,8 @@ static void test_ttf(void) {
     TEST("ttf", "antialiased_edges", grey > 10);
     c = blank();
     mgui_draw_text(&c, f, 8, 8, "O", 0x000000);
-    TEST("ttf", "glyph_O_curves", runs(base - 11) == 2 && runs(base - 22) == 1);
+    /* the x-height snap makes the glyph about 3% taller: the top stroke is at 23..24 px */
+    TEST("ttf", "glyph_O_curves", runs(base - 11) == 2 && runs(base - 23) == 1);
     /* U+00C5 (composite in DejaVu: A + ring) via UTF-8: ink above the cap height */
     c = blank();
     mgui_draw_text(&c, f, 8, 8, "A", 0x000000);

@@ -28,6 +28,10 @@ static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static char g_in[65536];
 static int g_in_len, g_eof;
 static int g_dirty;
+/* text: DejaVu Sans Mono (bitmap 8x16 font if it is missing); cell size in pixels */
+#define MONO_PX 15
+static mgui_font* g_font;
+static int g_cw = 8, g_ch = 16;
 
 static const uint32_t k_pal[16] = {0x1A1A1A, 0xE05050, 0x50C878, 0xE0D050, 0x5090E0, 0xC070D0, 0x40C8D8, 0xD8D8D8,
                                    0x707070, 0xFF7070, 0x70F098, 0xFFF070, 0x70B0FF, 0xE090F0, 0x60E8F8, 0xFFFFFF};
@@ -130,12 +134,24 @@ static void render(void) {
         } else {
             row = g_screen[src];
         }
-        for (int col = 0; col < g_cols; col++)
-            if (row[col].ch != ' ')
-                mgui_char(&c, PAD + col * 8, PAD + r * 16, row[col].ch, k_pal[row[col].fg & 15], BG, 0);
+        for (int col = 0; col < g_cols; col++) {
+            unsigned char ch = row[col].ch;
+            if (ch == ' ') continue;
+            int x = PAD + col * g_cw, y = PAD + r * g_ch;
+            uint32_t fg = k_pal[row[col].fg & 15];
+            if (g_font && ch < 128) {
+                char s[2] = {(char)ch, 0};
+                mgui_draw_text(&c, g_font, x, y, s, fg);
+            } else {
+                mgui_char(&c, x + (g_cw - 8) / 2, y + (g_ch - 16) / 2, ch, fg, BG, 0); /* CP437 */
+            }
+        }
     }
-    if (!g_scroll) mgui_fill_rect(&c, PAD + g_cx * 8, PAD + g_cy * 16 + 13, 8, 3, 0xD0D0D0);
-    if (g_scroll) mgui_text(&c, c.w - 13 * 8 - 4, 2, "[scrollback]", 0xE0D050);
+    if (!g_scroll) mgui_fill_rect(&c, PAD + g_cx * g_cw, PAD + g_cy * g_ch + g_ch - 3, g_cw, 2, 0xD0D0D0);
+    if (g_scroll) {
+        mgui_font* ui = mgui_font_ui();
+        mgui_draw_text(&c, ui, c.w - mgui_text_width(ui, "[scrollback]") - 6, 2, "[scrollback]", 0xE0D050);
+    }
     mgui_present(g_win);
 }
 
@@ -177,8 +193,8 @@ static void key(const mos_event* e) {
 }
 
 static void layout(int w, int h) {
-    g_cols = (w - 2 * PAD) / 8;
-    g_rows = (h - 2 * PAD) / 16;
+    g_cols = (w - 2 * PAD) / g_cw;
+    g_rows = (h - 2 * PAD) / g_ch;
     if (g_cols > MAXC) g_cols = MAXC;
     if (g_rows > MAXR) g_rows = MAXR;
     if (g_cols < 10) g_cols = 10;
@@ -192,7 +208,12 @@ static void layout(int w, int h) {
 
 int main(int argc, char** argv) {
     for (int r = 0; r < MAXR; r++) clear_row(g_screen[r]);
-    g_win = mgui_create("Terminal", -1, -1, g_cols * 8 + 2 * PAD, g_rows * 16 + 2 * PAD,
+    g_font = mgui_font_open(MGUI_FONT_MONO, MONO_PX);
+    if (g_font) {
+        g_cw = mgui_text_width(g_font, "M");
+        g_ch = mgui_font_height(g_font);
+    }
+    g_win = mgui_create("Terminal", -1, -1, g_cols * g_cw + 2 * PAD, g_rows * g_ch + 2 * PAD,
                         MOS_WIN_DECORATED | MOS_WIN_RESIZABLE);
     if (!g_win) { fprintf(stderr, "terminal: cannot create window\n"); return 1; }
     int fds[2];

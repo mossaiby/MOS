@@ -143,26 +143,23 @@ static void draw_icon_glyph(mgui_canvas* c, int x, int y, int s, const char* nam
     mgui_bevel(c, x + 4, y + 4, s - 8, s - 8, 0);
     char letter[2] = {name[0], 0};
     mgui_fill_rect(c, x + 10, y + 10, s - 20, 6, 0xFFFFFF);
-    mgui_text(c, x + s / 2 - 4, y + s / 2 - 4, letter, 0xFFFFFF);
+    mgui_draw_text(c, UIB, x + (s - mgui_text_width(UIB, letter)) / 2, y + s / 2 - mgui_font_height(UIB) / 2 + 2, letter, 0xFFFFFF);
 }
 
 static void draw_desktop(void) {
     mgui_canvas c = mgui_canvas_of(g_desk);
     if (cfg.gradient) mgui_gradient(&c, 0, 0, c.w, c.h, cfg.bg1, cfg.bg2);
     else mgui_clear(&c, cfg.bg1);
-    /* large wallpaper text, drawn 4x scaled */
+    /* wallpaper text: a large, smooth watermark in the lower right corner */
+    static mgui_font* big;
+    if (!big) big = mgui_font_open(MGUI_FONT_SANS_BOLD, c.h >= 900 ? 140 : 96);
     const char* wt = cfg.wallpaper_text;
-    int scale = 6, tw = (int)strlen(wt) * 8 * scale;
-    int ox = c.w - tw - 48, oy = c.h - 16 * scale - 64 - (cfg.panel_top ? 0 : cfg.panel_h);
-    mgui_canvas tmp = c;
-    static uint32_t glyph[16 * 8];
-    for (const char* p = wt; *p; p++, ox += 8 * scale) {
-        mgui_canvas g = {glyph, 8, 16, 8, 0, 0, 8, 16};
-        for (int i = 0; i < 128; i++) glyph[i] = 0;
-        mgui_char(&g, 0, 0, (unsigned char)*p, 1, 0, 1);
-        for (int yy = 0; yy < 16; yy++)
-            for (int xx = 0; xx < 8; xx++)
-                if (glyph[yy * 8 + xx]) mgui_fill_rect(&tmp, ox + xx * scale, oy + yy * scale, scale, scale, 0xFFFFFF ^ 0x303030);
+    if (*wt) {
+        int tw = mgui_text_width(big, wt), th = mgui_font_ascent(big);
+        int ox = c.w - tw - 64, oy = c.h - th - 72 - (cfg.panel_top ? 0 : cfg.panel_h);
+        mgui_draw_text_alpha(&c, big, ox + 2, oy + 3, wt, 0x000000, 40);   /* soft shadow */
+        mgui_draw_text_alpha(&c, big, ox, oy, wt, 0xFFFFFF, 56);
+        mgui_fill_rect(&c, ox + 4, oy + th + 18, tw - 8, 3, 0x6FA0D8);     /* accent rule */
     }
     for (int i = 0; i < cfg.nl; i++) {
         launcher* l = &cfg.l[i];

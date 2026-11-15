@@ -1,7 +1,10 @@
 /* TrueType rendering for libmosgui: a small parser for the tables needed to draw text
  * (head, hhea, maxp, hmtx, loca, glyf, cmap formats 4 and 12) and an anti-aliasing
  * rasteriser (signed-area coverage accumulation, the technique used by font-rs).
- * Quadratic outlines are flattened into line segments. No hinting, no kerning.
+ * Quadratic outlines are flattened into line segments. No kerning. The only hinting is
+ * vertical: the scale is adjusted so the x-height lands on a whole pixel, which keeps the
+ * tops of lower-case letters sharp at UI sizes. Coverage is lightly boosted so thin stems
+ * at small sizes do not wash out.
  * Written for MOS from the OpenType specification. */
 #include <mos/mosgui.h>
 #include <stdio.h>
@@ -31,7 +34,8 @@ typedef struct glyph {
 
 struct mgui_font {
     ttf_file* file;
-    float scale;             /* pixels per font unit */
+    float scale;             /* pixels per font unit, horizontally */
+    float scale_y;           /* vertically (x-height snapped to the pixel grid) */
     int px;
     int ascent, descent, height;
     glyph* ascii[128];
@@ -143,7 +147,7 @@ static int advance_units(const ttf_file* f, int gi) {
 typedef struct {
     float* acc;
     int w, h;
-    float scale, ox, oy;   /* pixel = (unit * scale - ox, oy - unit * scale) */
+    float scale, scale_y, ox, oy;   /* pixel = (unit * scale - ox, oy - unit * scale_y) */
 } raster;
 
 static void line(raster* r, float x0, float y0, float x1, float y1) {
@@ -201,7 +205,7 @@ static void line(raster* r, float x0, float y0, float x1, float y1) {
 
 static void to_px(const raster* r, float ux, float uy, float* px, float* py) {
     *px = ux * r->scale - r->ox;
-    *py = r->oy - uy * r->scale;
+    *py = r->oy - uy * r->scale_y;
 }
 
 static void quad(raster* r, float x0, float y0, float cx, float cy, float x1, float y1) {
@@ -319,6 +323,12 @@ static void outline(raster* r, const ttf_file* f, int gi, const float m[6], int 
     free(xs);
 }
 
+/* Coverage curve: partly covered pixels get a little more ink (a^0.8). */
+#define CONTRAST 0.8f
+
+/* Set by tools/mkfont, whose thresholded 8x16 console font is tuned for plain rendering. */
+int mgui_ttf_plain;
+
 static glyph* render(mgui_font* font, uint32_t cp) {
     ttf_file* f = font->file;
     int gi = glyph_index(f, cp);
@@ -329,11 +339,11 @@ static glyph* render(mgui_font* font, uint32_t cp) {
     uint32_t len, off = glyph_offset(f, gi, &len);
     if (len >= 10) {
         const uint8_t* g = f->data + off;
-        int x0 = (int)floorf(s16(g + 2) * font->scale) - 1, y0 = (int)floorf(s16(g + 4) * font->scale) - 1;
-        int x1 = (int)ceilf(s16(g + 6) * font->scale) + 1, y1 = (int)ceilf(s16(g + 8) * font->scale) + 1;
+        int x0 = (int)floorf(s16(g + 2) * font->scale) - 1, y0 = (int)floorf(s16(g + 4) * font->scale_y) - 1;
+        int x1 = (int)ceilf(s16(g + 6) * font->scale) + 1, y1 = (int)ceilf(s16(g + 8) * font->scale_y) + 1;
         int w = x1 - x0, h = y1 - y0;
         if (w > 0 && h > 0 && w < 512 && h < 512) {
-            raster r = {(float*)calloc((size_t)(w + 2) * h + 1, sizeof(float)), w, h, font->scale, (float)x0, (float)y1};
+            raster r = {(float*)calloc((size_t)(w + 2) * h + 1, sizeof(float)), w, h, font->scale, font->scale_y, (float)x0, (float)y1};
             gl->alpha = (uint8_t*)malloc((size_t)w * h);
             if (r.acc && gl->alpha) {
                 float m[6] = {1, 0, 0, 1, 0, 0};
@@ -344,6 +354,7 @@ static glyph* render(mgui_font* font, uint32_t cp) {
                     for (int x = 0; x < w; x++) {
                         acc += row[x];
                         float a = fabsf(acc);
+                        if (a > 0 && a < 1 && !mgui_ttf_plain) a = powf(a, CONTRAST);
                         gl->alpha[y * w + x] = (uint8_t)(a >= 1 ? 255 : a * 255 + 0.5f);
                     }
                 }
@@ -408,24 +419,33 @@ mgui_font* mgui_font_open(const char* path, int px) {
     if (!f) return 0;
     f->file = file;
     f->px = px;
-    f->scale = (float)px / file->units_per_em;
-    f->ascent = (int)ceilf(file->ascender * f->scale);
-    f->descent = (int)ceilf(-file->descender * f->scale);
-    f->height = f->ascent + f->descent + (int)ceilf(file->line_gap * f->scale);
+    f->scale = f->scale_y = (float)px / file->units_per_em;
+    /* x-height from the 'x' glyph's bounding box; round it to whole pixels (by at most 8%) */
+    uint32_t len, off = glyph_offset(file, glyph_index(file, 'x'), &len);
+    if (len >= 10 && px <= 48 && !mgui_ttf_plain) {
+        float xh = s16(file->data + off + 8) * f->scale;
+        if (xh >= 3) {
+            float k = roundf(xh) / xh;
+            if (k >= 0.92f && k <= 1.08f) f->scale_y = f->scale * k;
+        }
+    }
+    f->ascent = (int)ceilf(file->ascender * f->scale_y);
+    f->descent = (int)ceilf(-file->descender * f->scale_y);
+    f->height = f->ascent + f->descent + (int)ceilf(file->line_gap * f->scale_y);
     return f;
 }
 
 mgui_font* mgui_font_ui(void) {
     static mgui_font* f;
     static int tried;
-    if (!tried) { tried = 1; f = mgui_font_open(MGUI_FONT_SANS, 13); }
+    if (!tried) { tried = 1; f = mgui_font_open(MGUI_FONT_SANS, MGUI_UI_PX); }
     return f;
 }
 
 mgui_font* mgui_font_ui_bold(void) {
     static mgui_font* f;
     static int tried;
-    if (!tried) { tried = 1; f = mgui_font_open(MGUI_FONT_SANS_BOLD, 13); if (!f) f = mgui_font_ui(); }
+    if (!tried) { tried = 1; f = mgui_font_open(MGUI_FONT_SANS_BOLD, MGUI_UI_PX); if (!f) f = mgui_font_ui(); }
     return f;
 }
 
@@ -466,7 +486,12 @@ static inline uint32_t blend(uint32_t dst, uint32_t src, unsigned a) {
 }
 
 int mgui_draw_text(mgui_canvas* c, mgui_font* f, int x, int y, const char* s, uint32_t color) {
+    return mgui_draw_text_alpha(c, f, x, y, s, color, 255);
+}
+
+int mgui_draw_text_alpha(mgui_canvas* c, mgui_font* f, int x, int y, const char* s, uint32_t color, unsigned opacity) {
     if (!f) return mgui_text(c, x, y, s, color); /* no TrueType font: bitmap fallback */
+    if (opacity > 255) opacity = 255;
     float pen = (float)x;
     int baseline = y + f->ascent;
     while (*s) {
@@ -481,7 +506,8 @@ int mgui_draw_text(mgui_canvas* c, mgui_font* f, int x, int y, const char* s, ui
             for (int col = 0; col < g->w; col++) {
                 int px = gx + col;
                 if (!a[col] || px < c->cx0 || px >= c->cx1) continue;
-                dst[px] = a[col] == 255 ? color : blend(dst[px], color, a[col]);
+                unsigned al = opacity == 255 ? a[col] : (a[col] * opacity + 127) / 255;
+                dst[px] = al == 255 ? color : blend(dst[px], color, al);
             }
         }
         pen += g->advance;

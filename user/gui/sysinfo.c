@@ -48,20 +48,23 @@ static void draw(void) {
     y += 28;
     mgui_draw_text(&c, mgui_font_ui_bold(), 12, y, "Processes", MGUI_ACCENT);
     y += 20;
-    mgui_text(&c, 24, y, "  PID  PPID THR  CPU(ms)  NAME", 0x505060);
-    y += 18;
+    static mgui_font* mono;
+    if (!mono) mono = mgui_font_open(MGUI_FONT_MONO, 14);
+    int lh = mgui_font_height(mono);
+    mgui_draw_text(&c, mono, 24, y, "  PID  PPID THR  CPU(ms)  NAME", 0x505060);
+    y += lh + 2;
     mos_procinfo p[32];
     int n = mos_proc_list(p, 32);
-    for (int i = 0; i < n && y < c.h - 18; i++, y += 16) {
+    for (int i = 0; i < n && y < c.h - lh - 2; i++, y += lh) {
         snprintf(buf, sizeof buf, "%5d %5d %3u %8lu  %s", p[i].pid, p[i].ppid, p[i].threads,
                  (unsigned long)p[i].cpu_ticks, p[i].name);
-        mgui_text(&c, 24, y, buf, MGUI_FG);
+        mgui_draw_text(&c, mono, 24, y, buf, MGUI_FG);
     }
     mgui_present(g_win);
 }
 
 int main(void) {
-    g_win = mgui_create("System Information", -1, -1, 480, 460, MOS_WIN_DECORATED | MOS_WIN_RESIZABLE);
+    g_win = mgui_create("System Information", -1, -1, 520, 500, MOS_WIN_DECORATED | MOS_WIN_RESIZABLE);
     if (!g_win) return 1;
     draw();
     for (;;) {

@@ -64,13 +64,17 @@ int mgui_char(mgui_canvas* c, int x, int y, unsigned char ch, uint32_t fg, uint3
 typedef struct mgui_font mgui_font;
 #define MGUI_FONT_SANS "/usr/share/fonts/DejaVuSans.ttf"
 #define MGUI_FONT_SANS_BOLD "/usr/share/fonts/DejaVuSans-Bold.ttf"
+#define MGUI_FONT_MONO "/usr/share/fonts/DejaVuSansMono.ttf"
 mgui_font* mgui_font_open(const char* path, int pixel_size);  /* NULL if unavailable */
-mgui_font* mgui_font_ui(void);         /* DejaVu Sans 13 px (shared instance) */
+#define MGUI_UI_PX 14
+mgui_font* mgui_font_ui(void);         /* DejaVu Sans, MGUI_UI_PX (shared instance) */
 mgui_font* mgui_font_ui_bold(void);
 int mgui_font_height(const mgui_font* f);
 int mgui_font_ascent(const mgui_font* f);
 int mgui_text_width(mgui_font* f, const char* utf8);
 int mgui_draw_text(mgui_canvas* c, mgui_font* f, int x, int y, const char* utf8, uint32_t color); /* advance */
+/* the same, blended at opacity 0..255 (for example a watermark) */
+int mgui_draw_text_alpha(mgui_canvas* c, mgui_font* f, int x, int y, const char* utf8, uint32_t color, unsigned opacity);
 /* widgets */
 void mgui_button(mgui_canvas* c, int x, int y, int w, int h, const char* label, int pressed);
 void mgui_bevel(mgui_canvas* c, int x, int y, int w, int h, int sunken);

@@ -33,7 +33,10 @@ static int utf8(unsigned cp, char* out) {
     return 3;
 }
 
+extern int mgui_ttf_plain; /* libgui/ttf.c: no x-height snapping or contrast curve */
+
 int main(int argc, char** argv) {
+    mgui_ttf_plain = 1;
     if (argc < 3) { fprintf(stderr, "usage: mkfont FONT.ttf OUT.bin\n"); return 2; }
     mgui_font* f = mgui_font_open(argv[1], 13);   /* 13 px: about 8 px advance, 16 px line */
     if (!f) { fprintf(stderr, "mkfont: cannot load %s\n", argv[1]); return 1; }

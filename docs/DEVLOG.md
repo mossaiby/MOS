@@ -246,3 +246,20 @@ pointer moving right next to a window), the intersection with the client area is
 the row width was negative. `draw_client` now returns for an empty intersection. The GUI
 integration test sweeps the pointer along a window's left border. Without the fix that crashes
 the compositor; with it the window stays.
+
+### Sharper text and a new wallpaper mark
+
+The laptop's 14-inch 1080p panel made the 13 px UI text look thin and soft, and the wallpaper's
+"MOS" was the 8x16 console font scaled up into 6-pixel blocks.
+
+- **Rasteriser (libgui/ttf.c):** a light vertical hint scales the font vertically (by at most 8%)
+  so the x-height lands on a whole pixel, and partly covered pixels get a little more ink
+  (coverage^0.8). The UI font is now 14 px (`MGUI_UI_PX`).
+- **Monospaced text:** the terminal, the editor and the System Info process table draw with
+  DejaVu Sans Mono at 14-15 px instead of the 8x16 bitmap font. CP437 bytes above 127 still use
+  the bitmap glyphs.
+- **Wallpaper:** the text is DejaVu Sans Bold (140 px on screens at least 900 px tall), drawn as a
+  translucent watermark through the new `mgui_draw_text_alpha`.
+- **Console font unchanged:** tools/mkfont builds the 8x16 console font with the same
+  rasteriser. It sets `mgui_ttf_plain`, so the hint and the coverage curve are off and its
+  thresholded output stays byte-for-byte the same.
