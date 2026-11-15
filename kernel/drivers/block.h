@@ -25,6 +25,15 @@ BlockDevice* block_get(int i);
 int block_read(BlockDevice* d, uint64_t lba, uint32_t count, void* buf);
 int block_write(BlockDevice* d, uint64_t lba, uint32_t count, const void* buf);
 
+// Zero-copy DMA: split a kernel virtual buffer (direct map, kernel image, heap or kernel
+// stack) into physically contiguous segments. Returns the segment count, or -1 if part of the
+// buffer is unmapped or it needs more than `max` segments (callers then use a bounce buffer).
+struct DmaSeg {
+    uint64_t phys;
+    uint32_t len;
+};
+int dma_map(const void* buf, size_t len, DmaSeg* segs, int max);
+
 void ata_init();   // probe the legacy IDE channels (bus-master DMA when available); needs PCI
 void ahci_init();  // probe AHCI SATA controllers (sda, sdb, ...)
 

@@ -178,3 +178,19 @@ had not translated. The old 8254x driver no longer claims the 82574L. A new
 `e1000e` test boot runs every kernel test with the 82574L as the only NIC.
 Kernel image 234 KiB. The kernel binary is now GPL-2.0 when built with this
 directory (see DRIVERS.md). 280/280 tests pass.
+
+**Follow-up 1 — queue depth and zero-copy DMA.** `dev::dma_map` turns a kernel
+buffer (direct map, kernel image, heap, kernel stack) into physical segments.
+virtio-blk got 8 request slots (header, status and fallback bounce buffer each) on a
+256-entry queue; a transfer submits all of its 64 KiB requests before waiting, a
+caller out of slots retires its own oldest request first (so callers never wait on
+each other while holding slots), and the interrupt reaps the used ring. AHCI got 8
+command slots with NCQ (READ/WRITE FPDMA QUEUED, SACT before CI) when the HBA and
+disk support it; completion is "CI and SACT clear"; FLUSH CACHE EXT and IDENTIFY run
+with every slot reserved; a task-file error fails every outstanding command and
+restarts the port. IDE stays at one command per channel but builds its PRD table
+from the caller's buffer (split at 64 KiB boundaries). Bounce buffers remain for
+user or odd-aligned buffers. The only problem: `__builtin_popcount` pulled in
+libgcc's `__popcountdi2`, which the kernel does not link. QEMU reaches 8 in flight on
+both AHCI and virtio-blk; all but the deliberately odd-addressed test command go
+zero-copy. Kernel image 240 KiB. 285/285 tests pass.

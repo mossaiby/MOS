@@ -47,7 +47,7 @@ documented limitations; **planned** = not implemented.
 - Security: Unix users/groups and file permissions (no ACLs, no capabilities, no
   per-user quotas); default passwords must be changed; SMEP/SMAP when the CPU has
   them; ASLR for stack, mmap and thread stacks but not for the (static) program image.
-- Storage: all disk drivers use DMA through bounce buffers with one request in flight per disk; metadata journal with ordered data, 5 s write-back, no `fsync` yet.
+- Storage: up to 8 requests in flight on virtio-blk and AHCI (NCQ), one per IDE channel; zero-copy DMA with bounce-buffer fallback; the MOSFS cache still issues its I/O synchronously from one thread at a time (no read-ahead); metadata journal with ordered data, 5 s write-back, no `fsync` yet.
 - GUI: user-space compositor without alpha blending or hardware cursor; TrueType without hinting/kerning; libmosgui single-threaded.
 - USB: UHCI and xHCI with hubs; HID only (no mass storage), no hot-plug, polling, no EHCI.
 - Network: no loopback, e1000e without offloads/jumbo frames, no IP fragmentation, in-order TCP reception only.
@@ -55,7 +55,7 @@ documented limitations; **planned** = not implemented.
 
 ## Phase 8 plan (next steps)
 
-1. ~~VirtIO-blk and VirtIO-net drivers, ATA bus-master DMA, AHCI~~ done; next: multiple outstanding requests (AHCI NCQ, virtqueue depth) and zero-copy DMA.
+1. ~~VirtIO-blk and VirtIO-net drivers, ATA bus-master DMA, AHCI~~ done; ~~multiple outstanding requests (AHCI NCQ, virtqueue depth) and zero-copy DMA~~ done; next: read-ahead and concurrent I/O from the MOSFS cache, MSI-X.
 2. ~~Copy-on-write, `fork`/`exec`, POSIX signals~~ done; next: process groups and job control, `alarm`/timers, close-on-exec, `poll`.
 3. ~~MOSFS journal (metadata write-ahead log) and write-back cache with periodic sync~~ done; next: `fsync`, extents, delayed allocation.
 4. ~~Per-CPU run queues with load balancing; SMEP/SMAP; ASLR~~ done; next: per-CPU scheduler locks, PIE executables, KASLR.

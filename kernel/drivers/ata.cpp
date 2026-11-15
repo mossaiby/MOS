@@ -30,7 +30,7 @@ struct AtaDrive {
     bool lba48;
     bool dma;
     BlockDevice bd;
-    uint64_t dma_cmds;
+    uint64_t dma_cmds, zero_copy, bounced;
 };
 
 bool ata_force_pio = false;   // debugging aid: set before ata_init
@@ -91,12 +91,45 @@ static void setup(AtaDrive* d, uint64_t lba, uint32_t count) {
 
 static constexpr uint32_t MAX_PER_CMD = 128;
 
-// One DMA command of n <= 128 sectors through the bounce buffer. Channel lock held.
-static int dma_xfer(AtaDrive* d, uint64_t lba, uint32_t n, bool write) {
+// Describe `data` with PRD entries: below 4 GiB, even addresses and lengths, no entry
+// crossing a 64 KiB boundary. Returns false if the buffer does not qualify (bounce instead).
+static bool build_prdt(AtaChannel* c, const void* data, uint32_t bytes) {
+    DmaSeg segs[MAX_PER_CMD * 512 / mm::PAGE_SIZE + 1];
+    int ns = dma_map(data, bytes, segs, (int)(sizeof segs / sizeof segs[0]));
+    if (ns <= 0) return false;
+    int e = 0;
+    for (int i = 0; i < ns; i++) {
+        uint64_t pa = segs[i].phys, left = segs[i].len;
+        if ((pa & 1) || (left & 1) || pa + left > 0x100000000ull) return false;
+        while (left) {
+            uint64_t room = 0x10000 - (pa & 0xFFFF);
+            uint64_t n = left < room ? left : room;
+            if (e == 256) return false; // half the PRD page; never reached for 64 KiB
+            c->prdt[e * 2] = (uint32_t)pa;
+            c->prdt[e * 2 + 1] = (uint32_t)(n & 0xFFFF); // 0 = 64 KiB
+            e++;
+            pa += n;
+            left -= n;
+        }
+    }
+    c->prdt[(e - 1) * 2 + 1] |= 0x80000000u; // end of table
+    return true;
+}
+
+// One DMA command of n <= 128 sectors, straight into `data` when it qualifies for DMA,
+// otherwise through the bounce buffer. Channel lock held.
+static int dma_xfer(AtaDrive* d, uint64_t lba, uint32_t n, bool write, void* data) {
     AtaChannel* c = d->ch;
     if (wait_not_busy(c) < 0) return -MOS_EIO;
-    c->prdt[0] = (uint32_t)c->buf_phys;
-    c->prdt[1] = ((n * 512) & 0xFFFF) | 0x80000000u; // byte count (0 = 64 KiB), end of table
+    bool direct = build_prdt(c, data, n * 512);
+    if (direct) {
+        d->zero_copy++;
+    } else {
+        d->bounced++;
+        if (write) memcpy(c->buf, data, n * 512);
+        c->prdt[0] = (uint32_t)c->buf_phys;
+        c->prdt[1] = ((n * 512) & 0xFFFF) | 0x80000000u; // byte count (0 = 64 KiB), end of table
+    }
     arch::outb(c->bm + BM_CMD, 0);
     arch::outl(c->bm + BM_PRDT, (uint32_t)c->prdt_phys);
     arch::outb(c->bm + BM_STATUS, arch::inb(c->bm + BM_STATUS) | BMS_ERR | BMS_IRQ); // write-1-to-clear
@@ -121,6 +154,7 @@ static int dma_xfer(AtaDrive* d, uint64_t lba, uint32_t n, bool write) {
     arch::outb(c->bm + BM_CMD, 0);
     arch::outb(c->bm + BM_STATUS, arch::inb(c->bm + BM_STATUS) | BMS_ERR | BMS_IRQ);
     if (r) LOG("ata", "%s: DMA %s at %lu failed", d->bd.name, write ? "write" : "read", lba);
+    else if (!direct && !write) memcpy(data, c->buf, n * 512);
     return r;
 }
 
@@ -131,9 +165,8 @@ static int ata_read(BlockDevice* bd, uint64_t lba, uint32_t count, void* buf) {
         auto* o = (uint8_t*)buf;
         while (count) {
             uint32_t n = count > MAX_PER_CMD ? MAX_PER_CMD : count;
-            int r = dma_xfer(d, lba, n, false);
+            int r = dma_xfer(d, lba, n, false, o);
             if (r) return r;
-            memcpy(o, d->ch->buf, n * 512);
             o += n * 512;
             lba += n;
             count -= n;
@@ -164,8 +197,7 @@ static int ata_write(BlockDevice* bd, uint64_t lba, uint32_t count, const void* 
     const uint16_t* p = (const uint16_t*)buf;
     while (d->dma && count) {
         uint32_t n = count > MAX_PER_CMD ? MAX_PER_CMD : count;
-        memcpy(d->ch->buf, p, n * 512);
-        int r = dma_xfer(d, lba, n, true);
+        int r = dma_xfer(d, lba, n, true, (void*)p);
         if (r) return r;
         p += n * 256;
         lba += n;
@@ -271,6 +303,14 @@ uint64_t ata_dma_commands(const char* name) {
     BlockDevice* b = block_find(name);
     if (!b || b->read != ata_read) return 0;
     return ((AtaDrive*)b->priv)->dma_cmds;
+}
+
+bool ata_dma_stats(const char* name, uint64_t* zero_copy, uint64_t* bounced) {
+    BlockDevice* b = block_find(name);
+    if (!b || b->read != ata_read) return false;
+    *zero_copy = ((AtaDrive*)b->priv)->zero_copy;
+    *bounced = ((AtaDrive*)b->priv)->bounced;
+    return true;
 }
 
 } // namespace dev

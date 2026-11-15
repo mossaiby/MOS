@@ -1,6 +1,6 @@
 # MOS test report
 
-Generated 2026-11-15 14:17:17
+Generated 2026-11-15 14:30:04
 
 | Test | Subsystem | Result | Details |
 |---|---|---|---|
@@ -118,6 +118,8 @@ Generated 2026-11-15 14:17:17
 | e1000e_linux_driver | kernel | PASS |  |
 | usb_hub_and_hid_enumeration | kernel | PASS |  |
 | usb_hid_reports | kernel | PASS |  |
+| block_dma_map | kernel | PASS |  |
+| virtio_blk_parallel | kernel | PASS |  |
 | virtio_blk_io | kernel | PASS |  |
 | virtio_net_present | kernel | PASS |  |
 | vfs_path_resolve | kernel | PASS |  |
@@ -200,6 +202,8 @@ Generated 2026-11-15 14:17:17
 | e1000e_linux_driver | kernel | PASS |  |
 | usb_hub_and_hid_enumeration | kernel | PASS |  |
 | usb_hid_reports | kernel | PASS |  |
+| block_dma_map | kernel | PASS |  |
+| virtio_blk_parallel | kernel | PASS |  |
 | virtio_blk_io | kernel | PASS |  |
 | virtio_net_present | kernel | PASS |  |
 | vfs_path_resolve | kernel | PASS |  |
@@ -219,15 +223,16 @@ Generated 2026-11-15 14:17:17
 | user_cxx_runtime | kernel | PASS |  |
 | user_fork_exec_signals | kernel | PASS |  |
 | boot-smp4 | boot | PASS | 7.2s |
+| virtio_blk_parallel@virtio | kernel | PASS |  |
 | virtio_blk_io@virtio | kernel | PASS |  |
 | virtio_net_present@virtio | kernel | PASS |  |
-| boot-virtio | boot | PASS | 4.9s |
+| boot-virtio | boot | PASS | 6.0s |
 | ahci_io@ahci | kernel | PASS |  |
-| boot-ahci | boot | PASS | 6.0s |
+| boot-ahci | boot | PASS | 4.9s |
 | e1000e_linux_driver@e1000e | kernel | PASS |  |
 | boot-e1000e | boot | PASS | 7.6s |
-| boot-q35 | boot | PASS | 7.0s |
-| boot-uefi | boot | PASS | 11.8s |
+| boot-q35 | boot | PASS | 6.0s |
+| boot-uefi | boot | PASS | 11.0s |
 | console_login_root | accounts | PASS |  |
 | shell_prompt | shell | PASS |  |
 | sh: echo hello-from-mos | shell | PASS |  |
@@ -285,4 +290,4 @@ Generated 2026-11-15 14:17:17
 | crash_boot_after_cut_4 | fs | PASS | MOS: replayed 0 transaction(s), check 0 problem(s) |
 | disk_persistence_reboot | fs | PASS | boot counts [1, 2, 3, 4, 5, 6, 7] |
 
-**280 passed, 0 failed**
+**285 passed, 0 failed**

@@ -26,9 +26,13 @@ sets up split virtqueues in physically contiguous memory. MSI-X stays disabled, 
 devices raise legacy INTx; the handler reads the ISR register (which acknowledges it),
 and several devices may share one line through `dev::pci::register_irq`.
 
-- **virtio-blk** registers `vda`, `vdb`, ... One request in flight per disk; data
-  goes through a 64 KiB DMA bounce buffer; writes are followed by a FLUSH when the
-  device offers it (the block cache is write-through). Completion: interrupt, short
+- **virtio-blk** registers `vda`, `vdb`, ... Up to 8 requests in flight per disk
+  (slots; queue of 256 descriptors, each slot may use `seg_max` + 2). Large
+  transfers are split into 64 KiB requests that are all submitted before the caller
+  waits, and concurrent callers share the slots. Data goes straight to the caller's
+  buffer through scatter-gather descriptors from `dev::dma_map`; a slot's 64 KiB
+  bounce buffer is the fallback. Writes are followed by a FLUSH when the device
+  offers it. Completion: interrupt, short
   spin, 2 ms polling fallback. PCI disks are probed before the root mount, so MOS
   boots from a virtio disk (SeaBIOS loads stage 1/2 and the kernel through INT 13h).
 - **virtio-net**: RX queue of 64 2 KiB buffers, TX queue of 64 single-descriptor
@@ -39,8 +43,8 @@ and several devices may share one line through `dev::pci::register_irq`.
 
 | Driver | Devices | Notes |
 |---|---|---|
-| `ata.cpp` | legacy IDE channels → `hd0..hd3` | bus-master DMA (SFF-8038i/PIIX BMIDE in BAR4 of the PCI IDE function) when the controller and drive support it, else PIO; one 64 KiB bounce buffer per channel below 4 GiB (PRD regions must not cross 64 KiB); completion by polling the bus-master active bit (device interrupts stay masked with nIEN) |
-| `ahci.cpp` | AHCI 1.x HBA (class 01.06.01, ABAR = BAR5) → `sda, sdb, ...` | ports with an active PHY and SATA signature; command list + received-FIS + one command table per port; slot 0 only; READ/WRITE DMA EXT with one PRD over a 64 KiB bounce buffer; FLUSH CACHE EXT after writes; port interrupts on shared INTx with polling fallback; error recovery restarts the port's command engine. ATAPI and port multipliers are not supported |
+| `ata.cpp` | legacy IDE channels → `hd0..hd3` | bus-master DMA (SFF-8038i/PIIX BMIDE in BAR4 of the PCI IDE function) when the controller and drive support it, else PIO; PRD table built from the caller's buffer (`dev::dma_map`, split at 64 KiB boundaries, below 4 GiB, word aligned), a 64 KiB bounce buffer per channel as fallback; one command at a time per channel (IDE cannot queue); completion by polling the bus-master active bit (device interrupts stay masked with nIEN) |
+| `ahci.cpp` | AHCI 1.x HBA (class 01.06.01, ABAR = BAR5) → `sda, sdb, ...` | ports with an active PHY and SATA signature; command list + received-FIS + 8 command tables per port; up to 8 commands in flight, limited by the HBA's slots and the disk's queue depth; native command queuing (READ/WRITE FPDMA QUEUED, SACT before CI) when CAP.SNCQ and IDENTIFY word 76 bit 8 are set, else READ/WRITE DMA EXT queued in the command list; zero-copy PRDs from `dev::dma_map`, a 64 KiB bounce buffer per slot for odd-aligned or user buffers; FLUSH CACHE EXT after writes, with every slot reserved (it cannot be queued); a slot is complete when its CI and SACT bits clear; a task-file error fails every outstanding command; port interrupts on shared INTx with polling fallback; error recovery restarts the port's command engine. ATAPI and port multipliers are not supported |
 | `virtio_blk.cpp` | virtio-blk → `vda, ...` | see above |
 
 All disk drivers are probed after PCI enumeration and before the root mount; the first

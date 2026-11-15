@@ -21,6 +21,31 @@ int block_write(BlockDevice* d, uint64_t lba, uint32_t count, const void* buf) {
     return d->write(d, lba, count, buf);
 }
 
+int dma_map(const void* buf, size_t len, DmaSeg* segs, int max) {
+    uint64_t va = (uint64_t)buf;
+    int n = 0;
+    while (len) {
+        uint64_t piece = mm::PAGE_SIZE - (va & (mm::PAGE_SIZE - 1));
+        if (piece > len) piece = len;
+        uint64_t pa;
+        if (va >= mm::KERNEL_VMA) pa = mm::kernel_virt_to_phys((const void*)va);
+        else if (va >= mm::DIRECT_MAP_BASE && va < mm::KERNEL_HEAP_BASE) pa = mm::virt_to_phys_direct((const void*)va);
+        else if (va >= mm::KERNEL_HEAP_BASE) {
+            pa = mm::translate(mm::kernel_space(), va);
+            if (!pa) return -1;
+        } else return -1; // user addresses: not pinned
+        if (n && segs[n - 1].phys + segs[n - 1].len == pa && segs[n - 1].len + piece <= 0xFFFFFFFFu) {
+            segs[n - 1].len += (uint32_t)piece;
+        } else {
+            if (n == max) return -1;
+            segs[n++] = {pa, (uint32_t)piece};
+        }
+        va += piece;
+        len -= piece;
+    }
+    return n;
+}
+
 struct __attribute__((packed)) MbrPart {
     uint8_t status;
     uint8_t chs1[3];
