@@ -1,0 +1,72 @@
+# MOS SDK and Libraries
+
+## Toolchain decision
+
+MOS uses the host GCC/G++ and GNU ld in freestanding mode with MOS's own
+headers, start-up code, libraries and linker script, wrapped by `moscc` and
+`mosc++`. Output is static ELF64 (`x86_64`), loaded at 4 MiB. A dedicated
+`x86_64-mos` GCC target would only change the wrapper scripts; it is planned
+but not required, because code generation for a freestanding x86-64 target is
+identical.
+
+C++ exceptions and RTTI use GCC's `libsupc++` and `libgcc_eh` archives
+(compiler runtime, not the C++ standard library). Because those archives were
+built against glibc, MOS libc provides a handful of ABI shims
+(`libc/src/glibc_compat.c`: `_dl_find_object` for the unwinder, the
+stack-protector canary at `%fs:0x28`, `__sprintf_chk`, ...).
+
+## Layout (`make sdk`)
+
+```
+sdk/bin/      moscc, mosc++, mosinstall, mosfs
+sdk/include/  C headers (libc + <mos/*.h> ABI and GUI headers)
+sdk/include/c++/  MOS libc++ headers
+sdk/lib/      crt0.o, libc.a, libc++.a, libmosgui.a, mos.ld
+sdk/examples/ hello.c, hellocpp.cpp, files.c, memory.c, process.c, threads.cpp,
+              tcp_client.c, udp_echo.c, Makefile (template for applications)
+```
+
+Workflow:
+
+```bash
+sdk/bin/moscc -O2 app.c -o app.mos
+sdk/bin/mosinstall build/debug/mos.img app.mos        # -> /bin/app
+make -C sdk/examples install IMG=../../build/debug/mos.img
+```
+
+## MOS libc (`libc/`)
+
+| Header | Contents |
+|---|---|
+| stdio.h | buffered FILE streams, printf family (incl. floating point), scanf subset, getline |
+| stdlib.h | malloc/calloc/realloc/free/aligned_alloc (thread-safe), strto*, qsort, bsearch, rand, env, system, exit/atexit |
+| string.h, strings.h, ctype.h | full set of common functions |
+| math.h | sqrt, trig, exp/log/pow, floor/ceil/round, fmod, frexp/ldexp, ... |
+| unistd.h, fcntl.h, sys/stat.h, dirent.h | files, directories, pipes, cwd |
+| pthread.h, semaphore.h | threads, mutexes (recursive), condvars (timed), once, TLS keys, semaphores |
+| time.h | time (RTC), clock_gettime, nanosleep, gmtime/localtime, strftime |
+| sys/socket.h, netinet/in.h, arpa/inet.h, netdb.h | BSD sockets, address conversion, DNS |
+| setjmp.h, errno.h, assert.h, signal.h (kill only), limits.h, stdint.h, inttypes.h | |
+| mos/mos.h | spawn, waitpid, sysinfo, process list, uname, futex, mmap, PTY, network config, ping |
+| mos/mosgui.h | GUI client library (libmosgui) |
+
+`__thread` TLS works (static TLS from `PT_TLS`, variant II). errno is per thread.
+
+**Not supported**: `fork`/`exec` (use `mos_spawn`), POSIX signal handlers,
+`select`/`poll`, locales, wide characters, `long double` printf, dynamic linking.
+
+## MOS libc++ (`libcpp/`)
+
+Supported: exceptions, RTTI, `dynamic_cast`, global constructors/destructors,
+`new`/`delete`, `thread_local`; `<string>`, `<string_view>`, `<vector>`,
+`<array>`, `<map>`, `<set>`, `<unordered_map>`, `<memory>` (unique_ptr,
+shared_ptr, weak_ptr), `<functional>`, `<optional>`, `<algorithm>`,
+`<numeric>`, `<iterator>`, `<utility>`, `<type_traits>`, `<iostream>` (cout,
+cerr, cin, getline), `<stdexcept>`, `<thread>`, `<mutex>`,
+`<condition_variable>`, `<atomic>`, `<chrono>`, `<c*>` wrappers.
+
+Differences from ISO C++: `std::map`/`std::set` are sorted vectors (insert and
+erase invalidate iterators, element type is `pair<K, V>`); iostreams are not
+templates and do not support formatting manipulators; no `std::list`,
+`std::deque`, `std::regex`, `std::filesystem`, `std::format`, locales, or
+allocator customisation.

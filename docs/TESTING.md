@@ -1,0 +1,40 @@
+# Testing Strategy
+
+`make test` runs everything and writes `build/<cfg>/test-report.md`
+(snapshot: [TEST_REPORT.md](TEST_REPORT.md)). The runner is `tests/run_tests.py`.
+
+## Levels
+
+| Level | Where | What |
+|---|---|---|
+| Host unit tests | `tests/host/host_tests.c` (built with the host compiler) | formatter; MOSFS core on a RAM disk: format, large files through double-indirect blocks, sparse files, truncate, 200-entry directories, rename/unlink/rmdir errors, space reclamation, remount persistence, corruption detection by `mosfs_check` |
+| Kernel "early" tests | `KTEST("early", ...)` after memory/interrupt init | PMM, contiguous allocation, VMM map/translate, address-space lifecycle (no leaked frames), heap stress + integrity walk, aligned/realloc/new, formatter, timer ticks |
+| Kernel "late" tests | `KTEST("late", ...)` with scheduler, SMP, disk, GUI and network up | kernel mutex across 8 threads (verifies threads ran on several CPUs), sleep, semaphore timeout, condvar; ring-3 process from disk running the user test suite; user fault isolation; C++ runtime test program; VFS file/directory/pipe operations; disk persistence counter; GUI compositing + injected mouse/keyboard input + title-bar drag + close button; DHCP + ICMP; USB enumeration |
+| User-mode tests | `user/tests/utest.c`, `cxxtest.cpp`, `gtest.c` | libc (malloc, printf/scanf, math, qsort, setjmp, EFAULT/EBADF), pthreads mutex/cond/TLS, sleep, sysinfo; C++ exceptions, RTTI, containers, smart pointers, std::thread; GUI client |
+| QEMU boot tests | runner | test image (boot flag bit 0) booted with 1 and 4 CPUs; pass = all KTESTs pass, `KTEST-DONE`, QEMU exit code via `isa-debug-exit`; kernel panics are detected and reported |
+| System tests | runner | normal image booted; `/bin/sh` driven over the serial console: utilities, pipes, redirection, env, SDK example programs, networking against host peers (TCP/UDP echo, DNS), inbound TCP via port forward, power-off |
+| Reboot persistence | runner | both test boots share one disk image; the on-disk boot counter must advance |
+
+## QEMU configuration used by tests
+
+`-machine pc -m 512M -smp 1|4`, IDE disk image, `-serial file:`, `-display
+none`, `isa-debug-exit`, `-netdev user` + `e1000`, `piix3-usb-uhci` with
+`usb-kbd` and `usb-tablet` on separate root ports.
+
+## Adding tests
+
+- Kernel: `#include "core/ktest.h"` and `KTEST("late", name) { KEXPECT(cond); return true; }`
+  in any kernel source file; it is registered automatically.
+- User: add a program under `user/tests` and a `run_program()` KTEST, or add a
+  `(command, expected output)` pair to the shell script in `run_tests.py`.
+
+## Visual checks
+
+`scripts/screenshot.py IMAGE OUT.png [--wait S] [--cmd "monitor cmd"] [--shot F] [--qemu ARGS]`
+boots headless, drives the machine through the QEMU monitor (`sendkey`,
+`mouse_move`, `mouse_button`) and saves PNG screenshots.
+
+## Known gaps
+
+No host-side unit tests for the TCP state machine (it is exercised end to end
+instead); no fuzzing; no long-running stress tests; no tests on real hardware.

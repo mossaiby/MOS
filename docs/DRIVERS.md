@@ -1,0 +1,54 @@
+# Driver Model and Linux Driver Reuse
+
+## MOS driver model
+
+Drivers are small C++ translation units in `kernel/drivers` (and
+`kernel/net/` for NIC glue) that talk to hardware through `arch::` port I/O,
+`mm::map_mmio`, `mm::alloc_pages` (physically contiguous DMA memory, reachable
+through the direct map), `arch::set_handler` + `ioapic_route_*` for
+interrupts, and kernel threads / wait queues for deferred work. They publish
+devices to device-independent layers:
+
+| Layer | Interface | Drivers |
+|---|---|---|
+| block (`drivers/block.h`) | `read/write(lba, count, buf)`, MBR partitions | ATA |
+| input (`drivers/input.h`) | `key(...)`, `mouse_relative/absolute(...)` | PS/2, USB HID |
+| network (`net/net.h`) | `NetIf::transmit`, `net::receive()` | e1000 |
+| display | framebuffer descriptor from the boot protocol | VBE (bootloader) |
+| bus | `dev::pci` enumeration, BARs, bus mastering | PCI |
+
+## Reusing Linux drivers
+
+Linux drivers cannot be copied: they depend on the Linux device model,
+memory allocators, locking, DMA API, interrupt and workqueue infrastructure.
+The process for each candidate driver:
+
+1. Identify the hardware-specific part (register map, descriptor/ring formats,
+   initialisation sequence, interrupt causes, errata workarounds).
+2. Separate it from Linux infrastructure (netdev/NAPI, blk-mq, sysfs, ethtool...).
+3. List the Linux APIs used and map each to a MOS primitive
+   (`readl/writel` → volatile MMIO, `dma_alloc_coherent` → `mm::alloc_pages` +
+   direct map, `spin_lock_irqsave` → `kern::IrqSpinlock`, `mutex` →
+   `sched::Mutex`, `msleep` → `sched::sleep_ms`, `request_irq` →
+   `arch::set_handler`, workqueues → kernel threads).
+4. Re-implement or translate the hardware logic against MOS interfaces.
+5. Keep the original copyright and SPDX headers on any translated file;
+   GPL-2.0-derived code lives in a separate `kernel/drivers/linux/` directory
+   so the licensing boundary stays visible (none exists yet).
+6. Verify against the hardware datasheet, not only the Linux source.
+7. Add a driver-specific test (enumeration, loopback or data-path test in QEMU).
+
+A thin compatibility header (`linuxcompat.h`) mapping the most common helpers
+is justified once two or more translated drivers need the same mappings; MOS
+will not implement the Linux driver API wholesale.
+
+The existing drivers (ATA, e1000, UHCI, PS/2) were written from the hardware
+specifications and contain no Linux code.
+
+## Priorities for new drivers
+
+1. VirtIO block and network (simple, fast in QEMU, well specified).
+2. ATA bus-master DMA (PIIX IDE) and AHCI (SATA, QEMU q35 and real PCs).
+3. xHCI + USB hubs (modern machines), EHCI.
+4. RTL8139 / RTL8169 and Intel I219 (common real NICs; Linux `r8169`/`e1000e` as references).
+5. UEFI GOP framebuffer (with a UEFI loader).

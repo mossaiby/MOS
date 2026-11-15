@@ -1,0 +1,58 @@
+# Development Log
+
+## 2026-11-15
+
+**Environment.** Windows 11, WSL2 Ubuntu 26.04: GCC 16, Clang 22, NASM 3.01,
+QEMU 10.2.1, GDB. Decided on host GCC in freestanding mode + own linker
+scripts instead of building a cross compiler (identical code generation for a
+freestanding x86-64 target, reproducible, no extra downloads).
+
+**Phase 1 — boot.** MBR loads a 63-sector stage 2; stage 2 enables A20, reads
+E820, loads the kernel through a bounce buffer using unreal mode (re-entered
+after every BIOS call because SeaBIOS resets segment caches), sets VBE
+1024×768×32, builds identity + direct + higher-half page tables and enters
+long mode. NASM shortened `jmp near` to a short jump and moved the stage 2
+signature; fixed with explicit padding. First boot worked.
+
+**Phase 2 — memory and interrupts.** PMM bitmap, 4-level VMM with a shared
+kernel half, boundary-tag heap, IDT with 256 stubs, ACPI MADT, LAPIC/IOAPIC,
+APIC timer calibrated against PIT channel 2. Added the KTEST framework and the
+QEMU test runner (`isa-debug-exit`). All tests passed on the first run.
+
+**Phase 3 — processes.** Scheduler with the lock held across context
+switches; SMP trampoline; SYSCALL entry that builds an interrupt frame and
+returns with `iretq`; ELF loader; libc. Bugs found by the tests:
+(1) GCC rewrote `calloc` (malloc + memset) into a call to `calloc` itself —
+libc is now compiled with `-fno-builtin -fno-tree-loop-distribute-patterns`;
+(2) static TLS used the wrong block alignment (must be the PT_TLS alignment);
+(3) processes spawned by kernel threads were freed before `wait` could reap them.
+
+**Phase 4 — storage.** MOSFS designed as a portable C core shared by the
+kernel and the host tool, so it is unit-tested on the host first (28 tests
+passed before the kernel ever mounted it). ATA PIO driver, block cache, VFS,
+pipes. A tool-safety check rejected a build step that deleted a staging
+directory; the image is now populated directly with `mosfs import/put`.
+
+**Phase 5 — shell and SDK.** Raw-mode line editor with history in the shell;
+pipes and redirection through `spawn` stdio descriptors. C++: own headers
+ABI-compatible with libsupc++; the glibc-built archives needed
+`_dl_find_object`, a `%fs:0x28` stack canary, `__sprintf_chk` and
+`secure_getenv` shims. Exceptions, RTTI and `std::thread` worked afterwards.
+
+**Phase 6 — GUI.** Kernel compositor + WM thread, PTYs (console line
+discipline refactored into a reusable TTY), desktop driven by
+`/etc/desktop.conf`, five applications. Fixed a lock-order bug in event
+waiting (GUI mutex released while holding the scheduler spinlock) before it
+shipped. The GUI test injects input through the driver path and checks the
+composited framebuffer.
+
+**Phase 7 — network.** e1000, ARP with pending-packet queues, IPv4, ICMP, UDP,
+TCP, DHCP; user-space DNS resolver. The host-peer tests passed on the first
+run except a test-script prompt check.
+
+**USB.** UHCI driver with HID keyboard/mouse/tablet. QEMU put the second
+device behind an automatically created hub; tests now pin devices to root
+ports (hubs are a planned feature). Found and fixed an argument evaluation
+order bug in key-release handling.
+
+Final state: 109/109 automated tests pass (`make test`).

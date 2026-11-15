@@ -14,7 +14,8 @@ This document is the root design document. Subsystem documents:
 | [GUI.md](GUI.md) | Framebuffer, compositor, window manager, input |
 | [NETWORK.md](NETWORK.md) | NIC drivers, TCP/IP stack, socket ABI |
 | [SDK.md](SDK.md) | libc, libc++, toolchain wrappers, app build workflow |
-| [TESTING.md](TESTING.md) | Unit, integration and QEMU tests; test report |
+| [DRIVERS.md](DRIVERS.md) | Driver model, hardware abstraction, Linux driver reuse strategy |
+| [TESTING.md](TESTING.md) | Unit, integration and QEMU tests; [test report](TEST_REPORT.md) |
 | [ROADMAP.md](ROADMAP.md) | Phases and current status |
 | [DEVLOG.md](DEVLOG.md) | Chronological development log |
 
@@ -45,7 +46,7 @@ This document is the root design document. Subsystem documents:
 | Executable format | ELF64 (static, `ET_EXEC`, later `ET_DYN`) | Works with existing compilers and linkers. |
 | File system | MOSFS, own format; host tool `mosfs` | Required native FS; simple inode/bitmap design. |
 | Graphics | VBE linear framebuffer set by stage 2, 32 bpp | Only path that works from BIOS without GPU drivers. |
-| Windowing | Kernel-hosted compositor, per-window shared surfaces, event queues via syscalls | Keeps applications off the global framebuffer while avoiding a full user-space display server in the first version. Compositor logic is isolated in `kernel/gui` so it can move to user space later. |
+| Windowing | Kernel-hosted compositor and window manager thread, per-window surfaces mapped into the owning process, event queues via syscalls; desktop and apps in user space | Keeps applications off the global framebuffer while avoiding a full user-space display server in the first version. Compositor logic is isolated in `kernel/gui` so it can move to user space later. |
 | Network | e1000 driver, own TCP/IP stack in kernel, socket syscalls | QEMU's default NIC; well documented. |
 | Tests | QEMU with `isa-debug-exit`, serial log parsing, host-side unit tests | Fully automatic pass/fail. |
 

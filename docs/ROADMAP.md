@@ -1,0 +1,62 @@
+# Roadmap and Status
+
+Legend: **done** = implemented and covered by tests; **partial** = works with
+documented limitations; **planned** = not implemented.
+
+## Phases
+
+| Phase | Deliverable | Status |
+|---|---|---|
+| 0 Architecture & environment | design documents, repository, build system | done |
+| 1 Bootable kernel | MBR, stage 2, long mode, serial, boot protocol | done |
+| 2 Memory & interrupts | PMM, VMM, heap, GDT/IDT, exceptions, APIC timer | done |
+| 3 Processes & SMP | APs, scheduler, threads, ring 3, syscalls | done |
+| 4 Storage & executables | ATA, block layer, MOSFS, VFS, ELF loader | done |
+| 5 Libraries & shell | libc, libc++, shell, utilities, SDK | done |
+| 6 Graphics & input | framebuffer, compositor, WM, PS/2, USB HID, apps | done |
+| 7 Networking | e1000, ARP/IPv4/ICMP/UDP/TCP, DHCP, DNS, sockets | done |
+| 8 Driver expansion | VirtIO, DMA, Linux driver adaptation, optimisation | planned (see below) |
+
+## Definition-of-success checklist
+
+| # | Criterion | Status |
+|---|---|---|
+| 1 | QEMU boots a MOS disk image | done |
+| 2 | Own bootloader | done |
+| 3 | 64-bit kernel initialises | done |
+| 4 | Multiple CPUs detected and initialised | done (tested with 4) |
+| 5 | Memory management and preemptive multitasking | done |
+| 6 | User processes in ring 3 | done |
+| 7 | MOS mounts its own file system | done |
+| 8 | User logs in to a native shell | partial — shell starts automatically; there is no user database / login prompt |
+| 9 | Graphical desktop | done (starts at boot) |
+| 10 | Mouse and window interaction | done (PS/2 and USB tablet) |
+| 11 | Multiple applications, each in its own window | done |
+| 12 | Applications loaded from MOSFS | done |
+| 13 | Host-compiled C and C++ applications via the SDK | done |
+| 14 | They run natively on MOS | done |
+| 15 | Applications use files and TCP/UDP | done |
+| 16 | Automated test suite passes | done (`make test`) |
+
+## Known limitations (selected)
+
+- Kernel: no copy-on-write or swapping; no POSIX signals (kill terminates);
+  no `fork`/`exec` (spawn model); single global run queue; kernel stacks'
+  virtual range is not recycled.
+- Security: single user, no permission checks, no ASLR; user pointers are
+  validated but there is no SMAP/SMEP yet.
+- Storage: PIO only, write-through cache, no journal.
+- GUI: compositor in the kernel; no alpha blending; fixed 8×16 bitmap font.
+- USB: UHCI only, root-hub ports only, polling.
+- Network: one interface, no loopback, no IP fragmentation, in-order TCP reception only.
+- Boot: BIOS only; kernel image limited to ~8 MiB by the disk layout.
+
+## Phase 8 plan (next steps)
+
+1. VirtIO-blk and VirtIO-net drivers (modern PCI transport), then ATA DMA/AHCI.
+2. Copy-on-write, `fork`/`exec` compatibility layer, POSIX signals.
+3. MOSFS journal (metadata write-ahead log) and write-back cache with periodic sync.
+4. Per-CPU run queues with load balancing; SMEP/SMAP; ASLR.
+5. User-space compositor with shared-memory surfaces; TrueType font rendering.
+6. xHCI + hub support; UEFI loader producing the same `BootInfo`.
+7. Login/user accounts and file permission enforcement.
