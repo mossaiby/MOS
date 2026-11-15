@@ -9,6 +9,9 @@
 #include <setjmp.h>
 #include <sys/wait.h>
 #include <sys/random.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <grp.h>
 #include <sched.h>
 #include <mos/mos.h>
 
@@ -458,6 +461,110 @@ static void test_ipc(void) {
     CHECK("port_destroy", mos_port_destroy(port) == 0 && mos_port_lookup(name) == -1);
 }
 
+/* ---- users and permissions: a child drops to uid 1000 / gid 100 (ptest runs as root) */
+static int try_open(const char* path, int flags) {
+    int fd = open(path, flags, 0644);
+    if (fd >= 0) { close(fd); return 0; }
+    return errno;
+}
+
+static int perm_child(void) {
+    int bad = 0;
+#define EXPECT(cond) do { if (!(cond)) { printf("  permission check failed: %s\n", #cond); bad++; } } while (0)
+    gid_t none[1] = {0};
+    EXPECT(setgroups(0, none) == 0);
+    EXPECT(setgid(100) == 0 && setuid(1000) == 0);
+    EXPECT(getuid() == 1000 && geteuid() == 1000 && getgid() == 100);
+    errno = 0;
+    EXPECT(setuid(0) == -1 && errno == EPERM);               /* no way back */
+    EXPECT(setgroups(0, none) == -1 && errno == EPERM);
+    EXPECT(try_open("/etc/shadow", O_RDONLY) == EACCES);
+    EXPECT(access("/etc/shadow", R_OK) == -1 && access("/etc/passwd", R_OK) == 0);
+    EXPECT(try_open("/etc/passwd", O_RDONLY) == 0 && try_open("/etc/passwd", O_WRONLY) == EACCES);
+    EXPECT(try_open("/bin/new-file", O_WRONLY | O_CREAT) == EACCES);   /* /bin not writable */
+    EXPECT(unlink("/bin/sh") == -1 && errno == EACCES);
+    EXPECT(chdir("/root") == -1 && errno == EACCES);                  /* 0700 root */
+    EXPECT(try_open("/root/.x", O_RDONLY) == EACCES);                 /* no search permission */
+    /* own files in sticky /tmp, with the umask applied */
+    umask(077);
+    EXPECT(try_open("/tmp/pt-user", O_WRONLY | O_CREAT) == 0);
+    struct stat st;
+    EXPECT(stat("/tmp/pt-user", &st) == 0 && st.st_uid == 1000 && st.st_gid == 100 && (st.st_mode & 0777) == 0600);
+    EXPECT(chmod("/tmp/pt-user", 0640) == 0);
+    EXPECT(chown("/tmp/pt-user", 0, (gid_t)-1) == -1 && errno == EPERM); /* only root gives files away */
+    EXPECT(unlink("/tmp/pt-user") == 0);
+    /* root's files in /tmp: sticky bit protects them, mode bits protect their content */
+    EXPECT(unlink("/tmp/pt-root") == -1 && errno == EPERM);
+    EXPECT(rename("/tmp/pt-root", "/tmp/pt-mine") == -1 && errno == EPERM);
+    EXPECT(chmod("/tmp/pt-root", 0666) == -1 && errno == EPERM);
+    EXPECT(try_open("/tmp/pt-root", O_RDONLY) == EACCES);              /* 0600 */
+    EXPECT(try_open("/tmp/pt-group", O_RDONLY) == 0);                  /* 0640, group users */
+    EXPECT(try_open("/tmp/pt-group", O_WRONLY) == EACCES);
+    /* execute permission */
+    EXPECT(execl("/tmp/pt-noexec", "x", (char*)0) == -1 && errno == EACCES);
+    /* signals and privileged calls */
+    EXPECT(kill(getppid(), 0) == -1 && errno == EPERM);             /* the parent runs as root */
+    EXPECT(mos_poweroff(0) == -1 && errno == EPERM);
+    mos_map_info fb;
+    EXPECT(mos_fb_acquire(&fb) == -1 && errno == EPERM);
+    /* a setuid-root program runs with euid 0 */
+    int fds[2];
+    pipe(fds);
+    pid_t pid = fork();
+    if (pid == 0) {
+        dup2(fds[1], 1);
+        execl("/tmp/pt-suid-whoami", "whoami", (char*)0);
+        _exit(9);
+    }
+    close(fds[1]);
+    char out[32] = {0};
+    int n, total = 0;
+    while ((n = read(fds[0], out + total, sizeof out - 1 - total)) > 0) total += n;
+    close(fds[0]);
+    EXPECT(wait_status(pid) == 0 && !strcmp(out, "root\n"));
+#undef EXPECT
+    return bad;
+}
+
+static int copy_file(const char* from, const char* to) {
+    int in = open(from, O_RDONLY), out = open(to, O_WRONLY | O_CREAT | O_TRUNC, 0755);
+    char buf[4096];
+    int n, ok = in >= 0 && out >= 0;
+    while (ok && (n = read(in, buf, sizeof buf)) > 0) ok = write(out, buf, n) == n;
+    if (in >= 0) close(in);
+    if (out >= 0) close(out);
+    return ok ? 0 : -1;
+}
+
+static void test_permissions(void) {
+    if (geteuid() != 0) {
+        printf("  not root: permission tests skipped\n");
+        return;
+    }
+    int fd = open("/tmp/pt-root", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    write(fd, "secret", 6);
+    close(fd);
+    fd = open("/tmp/pt-group", O_WRONLY | O_CREAT | O_TRUNC, 0640);
+    close(fd);
+    chown("/tmp/pt-group", 0, 100);
+    fd = open("/tmp/pt-noexec", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    close(fd);
+    copy_file("/bin/whoami", "/tmp/pt-suid-whoami");
+    chmod("/tmp/pt-suid-whoami", 04755);
+    struct stat st;
+    CHECK("root_sets_setuid_bit", stat("/tmp/pt-suid-whoami", &st) == 0 && (st.st_mode & 07777) == 04755 &&
+                                      stat("/tmp/pt-group", &st) == 0 && st.st_gid == 100);
+    pid_t pid = fork();
+    if (pid == 0) _exit(perm_child());
+    int status = wait_status(pid);
+    CHECK("unprivileged_user_restricted", WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    unlink("/tmp/pt-root");
+    unlink("/tmp/pt-group");
+    unlink("/tmp/pt-noexec");
+    unlink("/tmp/pt-suid-whoami");
+    CHECK("root_cleans_up", access("/tmp/pt-root", F_OK) == -1);
+}
+
 static void test_affinity(void) {
     long mask = mos_get_affinity(0);
     int cpus = 0, pinned_ok = 1;
@@ -493,6 +600,7 @@ int main(int argc, char** argv) {
     test_layout();
     test_affinity();
     test_ipc();
+    test_permissions();
     printf("PTEST-DONE fail=%d\n", g_fail);
     return g_fail;
 }

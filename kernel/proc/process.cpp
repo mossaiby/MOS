@@ -18,6 +18,13 @@ namespace proc {
 
 bool g_aslr = true;
 
+// setuid/setgid images: effective (and saved) ids become the file's owner/group.
+static void apply_setid(Process* p, const mos_stat* st) {
+    if (!st || st->type != MOS_FT_FILE) return;
+    if (st->mode & MOS_S_ISUID) p->cred.euid = p->cred.suid = st->uid;
+    if (st->mode & MOS_S_ISGID) p->cred.egid = p->cred.sgid = st->gid;
+}
+
 // Randomised layout for a new image.
 struct Layout {
     uint64_t stack_top, mmap_base, thread_stacks;
@@ -160,6 +167,9 @@ int spawn_image(const char* name, const uint8_t* elf, size_t len, const SpawnArg
     p->detached = args.detach;
     Process* parent = args.ppid ? find(args.ppid) : nullptr;
     strlcpy(p->cwd, parent ? parent->cwd : "/", sizeof p->cwd);
+    if (parent) p->cred = parent->cred;      // spawned processes inherit the credentials
+    else p->cred.umask = 022;                // kernel-started processes run as root
+    apply_setid(p, args.image);
     for (int i = 0; i < 3; i++) {
         fs::File* f = args.stdio[i];
         if (f) fs::file_ref(f);
@@ -189,11 +199,14 @@ int spawn_image(const char* name, const uint8_t* elf, size_t len, const SpawnArg
 int spawn_path(const char* path, const SpawnArgs& args) {
     uint8_t* data = nullptr;
     size_t len = 0;
-    int r = fs::read_whole_file(path, &data, &len);
+    mos_stat st;
+    int r = fs::read_exec_file(path, &data, &len, &st); // execute permission, not read
+    SpawnArgs a2 = args;
+    a2.image = &st;
     if (r < 0) return r;
     const char* base = strrchr(path, '/');
     base = base ? base + 1 : path;
-    r = spawn_image(base, data, len, args);
+    r = spawn_image(base, data, len, a2);
     mm::kfree(data);
     return r;
 }
@@ -310,6 +323,7 @@ int fork(arch::InterruptFrame* frame) {
     c->thread_stack_next = p->thread_stack_next;
     c->stack_top = p->stack_top;            // same layout as the parent (copy of its memory)
     c->ppid = p->pid;
+    c->cred = p->cred;
     {
         sched::MutexGuard g(p->fd_lock);
         for (int i = 0; i < MAX_FDS; i++) {
@@ -357,7 +371,8 @@ int exec(const char* path, const char* const* argv, const char* const* envp, arc
     if (p->live_threads > 1) return -MOS_EBUSY; // MOS does not tear down sibling threads
     uint8_t* data = nullptr;
     size_t len = 0;
-    int r = fs::read_whole_file(path, &data, &len);
+    mos_stat st;
+    int r = fs::read_exec_file(path, &data, &len, &st);
     if (r < 0) return r;
     mm::AddressSpace* as = mm::create_address_space();
     if (!as) {
@@ -386,6 +401,7 @@ int exec(const char* path, const char* const* argv, const char* const* envp, arc
     strlcpy(p->name, base ? base + 1 : path, sizeof p->name);
     p->image_end = info.image_end;
     apply_layout(p, layout);
+    apply_setid(p, &st);
     f = sched::lock();
     for (int s = 1; s < MOS_NSIG; s++) // caught signals revert to the default, ignored stay ignored
         if (p->sigact[s].handler > MOS_SIG_IGN) memset(&p->sigact[s], 0, sizeof(mos_sigaction));

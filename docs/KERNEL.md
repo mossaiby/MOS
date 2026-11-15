@@ -175,6 +175,28 @@ All user pointers are validated page by page (present, user, writable)
 before use and accessed only through the SMAP-aware helpers; strings are
 copied with explicit limits.
 
+### Users and permissions (`kernel/proc/cred.cpp`, `kernel/fs/mosfs_vfs.cpp`)
+
+- Every process has real, effective and saved user and group ids, up to 16
+  supplementary groups and a umask (`proc::Cred`). Processes inherit them on
+  spawn and fork; kernel threads and kernel-started processes are root.
+- `setuid`/`setgid`: root sets all three ids; others may switch the effective
+  id between the real and saved ids. `setgroups` is root-only. Executing a file
+  with the setuid (setgid) bit sets the effective and saved user (group) id to
+  the file's owner (group).
+- File access (MOSFS): owner/group/other `rwx` bits against the effective ids;
+  root passes read/write checks and may execute files with any `x` bit. Every
+  directory on a path needs search (`x`) permission; creating, deleting or
+  renaming needs write + search on the parent; the sticky bit (`/tmp` is 1777)
+  lets only the entry's owner, the directory's owner or root delete or rename;
+  new files get the effective ids and `mode & ~umask`. Program loading needs
+  execute (not read) permission. `chmod`: owner or root; `chown`: root (the
+  owner may only change the group to one of its own; this clears setuid/setgid).
+  `access()` uses the real ids. Devices in `/dev` are open to everybody.
+- Privileged operations: framebuffer/input/process-watch hand-over, network
+  configuration and `setgroups` need root; `poweroff` needs root or group
+  `wheel` (gid 10); signals need a matching real/effective vs real/saved uid.
+
 ## Devices and drivers
 
 | Driver | File | Notes |

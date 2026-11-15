@@ -18,6 +18,7 @@
 #include "mos_common.h"
 #include "mosfs_core.h"
 #include "core/new.h"
+#include "proc/cred.h"
 
 namespace fs {
 
@@ -187,6 +188,8 @@ static void fill_stat(const mosfs_inode& in, uint32_t ino, mos_stat* st) {
     st->size = in.size;
     st->type = (in.mode & MOSFS_TYPE_MASK) == MOSFS_TYPE_DIR ? MOS_FT_DIR : MOS_FT_FILE;
     st->mode = in.mode & MOSFS_PERM_MASK;
+    st->uid = in.uid;
+    st->gid = in.gid;
     st->inode = ino;
     st->links = in.links;
     st->mtime = in.mtime;
@@ -262,24 +265,113 @@ static void mf_close(File* f) { mm::kfree(f->priv); }
 
 static const FileOps g_file_ops = {mf_read, mf_write, mf_seek, mf_readdir, mf_stat, nullptr, mf_close};
 
-// ---- FsOps
+// ---- FsOps (with Unix permission checks for the calling process's credentials)
+static bool is_dir(const mosfs_inode& in) { return (in.mode & MOSFS_TYPE_MASK) == MOSFS_TYPE_DIR; }
+
+static int may(const mosfs_inode& in, int want, bool real = false) {
+    return proc::check_access(proc::current_cred(), in.mode & MOSFS_PERM_MASK, in.uid, in.gid, want, is_dir(in), real);
+}
+
+static int get(Volume* v, const char* rel, uint32_t* ino, mosfs_inode* in) {
+    int r = mosfs_lookup(&v->fs, rel, ino);
+    return r ? r : mosfs_read_inode(&v->fs, *ino, in);
+}
+
+// Search (execute) permission on every directory on the way to the last component of rel.
+static int search(Volume* v, const char* rel, bool real = false) {
+    const proc::Cred* c = proc::current_cred();
+    if ((real ? c->uid : c->euid) == 0) return 0;
+    char prefix[256];
+    size_t plen = 0;
+    uint32_t ino;
+    mosfs_inode in; // the directory that contains the current component
+    int r = get(v, "/", &ino, &in);
+    if (r) return r;
+    const char* p = rel;
+    for (;;) {
+        while (*p == '/') p++;
+        if (!*p) return 0;                       // the root itself
+        const char* e = p;
+        while (*e && *e != '/') e++;
+        if (!is_dir(in)) return -MOS_ENOTDIR;
+        if ((r = may(in, MOS_X_OK, real))) return r;
+        const char* n = e;
+        while (*n == '/') n++;
+        if (!*n) return 0;                       // p..e is the last component
+        size_t len = (size_t)(e - p);
+        if (plen + len + 2 > sizeof prefix) return -MOS_ENAMETOOLONG;
+        prefix[plen++] = '/';
+        memcpy(prefix + plen, p, len);
+        plen += len;
+        prefix[plen] = 0;
+        if ((r = get(v, prefix, &ino, &in))) return r;
+        p = e;
+    }
+}
+
+// The parent directory of rel (for create/delete): must be writable and searchable.
+static int parent_dir(Volume* v, const char* rel, mosfs_inode* parent) {
+    char buf[256];
+    strlcpy(buf, rel, sizeof buf);
+    size_t n = strlen(buf);
+    while (n > 1 && buf[n - 1] == '/') buf[--n] = 0;
+    char* slash = strrchr(buf, '/');
+    if (slash) *(slash == buf ? slash + 1 : slash) = 0;
+    else strlcpy(buf, "/", sizeof buf);
+    uint32_t ino;
+    int r = get(v, buf[0] ? buf : "/", &ino, parent);
+    if (r) return r;
+    if (!is_dir(*parent)) return -MOS_ENOTDIR;
+    return may(*parent, MOS_W_OK | MOS_X_OK);
+}
+
+// Sticky directories: only the owner of the entry or of the directory (or root) may remove it.
+static int sticky_ok(const mosfs_inode& dir, const mosfs_inode& victim) {
+    const proc::Cred* c = proc::current_cred();
+    if (!(dir.mode & MOS_S_ISVTX) || c->euid == 0 || c->euid == victim.uid || c->euid == dir.uid) return 0;
+    return -MOS_EPERM;
+}
+
+static void set_new_owner(Volume* v, uint32_t ino, uint32_t mode) {
+    const proc::Cred* c = proc::current_cred();
+    mosfs_inode in;
+    if (mosfs_read_inode(&v->fs, ino, &in)) return;
+    in.uid = (uint16_t)c->euid;
+    in.gid = (uint16_t)c->egid;
+    in.mode = (uint16_t)((in.mode & MOSFS_TYPE_MASK) | (mode & ~c->umask & MOSFS_PERM_MASK));
+    mosfs_write_inode(&v->fs, ino, &in);
+}
+
 static int m_open(Mount* m, const char* rel, uint32_t flags, uint32_t mode, File** out) {
     Volume* v = vol(m);
     sched::MutexGuard g(v->lock);
+    int r = search(v, rel);
+    if (r) return r;
     uint32_t ino;
-    int r = mosfs_lookup(&v->fs, rel, &ino);
+    mosfs_inode in;
+    r = get(v, rel, &ino, &in);
+    uint32_t acc = flags & MOS_O_ACCMODE;
     if (r == -MOS_ENOENT && (flags & MOS_O_CREAT)) {
-        r = mosfs_create(&v->fs, rel, MOSFS_TYPE_FILE | (mode & 0777 ? mode & 0777 : 0644), &ino);
-    } else if (r == 0 && (flags & MOS_O_CREAT) && (flags & MOS_O_EXCL)) {
-        return -MOS_EEXIST;
+        mosfs_inode parent;
+        if ((r = parent_dir(v, rel, &parent))) return r;
+        r = mosfs_create(&v->fs, rel, MOSFS_TYPE_FILE | 0600, &ino);
+        if (r) return r;
+        set_new_owner(v, ino, mode & 07777 ? mode : 0666);
+        r = mosfs_read_inode(&v->fs, ino, &in);
+    } else if (r == 0) {
+        if ((flags & MOS_O_CREAT) && (flags & MOS_O_EXCL)) return -MOS_EEXIST;
+        int want = 0;
+        if (flags & O_EXEC_CHECK) want |= MOS_X_OK;
+        else if (acc != MOS_O_WRONLY) want |= MOS_R_OK;
+        if (acc != MOS_O_RDONLY || (flags & MOS_O_TRUNC)) want |= MOS_W_OK;
+        if ((r = may(in, want))) return r;
+        if ((flags & O_EXEC_CHECK) && is_dir(in)) return -MOS_EACCES;
     }
     if (r) return r;
-    mosfs_inode in;
-    if ((r = mosfs_read_inode(&v->fs, ino, &in))) return r;
-    bool dir = (in.mode & MOSFS_TYPE_MASK) == MOSFS_TYPE_DIR;
-    if (dir && (flags & MOS_O_ACCMODE) != MOS_O_RDONLY) return -MOS_EISDIR;
+    bool dir = is_dir(in);
+    if (dir && acc != MOS_O_RDONLY) return -MOS_EISDIR;
     if (!dir && (flags & MOS_O_DIRECTORY)) return -MOS_ENOTDIR;
-    if (!dir && (flags & MOS_O_TRUNC) && (flags & MOS_O_ACCMODE) != MOS_O_RDONLY) {
+    if (!dir && (flags & MOS_O_TRUNC) && acc != MOS_O_RDONLY) {
         if ((r = mosfs_truncate(&v->fs, ino, 0))) return r;
     }
     auto* mf = (MFile*)mm::kcalloc(1, sizeof(MFile));
@@ -287,7 +379,7 @@ static int m_open(Mount* m, const char* rel, uint32_t flags, uint32_t mode, File
     mf->v = v;
     mf->ino = ino;
     mf->dir = dir;
-    File* f = file_new(&g_file_ops, mf, flags, dir ? MOS_FT_DIR : MOS_FT_FILE);
+    File* f = file_new(&g_file_ops, mf, flags & ~O_EXEC_CHECK, dir ? MOS_FT_DIR : MOS_FT_FILE);
     if (!f) {
         mm::kfree(mf);
         return -MOS_ENOMEM;
@@ -299,10 +391,10 @@ static int m_open(Mount* m, const char* rel, uint32_t flags, uint32_t mode, File
 static int m_stat(Mount* m, const char* rel, mos_stat* st) {
     Volume* v = vol(m);
     sched::MutexGuard g(v->lock);
+    int r = search(v, rel);
     uint32_t ino;
-    int r = mosfs_lookup(&v->fs, rel, &ino);
     mosfs_inode in;
-    if (!r) r = mosfs_read_inode(&v->fs, ino, &in);
+    if (!r) r = get(v, rel, &ino, &in);
     if (!r) fill_stat(in, ino, st);
     return r;
 }
@@ -310,24 +402,49 @@ static int m_stat(Mount* m, const char* rel, mos_stat* st) {
 static int m_mkdir(Mount* m, const char* rel, uint32_t mode) {
     Volume* v = vol(m);
     sched::MutexGuard g(v->lock);
-    return mosfs_create(&v->fs, rel, MOSFS_TYPE_DIR | (mode & 0777 ? mode & 0777 : 0755), nullptr);
+    mosfs_inode parent;
+    int r = search(v, rel);
+    if (!r) r = parent_dir(v, rel, &parent);
+    if (r) return r;
+    uint32_t ino;
+    r = mosfs_create(&v->fs, rel, MOSFS_TYPE_DIR | 0700, &ino);
+    if (!r) set_new_owner(v, ino, mode & 07777 ? mode : 0777);
+    return r;
+}
+
+static int remove_check(Volume* v, const char* rel) {
+    mosfs_inode parent, victim;
+    uint32_t ino;
+    int r = search(v, rel);
+    if (!r) r = parent_dir(v, rel, &parent);
+    if (!r) r = get(v, rel, &ino, &victim);
+    if (!r) r = sticky_ok(parent, victim);
+    return r;
 }
 
 static int m_unlink(Mount* m, const char* rel) {
     Volume* v = vol(m);
     sched::MutexGuard g(v->lock);
-    return mosfs_unlink(&v->fs, rel);
+    int r = remove_check(v, rel);
+    return r ? r : mosfs_unlink(&v->fs, rel);
 }
 
 static int m_rmdir(Mount* m, const char* rel) {
     Volume* v = vol(m);
     sched::MutexGuard g(v->lock);
-    return mosfs_rmdir(&v->fs, rel);
+    int r = remove_check(v, rel);
+    return r ? r : mosfs_rmdir(&v->fs, rel);
 }
 
 static int m_rename(Mount* m, const char* a, const char* b) {
     Volume* v = vol(m);
     sched::MutexGuard g(v->lock);
+    int r = remove_check(v, a);
+    if (r) return r;
+    mosfs_inode parent, existing;
+    uint32_t ino;
+    if ((r = search(v, b)) || (r = parent_dir(v, b, &parent))) return r;
+    if (get(v, b, &ino, &existing) == 0 && (r = sticky_ok(parent, existing))) return r;
     return mosfs_rename(&v->fs, a, b);
 }
 
@@ -335,8 +452,59 @@ static int m_truncate(Mount* m, const char* rel, uint64_t len) {
     Volume* v = vol(m);
     sched::MutexGuard g(v->lock);
     uint32_t ino;
-    int r = mosfs_lookup(&v->fs, rel, &ino);
+    mosfs_inode in;
+    int r = search(v, rel);
+    if (!r) r = get(v, rel, &ino, &in);
+    if (!r) r = may(in, MOS_W_OK);
     return r ? r : mosfs_truncate(&v->fs, ino, len);
+}
+
+static int m_chmod(Mount* m, const char* rel, uint32_t mode) {
+    Volume* v = vol(m);
+    sched::MutexGuard g(v->lock);
+    const proc::Cred* c = proc::current_cred();
+    uint32_t ino;
+    mosfs_inode in;
+    int r = search(v, rel);
+    if (!r) r = get(v, rel, &ino, &in);
+    if (r) return r;
+    if (c->euid != 0 && c->euid != in.uid) return -MOS_EPERM;
+    mode &= MOSFS_PERM_MASK;
+    if (c->euid != 0 && !proc::in_group(c, in.gid)) mode &= ~(uint32_t)MOS_S_ISGID;
+    in.mode = (uint16_t)((in.mode & MOSFS_TYPE_MASK) | mode);
+    return mosfs_write_inode(&v->fs, ino, &in);
+}
+
+static int m_chown(Mount* m, const char* rel, uint32_t uid, uint32_t gid) {
+    Volume* v = vol(m);
+    sched::MutexGuard g(v->lock);
+    const proc::Cred* c = proc::current_cred();
+    uint32_t ino;
+    mosfs_inode in;
+    int r = search(v, rel);
+    if (!r) r = get(v, rel, &ino, &in);
+    if (r) return r;
+    if ((uid != ~0u && uid > 0xFFFF) || (gid != ~0u && gid > 0xFFFF)) return -MOS_EINVAL;
+    if (c->euid != 0) {
+        // the owner may only change the group, and only to one of its own groups
+        if (c->euid != in.uid || (uid != ~0u && uid != in.uid) || (gid != ~0u && !proc::in_group(c, gid)))
+            return -MOS_EPERM;
+        if (!is_dir(in)) in.mode &= (uint16_t)~(MOS_S_ISUID | MOS_S_ISGID);
+    }
+    if (uid != ~0u) in.uid = (uint16_t)uid;
+    if (gid != ~0u) in.gid = (uint16_t)gid;
+    return mosfs_write_inode(&v->fs, ino, &in);
+}
+
+static int m_access(Mount* m, const char* rel, int want, bool real) {
+    Volume* v = vol(m);
+    sched::MutexGuard g(v->lock);
+    uint32_t ino;
+    mosfs_inode in;
+    int r = search(v, rel, real);
+    if (!r) r = get(v, rel, &ino, &in);
+    if (!r && want) r = may(in, want, real);
+    return r;
 }
 
 static int m_sync(Mount* m) {
@@ -379,7 +547,8 @@ int mosfs_cache_info(int i, mosfs_cache_stats* out) {
     return 0;
 }
 
-static const FsOps g_ops = {m_open, m_stat, m_mkdir, m_unlink, m_rmdir, m_rename, m_truncate, m_sync};
+static const FsOps g_ops = {m_open, m_stat, m_mkdir, m_unlink, m_rmdir, m_rename, m_truncate, m_sync,
+                            m_chmod, m_chown, m_access};
 
 static void report(void*, const char* msg) { kern::kprintf("[mosfs] check: %s\n", msg); }
 

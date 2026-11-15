@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <signal.h>
 #include <mos/mos.h>
 #include <mos/mosgui.h>
 #define UI mgui_font_ui()
@@ -109,6 +110,8 @@ static void load_config(void) {
     }
 }
 
+static int g_children[64], g_nchildren; /* programs started by this session */
+
 static void launch(const char* cmdline) {
     char buf[96];
     strncpy(buf, cmdline, sizeof buf - 1);
@@ -118,7 +121,19 @@ static void launch(const char* cmdline) {
     char* save;
     for (char* t = strtok_r(buf, " ", &save); t && argc < 7; t = strtok_r(0, " ", &save)) argv[argc++] = t;
     argv[argc] = 0;
-    if (argc && mos_spawn(argv[0], argv, environ, 0, MOS_SPAWN_DETACH) < 0) fprintf(stderr, "desktop: cannot start %s\n", argv[0]);
+    int pid = argc ? mos_spawn(argv[0], argv, environ, 0, MOS_SPAWN_DETACH) : -1;
+    if (argc && pid < 0) fprintf(stderr, "desktop: cannot start %s\n", argv[0]);
+    if (pid > 0) {
+        for (int i = 0; i < g_nchildren; i++) /* reuse slots of programs that have exited */
+            if (kill(g_children[i], 0)) { g_children[i] = pid; return; }
+        if (g_nchildren < 64) g_children[g_nchildren++] = pid;
+    }
+}
+
+/* Log out: end the session's programs; init then shows the login screen again. */
+static void logout(void) {
+    for (int i = 0; i < g_nchildren; i++) kill(g_children[i], SIGTERM);
+    exit(0);
 }
 
 /* ---------------------------------------------------------------- desktop window */
@@ -227,13 +242,17 @@ static void draw_menu(int hover) {
     }
     int y = 2 + cfg.nl * MENU_ITEM_H;
     mgui_fill_rect(&c, 8, y + 3, c.w - 16, 1, 0x5A6478);
-    if (hover == cfg.nl) mgui_fill_rect(&c, 2, y + 6, c.w - 4, MENU_ITEM_H, 0x3A72C0);
-    mgui_draw_text(&c, UI, 14, y + 11, "Shut down", 0xFFB0B0);
+    static const char* const extra[2] = {"Log out", "Shut down"};
+    for (int k = 0; k < 2; k++) {
+        int iy = y + 6 + k * MENU_ITEM_H;
+        if (hover == cfg.nl + k) mgui_fill_rect(&c, 2, iy, c.w - 4, MENU_ITEM_H, 0x3A72C0);
+        mgui_draw_text(&c, UI, 14, iy + (MENU_ITEM_H - mgui_font_height(UI)) / 2, extra[k], k ? 0xFFB0B0 : 0xFFFFFF);
+    }
     mgui_present(g_menu);
 }
 
 static void open_menu(void) {
-    int h = cfg.nl * MENU_ITEM_H + MENU_ITEM_H + 12, w = 200;
+    int h = cfg.nl * MENU_ITEM_H + 2 * MENU_ITEM_H + 12, w = 200;
     int y = cfg.panel_top ? cfg.panel_h : g_sh - cfg.panel_h - h;
     g_menu = mgui_create("menu", 4, y, w, h, MOS_WIN_PANEL);
     if (g_menu) draw_menu(-1);
@@ -242,7 +261,10 @@ static void open_menu(void) {
 static int menu_item(int y) {
     int i = (y - 2) / MENU_ITEM_H;
     if (i < cfg.nl) return i;
-    return y > 2 + cfg.nl * MENU_ITEM_H + 6 ? cfg.nl : -1;
+    int base = 2 + cfg.nl * MENU_ITEM_H + 6;
+    if (y < base) return -1;
+    int k = (y - base) / MENU_ITEM_H;
+    return k < 2 ? cfg.nl + k : -1;
 }
 
 int main(void) {
@@ -306,7 +328,8 @@ int main(void) {
                 close_menu();
                 draw_panel();
                 if (i >= 0 && i < cfg.nl) launch(cfg.l[i].path);
-                else if (i == cfg.nl) mos_poweroff(0);
+                else if (i == cfg.nl) logout();
+                else if (i == cfg.nl + 1 && mos_poweroff(0) < 0) perror("desktop: shut down");
             }
         }
     }

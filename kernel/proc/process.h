@@ -6,6 +6,7 @@
 #include "sched/sched.h"
 #include "sched/sync.h"
 #include "mm/mm.h"
+#include "proc/cred.h"
 #include <mos/syscall.h>
 
 namespace fs { struct File; }
@@ -40,6 +41,7 @@ struct Process {
     sched::Mutex fd_lock;
     fs::File* fds[MAX_FDS];
     char cwd[256];
+    Cred cred;                   // users and groups (cred.h)
     uint64_t mmap_next;
     uint64_t thread_stack_next;
     uint64_t stack_top;          // randomised main-thread stack top
@@ -63,6 +65,7 @@ struct SpawnArgs {
     fs::File* stdio[3];       // optional; inherited from parent if null
     int ppid;
     bool detach;
+    const mos_stat* image;    // set by spawn_path: owner/mode for setuid/setgid images
 };
 
 // Create a process from an ELF image in memory. Returns pid or -errno.

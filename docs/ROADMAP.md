@@ -15,7 +15,7 @@ documented limitations; **planned** = not implemented.
 | 5 Libraries & shell | libc, libc++, shell, utilities, SDK | done |
 | 6 Graphics & input | framebuffer, compositor, WM, PS/2, USB HID, apps | done |
 | 7 Networking | e1000, ARP/IPv4/ICMP/UDP/TCP, DHCP, DNS, sockets | done |
-| 8 Driver expansion | VirtIO, DMA, Linux driver adaptation, optimisation | in progress: virtio-blk, virtio-net, ATA DMA, AHCI, copy-on-write fork, exec, POSIX signals, MOSFS journal + write-back cache, per-CPU scheduling, SMEP/SMAP, ASLR, user-space compositor + TrueType done; q35 machine supported |
+| 8 Driver expansion | VirtIO, DMA, Linux driver adaptation, optimisation | in progress: virtio-blk, virtio-net, ATA DMA, AHCI, copy-on-write fork, exec, POSIX signals, MOSFS journal + write-back cache, per-CPU scheduling, SMEP/SMAP, ASLR, user-space compositor + TrueType, users/login/permissions done; q35 machine supported |
 
 ## Definition-of-success checklist
 
@@ -28,7 +28,7 @@ documented limitations; **planned** = not implemented.
 | 5 | Memory management and preemptive multitasking | done |
 | 6 | User processes in ring 3 | done |
 | 7 | MOS mounts its own file system | done |
-| 8 | User logs in to a native shell | partial — shell starts automatically; there is no user database / login prompt |
+| 8 | User logs in to a native shell | done — graphical login (greeter → desktop session) and console login; `su`, `passwd` |
 | 9 | Graphical desktop | done (starts at boot) |
 | 10 | Mouse and window interaction | done (PS/2 and USB tablet) |
 | 11 | Multiple applications, each in its own window | done |
@@ -44,7 +44,8 @@ documented limitations; **planned** = not implemented.
   `sigaltstack`, `alarm` or SA_RESTART; `exec` only from single-threaded
   processes and without close-on-exec; per-CPU run queues but one global
   scheduler lock; kernel stacks' virtual range is not recycled.
-- Security: single user, no permission checks; SMEP/SMAP when the CPU has
+- Security: Unix users/groups and file permissions (no ACLs, no capabilities, no
+  per-user quotas); default passwords must be changed; SMEP/SMAP when the CPU has
   them; ASLR for stack, mmap and thread stacks but not for the (static) program image.
 - Storage: all disk drivers use DMA through bounce buffers with one request in flight per disk; metadata journal with ordered data, 5 s write-back, no `fsync` yet.
 - GUI: user-space compositor without alpha blending or hardware cursor; TrueType without hinting/kerning; libmosgui single-threaded.
@@ -60,4 +61,4 @@ documented limitations; **planned** = not implemented.
 4. ~~Per-CPU run queues with load balancing; SMEP/SMAP; ASLR~~ done; next: per-CPU scheduler locks, PIE executables, KASLR.
 5. ~~User-space compositor with shared-memory surfaces; TrueType font rendering~~ done; next: alpha blending, PAT write-combining, clipboard.
 6. xHCI + hub support; UEFI loader producing the same `BootInfo`.
-7. Login/user accounts and file permission enforcement.
+7. ~~Login/user accounts and file permission enforcement~~ done; next: `useradd`, lock-out after failures, per-file ACLs.

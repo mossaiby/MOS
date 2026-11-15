@@ -38,11 +38,11 @@
 #define MOSFS_DIRENT_SIZE 64
 #define MOSFS_DIRENTS_PER_BLOCK (MOSFS_BLOCK_SIZE / MOSFS_DIRENT_SIZE)
 
-/* inode mode: type in bits 12-15, permissions in bits 0-8 */
+/* inode mode: type in bits 12-15, permissions in bits 0-11; uid/gid: owner */
 #define MOSFS_TYPE_FILE 0x8000
 #define MOSFS_TYPE_DIR 0x4000
 #define MOSFS_TYPE_MASK 0xF000
-#define MOSFS_PERM_MASK 0x01FF
+#define MOSFS_PERM_MASK 0x0FFF /* rwxrwxrwx + sticky (01000), setgid (02000), setuid (04000) */
 
 #define MOSFS_STATE_CLEAN 1
 #define MOSFS_STATE_DIRTY 2

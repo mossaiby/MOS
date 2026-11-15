@@ -4,7 +4,7 @@ MOS is an independently developed x86-64 operating system: its own BIOS
 bootloader, a modular monolithic C++ kernel, ring-3 processes, its own file
 system (MOSFS), a TCP/IP stack, a windowing GUI and a C/C++ SDK. It runs in QEMU.
 
-![desktop](docs/images/desktop.png)
+![login](docs/images/login.png) ![desktop](docs/images/desktop.png)
 
 ## Quick start (WSL / Linux)
 
@@ -16,7 +16,7 @@ make -j16            # builds build/debug/mos.img (bootloader, kernel, root file
 ```
 
 ```bash
-make run             # boots MOS in a QEMU window (desktop + terminal; serial console on stdio)
+make run             # boots MOS in a QEMU window (login screen; serial console with text login on stdio)
 ```
 
 ```bash
@@ -25,6 +25,11 @@ make test            # host unit tests + QEMU boot tests (1 and 4 CPUs) + shell/
 
 `make BUILD=release` builds an optimised image under `build/release`.
 `make run-headless` boots without a display (serial console only).
+
+**Accounts.** MOS starts with a graphical login and a text login on the serial console.
+The built-in accounts and their **default passwords** are `root` / `root` and `user` /
+`user` (`user` is in group `wheel`, which may shut down). Change them in MOS with
+`passwd`, or build with `make ROOT_PASSWORD=... USER_PASSWORD=...`.
 `make run-virtio` boots from a virtio-blk disk with a virtio-net NIC (eth1) next to the e1000;
 `make run-ahci` boots from a SATA disk on an AHCI controller.
 
@@ -50,7 +55,8 @@ See [docs/SDK.md](docs/SDK.md) and the examples in [sdk/examples](sdk/examples).
 | Syscalls | SYSCALL/SYSRET-style entry (iretq return) + `int 0x80`, validated user pointers |
 | Storage | ATA PIO (LBA48), MBR partitions, block cache, MOSFS (journal-ready format), host `mosfs` tool |
 | Libraries | MOS libc (stdio, stdlib, string, math, pthreads, sockets, DNS), MOS libc++ (containers, iostream, threads) |
-| Shell | `/bin/sh` with history, pipes, redirection, env vars, scripts; ~35 utilities |
+| Shell | `/bin/sh` with history, pipes, redirection, env vars, scripts; ~40 utilities |
+| Users | accounts in `/etc/passwd`, `/etc/group`, `/etc/shadow` (PBKDF2-HMAC-SHA256), graphical and console login, `su`, `passwd`, `id`, `chmod`, `chown`; Unix permissions enforced (owner/group/other, setuid/setgid, sticky `/tmp`) |
 | GUI | User-space compositor + window manager (ports, shared-memory surfaces), TrueType text (DejaVu Sans), decorated movable/resizable windows, desktop and task bar from `/etc/desktop.conf`, terminal, files, editor, system info, demo |
 | Input | PS/2 keyboard and mouse (wheel), USB UHCI with HID keyboard / mouse / tablet |
 | Network | e1000, ARP, IPv4, ICMP, UDP, TCP (retransmission, flow + congestion control), DHCP, DNS, BSD sockets |

@@ -44,6 +44,7 @@ int display_owner() { return g_fb_owner; }
 
 int fb_acquire(proc::Process* p, mos_map_info* out) {
     auto& bi = kern::g_bootinfo;
+    if (!proc::is_root(&p->cred)) return -MOS_EPERM;
     if (!g_fb_kernel) return -MOS_ENODEV;
     uint64_t size = mm::align_up((uint64_t)bi.fb_pitch * bi.fb_height, mm::PAGE_SIZE);
     uint64_t f = sched::lock();
@@ -91,6 +92,7 @@ static void sink_mouse(int dx, int dy, bool absolute, uint32_t ax, uint32_t ay, 
 static const input::Sink g_sink = {sink_key, sink_mouse};
 
 int input_attach(proc::Process* p, int port) {
+    if (!proc::is_root(&p->cred)) return -MOS_EPERM;
     uint64_t f = sched::lock();
     if (g_input_owner && g_input_owner != p->pid) {
         sched::unlock(f);
@@ -104,6 +106,7 @@ int input_attach(proc::Process* p, int port) {
 }
 
 int proc_watch(proc::Process* p, int port) {
+    if (!proc::is_root(&p->cred)) return -MOS_EPERM;
     uint64_t f = sched::lock();
     for (int i = 0; i < MAX_WATCH; i++) {
         if (!g_watch_port[i]) {

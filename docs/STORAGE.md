@@ -25,7 +25,7 @@ Defined in `include/mos/mosfs.h`. Block size 4096.
 | block 0 | superblock: magic `MOSFS001`, geometry, free counts, state (clean/dirty), label, `features`, journal location |
 | inode bitmap | one bit per inode |
 | block bitmap | one bit per block (metadata blocks marked used) |
-| inode table | 128-byte inodes (32 per block); inode 1 is the root directory |
+| inode table | 128-byte inodes (32 per block): mode (type + 12 permission bits incl. setuid/setgid/sticky), owner uid/gid, ...; inode 1 is the root directory |
 | journal | `features & MOSFS_FEATURE_JOURNAL`: header block + log (default 1/64 of the volume, 64..2048 blocks) |
 | data | file data, directory data, indirect blocks |
 
@@ -89,7 +89,11 @@ never consistency.
 
 `build/<cfg>/host/mosfs` (also `sdk/bin/mosfs`): `mkfs`, `info`, `ls`, `cat`,
 `put`, `get`, `mkdir`, `rm`, `import` (recursive), `check`; `--offset BYTES`
-addresses the partition inside a full disk image (`mosinstall` uses
+addresses the partition inside a full disk image; `chmod IMG MODE PATH` and
+`chown IMG UID:GID PATH` set permissions (new files are 0755 if they are ELF
+executables or `#!` scripts, else 0644; directories 0755; owner root). The build
+writes `/etc/shadow` (0600), `/root` (0700), `/home/user` (1000:100, 0750), `/tmp`
+(1777) and the setuid-root `su`/`passwd` (`mosinstall` uses
 `--offset 8388608`). The build creates the root file system from `sysroot/`
 plus all programs and checks it. Opening an image replays its journal, so
 `mosfs check` also recovers a disk after a crash.
@@ -101,5 +105,5 @@ plus all programs and checks it. Opening an image replays its journal, so
 - File data is not journaled (ordered mode): an interrupted overwrite of existing
   file contents can leave a mix of old and new data in that file.
 - A file that is unlinked while open loses its blocks immediately.
-- No permissions enforcement (single user); mode bits are stored and shown.
+- Permissions are classic Unix mode bits (no ACLs); inode uid/gid are 16-bit.
 - No hard-link creation call; `rename` across mounts returns `EXDEV`.

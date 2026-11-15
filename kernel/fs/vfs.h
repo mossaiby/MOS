@@ -19,7 +19,13 @@ struct FsOps {
     int (*rename)(Mount* m, const char* from, const char* to);
     int (*truncate)(Mount* m, const char* rel, uint64_t len);
     int (*sync)(Mount* m);
+    int (*chmod)(Mount* m, const char* rel, uint32_t mode);
+    int (*chown)(Mount* m, const char* rel, uint32_t uid, uint32_t gid);   // ~0u keeps a value
+    int (*access)(Mount* m, const char* rel, int want, bool real);         // MOS_R_OK|W_OK|X_OK
 };
+
+// Kernel-internal open flag: check execute instead of read permission (program loading).
+constexpr uint32_t O_EXEC_CHECK = 0x40000000;
 
 struct Mount {
     char prefix[64];      // "/" or "/dev" ...
@@ -39,7 +45,12 @@ int unlink(const char* path);
 int rmdir(const char* path);
 int rename(const char* from, const char* to);
 int truncate(const char* path, uint64_t len);
+int chmod(const char* path, uint32_t mode);
+int chown(const char* path, uint32_t uid, uint32_t gid);
+int access(const char* path, int want, bool real); // permission check for the caller
 void sync_all();
+// Read an executable for loading: requires execute permission; returns its stat.
+int read_exec_file(const char* path, uint8_t** data, size_t* len, mos_stat* st);
 // Read a whole file into a kmalloc'd buffer (caller frees). Returns 0 or -errno.
 int read_whole_file(const char* path, uint8_t** data, size_t* len);
 // Write a whole file (create/truncate). Returns 0 or -errno.

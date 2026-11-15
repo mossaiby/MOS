@@ -1,5 +1,5 @@
 /* Multi-call file utilities. Installed under each name below (argv[0] selects the tool):
- *   cat cp mv rm mkdir rmdir touch echo wc head grep hexdump sleep */
+ *   cat cp mv rm mkdir rmdir touch echo wc head grep hexdump sleep cmp chmod chown */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -8,6 +8,8 @@
 #include <errno.h>
 #include <dirent.h>
 #include <sys/stat.h>
+#include <pwd.h>
+#include <grp.h>
 
 static const char* g_prog;
 
@@ -246,6 +248,83 @@ static int cmp_cmd(int argc, char** argv) {
     return 0;
 }
 
+/* chmod MODE FILE...: MODE is octal (e.g. 4755) or symbolic: [ugoa]*[+-=][rwxst]*[,...] */
+static int parse_mode(const char* spec, mode_t old, mode_t* out) {
+    if (*spec >= '0' && *spec <= '7') {
+        char* end;
+        unsigned long v = strtoul(spec, &end, 8);
+        if (*end || v > 07777) return -1;
+        *out = (mode_t)v;
+        return 0;
+    }
+    mode_t m = old & 07777;
+    const char* p = spec;
+    while (*p) {
+        mode_t who = 0;
+        for (; *p == 'u' || *p == 'g' || *p == 'o' || *p == 'a'; p++)
+            who |= *p == 'u' ? 04700 : *p == 'g' ? 02070 : *p == 'o' ? 01007 : 07777;
+        if (!who) who = 07777;
+        char op = *p++;
+        if (op != '+' && op != '-' && op != '=') return -1;
+        mode_t bits = 0;
+        for (; *p && *p != ','; p++) {
+            if (*p == 'r') bits |= 0444;
+            else if (*p == 'w') bits |= 0222;
+            else if (*p == 'x') bits |= 0111;
+            else if (*p == 's') bits |= 06000;
+            else if (*p == 't') bits |= 01000;
+            else return -1;
+        }
+        bits &= who;
+        if (op == '+') m |= bits;
+        else if (op == '-') m &= ~bits;
+        else m = (m & ~who) | bits;
+        if (*p == ',') p++;
+    }
+    *out = m;
+    return 0;
+}
+
+static int chmod_cmd(int argc, char** argv) {
+    if (argc < 3) { fputs("usage: chmod MODE FILE...\n", stderr); return 2; }
+    int r = 0;
+    for (int i = 2; i < argc; i++) {
+        struct stat st;
+        mode_t m;
+        if (stat(argv[i], &st)) { r = err(argv[i]); continue; }
+        if (parse_mode(argv[1], st.st_mode, &m)) { fprintf(stderr, "chmod: invalid mode '%s'\n", argv[1]); return 2; }
+        if (chmod(argv[i], m)) r = err(argv[i]);
+    }
+    return r;
+}
+
+/* chown USER[:GROUP] FILE... (names or numbers; ":GROUP" changes only the group) */
+static int chown_cmd(int argc, char** argv) {
+    if (argc < 3) { fputs("usage: chown USER[:GROUP] FILE...\n", stderr); return 2; }
+    char spec[64];
+    snprintf(spec, sizeof spec, "%s", argv[1]);
+    char* colon = strchr(spec, ':');
+    if (colon) *colon++ = 0;
+    uid_t uid = (uid_t)-1;
+    gid_t gid = (gid_t)-1;
+    if (spec[0]) {
+        struct passwd* pw = getpwnam(spec);
+        if (pw) uid = pw->pw_uid;
+        else if (spec[0] >= '0' && spec[0] <= '9') uid = (uid_t)atoi(spec);
+        else { fprintf(stderr, "chown: unknown user %s\n", spec); return 1; }
+    }
+    if (colon && *colon) {
+        struct group* g = getgrnam(colon);
+        if (g) gid = g->gr_gid;
+        else if (*colon >= '0' && *colon <= '9') gid = (gid_t)atoi(colon);
+        else { fprintf(stderr, "chown: unknown group %s\n", colon); return 1; }
+    }
+    int r = 0;
+    for (int i = 2; i < argc; i++)
+        if (chown(argv[i], uid, gid)) r = err(argv[i]);
+    return r;
+}
+
 static int sleep_cmd(int argc, char** argv) {
     if (argc < 2) return 2;
     double s = atof(argv[1]);
@@ -263,7 +342,7 @@ int main(int argc, char** argv) {
     struct { const char* name; int (*fn)(int, char**); } tools[] = {
         {"cat", cat}, {"rm", rm}, {"mkdir", mkdir_cmd}, {"rmdir", rmdir_cmd}, {"touch", touch},
         {"echo", echo}, {"wc", wc}, {"head", head}, {"grep", grep}, {"hexdump", hexdump}, {"sleep", sleep_cmd},
-        {"cmp", cmp_cmd}};
+        {"cmp", cmp_cmd}, {"chmod", chmod_cmd}, {"chown", chown_cmd}};
     if (!strcmp(g_prog, "cp")) return cp_mv(argc, argv, 0);
     if (!strcmp(g_prog, "mv")) return cp_mv(argc, argv, 1);
     for (size_t i = 0; i < sizeof tools / sizeof tools[0]; i++)

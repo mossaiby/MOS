@@ -64,6 +64,17 @@ then `MOS_EV_RESIZE` to the app, which attaches a new surface), click to raise
 and focus, Alt+Tab, Alt+F4, z-order bands (desktop windows at the bottom,
 panels on top).
 
+## Login (`/bin/greeter`) and sessions
+
+init starts the compositor and `/bin/greeter` (as root). The greeter shows a
+login box (user name, password, Enter/Tab, TrueType text) over a full-screen
+background, checks the password against `/etc/shadow`, then destroys its windows,
+sets the supplementary groups, gid and uid, changes to the home directory and
+executes `/bin/desktop`, which therefore runs as the user (and so does everything
+it starts). The start menu's **Log out** terminates the programs the session
+started and exits; init then starts the greeter again. **Shut down** needs root or
+group `wheel`.
+
 ## Desktop (`/bin/desktop`) and layout file
 
 The desktop process creates a full-screen `MOS_WIN_DESKTOP` window

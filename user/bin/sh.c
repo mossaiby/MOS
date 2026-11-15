@@ -12,6 +12,7 @@
 #include <ctype.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <pwd.h>
 #include <signal.h>
 #include <mos/mos.h>
 
@@ -29,9 +30,18 @@ static int g_hist_n;
 static void out(const char* s) { write(1, s, strlen(s)); }
 
 static void prompt(void) {
+    static char user[32];
+    static int root;
+    if (!user[0]) { /* looked up once: user@mos:cwd$ (# for root) */
+        uid_t uid = geteuid();
+        struct passwd* pw = getpwuid(uid);
+        if (pw) snprintf(user, sizeof user, "%s", pw->pw_name);
+        else snprintf(user, sizeof user, "%u", (unsigned)uid);
+        root = uid == 0;
+    }
     char cwd[256];
     if (!getcwd(cwd, sizeof cwd)) strcpy(cwd, "?");
-    printf("\033[92mmos\033[0m:\033[94m%s\033[0m$ ", cwd);
+    printf("\033[92m%s@mos\033[0m:\033[94m%s\033[0m%c ", user, cwd, root ? '#' : '$');
     fflush(stdout);
 }
 

@@ -7,6 +7,7 @@
 #include "mos_common.h"
 #include "mosfs_core.h"
 #include <mos/mosgui.h>
+#include "../../libc/include/mos/crypt.h"
 
 static int g_failed;
 #define TEST(sub, name, cond)                                                       \
@@ -423,8 +424,48 @@ static void test_ttf(void) {
     TEST("ttf", "utf8_composite_glyph", plain == 0 && ring > 10);
 }
 
+/* ---- password hashing (libc/src/crypt.c) */
+static int hexeq(const uint8_t* b, size_t n, const char* hex) {
+    char buf[200];
+    for (size_t i = 0; i < n; i++) sprintf(buf + 2 * i, "%02x", b[i]);
+    return !strcmp(buf, hex);
+}
+
+static void test_crypt(void) {
+    uint8_t d[32];
+    mos_sha256("abc", 3, d);
+    TEST("crypt", "sha256_abc", hexeq(d, 32, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+    mos_sha256("", 0, d);
+    TEST("crypt", "sha256_empty", hexeq(d, 32, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"));
+    static char million[1000000];
+    memset(million, 'a', sizeof million);
+    mos_sha256(million, sizeof million, d);
+    TEST("crypt", "sha256_million_a", hexeq(d, 32, "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"));
+    /* RFC 4231 test case 2 */
+    mos_hmac_sha256("Jefe", 4, "what do ya want for nothing?", 28, d);
+    TEST("crypt", "hmac_sha256_rfc4231", hexeq(d, 32, "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"));
+    /* PBKDF2-HMAC-SHA256 ("password", "salt") vectors */
+    mos_pbkdf2_sha256("password", 8, "salt", 4, 1, d, 32);
+    int ok = hexeq(d, 32, "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b");
+    mos_pbkdf2_sha256("password", 8, "salt", 4, 2, d, 32);
+    ok = ok && hexeq(d, 32, "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43");
+    mos_pbkdf2_sha256("password", 8, "salt", 4, 4096, d, 32);
+    ok = ok && hexeq(d, 32, "c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a");
+    TEST("crypt", "pbkdf2_sha256_vectors", ok);
+    /* a hash produced by Python's hashlib (the build's tools/mkshadow.py uses the same) */
+    const char* py = "$pbkdf2-sha256$1000$00112233445566778899aabbccddeeff$"
+                     "bf9a120475d43d60db65963de30ddee249fe178f1c4cb2679767408011b720c0";
+    TEST("crypt", "matches_python_hashlib", mos_crypt_check("mos-secret", py) && !mos_crypt_check("mos-secreT", py));
+    uint8_t salt[16] = {1, 2, 3};
+    char stored[200];
+    strcpy(stored, mos_crypt_new("hunter2", salt));
+    TEST("crypt", "new_hash_roundtrip", mos_crypt_check("hunter2", stored) && !mos_crypt_check("hunter3", stored) &&
+                                           !mos_crypt_check("hunter2", "x") && !mos_crypt_check("hunter2", ""));
+}
+
 int main(void) {
     test_format();
+    test_crypt();
     test_ttf();
     test_mosfs();
     test_journal_basics();

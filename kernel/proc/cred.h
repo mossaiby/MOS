@@ -1,0 +1,36 @@
+// Process credentials and permission checks (classic Unix model).
+//
+// Every process has real, effective and saved user and group ids, up to MOS_NGROUPS
+// supplementary groups and a umask. Effective ids decide file access; the real ids are
+// used by access(). uid 0 (root) passes read/write checks and may execute a file if any
+// execute bit is set. Kernel threads act as root.
+#pragma once
+#include <stdint.h>
+#include <mos/syscall.h>
+
+namespace proc {
+
+struct Process;
+
+struct Cred {
+    uint32_t uid, euid, suid;
+    uint32_t gid, egid, sgid;
+    uint32_t groups[MOS_NGROUPS];
+    uint32_t ngroups;
+    uint32_t umask;
+};
+
+const Cred* current_cred();               // the caller's credentials (root for kernel threads)
+bool is_root(const Cred* c);
+bool in_group(const Cred* c, uint32_t gid, bool real = false);
+// May `c` access an object with these attributes? want = MOS_R_OK | MOS_W_OK | MOS_X_OK.
+// With real = true the real ids are used (access()). Returns 0 or -EACCES.
+int check_access(const Cred* c, uint32_t mode, uint32_t uid, uint32_t gid, int want, bool is_dir, bool real = false);
+
+// system calls (cred.cpp)
+int sys_setuid(uint32_t uid);
+int sys_setgid(uint32_t gid);
+int sys_setgroups(uint32_t n, const uint32_t* list);
+uint32_t sys_umask(uint32_t mask);
+
+} // namespace proc

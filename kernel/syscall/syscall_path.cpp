@@ -29,7 +29,7 @@ static int user_path(uint64_t upath, char* out, size_t n) {
 static int64_t sys_open(uint64_t upath, uint64_t flags, uint64_t mode, uint64_t, uint64_t, uint64_t) {
     PATH(path, upath);
     fs::File* f;
-    int r = fs::open(path, (uint32_t)flags, (uint32_t)mode, &f);
+    int r = fs::open(path, (uint32_t)flags & ~fs::O_EXEC_CHECK, (uint32_t)mode, &f);
     if (r) return r;
     int fd = proc::fd_alloc(proc::current(), f);
     if (fd < 0) fs::file_unref(f);
@@ -76,8 +76,24 @@ static int64_t sys_chdir(uint64_t upath, uint64_t, uint64_t, uint64_t, uint64_t,
     int r = fs::stat(path, &st);
     if (r) return r;
     if (st.type != MOS_FT_DIR) return -MOS_ENOTDIR;
+    if ((r = fs::access(path, MOS_X_OK, false))) return r; // search permission
     strlcpy(proc::current()->cwd, path, sizeof proc::current()->cwd);
     return 0;
+}
+
+static int64_t sys_chmod(uint64_t upath, uint64_t mode, uint64_t, uint64_t, uint64_t, uint64_t) {
+    PATH(path, upath);
+    return fs::chmod(path, (uint32_t)mode);
+}
+
+static int64_t sys_chown(uint64_t upath, uint64_t uid, uint64_t gid, uint64_t, uint64_t, uint64_t) {
+    PATH(path, upath);
+    return fs::chown(path, (uint32_t)uid, (uint32_t)gid);
+}
+
+static int64_t sys_access(uint64_t upath, uint64_t mode, uint64_t, uint64_t, uint64_t, uint64_t) {
+    PATH(path, upath);
+    return fs::access(path, (int)(mode & 7), true); // real ids, as POSIX access()
 }
 
 static int64_t sys_getcwd(uint64_t ubuf, uint64_t n, uint64_t, uint64_t, uint64_t, uint64_t) {
@@ -119,6 +135,9 @@ void register_fs_syscalls() {
     register_syscall(SYS_RENAME, sys_rename);
     register_syscall(SYS_TRUNCATE, sys_truncate);
     register_syscall(SYS_CHDIR, sys_chdir);
+    register_syscall(SYS_CHMOD, sys_chmod);
+    register_syscall(SYS_CHOWN, sys_chown);
+    register_syscall(SYS_ACCESS, sys_access);
     register_syscall(SYS_GETCWD, sys_getcwd);
     register_syscall(SYS_PIPE, sys_pipe);
 }

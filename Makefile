@@ -132,9 +132,9 @@ $(OUT)/host/mosfs: tools/mosfs/mosfs.c $(HOST_COMMON) common/mosfs_core.h includ
 	@mkdir -p $(dir $@)
 	$(HOSTCC) $(HOSTCFLAGS) -o $@ tools/mosfs/mosfs.c $(HOST_COMMON)
 
-$(OUT)/host-tests: tests/host/host_tests.c $(HOST_COMMON) common/mosfs_core.h include/mos/mosfs.h libgui/ttf.c
+$(OUT)/host-tests: tests/host/host_tests.c $(HOST_COMMON) common/mosfs_core.h include/mos/mosfs.h libgui/ttf.c libc/src/crypt.c
 	@mkdir -p $(dir $@)
-	$(HOSTCC) $(HOSTCFLAGS) -Ilibgui -o $@ tests/host/host_tests.c $(HOST_COMMON) libgui/ttf.c -lm
+	$(HOSTCC) $(HOSTCFLAGS) -Ilibgui -o $@ tests/host/host_tests.c $(HOST_COMMON) libgui/ttf.c libc/src/crypt.c -lm
 
 # ---------------------------------------------------------------- kernel
 $(OUT)/kernel/arch/x86_64/ap_trampoline.bin: kernel/arch/x86_64/ap_trampoline.s16
@@ -208,9 +208,13 @@ $(EXAMPLES_STAMP): $(SDK_STAMP) $(EXAMPLE_SRC)
 # Programs: user/bin/NAME.c -> /bin/NAME. Multi-call binaries are installed under several names.
 USER_BIN_SRC := $(wildcard user/bin/*.c)
 USER_BINS    := $(patsubst user/bin/%.c,$(OUT)/user/bin/%.elf,$(USER_BIN_SRC))
-FILEUTILS    := cat cp mv rm mkdir rmdir touch echo wc head grep hexdump sleep cmp
+FILEUTILS    := cat cp mv rm mkdir rmdir touch echo wc head grep hexdump sleep cmp chmod chown
 SYSUTILS     := ps kill free meminfo cpuinfo uname poweroff env
 NETUTILS     := ifconfig ping nslookup nc udpsend
+ACCOUNTUTILS := login su passwd id whoami
+# Default passwords of the built-in accounts (change them in MOS with passwd).
+ROOT_PASSWORD ?= root
+USER_PASSWORD ?= user
 GUI_SRC      := $(wildcard user/gui/*.c)
 GUI_BINS     := $(patsubst user/gui/%.c,$(OUT)/user/gui/%.elf,$(GUI_SRC))
 USER_PROGS   := $(OUT)/user/utest.elf $(OUT)/user/ptest.elf $(OUT)/user/cxxtest.elf $(OUT)/user/gtest.elf $(USER_BINS) $(GUI_BINS)
@@ -229,7 +233,7 @@ $(OUT)/user/gtest.elf: $(OUT)/user/user/tests/gtest.o $(MOSGUI_A) $(LIBC_A) $(CR
 	$(call link_user,$@,$< $(MOSGUI_A))
 
 # Every program lands in /bin: names must be unique (an SDK example once replaced /bin/files).
-BIN_NAMES    := $(notdir $(basename $(USER_PROGS))) $(FILEUTILS) $(SYSUTILS) $(NETUTILS)
+BIN_NAMES    := $(notdir $(basename $(USER_PROGS))) $(FILEUTILS) $(SYSUTILS) $(NETUTILS) $(ACCOUNTUTILS)
 BIN_CLASH    := $(filter $(BIN_NAMES),$(notdir $(basename $(EXAMPLE_PROGS))))
 $(if $(BIN_CLASH),$(error SDK examples clash with system programs in /bin: $(BIN_CLASH)))
 
@@ -242,6 +246,19 @@ $(OUT)/rootfs.img: $(USER_PROGS) $(EXAMPLES_STAMP) $(MOSFS_TOOL) $(shell find sy
 	for t in $(SYSUTILS); do $(MOSFS_TOOL) put $@ $(OUT)/user/bin/sysutils.elf /bin/$$t || exit 1; done
 	for t in $(NETUTILS); do $(MOSFS_TOOL) put $@ $(OUT)/user/bin/netutils.elf /bin/$$t || exit 1; done
 	for p in $(EXAMPLE_PROGS); do $(MOSFS_TOOL) put $@ $$p /bin/$$(basename $$p .mos) || exit 1; done
+	for t in $(ACCOUNTUTILS); do $(MOSFS_TOOL) put $@ $(OUT)/user/bin/accounts.elf /bin/$$t || exit 1; done
+	# accounts, home directories and permissions
+	$(PY) tools/mkshadow.py $(OUT)/shadow root=$(ROOT_PASSWORD) user=$(USER_PASSWORD)
+	$(MOSFS_TOOL) put $@ $(OUT)/shadow /etc/shadow
+	$(MOSFS_TOOL) chmod $@ 0600 /etc/shadow
+	$(MOSFS_TOOL) mkdir $@ /root
+	$(MOSFS_TOOL) chmod $@ 0700 /root
+	$(MOSFS_TOOL) mkdir $@ /home/user
+	$(MOSFS_TOOL) chown $@ 1000:100 /home/user
+	$(MOSFS_TOOL) chmod $@ 0750 /home/user
+	$(MOSFS_TOOL) chmod $@ 1777 /tmp
+	$(MOSFS_TOOL) chmod $@ 4755 /bin/su
+	$(MOSFS_TOOL) chmod $@ 4755 /bin/passwd
 	$(MOSFS_TOOL) check $@
 
 IMAGE_DEPS := $(OUT)/boot/stage1.bin $(OUT)/boot/stage2.bin $(OUT)/kernel.bin tools/mkimage.py $(OUT)/rootfs.img

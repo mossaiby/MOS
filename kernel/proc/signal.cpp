@@ -75,6 +75,14 @@ int send_signal(int pid, int sig, int code) {
         sched::unlock(f);
         return -MOS_ESRCH;
     }
+    if (me) { // POSIX: root, or the sender's real/effective uid matches the target's real/saved uid
+        const Cred& s = me->cred;
+        const Cred& t = p->cred;
+        if (s.euid != 0 && s.uid != t.uid && s.uid != t.suid && s.euid != t.uid && s.euid != t.suid) {
+            sched::unlock(f);
+            return -MOS_EPERM;
+        }
+    }
     if (sig) {
         mos_siginfo info{};
         info.si_signo = sig;

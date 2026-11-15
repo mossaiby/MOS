@@ -95,7 +95,16 @@
 #define SYS_FB_ACQUIRE    86   /* (mos_map_info*): exclusive framebuffer mapping */
 #define SYS_INPUT_ATTACH  87   /* (port): keyboard/mouse events become MOS_KMSG_* messages */
 #define SYS_PROC_WATCH    88   /* (port): MOS_KMSG_PROC_EXIT for every exiting process */
-#define SYS_COUNT         96
+/* users and permissions */
+#define SYS_GETCRED       89   /* (mos_cred*) */
+#define SYS_SETUID        90   /* (uid) */
+#define SYS_SETGID        91   /* (gid) */
+#define SYS_SETGROUPS     92   /* (n, const uint32_t* gids): root only */
+#define SYS_CHMOD         93   /* (path, mode) */
+#define SYS_CHOWN         94   /* (path, uid, gid): -1 keeps a value */
+#define SYS_UMASK         95   /* (mask) -> old mask */
+#define SYS_ACCESS        96   /* (path, MOS_R_OK|MOS_W_OK|MOS_X_OK or 0) with the real ids */
+#define SYS_COUNT         112
 
 /* error codes (returned negated) */
 #define MOS_EPERM    1
@@ -266,15 +275,35 @@ typedef struct {
 #define MOS_FT_DEV  3
 #define MOS_FT_PIPE 4
 
+/* mode bits (mos_stat.mode) */
+#define MOS_S_ISUID 04000    /* run with the owner's user id */
+#define MOS_S_ISGID 02000    /* run with the file's group id */
+#define MOS_S_ISVTX 01000    /* sticky directory: only owners may delete entries */
+/* access() / permission check bits */
+#define MOS_R_OK 4
+#define MOS_W_OK 2
+#define MOS_X_OK 1
+
 typedef struct {
     uint64_t size;
     uint32_t type;
-    uint32_t mode;       /* permission bits rwxrwxrwx */
+    uint32_t mode;       /* permission bits (07777: suid, sgid, sticky, rwxrwxrwx) */
     uint32_t inode;
     uint32_t links;
-    uint64_t mtime;      /* seconds since boot epoch (no RTC yet) */
+    uint64_t mtime;      /* seconds since the Unix epoch */
     uint64_t ctime;
+    uint32_t uid;        /* owner */
+    uint32_t gid;        /* group */
 } mos_stat;
+
+#define MOS_NGROUPS 16
+typedef struct {
+    uint32_t uid, euid, suid;
+    uint32_t gid, egid, sgid;
+    uint32_t ngroups;
+    uint32_t umask;
+    uint32_t groups[MOS_NGROUPS];
+} mos_cred;
 
 #define MOS_NAME_MAX 59
 typedef struct {

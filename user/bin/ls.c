@@ -5,6 +5,33 @@
 #include <dirent.h>
 #include <time.h>
 #include <sys/stat.h>
+#include <pwd.h>
+#include <grp.h>
+
+/* Small caches: ls -l of a directory would otherwise rescan /etc/passwd per entry. */
+static const char* owner_name(uid_t uid) {
+    static uid_t cu = (uid_t)-1;
+    static char cn[32];
+    if (uid != cu) {
+        struct passwd* p = getpwuid(uid);
+        if (p) snprintf(cn, sizeof cn, "%s", p->pw_name);
+        else snprintf(cn, sizeof cn, "%u", (unsigned)uid);
+        cu = uid;
+    }
+    return cn;
+}
+
+static const char* group_name(gid_t gid) {
+    static gid_t cg = (gid_t)-1;
+    static char cn[32];
+    if (gid != cg) {
+        struct group* g = getgrgid(gid);
+        if (g) snprintf(cn, sizeof cn, "%s", g->gr_name);
+        else snprintf(cn, sizeof cn, "%u", (unsigned)gid);
+        cg = gid;
+    }
+    return cn;
+}
 
 static int g_long, g_all;
 
@@ -12,7 +39,8 @@ static int cmp(const void* a, const void* b) { return strcmp(*(char* const*)a, *
 
 static void print_entry(const char* dir, const char* name) {
     char path[512];
-    snprintf(path, sizeof path, "%s/%s", strcmp(dir, "/") ? dir : "", name);
+    if (name[0] == '/' || !strcmp(dir, ".")) snprintf(path, sizeof path, "%s", name); /* file arguments as given */
+    else snprintf(path, sizeof path, "%s/%s", strcmp(dir, "/") ? dir : "", name);
     struct stat st;
     int ok = stat(path, &st) == 0;
     int isdir = ok && S_ISDIR(st.st_mode);
@@ -23,6 +51,9 @@ static void print_entry(const char* dir, const char* name) {
             const char* rwx = "rwxrwxrwx";
             for (int i = 0; i < 9; i++)
                 if (st.st_mode & (0400 >> i)) perm[i + 1] = rwx[i];
+            if (st.st_mode & S_ISUID) perm[3] = perm[3] == 'x' ? 's' : 'S';
+            if (st.st_mode & S_ISGID) perm[6] = perm[6] == 'x' ? 's' : 'S';
+            if (st.st_mode & S_ISVTX) perm[9] = perm[9] == 'x' ? 't' : 'T';
         }
         char when[48] = "";
         if (ok && st.st_mtime) {
@@ -35,7 +66,8 @@ static void print_entry(const char* dir, const char* name) {
             long d = doy - (153 * mp + 2) / 5 + 1, m = mp < 10 ? mp + 3 : mp - 9;
             snprintf(when, sizeof when, "%04d-%02d-%02d %02d:%02d", (int)(y + (m <= 2)) % 10000, (int)m, (int)d, (int)(t / 3600 % 24), (int)(t / 60 % 60));
         }
-        printf("%s %9ld %s %s%s\033[0m\n", perm, ok ? (long)st.st_size : 0L, when, isdir ? "\033[94m" : "", name);
+        printf("%s %-6s %-6s %9ld %s %s%s\033[0m\n", perm, ok ? owner_name(st.st_uid) : "?", ok ? group_name(st.st_gid) : "?",
+               ok ? (long)st.st_size : 0L, when, isdir ? "\033[94m" : "", name);
     } else {
         printf("%s%s\033[0m%s  ", isdir ? "\033[94m" : "", name, isdir ? "/" : "");
     }

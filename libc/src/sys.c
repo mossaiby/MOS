@@ -59,7 +59,9 @@ static void conv_stat(const mos_stat* m, struct stat* st) {
     st->st_ctime = (time_t)m->ctime;
     st->st_atime = (time_t)m->mtime;
     mode_t t = m->type == MOS_FT_DIR ? S_IFDIR : m->type == MOS_FT_DEV ? S_IFCHR : m->type == MOS_FT_PIPE ? S_IFIFO : S_IFREG;
-    st->st_mode = t | (m->mode & 0777);
+    st->st_mode = t | (m->mode & 07777);
+    st->st_uid = m->uid;
+    st->st_gid = m->gid;
 }
 
 int stat(const char* path, struct stat* st) {
@@ -84,11 +86,6 @@ int isatty(int fd) {
     return m.type == MOS_FT_DEV;
 }
 
-int access(const char* path, int mode) {
-    (void)mode;
-    struct stat st;
-    return stat(path, &st);
-}
 
 unsigned sleep(unsigned s) {
     mos_syscall1(SYS_SLEEP_MS, (long)s * 1000);

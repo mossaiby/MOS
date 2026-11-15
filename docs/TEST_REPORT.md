@@ -1,11 +1,18 @@
 # MOS test report
 
-Generated 2026-11-15 09:50:19
+Generated 2026-11-15 10:50:20
 
 | Test | Subsystem | Result | Details |
 |---|---|---|---|
 | format_mixed | common | PASS |  |
 | format_truncate | common | PASS |  |
+| sha256_abc | crypt | PASS |  |
+| sha256_empty | crypt | PASS |  |
+| sha256_million_a | crypt | PASS |  |
+| hmac_sha256_rfc4231 | crypt | PASS |  |
+| pbkdf2_sha256_vectors | crypt | PASS |  |
+| matches_python_hashlib | crypt | PASS |  |
+| new_hash_roundtrip | crypt | PASS |  |
 | load | ttf | PASS |  |
 | metrics | ttf | PASS |  |
 | advance_width | ttf | PASS |  |
@@ -92,6 +99,9 @@ Generated 2026-11-15 09:50:19
 | port_message_size_limit@smp1 | process | PASS |  |
 | port_full_queue_eagain@smp1 | process | PASS |  |
 | port_destroy@smp1 | process | PASS |  |
+| root_sets_setuid_bit@smp1 | process | PASS |  |
+| unprivileged_user_restricted@smp1 | process | PASS |  |
+| root_cleans_up@smp1 | process | PASS |  |
 | pmm_alloc_free | kernel | PASS |  |
 | pmm_contiguous | kernel | PASS |  |
 | vmm_map_translate | kernel | PASS |  |
@@ -124,7 +134,7 @@ Generated 2026-11-15 09:50:19
 | user_fault_kills_process | kernel | PASS |  |
 | user_cxx_runtime | kernel | PASS |  |
 | user_fork_exec_signals | kernel | PASS |  |
-| boot-smp1 | boot | PASS | 4.6s |
+| boot-smp1 | boot | PASS | 4.8s |
 | fork_returns_child_pid@smp4 | process | PASS |  |
 | fork_child_exit_status@smp4 | process | PASS |  |
 | cow_child_sees_its_writes@smp4 | process | PASS |  |
@@ -169,6 +179,9 @@ Generated 2026-11-15 09:50:19
 | port_message_size_limit@smp4 | process | PASS |  |
 | port_full_queue_eagain@smp4 | process | PASS |  |
 | port_destroy@smp4 | process | PASS |  |
+| root_sets_setuid_bit@smp4 | process | PASS |  |
+| unprivileged_user_restricted@smp4 | process | PASS |  |
+| root_cleans_up@smp4 | process | PASS |  |
 | pmm_alloc_free | kernel | PASS |  |
 | pmm_contiguous | kernel | PASS |  |
 | vmm_map_translate | kernel | PASS |  |
@@ -201,13 +214,14 @@ Generated 2026-11-15 09:50:19
 | user_fault_kills_process | kernel | PASS |  |
 | user_cxx_runtime | kernel | PASS |  |
 | user_fork_exec_signals | kernel | PASS |  |
-| boot-smp4 | boot | PASS | 5.2s |
+| boot-smp4 | boot | PASS | 5.4s |
 | virtio_blk_io@virtio | kernel | PASS |  |
 | virtio_net_present@virtio | kernel | PASS |  |
-| boot-virtio | boot | PASS | 5.6s |
+| boot-virtio | boot | PASS | 5.8s |
 | ahci_io@ahci | kernel | PASS |  |
-| boot-ahci | boot | PASS | 4.5s |
-| boot-q35 | boot | PASS | 5.6s |
+| boot-ahci | boot | PASS | 4.8s |
+| boot-q35 | boot | PASS | 4.8s |
+| console_login_root | accounts | PASS |  |
 | shell_prompt | shell | PASS |  |
 | sh: echo hello-from-mos | shell | PASS |  |
 | sh: cd /tmp; pwd | shell | PASS |  |
@@ -225,6 +239,16 @@ Generated 2026-11-15 09:50:19
 | sh: export MOS_TEST=1; utest hello > /tmp/u.log; grep -c FAIL /tmp/u.log | shell | PASS |  |
 | sh: ptest > /tmp/p.log; grep -c FAIL /tmp/p.log | shell | PASS |  |
 | sh: kill -l | shell | PASS |  |
+| sh: id | shell | PASS |  |
+| sh: ls -l /etc/shadow | shell | PASS |  |
+| sh: su user -c id | shell | PASS |  |
+| sh: su user -c 'cat /etc/shadow' | shell | PASS |  |
+| sh: passwd user | shell | PASS |  |
+| sh: login | shell | PASS |  |
+| sh: whoami; cat /etc/shadow | shell | PASS |  |
+| sh: su -c id | shell | PASS |  |
+| sh: su -c id | shell | PASS |  |
+| sh: exit | shell | PASS |  |
 | sh: sleep 25 | shell | PASS |  |
 | sh: echo status=$? | shell | PASS |  |
 | sh: hello a b | shell | PASS |  |
@@ -244,14 +268,14 @@ Generated 2026-11-15 09:50:19
 | sh: nc -l 7 -e & | shell | PASS |  |
 | tcp_inbound_hostfwd | net | PASS | b'inbound-test' |
 | shell_poweroff | shell | PASS | qemu exit 1 |
-| crash_host_recovery_1 | fs | PASS | cut after 0.5s: mosfs: journal replayed 36 transaction(s), 0 problem(s) |
-| crash_boot_after_cut_1 | fs | PASS | MOS: replayed 36 transaction(s), check 0 problem(s) |
-| crash_host_recovery_2 | fs | PASS | cut after 1.5s: mosfs: journal replayed 38 transaction(s), 0 problem(s) |
-| crash_boot_after_cut_2 | fs | PASS | MOS: replayed 38 transaction(s), check 0 problem(s) |
-| crash_host_recovery_3 | fs | PASS | cut after 3.0s: mosfs: journal replayed 38 transaction(s), 0 problem(s) |
-| crash_boot_after_cut_3 | fs | PASS | MOS: replayed 38 transaction(s), check 0 problem(s) |
+| crash_host_recovery_1 | fs | PASS | cut after 0.5s: mosfs: journal replayed 38 transaction(s), 0 problem(s) |
+| crash_boot_after_cut_1 | fs | PASS | MOS: replayed 38 transaction(s), check 0 problem(s) |
+| crash_host_recovery_2 | fs | PASS | cut after 1.5s: mosfs: journal replayed 39 transaction(s), 0 problem(s) |
+| crash_boot_after_cut_2 | fs | PASS | MOS: replayed 39 transaction(s), check 0 problem(s) |
+| crash_host_recovery_3 | fs | PASS | cut after 3.0s: mosfs: journal replayed 39 transaction(s), 0 problem(s) |
+| crash_boot_after_cut_3 | fs | PASS | MOS: replayed 39 transaction(s), check 0 problem(s) |
 | crash_host_recovery_4 | fs | PASS | cut after 6.5s: mosfs: journal replayed 0 transaction(s), 0 problem(s) |
 | crash_boot_after_cut_4 | fs | PASS | MOS: replayed 0 transaction(s), check 0 problem(s) |
 | disk_persistence_reboot | fs | PASS | boot counts [6, 7, 8, 9, 10] |
 
-**249 passed, 0 failed**
+**273 passed, 0 failed**

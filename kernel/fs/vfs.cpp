@@ -92,6 +92,15 @@ int mkdir(const char* path, uint32_t mode) { DISPATCH(mkdir, path, mode); }
 int unlink(const char* path) { DISPATCH(unlink, path); }
 int rmdir(const char* path) { DISPATCH(rmdir, path); }
 int truncate(const char* path, uint64_t len) { DISPATCH(truncate, path, len); }
+int chmod(const char* path, uint32_t mode) { DISPATCH(chmod, path, mode); }
+int chown(const char* path, uint32_t uid, uint32_t gid) { DISPATCH(chown, path, uid, gid); }
+int access(const char* path, int want, bool real) {
+    const char* rel;
+    Mount* m = resolve(path, &rel);
+    if (!m) return -MOS_ENOENT;
+    if (!m->ops->access) { mos_stat st; return m->ops->stat ? m->ops->stat(m, rel, &st) : 0; } // no permissions
+    return m->ops->access(m, rel, want, real);
+}
 
 int rename(const char* from, const char* to) {
     const char *r1, *r2;
@@ -108,13 +117,14 @@ void sync_all() {
         if (g_mounts[i].ops->sync) g_mounts[i].ops->sync(&g_mounts[i]);
 }
 
-int read_whole_file(const char* path, uint8_t** data, size_t* len) {
+static int read_file(const char* path, uint32_t flags, uint8_t** data, size_t* len, mos_stat* stout) {
     File* f;
-    int r = open(path, MOS_O_RDONLY, 0, &f);
+    int r = open(path, flags, 0, &f);
     if (r) return r;
     mos_stat st;
     memset(&st, 0, sizeof st);
     if (f->ops->stat) f->ops->stat(f, &st);
+    if (stout) *stout = st;
     if (st.type == MOS_FT_DIR) {
         file_unref(f);
         return -MOS_EISDIR;
@@ -138,6 +148,14 @@ int read_whole_file(const char* path, uint8_t** data, size_t* len) {
     *data = buf;
     *len = got;
     return 0;
+}
+
+int read_whole_file(const char* path, uint8_t** data, size_t* len) {
+    return read_file(path, MOS_O_RDONLY, data, len, nullptr);
+}
+
+int read_exec_file(const char* path, uint8_t** data, size_t* len, mos_stat* st) {
+    return read_file(path, MOS_O_RDONLY | O_EXEC_CHECK, data, len, st);
 }
 
 int write_whole_file(const char* path, const void* data, size_t len) {

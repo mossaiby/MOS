@@ -371,6 +371,7 @@ static int64_t sys_net_info(uint64_t uinfo, uint64_t, uint64_t, uint64_t, uint64
 }
 
 static int64_t sys_net_config(uint64_t ucfg, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+    if (!proc::is_root(proc::current_cred())) return -MOS_EPERM; // network configuration
     NetIf* nif = default_if();
     if (!nif) return -MOS_ENODEV;
     mos_netcfg c;

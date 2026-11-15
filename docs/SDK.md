@@ -50,6 +50,8 @@ make -C sdk/examples install IMG=../../build/debug/mos.img
 | signal.h | sigaction (SA_SIGINFO, SA_NODEFER, SA_RESETHAND), signal, kill, raise, sigprocmask, pthread_sigmask, sigpending, sigsuspend, sigset operations |
 | setjmp.h, errno.h, assert.h, limits.h, stdint.h, inttypes.h | setjmp/longjmp, sigsetjmp/siglongjmp |
 | sched.h, sys/random.h | sched_yield, sched_getcpu; getrandom |
+| pwd.h, grp.h, shadow.h, crypt.h | getpwnam/getpwuid/getpwent, getgrnam/getgrgid, getgrouplist, initgroups, setgroups, getspnam; `crypt()` with `$pbkdf2-sha256$` hashes, `mos/crypt.h`: SHA-256, HMAC-SHA256, PBKDF2 |
+| unistd.h, sys/stat.h (credentials) | getuid/geteuid/getgid/getegid, setuid/setgid, getgroups, chown, access (real ids), chmod, umask, S_ISUID/S_ISGID/S_ISVTX |
 | mos/mos.h | spawn, waitpid, sysinfo, process list, uname, futex, mmap, PTY, network config, ping, CPU affinity (`mos_set_affinity`, `mos_get_affinity`), IPC: ports, shared memory, framebuffer/input hand-over (`mos/ipc.h`) |
 | mos/mosgui.h | GUI client library (libmosgui) |
 

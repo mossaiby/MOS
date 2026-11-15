@@ -131,3 +131,19 @@ glyph test had the H crossbar one row off (the rasteriser was right). The mutex
 test's multi-CPU expectation was dropped: its threads yield while holding the
 lock, a convoy that is serialised by design; CPU spreading is covered by the
 dedicated balance test. 249/249 tests pass.
+
+**Phase 8 — users, login, permissions.** Credentials per process (real,
+effective, saved ids, supplementary groups, umask), `setuid`/`setgid`/`setgroups`,
+setuid/setgid executables, Unix permission checks in the MOSFS VFS layer (path
+search, rwx, parent-directory write, sticky `/tmp`), `chmod`/`chown`/`umask`/`access`,
+root-only display and network configuration, `poweroff` for root and `wheel`.
+Accounts in `/etc/passwd`, `/etc/group` and a build-generated `/etc/shadow`
+(PBKDF2-HMAC-SHA256 via Python's hashlib on the host, own SHA-256/HMAC/PBKDF2 in
+libc, verified against RFC/FIPS vectors and a hashlib-made hash). New programs:
+`login` (console), graphical `greeter`, `su`, `passwd` (setuid root), `id`,
+`whoami`, `chmod`, `chown`; `ls -l` shows owners; the prompt shows `user@mos` and `#`
+for root. The host tool stopped copying host permission bits (everything on
+`/mnt/d` looks 0777) and chooses 0755/0644 itself. Found while testing: `ls FILE`
+built the wrong path for file arguments (it only worked by accident before), and
+the first permission run's `kill(1)` check assumed an init process that the test
+image does not have. 273/273 tests pass.

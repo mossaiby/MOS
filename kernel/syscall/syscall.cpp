@@ -400,7 +400,37 @@ static int64_t sys_debug_log(uint64_t ustr, uint64_t, uint64_t, uint64_t, uint64
     return 0;
 }
 
+static int64_t sys_getcred(uint64_t ucred, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+    const proc::Cred& c = proc::current()->cred;
+    mos_cred out{};
+    out.uid = c.uid; out.euid = c.euid; out.suid = c.suid;
+    out.gid = c.gid; out.egid = c.egid; out.sgid = c.sgid;
+    out.ngroups = c.ngroups;
+    out.umask = c.umask;
+    for (uint32_t i = 0; i < c.ngroups && i < MOS_NGROUPS; i++) out.groups[i] = c.groups[i];
+    return copy_to_user((void*)ucred, &out, sizeof out);
+}
+
+static int64_t sys_setuid(uint64_t uid, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+    return proc::sys_setuid((uint32_t)uid);
+}
+static int64_t sys_setgid(uint64_t gid, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+    return proc::sys_setgid((uint32_t)gid);
+}
+static int64_t sys_setgroups(uint64_t n, uint64_t ulist, uint64_t, uint64_t, uint64_t, uint64_t) {
+    if (n > MOS_NGROUPS) return -MOS_EINVAL;
+    uint32_t list[MOS_NGROUPS];
+    if (n && copy_from_user(list, (const void*)ulist, n * sizeof(uint32_t)) < 0) return -MOS_EFAULT;
+    return proc::sys_setgroups((uint32_t)n, list);
+}
+static int64_t sys_umask(uint64_t mask, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+    return proc::sys_umask((uint32_t)mask);
+}
+
 static int64_t sys_poweroff(uint64_t code, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+    // root, or a member of group "wheel" (gid 10): the desktop user may shut down
+    const proc::Cred* c = proc::current_cred();
+    if (!proc::is_root(c) && !proc::in_group(c, 10)) return -MOS_EPERM;
     kern::kprintf("MOS: power off requested by pid %d (code %lu)\n", proc::current()->pid, code);
     fs::sync_all();                  // write-back cache and journal checkpoint
     kern::qemu_exit((uint32_t)code); // test harness
@@ -433,6 +463,11 @@ void register_process_syscalls() {
     register_syscall(SYS_WAITPID, sys_waitpid);
     register_syscall(SYS_KILL, sys_kill);
     register_syscall(SYS_FORK, sys_fork);
+    register_syscall(SYS_GETCRED, sys_getcred);
+    register_syscall(SYS_SETUID, sys_setuid);
+    register_syscall(SYS_SETGID, sys_setgid);
+    register_syscall(SYS_SETGROUPS, sys_setgroups);
+    register_syscall(SYS_UMASK, sys_umask);
     register_syscall(SYS_SET_AFFINITY, sys_set_affinity);
     register_syscall(SYS_GET_AFFINITY, sys_get_affinity);
     register_syscall(SYS_GETCPU, sys_getcpu);

@@ -10,6 +10,10 @@
  *   mosfs rm     IMG PATH                 remove a file or empty directory
  *   mosfs import IMG HOSTDIR [PATH]       recursively copy a host directory tree in
  *   mosfs check  IMG                      consistency check (exit 1 on errors)
+ *   mosfs chmod  IMG MODE PATH            set permission bits (octal, e.g. 4755)
+ *   mosfs chown  IMG UID:GID PATH         set owner and group (numeric)
+ * New files get mode 0755 if they are ELF executables or scripts (#!), else 0644;
+ * directories 0755; owner root (0:0). Host permission bits are not copied.
  * Options: --offset BYTES  (MOSFS starts at that offset inside IMG, e.g. a disk image) */
 #define _GNU_SOURCE
 #include <stdio.h>
@@ -89,9 +93,11 @@ static int put_file(const char* host, const char* path) {
         int r = mosfs_truncate(&g_fs, ino, 0);
         if (r) { fclose(f); return r; }
     } else {
-        struct stat st;
-        stat(host, &st);
-        int r = mosfs_create(&g_fs, path, MOSFS_TYPE_FILE | (st.st_mode & 0777), &ino);
+        unsigned char magic[4] = {0};
+        size_t got = fread(magic, 1, 4, f);
+        rewind(f);
+        int exe = (got == 4 && !memcmp(magic, "\x7f" "ELF", 4)) || (got >= 2 && magic[0] == '#' && magic[1] == '!');
+        int r = mosfs_create(&g_fs, path, MOSFS_TYPE_FILE | (exe ? 0755 : 0644), &ino);
         if (r) { fclose(f); return r; }
     }
     static char buf[1 << 16];
@@ -140,7 +146,7 @@ int main(int argc, char** argv) {
     argc -= ai - 1;
     argv += ai - 1;
     if (argc < 3) {
-        fprintf(stderr, "usage: mosfs [--offset N] mkfs|info|ls|cat|put|get|mkdir|rm|import|check IMG ...\n");
+        fprintf(stderr, "usage: mosfs [--offset N] mkfs|info|ls|cat|put|get|mkdir|rm|import|check|chmod|chown IMG ...\n");
         return 2;
     }
     const char* cmd = argv[1];
@@ -170,7 +176,7 @@ int main(int argc, char** argv) {
         while (!r && mosfs_readdir(&g_fs, ino, &cookie, &e) == 1) {
             mosfs_inode in;
             mosfs_read_inode(&g_fs, e.inode, &in);
-            printf("%c %04o %10llu %s\n", e.type == MOS_FT_DIR ? 'd' : '-', in.mode & 0777,
+            printf("%c %04o %5u:%-5u %10llu %s\n", e.type == MOS_FT_DIR ? 'd' : '-', in.mode & 07777, in.uid, in.gid,
                    (unsigned long long)in.size, e.name);
         }
     } else if (!strcmp(cmd, "cat") && argc > 3) {
@@ -204,6 +210,19 @@ int main(int argc, char** argv) {
         if (r == -MOS_EISDIR) r = mosfs_rmdir(&g_fs, argv[3]);
     } else if (!strcmp(cmd, "import") && argc > 3) {
         r = import_dir(argv[3], argc > 4 ? argv[4] : "/");
+    } else if ((!strcmp(cmd, "chmod") || !strcmp(cmd, "chown")) && argc > 4) {
+        uint32_t ino;
+        mosfs_inode in;
+        r = mosfs_lookup(&g_fs, argv[4], &ino);
+        if (!r) r = mosfs_read_inode(&g_fs, ino, &in);
+        if (!r && !strcmp(cmd, "chmod")) {
+            in.mode = (uint16_t)((in.mode & MOSFS_TYPE_MASK) | (strtoul(argv[3], 0, 8) & MOSFS_PERM_MASK));
+        } else if (!r) {
+            char* colon = strchr(argv[3], ':');
+            in.uid = (uint16_t)strtoul(argv[3], 0, 10);
+            if (colon) in.gid = (uint16_t)strtoul(colon + 1, 0, 10);
+        }
+        if (!r) r = mosfs_write_inode(&g_fs, ino, &in);
     } else if (!strcmp(cmd, "check")) {
         int n = mosfs_check(&g_fs, report, 0);
         printf("mosfs: journal replayed %lu transaction(s), %d problem(s)\n", (unsigned long)g_fs.replayed, n);

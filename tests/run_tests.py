@@ -173,6 +173,21 @@ def check_inbound_tcp(results):
 
 
 MOSFS_OFFSET = 16384 * 512   # MOSFS partition start inside the disk image (tools/mkimage.py)
+ROOT_PASSWORD = os.environ.get("ROOT_PASSWORD", "root")   # build defaults (Makefile)
+USER_PASSWORD = os.environ.get("USER_PASSWORD", "user")
+
+
+def console_login(send, wait_for, user="root", password=None):
+    """Log in at the serial console (MOS login: / Password:). Returns True at the shell prompt."""
+    if password is None:
+        password = ROOT_PASSWORD if user == "root" else USER_PASSWORD
+    if not wait_for("MOS login:", 60):
+        return False
+    send(user)
+    if not wait_for("Password:", 15):
+        return False
+    send(password)
+    return wait_for("# " if user == "root" else "$ ", 20)
 
 
 def run_crash_recovery(build, results):
@@ -213,18 +228,29 @@ def run_crash_recovery(build, results):
                 buf.extend(b)
 
         threading.Thread(target=reader, daemon=True).start()
-        t0 = time.time()
-        while time.time() - t0 < 60 and b"$ " not in buf:
-            time.sleep(0.1)
+
+        def wait_buf(s, timeout):
+            t0 = time.time()
+            while time.time() - t0 < timeout:
+                if s.encode() in buf:
+                    return True
+                time.sleep(0.1)
+            return False
+
+        def send_line(s):
+            p.stdin.write((s + "\r").encode())
+            p.stdin.flush()
+
+        logged_in = console_login(send_line, wait_buf)
         log = buf.decode(errors="replace")
         if rnd > 0:   # this boot recovers from the previous power cut
             m = re.search(r"check after unclean shutdown: (\d+) problem", log)
             replay = re.search(r"journal replayed (\d+)", log)
-            ok = "$ " in log and (m is None or m.group(1) == "0")
+            ok = logged_in and (m is None or m.group(1) == "0")
             results.append(Result("crash_boot_after_cut_%d" % rnd, "fs", ok,
                                   "MOS: replayed %s transaction(s), check %s" %
                                   (replay.group(1) if replay else "0", m.group(1) + " problem(s)" if m else "skipped (clean)")))
-        if delay is not None and "$ " in log:
+        if delay is not None and logged_in:
             p.stdin.write((work(rnd) + "\r").encode())
             p.stdin.flush()
             time.sleep(delay)
@@ -281,7 +307,12 @@ def run_shell_session(build, results):
             time.sleep(0.1)
         return False
 
-    booted = wait_for("$ ", 60)
+    def send_line(s):
+        p.stdin.write((s + "\r").encode())
+        p.stdin.flush()
+
+    booted = console_login(send_line, lambda s, t: wait_for(s, t))
+    results.append(Result("console_login_root", "accounts", booted, "" if booted else text()[-300:]))
     # Kernel log lines share the serial console; let DHCP finish so its message cannot land
     # inside a command's output (the network commands need the address anyway).
     wait_for("[dhcp]", 15)
@@ -305,6 +336,17 @@ def run_shell_session(build, results):
         # process model: fork/exec/signals run as a child of the shell; ^C sends SIGINT
         ("ptest > /tmp/p.log; grep -c FAIL /tmp/p.log", "\n0\n"),
         ("kill -l", "15 SIGTERM"),
+        # users and permissions (root shell; passwords typed at the prompts, not echoed)
+        ("id", "uid=0(root) gid=0(root)"),
+        ("ls -l /etc/shadow", "-rw------- root   root"),
+        ("su user -c id", "uid=1000(user) gid=100(users) groups=100(users),10(wheel)"),
+        ("su user -c 'cat /etc/shadow'", "Permission denied"),
+        ("passwd user", "password updated", [("New password:", "mos-pw-2"), ("Retype new password:", "mos-pw-2")]),
+        ("login", "user@mos:/home/user", [("MOS login:", "user"), ("Password:", "mos-pw-2")]),
+        ("whoami; cat /etc/shadow", "Permission denied"),
+        ("su -c id", "authentication failure", [("Password:", "wrong-password")]),
+        ("su -c id", "uid=0(root)", [("Password:", ROOT_PASSWORD)]),
+        ("exit", "root@mos"),
         ("sleep 25", "^C", 1.0),
         ("echo status=$?", "status=130"),
         # SDK examples, compiled on the host with moscc / mosc++
@@ -327,7 +369,9 @@ def run_shell_session(build, results):
     ]
     for step in script:
         c, expect = step[0], step[1]
-        interrupt_after = step[2] if len(step) > 2 else None
+        extra = step[2] if len(step) > 2 else None
+        interrupt_after = extra if isinstance(extra, float) else None
+        answers = extra if isinstance(extra, list) else []
         if not booted:
             break
         mark = len(text())
@@ -339,9 +383,17 @@ def run_shell_session(build, results):
             time.sleep(interrupt_after)
             p.stdin.write(b"\x03")
             p.stdin.flush()
+        for prompt_text, answer in answers:   # answer interactive prompts (passwords...)
+            t1 = time.time()
+            while time.time() - t1 < 15 and prompt_text not in text()[mark:]:
+                time.sleep(0.1)
+            mark2 = len(text())
+            send_line(answer)
+            while len(text()) == mark2 and time.time() - t1 < 15:   # let the program read it
+                time.sleep(0.05)
         while time.time() - t0 < (10 if interrupt_after is not None else 30):
             out = text()[mark:]
-            if expect in out and (out.rstrip().endswith("$") or c.endswith("&")):
+            if expect in out and (out.rstrip().endswith(("$", "#")) or c.endswith("&")):
                 ok = True
                 break
             time.sleep(0.1)
