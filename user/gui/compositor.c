@@ -1,0 +1,745 @@
+/* MOS compositor and window manager (user space).
+ *
+ * Owns the framebuffer (SYS_FB_ACQUIRE), the input devices (SYS_INPUT_ATTACH, events
+ * arrive as port messages) and the port "compositor" that clients talk to (protocol:
+ * mos/compositor.h). Window surfaces are shared-memory objects created by the clients.
+ * One thread: every message is handled in order, then all damaged rectangles are
+ * composed bottom-to-top into a back buffer (decorations, client surfaces, cursor) and
+ * copied to the framebuffer.
+ *
+ * Window management: focus follows clicks, Alt+Tab cycles, Alt+F4 closes; title bars
+ * drag, minimise/maximise/close buttons, resize grip; desktop windows stay at the bottom,
+ * panels on top. A dead client's windows disappear (process-exit notifications). */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+#include <mos/mos.h>
+#include <mos/mosgui.h>
+#include <mos/compositor.h>
+
+#define TITLE MOS_WIN_TITLE_H
+#define BORDER MOS_WIN_BORDER
+#define MAX_WINDOWS 64
+#define MAX_CLIENTS 64
+#define MAX_DAMAGE 16
+
+typedef struct { int x0, y0, x1, y1; } rect; /* half-open */
+
+static int rempty(rect r) { return r.x1 <= r.x0 || r.y1 <= r.y0; }
+static rect rinter(rect a, rect b) {
+    rect r = {a.x0 > b.x0 ? a.x0 : b.x0, a.y0 > b.y0 ? a.y0 : b.y0, a.x1 < b.x1 ? a.x1 : b.x1, a.y1 < b.y1 ? a.y1 : b.y1};
+    return r;
+}
+static rect runite(rect a, rect b) {
+    if (rempty(a)) return b;
+    if (rempty(b)) return a;
+    rect r = {a.x0 < b.x0 ? a.x0 : b.x0, a.y0 < b.y0 ? a.y0 : b.y0, a.x1 > b.x1 ? a.x1 : b.x1, a.y1 > b.y1 ? a.y1 : b.y1};
+    return r;
+}
+static int rcontains(rect r, int x, int y) { return x >= r.x0 && x < r.x1 && y >= r.y0 && y < r.y1; }
+
+typedef struct {
+    int wid, pid;
+    unsigned flags;
+    int x, y, w, h;          /* client area */
+    uint32_t* surface;       /* our mapping of the client's shared memory */
+    int minimized, maximized;
+    int rx, ry, rw, rh;      /* geometry before maximising */
+    char title[64];
+} window;
+
+typedef struct { int pid, port; } client;
+
+static window* g_z[MAX_WINDOWS];   /* z-order, 0 = bottom */
+static int g_nwin, g_next_wid = 1;
+static window* g_focus;
+static client g_clients[MAX_CLIENTS];
+
+static uint32_t* g_fb;
+static int g_fb_pitch;             /* pixels */
+static uint32_t* g_back;
+static int g_w, g_h;
+static mgui_font* g_title_font;
+static rect g_damage[MAX_DAMAGE];
+static int g_ndamage;
+
+static int g_mx, g_my;
+static uint32_t g_buttons;
+enum { DRAG_NONE, DRAG_MOVE, DRAG_RESIZE };
+static int g_drag;
+static window* g_drag_win;
+static int g_drag_dx, g_drag_dy, g_resize_w, g_resize_h;
+static window* g_capture;
+static uint32_t g_mods;
+
+/* ---------------------------------------------------------------- helpers */
+static void damage(rect r) {
+    rect screen = {0, 0, g_w, g_h};
+    r = rinter(r, screen);
+    if (rempty(r)) return;
+    for (int i = 0; i < g_ndamage; i++) {
+        rect u = runite(g_damage[i], r);
+        long au = (long)(u.x1 - u.x0) * (u.y1 - u.y0);
+        long as = (long)(g_damage[i].x1 - g_damage[i].x0) * (g_damage[i].y1 - g_damage[i].y0) +
+                  (long)(r.x1 - r.x0) * (r.y1 - r.y0);
+        if (au <= as + as / 4) { g_damage[i] = u; return; }
+    }
+    if (g_ndamage < MAX_DAMAGE) { g_damage[g_ndamage++] = r; return; }
+    for (int i = 1; i < g_ndamage; i++) g_damage[0] = runite(g_damage[0], g_damage[i]);
+    g_damage[0] = runite(g_damage[0], r);
+    g_ndamage = 1;
+}
+
+static rect outer(const window* w) {
+    rect r = {w->x, w->y, w->x + w->w, w->y + w->h};
+    if (w->flags & MOS_WIN_DECORATED) { r.x0 -= BORDER; r.y0 -= TITLE + BORDER; r.x1 += BORDER; r.y1 += BORDER; }
+    return r;
+}
+static rect client_rect(const window* w) { rect r = {w->x, w->y, w->x + w->w, w->y + w->h}; return r; }
+
+static window* find_window(int wid) {
+    for (int i = 0; i < g_nwin; i++) if (g_z[i]->wid == wid) return g_z[i];
+    return 0;
+}
+
+static client* find_client(int pid) {
+    for (int i = 0; i < MAX_CLIENTS; i++) if (g_clients[i].pid == pid) return &g_clients[i];
+    return 0;
+}
+
+static void send_to(int pid, mos_smsg* m, size_t len) {
+    client* c = find_client(pid);
+    if (c) mos_port_send(c->port, m, (unsigned)len); /* a client that does not read loses events */
+}
+
+static void push_event(window* w, mos_event e) {
+    mos_smsg m;
+    m.type = SMSG_EVENT;
+    m.seq = 0;
+    e.wid = w->wid;
+    m.event = e;
+    send_to(w->pid, &m, offsetof(mos_smsg, entries));
+}
+
+static void notify_panels(void) {
+    for (int i = 0; i < g_nwin; i++) {
+        if (!(g_z[i]->flags & MOS_WIN_PANEL)) continue;
+        mos_event e;
+        memset(&e, 0, sizeof e);
+        e.type = MOS_EV_WINLIST;
+        push_event(g_z[i], e);
+    }
+}
+
+static int z_index(window* w) {
+    for (int i = 0; i < g_nwin; i++) if (g_z[i] == w) return i;
+    return -1;
+}
+
+static void z_remove(window* w) {
+    int i = z_index(w);
+    if (i < 0) return;
+    memmove(&g_z[i], &g_z[i + 1], sizeof(window*) * (size_t)(g_nwin - i - 1));
+    g_nwin--;
+}
+
+/* Keep z-order bands: desktop windows at the bottom, panels at the top. */
+static void raise_window(window* w) {
+    z_remove(w);
+    int pos;
+    if (w->flags & MOS_WIN_DESKTOP) pos = 0;
+    else if (w->flags & MOS_WIN_PANEL) pos = g_nwin;
+    else {
+        pos = g_nwin;
+        for (int i = 0; i < g_nwin; i++) if (g_z[i]->flags & MOS_WIN_PANEL) { pos = i; break; }
+    }
+    memmove(&g_z[pos + 1], &g_z[pos], sizeof(window*) * (size_t)(g_nwin - pos));
+    g_z[pos] = w;
+    g_nwin++;
+    damage(outer(w));
+}
+
+static void set_focus(window* w) {
+    if (w == g_focus) return;
+    mos_event e;
+    memset(&e, 0, sizeof e);
+    e.type = MOS_EV_FOCUS;
+    if (g_focus) { e.button = 0; push_event(g_focus, e); damage(outer(g_focus)); }
+    g_focus = w;
+    if (w) { e.button = 1; push_event(w, e); damage(outer(w)); }
+    notify_panels();
+}
+
+static void focus_top(void) {
+    window* best = 0;
+    for (int i = 0; i < g_nwin; i++)
+        if (!g_z[i]->minimized && !(g_z[i]->flags & (MOS_WIN_PANEL | MOS_WIN_DESKTOP))) best = g_z[i];
+    set_focus(best);
+}
+
+/* ---------------------------------------------------------------- drawing */
+static mgui_canvas back_canvas(rect clip) {
+    mgui_canvas c = {g_back, g_w, g_h, g_w, clip.x0, clip.y0, clip.x1, clip.y1};
+    return c;
+}
+
+static void fill(rect clip, rect r, uint32_t col) {
+    r = rinter(r, clip);
+    for (int y = r.y0; y < r.y1; y++) {
+        uint32_t* p = g_back + (long)y * g_w;
+        for (int x = r.x0; x < r.x1; x++) p[x] = col;
+    }
+}
+
+static rect button_rect(const window* w, int idx) { /* 0 close, 1 maximise, 2 minimise, right to left */
+    int bx = w->x + w->w - 20 - idx * 22, by = w->y - TITLE + 3;
+    rect r = {bx, by, bx + 18, by + 18};
+    return r;
+}
+
+static void draw_decoration(rect clip, const window* w) {
+    int focused = w == g_focus;
+    rect o = outer(w);
+    uint32_t border = focused ? 0x2F5F9F : 0x5A5A64, bar = focused ? 0x3A72C0 : 0x6E6E78;
+    rect e1 = {o.x0, o.y0, o.x1, o.y0 + BORDER}, e2 = {o.x0, o.y1 - BORDER, o.x1, o.y1};
+    rect e3 = {o.x0, o.y0, o.x0 + BORDER, o.y1}, e4 = {o.x1 - BORDER, o.y0, o.x1, o.y1};
+    fill(clip, e1, border); fill(clip, e2, border); fill(clip, e3, border); fill(clip, e4, border);
+    rect tb = {w->x, w->y - TITLE, w->x + w->w, w->y};
+    /* title bar: vertical gradient */
+    for (int y = tb.y0; y < tb.y1; y++) {
+        int k = (y - tb.y0) * 24 / TITLE;
+        uint32_t c = bar + (uint32_t)((12 - k) * 0x010101 * (focused ? 1 : 0));
+        rect row = {tb.x0, y, tb.x1, y + 1};
+        fill(clip, row, c);
+    }
+    rect hl = {tb.x0, tb.y0, tb.x1, tb.y0 + 1};
+    fill(clip, hl, focused ? 0x5A92E0 : 0x8A8A94);
+    rect tclip = rinter(clip, (rect){tb.x0, tb.y0, tb.x1 - 70, tb.y1});
+    mgui_canvas c = back_canvas(tclip);
+    int th = mgui_font_height(g_title_font);
+    mgui_draw_text(&c, g_title_font, w->x + 8, w->y - TITLE + (TITLE - th) / 2, w->title, 0xFFFFFF);
+    static const uint32_t bcol[3] = {0xC84040, 0x4A8A4A, 0x9A8A3A};
+    for (int i = 0; i < 3; i++) {
+        if (i == 1 && !(w->flags & MOS_WIN_RESIZABLE)) continue;
+        rect b = button_rect(w, i);
+        fill(clip, b, bcol[i]);
+        int cx = b.x0 + 5, cy = b.y0 + 5;
+        if (i == 0) {
+            for (int k = 0; k < 8; k++) {
+                rect p1 = {cx + k, cy + k, cx + k + 1, cy + k + 1}, p2 = {cx + 7 - k, cy + k, cx + 8 - k, cy + k + 1};
+                fill(clip, p1, 0xFFFFFF);
+                fill(clip, p2, 0xFFFFFF);
+            }
+        } else if (i == 1) {
+            rect s1 = {cx, cy, cx + 8, cy + 2}, s2 = {cx, cy + 7, cx + 8, cy + 8};
+            rect s3 = {cx, cy, cx + 1, cy + 8}, s4 = {cx + 7, cy, cx + 8, cy + 8};
+            fill(clip, s1, 0xFFFFFF); fill(clip, s2, 0xFFFFFF); fill(clip, s3, 0xFFFFFF); fill(clip, s4, 0xFFFFFF);
+        } else {
+            rect u = {cx, cy + 6, cx + 8, cy + 8};
+            fill(clip, u, 0xFFFFFF);
+        }
+    }
+    if (w->flags & MOS_WIN_RESIZABLE)
+        for (int k = 0; k < 3; k++) {
+            rect g = {w->x + w->w - 3 - k * 4, w->y + w->h - 3, w->x + w->w - 1 - k * 4, w->y + w->h - 1};
+            fill(clip, g, 0x909090);
+        }
+}
+
+static void draw_client(rect clip, const window* w) {
+    rect r = rinter(clip, client_rect(w));
+    for (int y = r.y0; y < r.y1; y++)
+        memcpy(g_back + (long)y * g_w + r.x0, w->surface + (long)(y - w->y) * w->w + (r.x0 - w->x),
+               (size_t)(r.x1 - r.x0) * 4);
+}
+
+static const char* const k_cursor[19] = {
+    "X           ", "XX          ", "X.X         ", "X..X        ", "X...X       ", "X....X      ",
+    "X.....X     ", "X......X    ", "X.......X   ", "X........X  ", "X.........X ", "X......XXXXX",
+    "X...X..X    ", "X..XX..X    ", "X.X  X..X   ", "XX   X..X   ", "X     X..X  ", "      X..X  ",
+    "       XX   "};
+static rect cursor_rect(void) { rect r = {g_mx, g_my, g_mx + 12, g_my + 19}; return r; }
+
+static void draw_cursor(rect clip) {
+    for (int r = 0; r < 19; r++)
+        for (int c = 0; c < 12; c++) {
+            char ch = k_cursor[r][c];
+            int x = g_mx + c, y = g_my + r;
+            if (ch != ' ' && rcontains(clip, x, y)) g_back[(long)y * g_w + x] = ch == 'X' ? 0x000000 : 0xFFFFFF;
+        }
+}
+
+static void compose(rect r) {
+    fill(r, r, 0x1E2A3A);
+    for (int i = 0; i < g_nwin; i++) {
+        window* w = g_z[i];
+        if (w->minimized || rempty(rinter(outer(w), r))) continue;
+        if (w->flags & MOS_WIN_DECORATED) draw_decoration(r, w);
+        draw_client(r, w);
+    }
+    if (g_drag == DRAG_RESIZE && g_drag_win) {
+        window* w = g_drag_win;
+        rect o = {w->x, w->y, w->x + g_resize_w, w->y + g_resize_h};
+        rect a = {o.x0, o.y0, o.x1, o.y0 + 1}, b = {o.x0, o.y1 - 1, o.x1, o.y1};
+        rect c = {o.x0, o.y0, o.x0 + 1, o.y1}, d = {o.x1 - 1, o.y0, o.x1, o.y1};
+        fill(r, a, 0xFFFFFF); fill(r, b, 0xFFFFFF); fill(r, c, 0xFFFFFF); fill(r, d, 0xFFFFFF);
+    }
+    draw_cursor(r);
+    for (int y = r.y0; y < r.y1; y++)
+        memcpy(g_fb + (long)y * g_fb_pitch + r.x0, g_back + (long)y * g_w + r.x0, (size_t)(r.x1 - r.x0) * 4);
+}
+
+/* ---------------------------------------------------------------- window management */
+enum { HIT_NONE, HIT_CLIENT, HIT_TITLE, HIT_CLOSE, HIT_MAX, HIT_MIN, HIT_RESIZE };
+
+static window* window_at(int x, int y, int* hit) {
+    for (int i = g_nwin - 1; i >= 0; i--) {
+        window* w = g_z[i];
+        if (w->minimized) continue;
+        rect o = outer(w), c = client_rect(w);
+        if (!rcontains(o, x, y)) continue;
+        if ((w->flags & MOS_WIN_RESIZABLE) && x >= c.x1 - 12 && y >= c.y1 - 12) *hit = HIT_RESIZE;
+        else if (rcontains(c, x, y)) *hit = HIT_CLIENT;
+        else if (rcontains(button_rect(w, 0), x, y)) *hit = HIT_CLOSE;
+        else if ((w->flags & MOS_WIN_RESIZABLE) && rcontains(button_rect(w, 1), x, y)) *hit = HIT_MAX;
+        else if (rcontains(button_rect(w, 2), x, y)) *hit = HIT_MIN;
+        else if (y < c.y0) *hit = HIT_TITLE;
+        else *hit = HIT_NONE;
+        return w;
+    }
+    *hit = HIT_NONE;
+    return 0;
+}
+
+static void send_simple(window* w, uint32_t type) {
+    mos_event e;
+    memset(&e, 0, sizeof e);
+    e.type = type;
+    push_event(w, e);
+}
+
+static void send_resize(window* w, int nw, int nh) {
+    mos_event e;
+    memset(&e, 0, sizeof e);
+    e.type = MOS_EV_RESIZE;
+    e.w = (uint32_t)nw;
+    e.h = (uint32_t)nh;
+    push_event(w, e);
+}
+
+static void toggle_maximize(window* w) {
+    if (!(w->flags & MOS_WIN_RESIZABLE)) return;
+    damage(outer(w));
+    if (!w->maximized) {
+        w->rx = w->x; w->ry = w->y; w->rw = w->w; w->rh = w->h;
+        int panel_h = 0;
+        for (int i = 0; i < g_nwin; i++)
+            if ((g_z[i]->flags & MOS_WIN_PANEL) && g_z[i]->y > g_h / 2) panel_h = g_h - g_z[i]->y;
+        w->x = BORDER;
+        w->y = TITLE + BORDER;
+        w->maximized = 1;
+        send_resize(w, g_w - 2 * BORDER, g_h - panel_h - TITLE - 2 * BORDER);
+    } else {
+        w->x = w->rx;
+        w->y = w->ry;
+        w->maximized = 0;
+        send_resize(w, w->rw, w->rh);
+    }
+    damage(outer(w));
+}
+
+static void minimize(window* w) {
+    w->minimized = 1;
+    damage(outer(w));
+    if (g_focus == w) focus_top();
+    notify_panels();
+}
+
+static void mouse_event_to(window* w, uint32_t type, int wheel) {
+    mos_event e;
+    memset(&e, 0, sizeof e);
+    e.type = type;
+    e.x = g_mx - w->x;
+    e.y = g_my - w->y;
+    e.button = g_buttons;
+    e.wheel = wheel;
+    e.mods = g_mods;
+    push_event(w, e);
+}
+
+static void handle_mouse(const mos_kmsg_mouse* in) {
+    int ox = g_mx, oy = g_my;
+    rect old_cursor = cursor_rect();
+    if (in->absolute) {
+        g_mx = (int)((uint64_t)in->ax * (uint64_t)g_w / 65536);
+        g_my = (int)((uint64_t)in->ay * (uint64_t)g_h / 65536);
+    } else {
+        g_mx += in->dx;
+        g_my += in->dy;
+    }
+    if (g_mx < 0) g_mx = 0;
+    if (g_my < 0) g_my = 0;
+    if (g_mx >= g_w) g_mx = g_w - 1;
+    if (g_my >= g_h) g_my = g_h - 1;
+    g_mods = in->mods;
+    int moved = g_mx != ox || g_my != oy;
+    if (moved) { damage(old_cursor); damage(cursor_rect()); }
+    uint32_t pressed = in->buttons & ~g_buttons, released = g_buttons & ~in->buttons;
+    g_buttons = in->buttons;
+    int hit;
+    if (moved) {
+        if (g_drag == DRAG_MOVE && g_drag_win) {
+            damage(outer(g_drag_win));
+            g_drag_win->x = g_mx - g_drag_dx;
+            g_drag_win->y = g_my - g_drag_dy;
+            if (g_drag_win->y < TITLE + BORDER) g_drag_win->y = TITLE + BORDER;
+            damage(outer(g_drag_win));
+        } else if (g_drag == DRAG_RESIZE && g_drag_win) {
+            window* w = g_drag_win;
+            rect a = {w->x, w->y, w->x + g_resize_w + 1, w->y + g_resize_h + 1};
+            damage(a);
+            g_resize_w = g_mx - w->x + 1;
+            g_resize_h = g_my - w->y + 1;
+            if (g_resize_w < 80) g_resize_w = 80;
+            if (g_resize_h < 40) g_resize_h = 40;
+            rect b = {w->x, w->y, w->x + g_resize_w + 1, w->y + g_resize_h + 1};
+            damage(b);
+        } else {
+            window* w = g_capture ? g_capture : window_at(g_mx, g_my, &hit);
+            if (w && (g_capture || hit == HIT_CLIENT)) mouse_event_to(w, MOS_EV_MOUSE_MOVE, 0);
+        }
+    }
+    if (pressed) {
+        window* w = window_at(g_mx, g_my, &hit);
+        if (w) {
+            if (!(w->flags & MOS_WIN_PANEL)) {
+                if (!(w->flags & MOS_WIN_DESKTOP)) raise_window(w);
+                set_focus(w);
+            }
+            switch (hit) {
+            case HIT_CLIENT: g_capture = w; mouse_event_to(w, MOS_EV_MOUSE_DOWN, 0); break;
+            case HIT_TITLE:
+                if (!w->maximized) {
+                    g_drag = DRAG_MOVE;
+                    g_drag_win = w;
+                    g_drag_dx = g_mx - w->x;
+                    g_drag_dy = g_my - w->y;
+                }
+                break;
+            case HIT_RESIZE:
+                g_drag = DRAG_RESIZE;
+                g_drag_win = w;
+                g_resize_w = w->w;
+                g_resize_h = w->h;
+                break;
+            case HIT_CLOSE: send_simple(w, MOS_EV_CLOSE); break;
+            case HIT_MAX: toggle_maximize(w); break;
+            case HIT_MIN: minimize(w); break;
+            default: break;
+            }
+        }
+    }
+    if (released) {
+        if (g_drag == DRAG_RESIZE && g_drag_win) {
+            rect a = {g_drag_win->x, g_drag_win->y, g_drag_win->x + g_resize_w + 1, g_drag_win->y + g_resize_h + 1};
+            damage(a);
+            send_resize(g_drag_win, g_resize_w, g_resize_h);
+        }
+        if (g_drag != DRAG_NONE) {
+            g_drag = DRAG_NONE;
+            g_drag_win = 0;
+        } else if (g_capture) {
+            mouse_event_to(g_capture, MOS_EV_MOUSE_UP, 0);
+        }
+        if (!g_buttons) g_capture = 0;
+    }
+    if (in->wheel) {
+        window* w = window_at(g_mx, g_my, &hit);
+        if (w && hit == HIT_CLIENT) mouse_event_to(w, MOS_EV_MOUSE_WHEEL, in->wheel);
+    }
+}
+
+static void cycle_focus(void) { /* Alt+Tab: bring the bottom-most normal window to the top */
+    for (int i = 0; i < g_nwin; i++) {
+        window* w = g_z[i];
+        if (w->flags & (MOS_WIN_DESKTOP | MOS_WIN_PANEL)) continue;
+        if (w == g_focus && g_nwin > 1) continue;
+        w->minimized = 0;
+        raise_window(w);
+        set_focus(w);
+        notify_panels();
+        return;
+    }
+}
+
+static void handle_key(const mos_kmsg_key* in) {
+    g_mods = in->mods;
+    if (in->pressed && (in->mods & MOS_MOD_ALT) && in->key == MOS_KEY_TAB) { cycle_focus(); return; }
+    if (in->pressed && (in->mods & MOS_MOD_ALT) && in->key == MOS_KEY_F1 + 3 && g_focus) {
+        send_simple(g_focus, MOS_EV_CLOSE);
+        return;
+    }
+    if (!g_focus) return;
+    mos_event e;
+    memset(&e, 0, sizeof e);
+    e.type = in->pressed ? MOS_EV_KEY_DOWN : MOS_EV_KEY_UP;
+    e.key = in->key;
+    e.ch = in->ch;
+    e.mods = in->mods;
+    push_event(g_focus, e);
+}
+
+/* ---------------------------------------------------------------- client requests */
+static void destroy_window(window* w) {
+    damage(outer(w));
+    z_remove(w);
+    if (g_capture == w) g_capture = 0;
+    if (g_drag_win == w) { g_drag_win = 0; g_drag = DRAG_NONE; }
+    int was_focus = g_focus == w;
+    if (was_focus) g_focus = 0;
+    mos_shm_unmap(w->surface);
+    free(w);
+    if (was_focus) focus_top();
+    notify_panels();
+}
+
+static void reply(int pid, mos_smsg* m) { send_to(pid, m, offsetof(mos_smsg, entries)); }
+
+static void req_create(int pid, const mos_cmsg* m) {
+    mos_smsg r;
+    memset(&r, 0, sizeof r);
+    r.type = SMSG_CREATED;
+    r.seq = m->seq;
+    int w = (int)m->w, h = (int)m->h;
+    unsigned flags = m->params.flags;
+    uint32_t* surface = 0;
+    if (g_nwin >= MAX_WINDOWS || w <= 0 || h <= 0 || w > g_w || h > g_h) r.result = -MOS_EINVAL;
+    else {
+        mos_map_info info;
+        surface = (uint32_t*)mos_shm_map(m->shm, &info);
+        if (!surface) r.result = -MOS_EACCES;
+        else if (info.size < (uint64_t)w * h * 4) { mos_shm_unmap(surface); surface = 0; r.result = -MOS_EINVAL; }
+    }
+    if (!surface) { reply(pid, &r); return; }
+    window* win = (window*)calloc(1, sizeof *win);
+    win->wid = g_next_wid++;
+    win->pid = pid;
+    win->flags = flags;
+    win->w = w;
+    win->h = h;
+    win->surface = surface;
+    strncpy(win->title, m->params.title, sizeof win->title - 1);
+    static int cascade;
+    if (flags & MOS_WIN_DESKTOP) {
+        win->x = win->y = 0;
+    } else if (m->params.x < 0 || m->params.y < 0) {
+        win->x = 150 + (cascade % 8) * 32;
+        win->y = 60 + (cascade % 8) * 28;
+        cascade++;
+        if (win->x + w > g_w) win->x = g_w > w ? (g_w - w) / 2 : 0;
+        if (win->y + h > g_h) win->y = g_h > h ? (g_h - h) / 2 : TITLE + BORDER;
+    } else {
+        win->x = m->params.x;
+        win->y = m->params.y;
+    }
+    win->minimized = (flags & MOS_WIN_HIDDEN) != 0;
+    g_z[g_nwin++] = win;
+    raise_window(win);
+    r.result = win->wid;
+    r.x = win->x;
+    r.y = win->y;
+    r.w = (uint32_t)w;
+    r.h = (uint32_t)h;
+    reply(pid, &r);
+    if (!(flags & (MOS_WIN_PANEL | MOS_WIN_DESKTOP)) && !win->minimized) set_focus(win);
+    else notify_panels();
+}
+
+static void req_attach(int pid, const mos_cmsg* m) {
+    mos_smsg r;
+    memset(&r, 0, sizeof r);
+    r.type = SMSG_ATTACHED;
+    r.seq = m->seq;
+    window* w = find_window(m->wid);
+    int nw = (int)m->w, nh = (int)m->h;
+    if (!w || w->pid != pid || nw <= 0 || nh <= 0 || nw > g_w || nh > g_h) {
+        r.result = -MOS_EINVAL;
+    } else {
+        mos_map_info info;
+        uint32_t* s = (uint32_t*)mos_shm_map(m->shm, &info);
+        if (!s || info.size < (uint64_t)nw * nh * 4) {
+            if (s) mos_shm_unmap(s);
+            r.result = -MOS_EACCES;
+        } else {
+            damage(outer(w));
+            mos_shm_unmap(w->surface);
+            w->surface = s;
+            w->w = nw;
+            w->h = nh;
+            damage(outer(w));
+        }
+    }
+    reply(pid, &r);
+}
+
+static void req_list(int pid, const mos_cmsg* m) {
+    mos_smsg r;
+    memset(&r, 0, sizeof r);
+    r.type = SMSG_LIST;
+    r.seq = m->seq;
+    int i = 0;
+    do {
+        r.count = 0;
+        for (; i < g_nwin && r.count < MOS_SMSG_LIST_MAX; i++) {
+            window* w = g_z[i];
+            mos_win_entry* e = &r.entries[r.count++];
+            e->wid = w->wid;
+            e->pid = w->pid;
+            e->flags = w->flags;
+            e->state = (w->minimized ? MOS_WINLIST_MINIMIZED : 0) | (w == g_focus ? MOS_WINLIST_FOCUSED : 0);
+            strncpy(e->title, w->title, sizeof e->title);
+        }
+        r.more = i < g_nwin;
+        send_to(pid, &r, offsetof(mos_smsg, entries) + r.count * sizeof(mos_win_entry));
+    } while (r.more);
+}
+
+static void req_activate(const mos_cmsg* m) {
+    window* w = find_window(m->wid);
+    if (!w) return;
+    int action = m->action;
+    if (action == MOS_ACT_TOGGLE) action = (w == g_focus && !w->minimized) ? MOS_ACT_MINIMIZE : MOS_ACT_RAISE;
+    if (action == MOS_ACT_MINIMIZE) {
+        minimize(w);
+    } else {
+        w->minimized = 0;
+        raise_window(w);
+        set_focus(w);
+        notify_panels();
+    }
+}
+
+static void handle_client(int pid, const mos_cmsg* m) {
+    window* w = find_window(m->wid);
+    int own = w && w->pid == pid;
+    switch (m->type) {
+    case CMSG_HELLO: {
+        client* c = find_client(pid);
+        if (!c) c = find_client(0);
+        if (!c) return;
+        c->pid = pid;
+        c->port = m->port;
+        mos_smsg r;
+        memset(&r, 0, sizeof r);
+        r.type = SMSG_WELCOME;
+        r.w = (uint32_t)g_w;
+        r.h = (uint32_t)g_h;
+        reply(pid, &r);
+        break;
+    }
+    case CMSG_CREATE: req_create(pid, m); break;
+    case CMSG_DESTROY: if (own) destroy_window(w); break;
+    case CMSG_PRESENT:
+        if (own && !w->minimized) {
+            rect r = client_rect(w);
+            if (m->w && m->h) {
+                rect s = {w->x + m->x, w->y + m->y, w->x + m->x + (int)m->w, w->y + m->y + (int)m->h};
+                r = rinter(r, s);
+            }
+            damage(r);
+        }
+        break;
+    case CMSG_TITLE:
+        if (own) {
+            strncpy(w->title, m->title, sizeof w->title - 1);
+            w->title[sizeof w->title - 1] = 0;
+            damage(outer(w));
+            notify_panels();
+        }
+        break;
+    case CMSG_MOVE:
+        if (own) {
+            damage(outer(w));
+            w->x = m->x;
+            w->y = m->y;
+            damage(outer(w));
+        }
+        break;
+    case CMSG_ATTACH: req_attach(pid, m); break;
+    case CMSG_LIST: req_list(pid, m); break;
+    case CMSG_ACTIVATE: req_activate(m); break;
+    case CMSG_SCREEN: {
+        mos_smsg r;
+        memset(&r, 0, sizeof r);
+        r.type = SMSG_SCREEN;
+        r.seq = m->seq;
+        r.screen.width = (uint32_t)g_w;
+        r.screen.height = (uint32_t)g_h;
+        r.screen.bpp = 32;
+        r.screen.windows = (uint32_t)g_nwin;
+        reply(pid, &r);
+        break;
+    }
+    }
+}
+
+static void client_exited(int pid) {
+    for (int i = g_nwin - 1; i >= 0; i--)
+        if (i < g_nwin && g_z[i]->pid == pid) destroy_window(g_z[i]);
+    client* c = find_client(pid);
+    if (c) c->pid = c->port = 0;
+}
+
+static void handle_message(const void* buf, int len, int sender) {
+    if (sender == 0) { /* kernel: input and process exits */
+        uint32_t type = *(const uint32_t*)buf;
+        if (type == MOS_KMSG_KEY && len >= (int)sizeof(mos_kmsg_key)) handle_key((const mos_kmsg_key*)buf);
+        else if (type == MOS_KMSG_MOUSE && len >= (int)sizeof(mos_kmsg_mouse)) handle_mouse((const mos_kmsg_mouse*)buf);
+        else if (type == MOS_KMSG_PROC_EXIT) client_exited(((const mos_kmsg_exit*)buf)->pid);
+        return;
+    }
+    if (len >= (int)offsetof(mos_cmsg, params)) {
+        mos_cmsg m;
+        memset(&m, 0, sizeof m);
+        memcpy(&m, buf, (size_t)len < sizeof m ? (size_t)len : sizeof m);
+        m.params.title[sizeof m.params.title - 1] = 0;
+        handle_client(sender, &m);
+    }
+}
+
+int main(void) {
+    mos_map_info fb;
+    if (mos_fb_acquire(&fb)) {
+        perror("compositor: framebuffer");
+        return 1;
+    }
+    if (fb.bpp != 32) { fprintf(stderr, "compositor: need a 32 bpp framebuffer\n"); return 1; }
+    g_fb = (uint32_t*)(uintptr_t)fb.addr;
+    g_fb_pitch = (int)(fb.pitch / 4);
+    g_w = (int)fb.width;
+    g_h = (int)fb.height;
+    g_back = (uint32_t*)malloc((size_t)g_w * g_h * 4);
+    int port = mos_port_create(MOS_COMPOSITOR_PORT, 512 * 1024);
+    if (!g_back || port < 0 || mos_input_attach(port) || mos_proc_watch(port)) {
+        perror("compositor: setup");
+        return 1;
+    }
+    g_title_font = mgui_font_ui_bold();
+    g_mx = g_w / 2;
+    g_my = g_h / 2;
+    rect all = {0, 0, g_w, g_h};
+    damage(all);
+    printf("compositor: %dx%d, port %d, %s titles\n", g_w, g_h, port, g_title_font ? "TrueType" : "bitmap");
+    static uint8_t buf[MOS_PORT_MSG_MAX];
+    for (;;) {
+        for (int i = 0; i < g_ndamage; i++) compose(g_damage[i]);
+        g_ndamage = 0;
+        mos_port_msg_info info;
+        int n = mos_port_recv(port, buf, sizeof buf, 0, &info); /* wait for work */
+        while (n >= 0) {
+            handle_message(buf, n, info.sender_pid);
+            n = mos_port_recv(port, buf, sizeof buf, MOS_PORT_NOWAIT, &info); /* drain before drawing */
+        }
+    }
+}

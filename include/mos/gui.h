@@ -1,9 +1,9 @@
-/* MOS window system ABI (kernel compositor <-> applications).
+/* MOS window system types (applications <-> /bin/compositor, see mos/compositor.h).
  *
- * Every window owns a 32-bit XRGB surface that is mapped into the owning process.
- * Applications draw into it and call SYS_WIN_PRESENT; the compositor copies it to
- * the screen together with the window decoration. Input arrives through the
- * per-window event queue (SYS_WIN_EVENT). */
+ * Every window owns a 32-bit XRGB surface in shared memory, mapped into the owning
+ * process and the compositor. Applications draw into it and present a rectangle; the
+ * compositor copies it to the screen together with the window decoration. Input
+ * arrives as mos_event messages on the application's port. Use libmosgui. */
 #ifndef MOS_GUI_H
 #define MOS_GUI_H
 #include <stdint.h>
@@ -95,7 +95,7 @@ typedef struct {
     int32_t wheel;
 } mos_event;
 
-/* window list entry (SYS_WIN_LIST) */
+/* window list entry (CMSG_LIST) */
 typedef struct {
     int32_t wid;
     int32_t pid;
@@ -107,7 +107,7 @@ typedef struct {
 #define MOS_WINLIST_MINIMIZED 1
 #define MOS_WINLIST_FOCUSED   2
 
-/* SYS_WIN_ACTIVATE actions */
+/* CMSG_ACTIVATE actions */
 #define MOS_ACT_RAISE    0
 #define MOS_ACT_MINIMIZE 1
 #define MOS_ACT_TOGGLE   2   /* raise if hidden or not focused, minimise if focused */

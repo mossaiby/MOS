@@ -6,6 +6,7 @@
 #include <stdarg.h>
 #include "mos_common.h"
 #include "mosfs_core.h"
+#include <mos/mosgui.h>
 
 static int g_failed;
 #define TEST(sub, name, cond)                                                       \
@@ -360,8 +361,71 @@ static void test_journal_basics(void) {
     free(g_disk);
 }
 
+/* ---- TrueType rasteriser (libgui/ttf.c) */
+/* ttf.c falls back to the bitmap font when no TrueType font is given; not used here. */
+int mgui_text(mgui_canvas* c, int x, int y, const char* s, uint32_t color) {
+    (void)c; (void)x; (void)y; (void)color;
+    return (int)strlen(s) * 8;
+}
+
+static uint32_t g_img[128 * 96];
+
+static mgui_canvas blank(void) {
+    for (int i = 0; i < 128 * 96; i++) g_img[i] = 0xFFFFFF;
+    mgui_canvas c = {g_img, 128, 96, 128, 0, 0, 128, 96};
+    return c;
+}
+
+static int dark(int x, int y) { return (g_img[y * 128 + x] & 0xFF) < 128; }
+
+static int runs(int y) { /* dark runs along a row */
+    int n = 0;
+    for (int x = 0; x < 128; x++) if (dark(x, y) && (x == 0 || !dark(x - 1, y))) n++;
+    return n;
+}
+
+static int dark_rows_above(int y_limit) {
+    int n = 0;
+    for (int y = 0; y < y_limit; y++)
+        for (int x = 0; x < 128; x++) n += dark(x, y);
+    return n;
+}
+
+static void test_ttf(void) {
+    mgui_font* f = mgui_font_open("sysroot/usr/share/fonts/DejaVuSans.ttf", 32);
+    TEST("ttf", "load", f != 0);
+    if (!f) return;
+    int asc = mgui_font_ascent(f), h = mgui_font_height(f);
+    TEST("ttf", "metrics", asc >= 28 && asc <= 32 && h >= 34 && h <= 42);
+    int w = mgui_text_width(f, "Hello");
+    TEST("ttf", "advance_width", w >= 70 && w <= 95);
+    int base = 8 + asc; /* y of the baseline when drawing at y = 8 */
+    mgui_canvas c = blank();
+    mgui_draw_text(&c, f, 8, 8, "H", 0x000000);
+    /* cap height is 23 px: two stems, the crossbar 12..14 px above the baseline */
+    TEST("ttf", "glyph_H_shape", runs(base - 18) == 2 && runs(base - 13) == 1 && runs(base - 5) == 2 && runs(base + 3) == 0);
+    int grey = 0;
+    for (int i = 0; i < 128 * 96; i++) {
+        unsigned v = g_img[i] & 0xFF;
+        grey += v > 20 && v < 235;
+    }
+    TEST("ttf", "antialiased_edges", grey > 10);
+    c = blank();
+    mgui_draw_text(&c, f, 8, 8, "O", 0x000000);
+    TEST("ttf", "glyph_O_curves", runs(base - 11) == 2 && runs(base - 22) == 1);
+    /* U+00C5 (composite in DejaVu: A + ring) via UTF-8: ink above the cap height */
+    c = blank();
+    mgui_draw_text(&c, f, 8, 8, "A", 0x000000);
+    int plain = dark_rows_above(base - 24);
+    c = blank();
+    mgui_draw_text(&c, f, 8, 8, "\xC3\x85", 0x000000);
+    int ring = dark_rows_above(base - 24);
+    TEST("ttf", "utf8_composite_glyph", plain == 0 && ring > 10);
+}
+
 int main(void) {
     test_format();
+    test_ttf();
     test_mosfs();
     test_journal_basics();
     test_crash(0);

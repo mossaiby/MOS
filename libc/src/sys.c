@@ -224,6 +224,24 @@ int mos_gettid(void) { return (int)mos_syscall0(SYS_GETTID); }
 void mos_yield(void) { mos_syscall0(SYS_YIELD); }
 int sched_yield(void) { mos_syscall0(SYS_YIELD); return 0; }
 int mos_sleep_ms(unsigned ms) { return (int)mos_syscall1(SYS_SLEEP_MS, ms); }
+int mos_port_create(const char* name, unsigned cap) { return (int)R(mos_syscall2(SYS_PORT_CREATE, name, cap)); }
+int mos_port_destroy(int port) { return (int)R(mos_syscall1(SYS_PORT_DESTROY, port)); }
+int mos_port_lookup(const char* name) { return (int)R(mos_syscall1(SYS_PORT_LOOKUP, name)); }
+int mos_port_send(int port, const void* msg, unsigned len) { return (int)R(mos_syscall3(SYS_PORT_SEND, port, msg, len)); }
+int mos_port_recv(int port, void* buf, unsigned cap, unsigned timeout, mos_port_msg_info* info) {
+    return (int)R(mos_syscall5(SYS_PORT_RECV, port, buf, cap, timeout, info));
+}
+int mos_shm_create(unsigned long size) { return (int)R(mos_syscall1(SYS_SHM_CREATE, size)); }
+void* mos_shm_map(int shm, mos_map_info* info) {
+    long r = R(mos_syscall2(SYS_SHM_MAP, shm, info));
+    return r == -1 ? 0 : (void*)r;
+}
+int mos_shm_unmap(void* addr) { return (int)R(mos_syscall1(SYS_SHM_UNMAP, addr)); }
+int mos_shm_grant(int shm, int pid) { return (int)R(mos_syscall2(SYS_SHM_GRANT, shm, pid)); }
+int mos_shm_release(int shm) { return (int)R(mos_syscall1(SYS_SHM_RELEASE, shm)); }
+int mos_fb_acquire(mos_map_info* info) { return (int)R(mos_syscall1(SYS_FB_ACQUIRE, info)); }
+int mos_input_attach(int port) { return (int)R(mos_syscall1(SYS_INPUT_ATTACH, port)); }
+int mos_proc_watch(int port) { return (int)R(mos_syscall1(SYS_PROC_WATCH, port)); }
 int mos_set_affinity(int tid, unsigned long mask) { return (int)R(mos_syscall2(SYS_SET_AFFINITY, tid, mask)); }
 long mos_get_affinity(int tid) { return R(mos_syscall1(SYS_GET_AFFINITY, tid)); }
 int sched_getcpu(void) { return (int)mos_syscall0(SYS_GETCPU); }

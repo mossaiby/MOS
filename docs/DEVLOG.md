@@ -116,3 +116,18 @@ RDRAND-backed kernel RNG, and syscalls for affinity, getcpu and getrandom. The
 whole suite ran under SMAP on the first try: every user access already went
 through the uaccess helpers or the bounce buffers in read/write. The user ASLR
 test exposed a libc gap: `sscanf` did not support `%p`. 220/220 tests pass.
+
+**Phase 8 — user-space compositor and TrueType.** New kernel IPC: message ports
+(sender pid stamped by the kernel, usable from interrupt handlers), granted
+shared memory, framebuffer/input hand-over and process-exit notifications. The
+compositor and window manager were ported from the kernel thread to
+`/bin/compositor`; libmosgui now speaks a port protocol and keeps surfaces in
+shared memory, so no application changed. The kernel window system (~1000
+lines) and its syscalls were removed (numbers retired). TrueType: own parser and
+anti-aliasing rasteriser, DejaVu fonts; UI text in all apps. The desktop came up
+on the first boot. Tests found two bugs: `port_create` accepted duplicate names
+(the "name taken" marker was overwritten by the free-slot search), and the host
+glyph test had the H crossbar one row off (the rasteriser was right). The mutex
+test's multi-CPU expectation was dropped: its threads yield while holding the
+lock, a convoy that is serialised by design; CPU spreading is covered by the
+dedicated balance test. 249/249 tests pass.

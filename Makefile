@@ -132,9 +132,9 @@ $(OUT)/host/mosfs: tools/mosfs/mosfs.c $(HOST_COMMON) common/mosfs_core.h includ
 	@mkdir -p $(dir $@)
 	$(HOSTCC) $(HOSTCFLAGS) -o $@ tools/mosfs/mosfs.c $(HOST_COMMON)
 
-$(OUT)/host-tests: tests/host/host_tests.c $(HOST_COMMON) common/mosfs_core.h include/mos/mosfs.h
+$(OUT)/host-tests: tests/host/host_tests.c $(HOST_COMMON) common/mosfs_core.h include/mos/mosfs.h libgui/ttf.c
 	@mkdir -p $(dir $@)
-	$(HOSTCC) $(HOSTCFLAGS) -o $@ tests/host/host_tests.c $(HOST_COMMON)
+	$(HOSTCC) $(HOSTCFLAGS) -Ilibgui -o $@ tests/host/host_tests.c $(HOST_COMMON) libgui/ttf.c -lm
 
 # ---------------------------------------------------------------- kernel
 $(OUT)/kernel/arch/x86_64/ap_trampoline.bin: kernel/arch/x86_64/ap_trampoline.s16

@@ -3,7 +3,7 @@
 #include "fs/file.h"
 #include "fs/vfs.h"
 #include "drivers/console.h"
-#include "gui/gui.h"
+#include "ipc/ipc.h"
 #include "arch/x86_64/idt.h"
 #include "arch/x86_64/cpu.h"
 #include "arch/x86_64/percpu.h"
@@ -214,7 +214,7 @@ void on_thread_exit(sched::Thread* t) {
             p->fds[i] = nullptr;
         }
     }
-    gui::on_process_exit(p); // unmaps window surfaces before the address space goes away
+    ipc::on_process_exit(p, true); // ports, shared memory, display/input ownership
     mm::switch_space(mm::kernel_space());
     mm::AddressSpace* as = p->as;
     f = sched::lock();
@@ -259,7 +259,9 @@ void on_thread_exit(sched::Thread* t) {
     t->process = nullptr;
     t->user = true; // still save FPU state on the final switch (harmless)
     sched::unlock(f);
+    int exited_pid = p->pid;
     if (free_now) free_process(p);
+    ipc::notify_exit(exited_pid); // e.g. the compositor drops the windows of a dead client
 }
 
 void kill_locked(Process* p, int code) {
@@ -373,7 +375,7 @@ int exec(const char* path, const char* const* argv, const char* const* envp, arc
         return r;
     }
     // point of no return
-    gui::on_process_exit(p); // windows belong to the old image
+    ipc::on_process_exit(p, false); // shared mappings belong to the old image
     mm::AddressSpace* old = p->as;
     uint64_t f = sched::lock();
     p->as = as;

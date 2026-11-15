@@ -50,7 +50,7 @@ make -C sdk/examples install IMG=../../build/debug/mos.img
 | signal.h | sigaction (SA_SIGINFO, SA_NODEFER, SA_RESETHAND), signal, kill, raise, sigprocmask, pthread_sigmask, sigpending, sigsuspend, sigset operations |
 | setjmp.h, errno.h, assert.h, limits.h, stdint.h, inttypes.h | setjmp/longjmp, sigsetjmp/siglongjmp |
 | sched.h, sys/random.h | sched_yield, sched_getcpu; getrandom |
-| mos/mos.h | spawn, waitpid, sysinfo, process list, uname, futex, mmap, PTY, network config, ping, CPU affinity (`mos_set_affinity`, `mos_get_affinity`) |
+| mos/mos.h | spawn, waitpid, sysinfo, process list, uname, futex, mmap, PTY, network config, ping, CPU affinity (`mos_set_affinity`, `mos_get_affinity`), IPC: ports, shared memory, framebuffer/input hand-over (`mos/ipc.h`) |
 | mos/mosgui.h | GUI client library (libmosgui) |
 
 `__thread` TLS works (static TLS from `PT_TLS`, variant II). errno is per thread.

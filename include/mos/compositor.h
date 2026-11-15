@@ -1,0 +1,65 @@
+/* MOS compositor protocol (libmosgui <-> /bin/compositor), carried in port messages
+ * (mos/ipc.h). The compositor owns the port named MOS_COMPOSITOR_PORT; each client
+ * creates an anonymous port for replies and events and announces it with CMSG_HELLO.
+ * The compositor identifies clients by the kernel-stamped sender pid, so a client can
+ * only act on its own windows (window lists and activation are open to everybody:
+ * task bars need them).
+ *
+ * Surfaces: the client creates a shared-memory object of w*h*4 bytes (XRGB, stride w),
+ * grants it to the compositor's pid and passes its id in CMSG_CREATE / CMSG_ATTACH. */
+#ifndef MOS_COMPOSITOR_H
+#define MOS_COMPOSITOR_H
+#include <stdint.h>
+#include <mos/gui.h>
+
+#define MOS_COMPOSITOR_PORT "compositor"
+
+enum {
+    /* client -> compositor */
+    CMSG_HELLO = 1,     /* port: the client's port. Reply SMSG_WELCOME */
+    CMSG_CREATE,        /* seq, params, shm, w, h. Reply SMSG_CREATED */
+    CMSG_DESTROY,       /* wid */
+    CMSG_PRESENT,       /* wid, x, y, w, h (w == 0: whole surface) */
+    CMSG_TITLE,         /* wid, title */
+    CMSG_MOVE,          /* wid, x, y */
+    CMSG_ATTACH,        /* seq, wid, shm, w, h: new surface (resize). Reply SMSG_ATTACHED */
+    CMSG_LIST,          /* seq. Reply: SMSG_LIST (possibly several, last has more == 0) */
+    CMSG_ACTIVATE,      /* wid, action (MOS_ACT_*) */
+    CMSG_SCREEN,        /* seq. Reply SMSG_SCREEN */
+    /* compositor -> client */
+    SMSG_WELCOME = 100, /* width, height */
+    SMSG_CREATED,       /* seq, result (wid or -errno), x, y, w, h */
+    SMSG_ATTACHED,      /* seq, result */
+    SMSG_LIST,          /* seq, count, more, entries */
+    SMSG_SCREEN,        /* seq, info */
+    SMSG_EVENT,         /* event */
+};
+
+typedef struct {
+    uint32_t type;
+    uint32_t seq;
+    int32_t wid;
+    int32_t port;          /* HELLO */
+    int32_t shm;           /* CREATE, ATTACH */
+    int32_t x, y;
+    uint32_t w, h;
+    int32_t action;        /* ACTIVATE */
+    mos_win_params params; /* CREATE */
+    char title[64];        /* TITLE */
+} mos_cmsg;
+
+#define MOS_SMSG_LIST_MAX 10
+
+typedef struct {
+    uint32_t type;
+    uint32_t seq;
+    int32_t result;
+    int32_t x, y;
+    uint32_t w, h;
+    uint32_t count, more;
+    mos_screen_info screen;
+    mos_event event;
+    mos_win_entry entries[MOS_SMSG_LIST_MAX];
+} mos_smsg;
+
+#endif

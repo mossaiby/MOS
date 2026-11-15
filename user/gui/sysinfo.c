@@ -3,6 +3,7 @@
 #include <string.h>
 #include <mos/mos.h>
 #include <mos/mosgui.h>
+#define UI mgui_font_ui()
 
 static mgui_window* g_win;
 
@@ -21,21 +22,21 @@ static void draw(void) {
     mos_uname(&u);
     char buf[160];
     int y = 10;
-    mgui_text(&c, 12, y, "Operating system", MGUI_ACCENT);
+    mgui_draw_text(&c, mgui_font_ui_bold(), 12, y, "Operating system", MGUI_ACCENT);
     y += 20;
     snprintf(buf, sizeof buf, "%s %s (%s)", u.sysname, u.release, u.machine);
-    mgui_text(&c, 24, y, buf, MGUI_FG);
+    mgui_draw_text(&c, UI, 24, y, buf, MGUI_FG);
     y += 18;
     long up = (long)(si.uptime_ms / 1000);
     snprintf(buf, sizeof buf, "Uptime %ldh %02ldm %02lds, %u processes", up / 3600, up / 60 % 60, up % 60, si.procs);
-    mgui_text(&c, 24, y, buf, MGUI_FG);
+    mgui_draw_text(&c, UI, 24, y, buf, MGUI_FG);
     y += 28;
-    mgui_text(&c, 12, y, "Processor", MGUI_ACCENT);
+    mgui_draw_text(&c, mgui_font_ui_bold(), 12, y, "Processor", MGUI_ACCENT);
     y += 20;
     snprintf(buf, sizeof buf, "%u x %s", si.cpus, si.cpu_brand[0] ? si.cpu_brand : si.cpu_vendor);
-    mgui_text(&c, 24, y, buf, MGUI_FG);
+    mgui_draw_text(&c, UI, 24, y, buf, MGUI_FG);
     y += 28;
-    mgui_text(&c, 12, y, "Memory", MGUI_ACCENT);
+    mgui_draw_text(&c, mgui_font_ui_bold(), 12, y, "Memory", MGUI_ACCENT);
     y += 20;
     double used = si.total_mem ? (double)(si.total_mem - si.free_mem) / (double)si.total_mem : 0;
     bar(&c, 24, y, c.w - 48, used, 0x4A90D0);
@@ -43,9 +44,9 @@ static void draw(void) {
     snprintf(buf, sizeof buf, "%lu MiB used of %lu MiB (kernel heap %lu KiB)",
              (unsigned long)((si.total_mem - si.free_mem) >> 20), (unsigned long)(si.total_mem >> 20),
              (unsigned long)(si.kernel_heap >> 10));
-    mgui_text(&c, 24, y, buf, MGUI_FG);
+    mgui_draw_text(&c, UI, 24, y, buf, MGUI_FG);
     y += 28;
-    mgui_text(&c, 12, y, "Processes", MGUI_ACCENT);
+    mgui_draw_text(&c, mgui_font_ui_bold(), 12, y, "Processes", MGUI_ACCENT);
     y += 20;
     mgui_text(&c, 24, y, "  PID  PPID THR  CPU(ms)  NAME", 0x505060);
     y += 18;

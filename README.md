@@ -51,7 +51,7 @@ See [docs/SDK.md](docs/SDK.md) and the examples in [sdk/examples](sdk/examples).
 | Storage | ATA PIO (LBA48), MBR partitions, block cache, MOSFS (journal-ready format), host `mosfs` tool |
 | Libraries | MOS libc (stdio, stdlib, string, math, pthreads, sockets, DNS), MOS libc++ (containers, iostream, threads) |
 | Shell | `/bin/sh` with history, pipes, redirection, env vars, scripts; ~35 utilities |
-| GUI | Kernel compositor + window manager, decorated movable/resizable windows, desktop and task bar from `/etc/desktop.conf`, terminal, files, editor, system info, demo |
+| GUI | User-space compositor + window manager (ports, shared-memory surfaces), TrueType text (DejaVu Sans), decorated movable/resizable windows, desktop and task bar from `/etc/desktop.conf`, terminal, files, editor, system info, demo |
 | Input | PS/2 keyboard and mouse (wheel), USB UHCI with HID keyboard / mouse / tablet |
 | Network | e1000, ARP, IPv4, ICMP, UDP, TCP (retransmission, flow + congestion control), DHCP, DNS, BSD sockets |
 

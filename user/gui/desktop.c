@@ -6,6 +6,8 @@
 #include <time.h>
 #include <mos/mos.h>
 #include <mos/mosgui.h>
+#define UI mgui_font_ui()
+#define UIB mgui_font_ui_bold()
 
 #define MAX_LAUNCHERS 24
 
@@ -152,9 +154,9 @@ static void draw_desktop(void) {
         int s = cfg.icon_size;
         if (i == g_selected) mgui_fill_rect(&c, l->x - 6, l->y - 4, s + 12, s + 28, 0x5080C0);
         draw_icon_glyph(&c, l->x, l->y, s, l->name);
-        int tw2 = (int)strlen(l->name) * 8;
-        mgui_text(&c, l->x + s / 2 - tw2 / 2 + 1, l->y + s + 5, l->name, 0x000000);
-        mgui_text(&c, l->x + s / 2 - tw2 / 2, l->y + s + 4, l->name, cfg.icon_text);
+        int tw2 = mgui_text_width(UI, l->name);
+        mgui_draw_text(&c, UI, l->x + s / 2 - tw2 / 2 + 1, l->y + s + 5, l->name, 0x000000);
+        mgui_draw_text(&c, UI, l->x + s / 2 - tw2 / 2, l->y + s + 4, l->name, cfg.icon_text);
     }
     mgui_present(g_desk);
 }
@@ -178,7 +180,7 @@ static void draw_panel(void) {
     mgui_clear(&c, cfg.panel_color);
     mgui_fill_rect(&c, 0, cfg.panel_top ? c.h - 1 : 0, c.w, 1, 0x505868);
     mgui_fill_rect(&c, 4, 4, START_W, c.h - 8, g_menu ? 0x2F5F9F : 0x3A72C0);
-    mgui_text(&c, 4 + (START_W - 24) / 2, (c.h - 16) / 2, "MOS", 0xFFFFFF);
+    mgui_draw_text(&c, UIB, 4 + (START_W - mgui_text_width(UIB, "MOS")) / 2, (c.h - mgui_font_height(UIB)) / 2, "MOS", 0xFFFFFF);
     /* window buttons */
     int n = mgui_window_list(g_wins, 32);
     g_nwins = 0;
@@ -195,14 +197,14 @@ static void draw_panel(void) {
         strncpy(t, g_wins[i].title, 18);
         t[18] = 0;
         mgui_canvas clip = mgui_canvas_sub(&c, x, 4, g_btn_w - 8, c.h - 8);
-        mgui_text(&clip, x + 8, (c.h - 16) / 2, t, mini ? 0x909090 : cfg.panel_text);
+        mgui_draw_text(&clip, UI, x + 8, (c.h - mgui_font_height(UI)) / 2, t, mini ? 0x909090 : cfg.panel_text);
         x += g_btn_w;
         g_nwins++;
     }
     char clock[32];
     time_t now = time(0);
     strftime(clock, sizeof clock, "%a %H:%M", gmtime(&now));
-    mgui_text(&c, c.w - (int)strlen(clock) * 8 - 12, (c.h - 16) / 2, clock, cfg.panel_text);
+    mgui_draw_text(&c, UI, c.w - mgui_text_width(UI, clock) - 12, (c.h - mgui_font_height(UI)) / 2, clock, cfg.panel_text);
     mgui_present(g_panel);
 }
 
@@ -221,12 +223,12 @@ static void draw_menu(int hover) {
     mgui_rect(&c, 0, 0, c.w, c.h, 0x5A6478);
     for (int i = 0; i < cfg.nl; i++) {
         if (i == hover) mgui_fill_rect(&c, 2, 2 + i * MENU_ITEM_H, c.w - 4, MENU_ITEM_H, 0x3A72C0);
-        mgui_text(&c, 14, 2 + i * MENU_ITEM_H + 5, cfg.l[i].name, 0xFFFFFF);
+        mgui_draw_text(&c, UI, 14, 2 + i * MENU_ITEM_H + (MENU_ITEM_H - mgui_font_height(UI)) / 2, cfg.l[i].name, 0xFFFFFF);
     }
     int y = 2 + cfg.nl * MENU_ITEM_H;
     mgui_fill_rect(&c, 8, y + 3, c.w - 16, 1, 0x5A6478);
     if (hover == cfg.nl) mgui_fill_rect(&c, 2, y + 6, c.w - 4, MENU_ITEM_H, 0x3A72C0);
-    mgui_text(&c, 14, y + 11, "Shut down", 0xFFB0B0);
+    mgui_draw_text(&c, UI, 14, y + 11, "Shut down", 0xFFB0B0);
     mgui_present(g_menu);
 }
 

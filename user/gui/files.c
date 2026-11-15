@@ -8,6 +8,7 @@
 #include <sys/stat.h>
 #include <mos/mos.h>
 #include <mos/mosgui.h>
+#define UI mgui_font_ui()
 
 #define ROW_H 20
 #define TOOL_H 32
@@ -67,7 +68,7 @@ static const char* k_buttons[] = {"Up", "Refresh", "New folder", "Delete", "Term
 #define NBTN 5
 static int btn_x(int i) {
     int x = 6;
-    for (int k = 0; k < i; k++) x += (int)strlen(k_buttons[k]) * 8 + 24;
+    for (int k = 0; k < i; k++) x += mgui_text_width(UI, k_buttons[k]) + 24;
     return x;
 }
 
@@ -76,11 +77,11 @@ static int visible_rows(void) { return (g_win->h - TOOL_H - 24 - 22) / ROW_H; }
 static void draw(void) {
     mgui_canvas c = mgui_canvas_of(g_win);
     mgui_clear(&c, MGUI_BG);
-    for (int i = 0; i < NBTN; i++) mgui_button(&c, btn_x(i), 4, (int)strlen(k_buttons[i]) * 8 + 16, 24, k_buttons[i], 0);
+    for (int i = 0; i < NBTN; i++) mgui_button(&c, btn_x(i), 4, mgui_text_width(UI, k_buttons[i]) + 16, 24, k_buttons[i], 0);
     /* path bar */
     mgui_fill_rect(&c, 4, TOOL_H, c.w - 8, 22, 0xFFFFFF);
     mgui_bevel(&c, 4, TOOL_H, c.w - 8, 22, 1);
-    mgui_text(&c, 10, TOOL_H + 3, g_cwd, MGUI_FG);
+    mgui_draw_text(&c, mgui_font_ui_bold(), 10, TOOL_H + 3, g_cwd, MGUI_FG);
     int y0 = TOOL_H + 26;
     int rows = visible_rows();
     mgui_fill_rect(&c, 4, y0, c.w - 8, rows * ROW_H, 0xFFFFFF);
@@ -99,16 +100,16 @@ static void draw(void) {
             mgui_fill_rect(&c, 14, y + 10, 8, 1, 0x8090A0);
         }
         mgui_canvas clip = mgui_canvas_sub(&c, 4, y, c.w - 120, ROW_H);
-        mgui_text(&clip, 34, y + 2, g_ent[i].name, MGUI_FG);
+        mgui_draw_text(&clip, UI, 34, y + 2, g_ent[i].name, MGUI_FG);
         if (!g_ent[i].dir) {
             char sz[32];
             if (g_ent[i].size >= 1024) snprintf(sz, sizeof sz, "%ld KiB", g_ent[i].size / 1024);
             else snprintf(sz, sizeof sz, "%ld B", g_ent[i].size);
-            mgui_text(&c, c.w - 12 - (int)strlen(sz) * 8, y + 2, sz, 0x606070);
+            mgui_draw_text(&c, UI, c.w - 12 - mgui_text_width(UI, sz), y + 2, sz, 0x606070);
         }
     }
     mgui_fill_rect(&c, 0, c.h - 20, c.w, 20, 0xD8DAE0);
-    mgui_text(&c, 8, c.h - 18, g_status, 0x303040);
+    mgui_draw_text(&c, UI, 8, c.h - 18, g_status, 0x303040);
     mgui_present(g_win);
 }
 
@@ -182,7 +183,7 @@ int main(int argc, char** argv) {
         } else if (ev.type == MOS_EV_MOUSE_DOWN) {
             if (ev.y < TOOL_H) {
                 for (int i = 0; i < NBTN; i++)
-                    if (ev.x >= btn_x(i) && ev.x < btn_x(i) + (int)strlen(k_buttons[i]) * 8 + 16) button(i);
+                    if (ev.x >= btn_x(i) && ev.x < btn_x(i) + mgui_text_width(UI, k_buttons[i]) + 16) button(i);
             } else if (ev.y >= TOOL_H + 26) {
                 int i = g_top + (ev.y - TOOL_H - 26) / ROW_H;
                 long now = mos_uptime_ms();

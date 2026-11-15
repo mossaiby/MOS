@@ -3,39 +3,66 @@
 ## Architecture
 
 ```
- apps (terminal, files, editor, sysinfo, demo, desktop)     user space, libmosgui
-   │  SYS_WIN_CREATE / PRESENT / EVENT / MOVE / LIST / ACTIVATE, SYS_GET_FONT
- kernel/gui/gui.cpp  compositor + window manager thread
-   │  back buffer → linear framebuffer (VBE mode from the bootloader)
+ apps (terminal, files, editor, sysinfo, demo, desktop)      user space, libmosgui
+   │  port messages (mos/compositor.h)  +  surfaces in shared memory
+ /bin/compositor   compositor + window manager             user space, one process
+   │  SYS_FB_ACQUIRE (framebuffer mapping), SYS_INPUT_ATTACH, SYS_PROC_WATCH
+ kernel: ports, shared memory, display hand-over (kernel/ipc), framebuffer console
  input layer (drivers/input.cpp) ← PS/2 (IRQ 1/12), USB HID (UHCI poll thread)
 ```
 
-**Decision**: the compositor and window manager run inside the kernel as one
-thread, while the desktop, task bar and every application are ordinary
-processes. Trade-off: a user-space display server would isolate GUI faults
-from the kernel but needs shared-memory IPC and a protocol; the in-kernel
-compositor gave a working, fast, testable GUI with very little code. The
-interface to applications is narrow (surfaces + event queues), so moving the
-compositor to user space later does not change applications.
+The window system is an ordinary user process. The kernel only provides generic
+primitives (`include/mos/ipc.h`, `kernel/ipc/`):
 
-- Every window owns a surface (32-bit XRGB) whose frames are mapped both into
-  the owning process and into the kernel. Applications never touch the
-  framebuffer; they draw into their surface and call `present(rect)`.
-- The compositor keeps up to 16 damage rectangles and recomposes only those:
-  background → windows bottom-to-top (decorations drawn by the WM) → cursor →
-  copy to the framebuffer.
-- Interrupt handlers only queue raw input; all window-manager logic runs in the
-  compositor thread.
+| Primitive | Use by the window system |
+|---|---|
+| **Ports**: message queues (byte ring, messages ≤ 1 KiB), named or anonymous, owner-only receive with timeout or `MOS_PORT_NOWAIT`, sender pid stamped by the kernel, destroyed with the owner | the `compositor` port receives client requests and kernel input; each client has a port for replies and events |
+| **Shared memory**: zeroed pages, mappable by the creator and processes it granted; freed after release + last unmap; `PTE_SHARED` (not inherited by `fork`, not freed with an address space) | window surfaces (created by the client, granted to the compositor) |
+| **Framebuffer hand-over** (`SYS_FB_ACQUIRE`): exclusive mapping of the linear framebuffer; the kernel's framebuffer console stops and comes back when the owner exits | composition target |
+| **Input attach** (`SYS_INPUT_ATTACH`): keyboard/mouse events from the drivers become `MOS_KMSG_KEY` / `MOS_KMSG_MOUSE` messages (sent from interrupt context) | window manager input |
+| **Process watch** (`SYS_PROC_WATCH`): `MOS_KMSG_PROC_EXIT` for every exiting process | windows of crashed clients disappear |
+
+**Decision history**: the first version ran the compositor as a kernel thread
+(narrow surface + event-queue interface). Phase 8 moved it to user space without
+changing applications: only libmosgui's implementation changed. Benefits: a
+compositor crash no longer takes the kernel down (the console returns), the
+kernel lost ~1000 lines of GUI code, and the IPC primitives are reusable.
+
+## Compositor (`user/gui/compositor.c`)
+
+- One thread, one loop: wait for a message, handle it and every other queued
+  message (`MOS_PORT_NOWAIT`), then compose all damaged rectangles.
+- Up to 16 damage rectangles are kept (merged when that wastes little area);
+  each is composed into a back buffer — background, windows bottom to top
+  (decorations drawn by the WM, client surfaces copied from shared memory),
+  resize outline, cursor — and copied to the framebuffer.
+- Clients are identified by the kernel-stamped sender pid: a process can only
+  modify its own windows. Window lists and activation are open to everybody
+  (the task bar needs them).
+
+### Protocol (`include/mos/compositor.h`)
+
+| Client → compositor | Reply |
+|---|---|
+| `HELLO(port)` | `WELCOME(width, height)`; its sender pid tells the client whom to grant surfaces |
+| `CREATE(seq, params, shm, w, h)` | `CREATED(seq, wid or -errno, x, y, w, h)` |
+| `ATTACH(seq, wid, shm, w, h)` (resize: new surface) | `ATTACHED(seq, result)` |
+| `PRESENT(wid, rect)`, `TITLE`, `MOVE`, `DESTROY`, `ACTIVATE` | — |
+| `LIST(seq)` | one or more `LIST(seq, entries, more)` |
+| `SCREEN(seq)` | `SCREEN(seq, info)` |
+
+Events (`SMSG_EVENT` carrying a `mos_event`) go to the owner's port: keys with
+translated characters and modifiers, mouse move/down/up/wheel in client
+coordinates, resize requests, close, focus, window-list changes for panels.
+Messages are sent truncated to their used size.
 
 ## Window manager
 
-Title bar with close / maximise / minimise buttons, focused/unfocused colours,
-drag to move, bottom-right grip to resize (outline, then `MOS_EV_RESIZE` to
-the app which calls `mgui_resize`), click to raise and focus, Alt+Tab, Alt+F4,
-z-order bands (desktop windows at the bottom, panels on top). Each window has
-an event queue (keys with translated characters and modifiers, mouse
-move/down/up/wheel with client coordinates, resize, close, focus, window-list
-changes for panels).
+Title bar (TrueType title, gradient) with close / maximise / minimise buttons,
+focused/unfocused colours, drag to move, bottom-right grip to resize (outline,
+then `MOS_EV_RESIZE` to the app, which attaches a new surface), click to raise
+and focus, Alt+Tab, Alt+F4, z-order bands (desktop windows at the bottom,
+panels on top).
 
 ## Desktop (`/bin/desktop`) and layout file
 
@@ -45,7 +72,8 @@ window, clock). Its layout comes from **`/etc/desktop.conf`**: background
 gradient or colour, panel position/height/colours, icon size/colours,
 wallpaper text, launchers (name, program, optional position) and autostart
 programs. Edit it in MOS with `editor /etc/desktop.conf`, or in `sysroot/etc/`
-before building. `/etc/init.conf` decides whether the desktop starts.
+before building. `/etc/init.conf` starts `/bin/compositor` and `/bin/desktop`;
+clients wait (up to 5 s) for the compositor's port to appear.
 
 ## Applications
 
@@ -57,12 +85,24 @@ before building. `/etc/init.conf` decides whether the desktop starts.
 | sysinfo | OS/CPU/memory/process information, refreshed every second |
 | demo | animated plasma + bouncing balls (click adds balls, 1–3 switch effects) |
 
+UI text (titles, menus, labels, file names) uses TrueType; the terminal, the
+editor and tables use the 8×16 bitmap font for their character grid.
+
 ## libmosgui
 
-`<mos/mosgui.h>`: window creation/resize/present/events, canvas drawing
-(pixels, lines, rectangles, circles, gradients, blits, 8×16 text, bevels,
-buttons). The font is the machine's VGA BIOS 8×16 font, copied by the
-bootloader and served by `SYS_GET_FONT`.
+`<mos/mosgui.h>`: window creation/resize/present/events (compositor protocol),
+canvas drawing (pixels, lines, rectangles, circles, gradients, blits, bevels,
+buttons), 8×16 bitmap text (the VGA BIOS font copied by the bootloader,
+`SYS_GET_FONT`) and **TrueType text**:
+
+- `libgui/ttf.c`: parser for `head`, `hhea`, `maxp`, `hmtx`, `loca`, `glyf`
+  (simple and composite glyphs with scale/2×2 transforms) and `cmap` formats 4
+  and 12; UTF-8 decoding.
+- Rasteriser: quadratic outlines flattened to lines, signed-area coverage
+  accumulation (as in font-rs) → 8-bit anti-aliased glyph bitmaps, cached per
+  font size; alpha-blended onto canvases. No hinting or kerning.
+- Fonts: DejaVu Sans and Sans Bold in `/usr/share/fonts` (Bitstream Vera
+  license, `LICENSE-DejaVu.txt`). Without them, text falls back to the bitmap font.
 
 ## Input
 
@@ -70,9 +110,12 @@ bootloader and served by `SYS_GET_FONT`.
   extended keys; mouse 3-byte packets or IntelliMouse 4-byte (wheel).
 - USB: UHCI controller, devices on root ports: HID boot keyboard (8-byte
   reports, press/release diffing), boot mouse, QEMU tablet (absolute).
-- Without the GUI, keys go to the console TTY (arrows as VT100 sequences).
+- Without a compositor (or after it exits), keys go to the console TTY
+  (arrows as VT100 sequences).
 
 ## Limitations / plans
 
-UEFI GOP framebuffer provider, alpha blending and transparency, window
-shadows, a user-space compositor, xHCI/EHCI, USB hubs, clipboard.
+UEFI GOP framebuffer provider, alpha-blended windows and shadows, hardware
+cursor, write-combining framebuffer mapping (PAT), xHCI/EHCI and USB hubs,
+clipboard, multi-threaded clients (libmosgui is single-threaded), font hinting
+and kerning.

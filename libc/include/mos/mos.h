@@ -22,6 +22,21 @@ int mos_thread_join(int tid, int* code);
 int mos_gettid(void);
 void mos_yield(void);
 int mos_sleep_ms(unsigned ms);
+/* IPC (mos/ipc.h): message ports, shared memory, display hand-over. -1 + errno on error. */
+#include <mos/ipc.h>
+int mos_port_create(const char* name, unsigned capacity);   /* name may be NULL */
+int mos_port_destroy(int port);
+int mos_port_lookup(const char* name);
+int mos_port_send(int port, const void* msg, unsigned len);
+int mos_port_recv(int port, void* buf, unsigned cap, unsigned timeout_ms, mos_port_msg_info* info);
+int mos_shm_create(unsigned long size);
+void* mos_shm_map(int shm, mos_map_info* info);             /* NULL on error */
+int mos_shm_unmap(void* addr);
+int mos_shm_grant(int shm, int pid);
+int mos_shm_release(int shm);
+int mos_fb_acquire(mos_map_info* info);
+int mos_input_attach(int port);
+int mos_proc_watch(int port);
 /* CPU affinity of a thread of this process (tid 0 = caller); bit n = CPU n */
 int mos_set_affinity(int tid, unsigned long mask);
 long mos_get_affinity(int tid);

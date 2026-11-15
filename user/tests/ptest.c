@@ -394,6 +394,70 @@ static void test_layout(void) {
     CHECK("fork_keeps_layout", child == (void*)&local);
 }
 
+/* ---- IPC: ports and shared memory between processes */
+static void test_ipc(void) {
+    char name[32];
+    snprintf(name, sizeof name, "ptest-%d", getpid());
+    int port = mos_port_create(name, 0);
+    CHECK("port_create_named", port > 0 && mos_port_lookup(name) == port);
+    errno = 0;
+    CHECK("port_name_unique", mos_port_create(name, 0) == -1 && errno == EEXIST);
+    char buf[64];
+    mos_port_msg_info info;
+    errno = 0;
+    CHECK("port_nowait_empty", mos_port_recv(port, buf, sizeof buf, MOS_PORT_NOWAIT, &info) == -1 && errno == EAGAIN);
+    errno = 0;
+    CHECK("port_timeout", mos_port_recv(port, buf, sizeof buf, 30, &info) == -1 && errno == ETIMEDOUT);
+    /* a child sends two messages and shares memory; the kernel stamps its pid */
+    int shm = mos_shm_create(8192);
+    mos_map_info mi;
+    char* mem = (char*)mos_shm_map(shm, &mi);
+    pid_t parent = getpid();
+    pid_t pid = fork();
+    if (pid == 0) {
+        int p = mos_port_lookup(name);
+        if (mos_shm_map(shm, 0) || errno != EACCES) _exit(4); /* not granted to us (yet) */
+        mos_port_send(p, "hello", 6);
+        /* the parent grants us the shared memory, then tells us its id */
+        char req[16];
+        int reply_port = mos_port_create(0, 0);
+        mos_port_send(p, &reply_port, sizeof reply_port);
+        int id = -1;
+        mos_port_msg_info ri;
+        if (mos_port_recv(reply_port, &id, sizeof id, 3000, &ri) != sizeof id || ri.sender_pid != parent) _exit(2);
+        char* m = (char*)mos_shm_map(id, 0);
+        if (!m) _exit(3);
+        strcpy(m + 4096, "written by the child");
+        snprintf(req, sizeof req, "done");
+        mos_port_send(p, req, 5);
+        _exit(0);
+    }
+    int ok = mos_port_recv(port, buf, sizeof buf, 3000, &info) == 6 && !strcmp(buf, "hello") && info.sender_pid == pid;
+    CHECK("port_message_and_sender_pid", ok);
+    int child_port = 0;
+    ok = mos_port_recv(port, &child_port, sizeof child_port, 3000, &info) == sizeof child_port;
+    ok = ok && mos_shm_grant(shm, pid) == 0;
+    mos_port_send(child_port, &shm, sizeof shm);
+    ok = ok && mos_port_recv(port, buf, sizeof buf, 3000, &info) == 5 && !strcmp(buf, "done");
+    CHECK("shm_shared_between_processes", ok && mi.size == 8192 && !strcmp(mem + 4096, "written by the child"));
+    int st = wait_status(pid);
+    CHECK("shm_grant_required_and_child_ok", WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    /* the child's port died with it */
+    errno = 0;
+    CHECK("port_dies_with_owner", mos_port_send(child_port, "x", 1) == -1 && errno == ENOENT);
+    errno = 0;
+    char big[MOS_PORT_MSG_MAX + 1];
+    memset(big, 0, sizeof big);
+    CHECK("port_message_size_limit", mos_port_send(port, big, sizeof big) == -1 && errno == EINVAL);
+    /* a full queue reports EAGAIN */
+    int sent = 0;
+    while (mos_port_send(port, big, MOS_PORT_MSG_MAX) == 0 && sent < 1000) sent++;
+    CHECK("port_full_queue_eagain", errno == EAGAIN && sent > 10 && sent < 1000);
+    mos_shm_unmap(mem);
+    mos_shm_release(shm);
+    CHECK("port_destroy", mos_port_destroy(port) == 0 && mos_port_lookup(name) == -1);
+}
+
 static void test_affinity(void) {
     long mask = mos_get_affinity(0);
     int cpus = 0, pinned_ok = 1;
@@ -428,6 +492,7 @@ int main(int argc, char** argv) {
     test_eintr_and_sigchld();
     test_layout();
     test_affinity();
+    test_ipc();
     printf("PTEST-DONE fail=%d\n", g_fail);
     return g_fail;
 }

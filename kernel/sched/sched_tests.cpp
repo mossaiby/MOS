@@ -38,11 +38,13 @@ KTEST("late", sched_mutex_threads) {
     for (int i = 0; i < 8; i++) sched::start(sched::create_kernel_thread("ktest-counter", counter_thread, nullptr));
     for (int i = 0; i < 8; i++) KEXPECT(g_sem.down_timeout(20000));
     KEXPECT(g_done == 8);
-    KEXPECT(g_count == 8 * 5000);
+    KEXPECT(g_count == 8 * 5000); // no lost updates: mutual exclusion holds
+    // Informational only: threads that yield while holding the mutex form a convoy, so this
+    // workload is serialised and may legitimately stay on one CPU. CPU spreading is checked
+    // by sched_per_cpu_balance_and_affinity with independent CPU-bound threads.
     int cpus = 0;
     for (uint32_t m = g_cpu_mask; m; m &= m - 1) cpus++;
     kern::kprintf("  threads ran on %d CPU(s)\n", cpus);
-    KEXPECT(arch::g_cpu_count == 1 || cpus > 1);
     return true;
 }
 

@@ -51,17 +51,10 @@
 #define SYS_DEBUG_LOG     38
 #define SYS_POWEROFF      39
 /* GUI (window system) */
-#define SYS_WIN_CREATE    40
-#define SYS_WIN_DESTROY   41
-#define SYS_WIN_PRESENT   42
-#define SYS_WIN_EVENT     43
-#define SYS_WIN_SET_TITLE 44
-#define SYS_SCREEN_INFO   45
-#define SYS_GET_FONT      46
-#define SYS_WIN_MOVE      47
+/* 40-44, 47, 49, 50: retired (kernel window system, replaced by the user-space compositor) */
+#define SYS_SCREEN_INFO   45   /* (mos_screen_info*): framebuffer size */
+#define SYS_GET_FONT      46   /* (buf, 4096): the 8x16 bitmap font */
 #define SYS_SET_TLS       48   /* set FS base of calling thread */
-#define SYS_WIN_LIST      49
-#define SYS_WIN_ACTIVATE  50
 #define SYS_PTY_OPEN      51   /* fds[0] = master, fds[1] = slave (a terminal) */
 #define SYS_CLOCK_REALTIME 52  /* seconds since the Unix epoch (CMOS RTC based) */
 #define SYS_FORK          53   /* copy-on-write duplicate of the calling process (calling thread only) */
@@ -88,7 +81,21 @@
 #define SYS_GET_AFFINITY  73   /* (tid or 0) -> mask */
 #define SYS_GETCPU        74   /* -> CPU the caller runs on */
 #define SYS_GETRANDOM     75   /* (buf, len, flags) -> bytes (kernel RNG: RDRAND or TSC-seeded) */
-#define SYS_COUNT         80
+/* IPC (mos/ipc.h) */
+#define SYS_PORT_CREATE   76   /* (name or 0, capacity bytes) -> port id */
+#define SYS_PORT_DESTROY  77   /* (id) */
+#define SYS_PORT_LOOKUP   78   /* (name) -> port id */
+#define SYS_PORT_SEND     79   /* (id, msg, len) */
+#define SYS_PORT_RECV     80   /* (id, buf, cap, timeout_ms, mos_port_msg_info*) -> len */
+#define SYS_SHM_CREATE    81   /* (size) -> shm id */
+#define SYS_SHM_MAP       82   /* (id, mos_map_info*) -> address */
+#define SYS_SHM_UNMAP     83   /* (address) */
+#define SYS_SHM_GRANT     84   /* (id, pid): allow pid to map it */
+#define SYS_SHM_RELEASE   85   /* (id): creator gives up its handle */
+#define SYS_FB_ACQUIRE    86   /* (mos_map_info*): exclusive framebuffer mapping */
+#define SYS_INPUT_ATTACH  87   /* (port): keyboard/mouse events become MOS_KMSG_* messages */
+#define SYS_PROC_WATCH    88   /* (port): MOS_KMSG_PROC_EXIT for every exiting process */
+#define SYS_COUNT         96
 
 /* error codes (returned negated) */
 #define MOS_EPERM    1

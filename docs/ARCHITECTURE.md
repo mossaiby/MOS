@@ -46,18 +46,18 @@ This document is the root design document. Subsystem documents:
 | Executable format | ELF64 (static, `ET_EXEC`, later `ET_DYN`) | Works with existing compilers and linkers. |
 | File system | MOSFS, own format; host tool `mosfs` | Required native FS; simple inode/bitmap design. |
 | Graphics | VBE linear framebuffer set by stage 2, 32 bpp | Only path that works from BIOS without GPU drivers. |
-| Windowing | Kernel-hosted compositor and window manager thread, per-window surfaces mapped into the owning process, event queues via syscalls; desktop and apps in user space | Keeps applications off the global framebuffer while avoiding a full user-space display server in the first version. Compositor logic is isolated in `kernel/gui` so it can move to user space later. |
+| Windowing | User-space compositor and window manager (`/bin/compositor`) on generic kernel IPC: message ports, shared-memory surfaces, framebuffer and input hand-over; TrueType text in libmosgui | First shipped as a kernel thread behind a narrow surface + event-queue interface, which let Phase 8 move it to user space without changing applications. A compositor crash no longer affects the kernel. |
 | Network | e1000 driver, own TCP/IP stack in kernel, socket syscalls | QEMU's default NIC; well documented. |
 | Tests | QEMU with `isa-debug-exit`, serial log parsing, host-side unit tests | Fully automatic pass/fail. |
 
 ## 3. Layering
 
 ```
- user space (ring 3)   apps, shell, GUI apps
+ user space (ring 3)   apps, shell, GUI apps, compositor (window system)
                        libmos (libc + libc++), crt0
  ------------------  syscall (SYSCALL/SYSRET, int 0x80 fallback)
  kernel (ring 0)       syscall dispatcher
-                       proc / sched / ipc     fs (VFS, MOSFS)   net (sockets, TCP/IP)   gui (compositor)
+                       proc / sched / ipc (ports, shm, display hand-over)   fs (VFS, MOSFS)   net (sockets, TCP/IP)
                        mm (pmm, vmm, heap)
                        drivers (serial, pit, ps2, ata, pci, e1000, fb)  -- device model
                        arch/x86_64 (gdt, idt, apic, smp, context switch, paging hw)

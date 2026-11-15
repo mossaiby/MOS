@@ -1,11 +1,18 @@
 # MOS test report
 
-Generated 2026-11-15 09:18:49
+Generated 2026-11-15 09:50:19
 
 | Test | Subsystem | Result | Details |
 |---|---|---|---|
 | format_mixed | common | PASS |  |
 | format_truncate | common | PASS |  |
+| load | ttf | PASS |  |
+| metrics | ttf | PASS |  |
+| advance_width | ttf | PASS |  |
+| glyph_H_shape | ttf | PASS |  |
+| antialiased_edges | ttf | PASS |  |
+| glyph_O_curves | ttf | PASS |  |
+| utf8_composite_glyph | ttf | PASS |  |
 | format | mosfs | PASS |  |
 | mount | mosfs | PASS |  |
 | fresh_check | mosfs | PASS |  |
@@ -74,6 +81,17 @@ Generated 2026-11-15 09:18:49
 | affinity_pins_thread@smp1 | process | PASS |  |
 | affinity_rejects_empty_mask@smp1 | process | PASS |  |
 | getrandom@smp1 | process | PASS |  |
+| port_create_named@smp1 | process | PASS |  |
+| port_name_unique@smp1 | process | PASS |  |
+| port_nowait_empty@smp1 | process | PASS |  |
+| port_timeout@smp1 | process | PASS |  |
+| port_message_and_sender_pid@smp1 | process | PASS |  |
+| shm_shared_between_processes@smp1 | process | PASS |  |
+| shm_grant_required_and_child_ok@smp1 | process | PASS |  |
+| port_dies_with_owner@smp1 | process | PASS |  |
+| port_message_size_limit@smp1 | process | PASS |  |
+| port_full_queue_eagain@smp1 | process | PASS |  |
+| port_destroy@smp1 | process | PASS |  |
 | pmm_alloc_free | kernel | PASS |  |
 | pmm_contiguous | kernel | PASS |  |
 | vmm_map_translate | kernel | PASS |  |
@@ -96,7 +114,7 @@ Generated 2026-11-15 09:18:49
 | vfs_pipe | kernel | PASS |  |
 | vfs_persistence_counter | kernel | PASS |  |
 | mosfs_writeback_and_journal | kernel | PASS |  |
-| gui_window_input_and_compositing | kernel | PASS |  |
+| gui_user_compositor | kernel | PASS |  |
 | net_dhcp_and_ping | kernel | PASS |  |
 | sched_mutex_threads | kernel | PASS |  |
 | sched_sleep | kernel | PASS |  |
@@ -106,7 +124,7 @@ Generated 2026-11-15 09:18:49
 | user_fault_kills_process | kernel | PASS |  |
 | user_cxx_runtime | kernel | PASS |  |
 | user_fork_exec_signals | kernel | PASS |  |
-| boot-smp1 | boot | PASS | 4.4s |
+| boot-smp1 | boot | PASS | 4.6s |
 | fork_returns_child_pid@smp4 | process | PASS |  |
 | fork_child_exit_status@smp4 | process | PASS |  |
 | cow_child_sees_its_writes@smp4 | process | PASS |  |
@@ -140,6 +158,17 @@ Generated 2026-11-15 09:18:49
 | affinity_pins_thread@smp4 | process | PASS |  |
 | affinity_rejects_empty_mask@smp4 | process | PASS |  |
 | getrandom@smp4 | process | PASS |  |
+| port_create_named@smp4 | process | PASS |  |
+| port_name_unique@smp4 | process | PASS |  |
+| port_nowait_empty@smp4 | process | PASS |  |
+| port_timeout@smp4 | process | PASS |  |
+| port_message_and_sender_pid@smp4 | process | PASS |  |
+| shm_shared_between_processes@smp4 | process | PASS |  |
+| shm_grant_required_and_child_ok@smp4 | process | PASS |  |
+| port_dies_with_owner@smp4 | process | PASS |  |
+| port_message_size_limit@smp4 | process | PASS |  |
+| port_full_queue_eagain@smp4 | process | PASS |  |
+| port_destroy@smp4 | process | PASS |  |
 | pmm_alloc_free | kernel | PASS |  |
 | pmm_contiguous | kernel | PASS |  |
 | vmm_map_translate | kernel | PASS |  |
@@ -162,7 +191,7 @@ Generated 2026-11-15 09:18:49
 | vfs_pipe | kernel | PASS |  |
 | vfs_persistence_counter | kernel | PASS |  |
 | mosfs_writeback_and_journal | kernel | PASS |  |
-| gui_window_input_and_compositing | kernel | PASS |  |
+| gui_user_compositor | kernel | PASS |  |
 | net_dhcp_and_ping | kernel | PASS |  |
 | sched_mutex_threads | kernel | PASS |  |
 | sched_sleep | kernel | PASS |  |
@@ -172,13 +201,13 @@ Generated 2026-11-15 09:18:49
 | user_fault_kills_process | kernel | PASS |  |
 | user_cxx_runtime | kernel | PASS |  |
 | user_fork_exec_signals | kernel | PASS |  |
-| boot-smp4 | boot | PASS | 5.7s |
+| boot-smp4 | boot | PASS | 5.2s |
 | virtio_blk_io@virtio | kernel | PASS |  |
 | virtio_net_present@virtio | kernel | PASS |  |
-| boot-virtio | boot | PASS | 5.0s |
+| boot-virtio | boot | PASS | 5.6s |
 | ahci_io@ahci | kernel | PASS |  |
-| boot-ahci | boot | PASS | 5.1s |
-| boot-q35 | boot | PASS | 4.0s |
+| boot-ahci | boot | PASS | 4.5s |
+| boot-q35 | boot | PASS | 5.6s |
 | shell_prompt | shell | PASS |  |
 | sh: echo hello-from-mos | shell | PASS |  |
 | sh: cd /tmp; pwd | shell | PASS |  |
@@ -215,8 +244,8 @@ Generated 2026-11-15 09:18:49
 | sh: nc -l 7 -e & | shell | PASS |  |
 | tcp_inbound_hostfwd | net | PASS | b'inbound-test' |
 | shell_poweroff | shell | PASS | qemu exit 1 |
-| crash_host_recovery_1 | fs | PASS | cut after 0.5s: mosfs: journal replayed 38 transaction(s), 0 problem(s) |
-| crash_boot_after_cut_1 | fs | PASS | MOS: replayed 38 transaction(s), check 0 problem(s) |
+| crash_host_recovery_1 | fs | PASS | cut after 0.5s: mosfs: journal replayed 36 transaction(s), 0 problem(s) |
+| crash_boot_after_cut_1 | fs | PASS | MOS: replayed 36 transaction(s), check 0 problem(s) |
 | crash_host_recovery_2 | fs | PASS | cut after 1.5s: mosfs: journal replayed 38 transaction(s), 0 problem(s) |
 | crash_boot_after_cut_2 | fs | PASS | MOS: replayed 38 transaction(s), check 0 problem(s) |
 | crash_host_recovery_3 | fs | PASS | cut after 3.0s: mosfs: journal replayed 38 transaction(s), 0 problem(s) |
@@ -225,4 +254,4 @@ Generated 2026-11-15 09:18:49
 | crash_boot_after_cut_4 | fs | PASS | MOS: replayed 0 transaction(s), check 0 problem(s) |
 | disk_persistence_reboot | fs | PASS | boot counts [6, 7, 8, 9, 10] |
 
-**220 passed, 0 failed**
+**249 passed, 0 failed**

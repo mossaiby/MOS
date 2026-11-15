@@ -128,4 +128,12 @@ void fbcon_disable() {
     kern::log_set_sink(nullptr);
 }
 
+void fbcon_resume() {
+    if (!g_fb || g_enabled) return;
+    fill_rows(0, g_rows);
+    g_cx = g_cy = 0;
+    g_enabled = true;
+    kern::log_set_sink(putc);
+}
+
 } // namespace gui

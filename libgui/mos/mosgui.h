@@ -1,4 +1,7 @@
-/* libmosgui: MOS GUI client library (windows, events, 2D drawing, text).
+/* libmosgui: MOS GUI client library (windows, events, 2D drawing, bitmap and TrueType text).
+ * Windows live in the user-space compositor (/bin/compositor); this library speaks its
+ * port protocol (mos/compositor.h) and keeps surfaces in shared memory.
+ * Single-threaded: call it from one thread (other threads may draw into surfaces).
  * Link: automatically included by moscc / mosc++. Header: <mos/mosgui.h> */
 #ifndef MOS_MOSGUI_H
 #define MOS_MOSGUI_H
@@ -56,6 +59,18 @@ int mgui_text_bg(mgui_canvas* c, int x, int y, const char* s, uint32_t fg, uint3
 int mgui_char(mgui_canvas* c, int x, int y, unsigned char ch, uint32_t fg, uint32_t bg, int opaque);
 #define MGUI_FONT_W 8
 #define MGUI_FONT_H 16
+/* TrueType text (DejaVu Sans in /usr/share/fonts). Functions accept a NULL font and then
+ * fall back to the 8x16 bitmap font. Text is UTF-8; y is the top of the line box. */
+typedef struct mgui_font mgui_font;
+#define MGUI_FONT_SANS "/usr/share/fonts/DejaVuSans.ttf"
+#define MGUI_FONT_SANS_BOLD "/usr/share/fonts/DejaVuSans-Bold.ttf"
+mgui_font* mgui_font_open(const char* path, int pixel_size);  /* NULL if unavailable */
+mgui_font* mgui_font_ui(void);         /* DejaVu Sans 13 px (shared instance) */
+mgui_font* mgui_font_ui_bold(void);
+int mgui_font_height(const mgui_font* f);
+int mgui_font_ascent(const mgui_font* f);
+int mgui_text_width(mgui_font* f, const char* utf8);
+int mgui_draw_text(mgui_canvas* c, mgui_font* f, int x, int y, const char* utf8, uint32_t color); /* advance */
 /* widgets */
 void mgui_button(mgui_canvas* c, int x, int y, int w, int h, const char* label, int pressed);
 void mgui_bevel(mgui_canvas* c, int x, int y, int w, int h, int sunken);
