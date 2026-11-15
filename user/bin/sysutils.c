@@ -1,4 +1,4 @@
-/* Multi-call system utilities (argv[0] selects): ps kill free meminfo cpuinfo uname poweroff env */
+/* Multi-call system utilities (argv[0] selects): ps kill free meminfo cpuinfo uname poweroff env dmesg */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -74,6 +74,15 @@ static int uname_cmd(int argc, char** argv) {
     return 0;
 }
 
+static int dmesg(void) { /* the kernel log ring: boot messages and later events */
+    static char buf[4096];
+    unsigned long pos = 0;
+    long n;
+    while ((n = mos_klog(pos, buf, sizeof buf, &pos)) > 0) fwrite(buf, 1, (size_t)n, stdout);
+    if (n < 0) { perror("dmesg"); return 1; }
+    return 0;
+}
+
 int main(int argc, char** argv) {
     const char* n = strrchr(argv[0], '/');
     n = n ? n + 1 : argv[0];
@@ -84,6 +93,7 @@ int main(int argc, char** argv) {
     if (!strcmp(n, "meminfo")) return free_cmd(1);
     if (!strcmp(n, "cpuinfo")) return cpuinfo();
     if (!strcmp(n, "uname")) return uname_cmd(argc, argv);
+    if (!strcmp(n, "dmesg")) return dmesg();
     if (!strcmp(n, "env")) { for (char** e = environ; *e; e++) puts(*e); return 0; }
     if (!strcmp(n, "poweroff")) { fflush(stdout); return mos_poweroff(argc > 1 ? atoi(argv[1]) : 0); }
     fprintf(stderr, "sysutils: unknown tool '%s'\n", n);

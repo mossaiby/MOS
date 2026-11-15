@@ -1,6 +1,6 @@
 # MOS test report
 
-Generated 2026-11-15 15:13:03
+Generated 2026-11-15 16:05:15
 
 | Test | Subsystem | Result | Details |
 |---|---|---|---|
@@ -140,7 +140,7 @@ Generated 2026-11-15 15:13:03
 | user_fault_kills_process | kernel | PASS |  |
 | user_cxx_runtime | kernel | PASS |  |
 | user_fork_exec_signals | kernel | PASS |  |
-| boot-smp1 | boot | PASS | 6.2s |
+| boot-smp1 | boot | PASS | 5.7s |
 | fork_returns_child_pid@smp4 | process | PASS |  |
 | fork_child_exit_status@smp4 | process | PASS |  |
 | cow_child_sees_its_writes@smp4 | process | PASS |  |
@@ -226,19 +226,19 @@ Generated 2026-11-15 15:13:03
 | user_fault_kills_process | kernel | PASS |  |
 | user_cxx_runtime | kernel | PASS |  |
 | user_fork_exec_signals | kernel | PASS |  |
-| boot-smp4 | boot | PASS | 7.5s |
+| boot-smp4 | boot | PASS | 7.3s |
 | virtio_blk_parallel@virtio | kernel | PASS |  |
 | virtio_blk_io@virtio | kernel | PASS |  |
 | virtio_net_present@virtio | kernel | PASS |  |
-| boot-virtio | boot | PASS | 5.2s |
+| boot-virtio | boot | PASS | 5.0s |
 | ahci_io@ahci | kernel | PASS |  |
-| boot-ahci | boot | PASS | 6.4s |
+| boot-ahci | boot | PASS | 6.0s |
 | e1000e_linux_driver@e1000e | kernel | PASS |  |
-| boot-e1000e | boot | PASS | 9.1s |
-| boot-q35 | boot | PASS | 9.1s |
-| boot-uefi | boot | PASS | 17.8s |
-| boot-laptop | boot | PASS | 13.8s |
-| boot-ramdisk | boot | PASS | 14.1s |
+| boot-e1000e | boot | PASS | 7.7s |
+| boot-q35 | boot | PASS | 7.6s |
+| boot-uefi | boot | PASS | 17.3s |
+| boot-laptop | boot | PASS | 15.0s |
+| boot-ramdisk | boot | PASS | 14.7s |
 | console_login_root | accounts | PASS |  |
 | shell_prompt | shell | PASS |  |
 | sh: echo hello-from-mos | shell | PASS |  |
@@ -253,6 +253,7 @@ Generated 2026-11-15 15:13:03
 | sh: uname -a | shell | PASS |  |
 | sh: cpuinfo | shell | PASS |  |
 | sh: free | shell | PASS |  |
+| sh: dmesg | head -n 2 | shell | PASS |  |
 | sh: ps | shell | PASS |  |
 | sh: export MOS_TEST=1; utest hello > /tmp/u.log; grep -c FAIL /tmp/u.log | shell | PASS |  |
 | sh: ptest > /tmp/p.log; grep -c FAIL /tmp/p.log | shell | PASS |  |
@@ -294,6 +295,6 @@ Generated 2026-11-15 15:13:03
 | crash_boot_after_cut_3 | fs | PASS | MOS: replayed 39 transaction(s), check 0 problem(s) |
 | crash_host_recovery_4 | fs | PASS | cut after 6.5s: mosfs: journal replayed 0 transaction(s), 0 problem(s) |
 | crash_boot_after_cut_4 | fs | PASS | MOS: replayed 0 transaction(s), check 0 problem(s) |
-| disk_persistence_reboot | fs | PASS | boot counts [1, 2, 3, 4, 5, 6, 7, 8] |
+| disk_persistence_reboot | fs | PASS | boot counts [9, 10, 11, 12, 13, 14, 15, 16] |
 
-**291 passed, 0 failed**
+**292 passed, 0 failed**

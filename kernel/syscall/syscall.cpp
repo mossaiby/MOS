@@ -146,6 +146,22 @@ static int64_t sys_getrandom(uint64_t ubuf, uint64_t len, uint64_t, uint64_t, ui
     return (int64_t)len;
 }
 
+// Kernel log ring (dmesg): readable by everyone, like the boot log on the console.
+static int64_t sys_klog(uint64_t from, uint64_t ubuf, uint64_t len, uint64_t unext, uint64_t, uint64_t) {
+    char tmp[1024];
+    uint64_t done = 0, pos = from;
+    while (done < len) {
+        uint64_t want = len - done < sizeof tmp ? len - done : sizeof tmp;
+        uint64_t n = kern::log_read(pos, tmp, want, &pos);
+        if (!n) break;
+        if (copy_to_user((void*)(ubuf + done), tmp, n) < 0) return -MOS_EFAULT;
+        done += n;
+    }
+    if (!done) kern::log_read(from, tmp, 0, &pos);
+    if (unext && copy_to_user((void*)unext, &pos, sizeof pos) < 0) return -MOS_EFAULT;
+    return (int64_t)done;
+}
+
 static int64_t sys_fork(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
     return proc::fork(sched::current()->uframe);
 }
@@ -472,6 +488,7 @@ void register_process_syscalls() {
     register_syscall(SYS_GET_AFFINITY, sys_get_affinity);
     register_syscall(SYS_GETCPU, sys_getcpu);
     register_syscall(SYS_GETRANDOM, sys_getrandom);
+    register_syscall(SYS_KLOG, sys_klog);
     register_syscall(SYS_EXECVE, sys_execve);
     register_syscall(SYS_SIGACTION, sys_sigaction);
     register_syscall(SYS_SIGPROCMASK, sys_sigprocmask);

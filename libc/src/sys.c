@@ -262,6 +262,9 @@ int mos_ioctl(int fd, unsigned long req, unsigned long arg) { return (int)R(mos_
 int mos_readdir(int fd, mos_dirent* out, int max) { return (int)R(mos_syscall3(SYS_READDIR, fd, out, max)); }
 void mos_debug_log(const char* s) { mos_syscall1(SYS_DEBUG_LOG, s); }
 int mos_poweroff(int code) { return (int)R(mos_syscall1(SYS_POWEROFF, code)); }
+long mos_klog(unsigned long from, char* buf, unsigned long len, unsigned long* next) {
+    return (long)R(mos_syscall4(SYS_KLOG, from, buf, len, next));
+}
 int mos_set_tls(void* tp) { return (int)R(mos_syscall1(SYS_SET_TLS, tp)); }
 int mos_pty_open(int fds[2]) { return (int)R(mos_syscall1(SYS_PTY_OPEN, fds)); }
 

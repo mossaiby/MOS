@@ -48,6 +48,8 @@ int mos_ioctl(int fd, unsigned long req, unsigned long arg);
 int mos_readdir(int fd, mos_dirent* out, int max);
 void mos_debug_log(const char* s);
 int mos_poweroff(int code);
+/* Kernel log ring from absolute position from; *next receives the position after the bytes. */
+long mos_klog(unsigned long from, char* buf, unsigned long len, unsigned long* next);
 int mos_set_tls(void* tp);
 int mos_pty_open(int fds[2]);   /* fds[0] master, fds[1] slave terminal */
 int mos_net_info(mos_netinfo* out);

@@ -437,6 +437,7 @@ def run_shell_session(build, results):
         ("uname -a", "MOS"),
         ("cpuinfo", "CPUs:    2"),
         ("free", "Mem:"),
+        ("dmesg | head -n 2", "kernel starting"),
         ("ps", "sh"),
         ("export MOS_TEST=1; utest hello > /tmp/u.log; grep -c FAIL /tmp/u.log", "\n0\n"),
         # process model: fork/exec/signals run as a child of the shell; ^C sends SIGINT

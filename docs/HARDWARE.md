@@ -79,6 +79,13 @@ ways QEMU hides, so the bring-up added:
 
 If the boot stops, the last lines on the screen show where. There is no serial port on the laptop.
 
+If the graphical session disappears and the screen shows `[display] framebuffer released by
+pid N`, the compositor has exited. The kernel keeps a 256 KiB ring of everything written to the
+log and the console. When the text console takes the screen back, it replays the latest lines,
+so the reason (for example a `[proc] compositor (pid 2): page fault at ...` line, or the
+compositor's own error message) appears just above. The text console accepts a login
+afterwards, and `dmesg` prints the whole ring.
+
 ## Not supported yet
 
 NVMe, the I2C touchpad, Wi-Fi, the Realtek USB NIC, GPU acceleration, battery and thermal

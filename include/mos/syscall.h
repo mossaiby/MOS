@@ -104,6 +104,7 @@
 #define SYS_CHOWN         94   /* (path, uid, gid): -1 keeps a value */
 #define SYS_UMASK         95   /* (mask) -> old mask */
 #define SYS_ACCESS        96   /* (path, MOS_R_OK|MOS_W_OK|MOS_X_OK or 0) with the real ids */
+#define SYS_KLOG          97   /* (from, buf, len, uint64_t* next) -> bytes of the kernel log ring */
 #define SYS_COUNT         112
 
 /* error codes (returned negated) */

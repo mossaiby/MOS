@@ -132,8 +132,11 @@ void fbcon_resume() {
     if (!g_fb || g_enabled) return;
     fill_rows(0, g_rows);
     g_cx = g_cy = 0;
+    g_esc = 0;
+    FG = DEF_FG;
     g_enabled = true;
-    kern::log_set_sink(putc);
+    // Show what was logged while the window system had the screen (e.g. why it went away).
+    kern::log_set_sink_replay(putc, g_rows > 4 ? g_rows / 2 : 1);
 }
 
 } // namespace gui

@@ -218,3 +218,17 @@ runs from the RAM copy. Problems on the way: a doc-editing heredoc lost the RAM-
 because it kept looking at descriptors past the range (found with a forced-staging boot,
 `stage=1`). `scripts/write-usb.ps1` writes the image to a stick from Windows. Not yet
 confirmed on the machine itself. 291/291 tests pass.
+
+**First boot on the laptop.** The stick booted first time on the Acer Swift X: loader,
+kernel, root file system from the stick, graphical login; the touchpad works too (the EC
+presents it to the i8042 as a PS/2 mouse). After a few seconds the GUI vanished and the screen
+showed only `[display] framebuffer released by pid 2`: the compositor had exited. Its reason
+was invisible, because while a compositor owns the display, kernel messages (and the console
+output of programs, such as the compositor's own errors) go only to the serial port, which the
+laptop does not have. The same configuration in QEMU (1920x1080, PS/2 mouse, a minute of
+motion) does not reproduce it. Changes: the kernel log keeps a 256 KiB ring of all log and
+console output; when the framebuffer console takes the screen back it replays the latest lines,
+so the cause shows above the release message; `SYS_KLOG` and a `dmesg` tool read the ring. The
+GUI integration test now checks that the console shows text again and that a line logged while
+the compositor owned the screen is in the ring; a shell test runs `dmesg`. The cause on the
+laptop is still open. 292/292 tests pass.

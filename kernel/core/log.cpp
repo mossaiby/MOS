@@ -9,12 +9,50 @@ static IrqSpinlock g_log_lock;
 static void (*g_sink)(char) = nullptr;
 static volatile bool g_panicking = false;
 
+// Everything written to the log or console is also kept in a ring, so that output produced
+// while no screen sink is attached (a compositor owns the display) can be shown afterwards.
+static constexpr uint32_t RING = 256 * 1024; // power of two
+static char g_ring[RING];
+static uint64_t g_ring_pos;             // characters written so far
+
 void log_init() { dev::serial::init(); }
 void log_set_sink(void (*sink)(char)) { g_sink = sink; }
 
 static void out_char(char c, void*) {
     dev::serial::putc(c);
+    g_ring[g_ring_pos++ & (RING - 1)] = c;
     if (g_sink) g_sink(c);
+}
+
+void log_set_sink_replay(void (*sink)(char c), uint32_t max_lines) {
+    IrqLockGuard g(g_log_lock);
+    uint64_t avail = g_ring_pos < RING ? g_ring_pos : RING;
+    uint64_t start = g_ring_pos - avail;
+    // Walk back over at most max_lines complete lines (a trailing partial line counts too).
+    uint64_t p = g_ring_pos;
+    uint32_t lines = 0;
+    while (p > start) {
+        char c = g_ring[(p - 1) & (RING - 1)];
+        if (c == '\n' && p != g_ring_pos && ++lines >= max_lines) break;
+        p--;
+    }
+    if (p == start && avail == RING) { // the oldest line may be cut: skip to the next one
+        while (p < g_ring_pos && g_ring[p & (RING - 1)] != '\n') p++;
+        if (p < g_ring_pos) p++;
+    }
+    for (; p < g_ring_pos; p++) sink(g_ring[p & (RING - 1)]);
+    g_sink = sink;
+}
+
+uint64_t log_read(uint64_t from, char* buf, uint64_t n, uint64_t* next) {
+    IrqLockGuard g(g_log_lock);
+    uint64_t oldest = g_ring_pos > RING ? g_ring_pos - RING : 0;
+    if (from < oldest) from = oldest;
+    if (from > g_ring_pos) from = g_ring_pos;
+    uint64_t k = 0;
+    for (; from < g_ring_pos && k < n; from++, k++) buf[k] = g_ring[from & (RING - 1)];
+    if (next) *next = from;
+    return k;
 }
 
 int vkprintf(const char* fmt, va_list ap) {

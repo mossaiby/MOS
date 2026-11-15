@@ -2,6 +2,7 @@
 // client /bin/gtest run as normal processes; the test injects input through the same path
 // as the PS/2 and USB drivers and checks the framebuffer.
 #include "core/ktest.h"
+#include "core/log.h"
 #include "ipc/ipc.h"
 #include "drivers/input.h"
 #include "proc/process.h"
@@ -83,9 +84,21 @@ KTEST("late", gui_user_compositor) {
     proc::kill(pid);
     proc::wait(pid, &status, 0);
     KEXPECT(wait_pixel(300, 200, 0x00FF00, false, 3000));
-    // compositor exit returns the display (and keyboard) to the kernel console
+    // compositor exit returns the display (and keyboard) to the kernel console, which shows
+    // what was logged while the window system had the screen (the reason it went away)
+    kern::kprintf("  gui test marker before the compositor exits\n");
     proc::kill(comp);
     proc::wait(comp, &status, 0);
     KEXPECT(ipc::display_owner() == 0 && ipc::port_lookup("compositor") < 0);
+    bool text = false;
+    for (uint32_t y = 0; y < 16 * 8 && y < g_sh && !text; y++)
+        for (uint32_t x = 0; x < g_sw && !text; x++) text = ipc::screen_pixel(x, y) == 0xD0D0D0;
+    KEXPECT(text);
+    static char tail[4096];
+    uint64_t end = 0;
+    kern::log_read(~0ull, tail, 0, &end);
+    uint64_t n = kern::log_read(end > sizeof tail ? end - sizeof tail : 0, tail, sizeof tail - 1, nullptr);
+    tail[n] = 0;
+    KEXPECT(strstr(tail, "gui test marker before the compositor exits") != nullptr);
     return true;
 }
