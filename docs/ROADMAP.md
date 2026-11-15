@@ -49,17 +49,20 @@ documented limitations; **planned** = not implemented.
   them; ASLR for stack, mmap and thread stacks but not for the (static) program image.
 - Storage: up to 8 requests in flight on virtio-blk and AHCI (NCQ), one per IDE channel; zero-copy DMA with bounce-buffer fallback; the MOSFS cache still issues its I/O synchronously from one thread at a time (no read-ahead); metadata journal with ordered data, 5 s write-back, no `fsync` yet.
 - GUI: user-space compositor without alpha blending or hardware cursor; TrueType without hinting/kerning; libmosgui single-threaded.
-- USB: UHCI and xHCI with hubs; HID only (no mass storage), no hot-plug, polling, no EHCI.
+- USB: UHCI and xHCI (several controllers) with hubs; HID and mass storage (bulk-only, xHCI only); no hot-plug, polling, no EHCI.
 - Network: no loopback, e1000e without offloads/jumbo frames, no IP fragmentation, in-order TCP reception only.
 - Boot: BIOS and UEFI (hybrid image); kernel image limited to ~1 MiB by the disk layout (LBA 64–2047); no Secure Boot.
+- Real hardware (see HARDWARE.md): no NVMe, I2C HID touchpads, Wi-Fi, USB NICs, GPU drivers or ACPI AML (battery, thermal, sleep); root file system from a USB stick or the loader's RAM copy.
 
 ## Phase 8 plan (next steps)
+
+0. ~~Real-hardware bring-up on the development laptop (Ryzen 7 5800U, UEFI)~~ done: hardware audit (HARDWARE.md), UEFI loader robustness (staged kernel, relocatable boot structures, native GOP mode, RAM-disk root), x2APIC, ACPI PM timer, PCI MSI, uncached MMIO / write-combining framebuffer, multiple xHCI controllers, USB mass storage, ACPI S5 from the DSDT, a USB-stick writer, and a QEMU model of the laptop in the test suite; next: NVMe, I2C HID touchpad, a NIC for the machine (Realtek USB / MT7921), confirmation on the machine itself.
 
 1. ~~VirtIO-blk and VirtIO-net drivers, ATA bus-master DMA, AHCI~~ done; ~~multiple outstanding requests (AHCI NCQ, virtqueue depth) and zero-copy DMA~~ done; next: read-ahead and concurrent I/O from the MOSFS cache, MSI-X.
 2. ~~Copy-on-write, `fork`/`exec`, POSIX signals~~ done; next: process groups and job control, `alarm`/timers, close-on-exec, `poll`.
 3. ~~MOSFS journal (metadata write-ahead log) and write-back cache with periodic sync~~ done; next: `fsync`, extents, delayed allocation.
 4. ~~Per-CPU run queues with load balancing; SMEP/SMAP; ASLR~~ done; next: per-CPU scheduler locks, PIE executables, KASLR.
-5. ~~User-space compositor with shared-memory surfaces; TrueType font rendering~~ done; next: alpha blending, PAT write-combining, clipboard.
-6. ~~xHCI + hub support; UEFI loader producing the same `BootInfo`~~ done; next: USB hot-plug and mass storage, EHCI, Secure Boot signing.
+5. ~~User-space compositor with shared-memory surfaces; TrueType font rendering~~ done; ~~PAT write-combining~~ done; next: alpha blending, clipboard.
+6. ~~xHCI + hub support; UEFI loader producing the same `BootInfo`~~ done; ~~USB mass storage~~ done; next: USB hot-plug, EHCI, Secure Boot signing.
 7. ~~Login/user accounts and file permission enforcement~~ done; next: `useradd`, lock-out after failures, per-file ACLs.
 8. ~~Adapt a Linux driver (e1000e, 82574L) with a minimal compatibility layer~~ done; next: the ich8lan/I219 path, RTL8169.

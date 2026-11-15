@@ -73,7 +73,8 @@ Failures print `MOS boot error: <reason>` and halt.
 `BootInfo` (magic `MOSB`) contains the kernel physical range, the E820 map
 pointer/count, framebuffer descriptor (address, width, height, pitch, bpp), the
 boot drive, flags and the 8×16 font address. Version 2 (UEFI loader) adds the ACPI
-RSDP address and the firmware type; the kernel accepts versions 1 and 2. The
+RSDP address and the firmware type; version 3 adds the AP start-up page and the RAM disk
+(address, size); the kernel accepts versions 1 to 3. The
 kernel copies everything it needs before reclaiming low memory.
 
 Kernel image header (`kernel/arch/x86_64/entry.asm`): `jmp`, `MOSK` at offset 8,
@@ -91,22 +92,34 @@ A PE32+ EFI application built with clang (`-target x86_64-unknown-windows`, Micr
 x64 calling convention) and linked by GNU ld (`-m i386pep --subsystem 10`); own minimal
 UEFI definitions (`boot/uefi/efi.h`), no EDK2 or gnu-efi.
 
-1. `LoadedImage` → `SimpleFileSystem` of the boot partition; read `\EFI\MOS\BOOT.CFG`
-   (`flags=N`, e.g. 1 for the self-test image) and `\MOS\KERNEL.BIN`.
+1. `LoadedImage` → `SimpleFileSystem` of the boot partition; read `\EFI\MOS\BOOT.CFG` and
+   `\MOS\KERNEL.BIN`. BOOT.CFG lines: `flags=N` (1 = self-test image), `video=native|WxH`,
+   `ramdisk=0|1`, `stage=1` (debugging: force the staged kernel copy).
 2. Allocate exactly the kernel's memory size (header field) at physical 1 MiB
-   (`AllocateAddress`) and copy the image there. OVMF keeps ACPI NVS memory at 8 MiB,
-   so this must not over-allocate.
-3. GOP: choose 1024×768 BGRX if available (else the closest 32-bit mode) → framebuffer.
+   (`AllocateAddress`) and copy the image there. If the firmware still uses that memory
+   (OVMF keeps ACPI NVS at 8 MiB, real firmware may keep boot-services data at 1 MiB), the
+   image is staged below 4 GiB instead; just before `ExitBootServices` the final memory map
+   must show the 1 MiB range as loader/boot-services/free memory, and the handoff stub moves
+   the kernel there (memmove) and clears its bss.
+3. GOP: `video=native` keeps the firmware's mode (the panel resolution on laptops), `WxH`
+   picks that mode or the largest smaller one; BGRX or an equivalent bit-mask format.
 4. RSDP from the configuration table (ACPI 2.0 GUID, else 1.0).
-5. Low memory (kept reserved by the kernel): 8×16 font at 0x1000 (generated at build
-   time from DejaVu Sans Mono by `tools/mkfont.c` with the TrueType rasteriser — there
-   is no VGA BIOS font under UEFI), `BootInfo` at 0x5000, memory map at 0x6000, GDT and
-   the handoff stub at 0x9000, page tables at 0x20000 (same layout as stage 2).
-6. `GetMemoryMap`, conversion to E820 entries (loader/boot-services/conventional memory
-   become usable, ACPI reclaim/NVS keep their types, runtime services and MMIO are
-   reserved), `ExitBootServices` (retried if the map changed).
-7. The position-independent handoff stub (`boot/uefi/handoff.asm`) loads CR3 and the GDT,
-   reloads the segments and jumps to `0xFFFFFFFF80100000` with RDI = `BootInfo`.
+5. `ramdisk=1`: the whole-disk Block I/O handle whose device path is the parent of the boot
+   partition's is read for the MBR; the MOSFS partition (type 0x4D) is copied into memory of
+   an OS-defined type (below 3 GiB), reported to the kernel as reserved, in `BootInfo.ramdisk_*`.
+   The kernel mounts it only when no driver of its own finds a MOSFS partition.
+6. Below 1 MiB (kept reserved by the kernel), preferring the BIOS loader's addresses: 8×16
+   font (0x1000; generated at build time from DejaVu Sans Mono by `tools/mkfont.c` — there is
+   no VGA BIOS font under UEFI), `BootInfo` (0x5000), memory map (0x6000), AP start-up page
+   (0x8000, `BootInfo.ap_trampoline`), GDT + handoff parameters + stub (0x9000), a 16 KiB stack,
+   page tables (0x20000; same layout as stage 2). Any of them moves elsewhere below 1 MiB if
+   the firmware holds the preferred page.
+7. `GetMemoryMap`, conversion to E820 entries (loader/boot-services/conventional memory
+   become usable, ACPI reclaim/NVS keep their types, runtime services, MMIO and the RAM disk
+   are reserved), `ExitBootServices` (retried if the map changed).
+8. The position-independent handoff stub (`boot/uefi/handoff.asm`) loads CR3, switches to its
+   own stack, loads the GDT, reloads the segments, moves a staged kernel, and jumps to
+   `0xFFFFFFFF80100000` with RDI = `BootInfo`.
 
 The kernel side needed two changes: ACPI uses `BootInfo.rsdp` when present, and the
 PMM places its bitmap in the first usable E820 range after the kernel instead of

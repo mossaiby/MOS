@@ -10,13 +10,13 @@
 #include "core/spinlock.h"
 #include "core/time.h"
 #include "mm/mm.h"
+#include "core/kernel.h"
 #include "mos_common.h"
 
 extern "C" uint8_t ap_trampoline_start[], ap_trampoline_end[];
 
 namespace arch {
 
-static constexpr uint64_t TRAMPOLINE_PHYS = 0x8000;
 static volatile int g_online = 1;
 
 extern "C" [[noreturn]] void ap_main(Cpu* c) {
@@ -71,7 +71,12 @@ void smp_init() {
         LOG("smp", "single CPU");
         return;
     }
+    // A free page below 1 MiB (the PMM keeps that range reserved): the UEFI loader allocates one,
+    // the BIOS loader leaves 0x8000 free.
+    uint64_t TRAMPOLINE_PHYS = kern::g_bootinfo.ap_trampoline ? kern::g_bootinfo.ap_trampoline : 0x8000;
     size_t tsize = ap_trampoline_end - ap_trampoline_start;
+    if (tsize > 0xF00 || (TRAMPOLINE_PHYS & 0xFFF) || TRAMPOLINE_PHYS >= 0x100000)
+        kern::panic("smp: bad AP start-up page %lx (code %lu bytes)", TRAMPOLINE_PHYS, tsize);
     memcpy(mm::phys_to_virt(TRAMPOLINE_PHYS), ap_trampoline_start, tsize);
     // Temporary PML4: kernel half + identity map of the first GiB for the mode switch.
     uint64_t pml4 = mm::alloc_page(), pdpt = mm::alloc_page(), pd = mm::alloc_page();

@@ -45,6 +45,7 @@ static inline void invlpg(uint64_t va) { asm volatile("invlpg (%0)" ::"r"(va) : 
 extern "C" bool g_smap_enabled;
 extern bool g_smep_enabled;
 extern bool g_rdrand;
+extern bool g_pat_wc;      // PAT entry 1 is write-combining (framebuffer mappings)
 static inline void user_access_begin() { if (g_smap_enabled) asm volatile("stac" ::: "memory", "cc"); }
 static inline void user_access_end() { if (g_smap_enabled) asm volatile("clac" ::: "memory", "cc"); }
 // Recovery point for deliberately faulting probes (tests): a page fault in ring 0 at
@@ -71,5 +72,6 @@ constexpr uint32_t MSR_FS_BASE = 0xC0000100;
 constexpr uint32_t MSR_GS_BASE = 0xC0000101;
 constexpr uint32_t MSR_KERNEL_GS_BASE = 0xC0000102;
 constexpr uint32_t MSR_APIC_BASE = 0x1B;
+constexpr uint32_t MSR_PAT = 0x277;
 
 } // namespace arch

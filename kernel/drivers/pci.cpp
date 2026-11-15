@@ -4,6 +4,7 @@
 #include "core/spinlock.h"
 #include "arch/x86_64/apic.h"
 #include "arch/x86_64/idt.h"
+#include "arch/x86_64/percpu.h"
 
 namespace dev::pci {
 
@@ -104,6 +105,16 @@ uint8_t find_capability(const Device& d, uint8_t id, uint8_t start) {
     return 0;
 }
 
+void set_power_d0(const Device& d) {
+    uint8_t pm = find_capability(d, 0x01);
+    if (!pm) return;
+    uint16_t csr = read16(d, pm + 4);
+    if ((csr & 3) == 0) return;
+    write16(d, pm + 4, (uint16_t)(csr & ~3u)); // D0 (the BARs survive D1/D2/D3hot)
+    arch::udelay(10000);                      // D3hot -> D0 recovery time
+    LOG("pci", "%02x:%02x.%u: woken from D%u", d.bus, d.slot, d.func, csr & 3);
+}
+
 // INTx lines 0..15 map to vectors VEC_PCI_BASE + line; each line has a small handler chain.
 struct IrqSlot {
     IrqHandler h;
@@ -146,5 +157,55 @@ bool register_irq(const Device& d, IrqHandler h, void* ctx) {
     }
     return true;
 }
+
+// ---- MSI: one message per device, edge-triggered, delivered to the boot CPU. Needs no
+// interrupt routing information (on ACPI machines PCI INTx pins reach the IOAPIC through
+// _PRT methods, which MOS does not evaluate), so drivers prefer it when the device offers it.
+static constexpr int MSI_VECTORS = 16;          // VEC_PCI_BASE + 16 .. + 31
+static IrqSlot g_msi[MSI_VECTORS];
+static int g_msi_used;
+
+template <int N>
+static void msi_entry(arch::InterruptFrame*) {
+    IrqSlot s = g_msi[N];
+    if (s.h) s.h(s.ctx);
+}
+template <int... N>
+struct MsiTable {
+    static constexpr arch::InterruptHandler entries[] = {msi_entry<N>...};
+};
+using MsiVecs = MsiTable<0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15>;
+
+static void cfg_write32(const Device& d, uint8_t off, uint32_t v) { write32(d.bus, d.slot, d.func, off, v); }
+
+bool register_msi(const Device& d, IrqHandler h, void* ctx) {
+    uint8_t cap = find_capability(d, 0x05);
+    if (!cap) return false;
+    int n;
+    {
+        kern::IrqLockGuard g(g_irq_lock);
+        if (g_msi_used >= MSI_VECTORS) return false;
+        n = g_msi_used++;
+        g_msi[n] = {h, ctx};
+    }
+    uint8_t vec = (uint8_t)(arch::VEC_PCI_BASE + 16 + n);
+    arch::set_handler(vec, MsiVecs::entries[n]);
+    uint16_t ctl = read16(d, cap + 2);
+    bool is64 = ctl & 0x80;
+    uint32_t dest = arch::g_cpus[0].apic_id;
+    cfg_write32(d, cap + 4, 0xFEE00000u | (dest & 0xFF) << 12);
+    if (is64) cfg_write32(d, cap + 8, 0);
+    write16(d, (uint8_t)(cap + (is64 ? 0x0C : 0x08)), vec); // fixed delivery, edge
+    write16(d, cap + 2, (uint16_t)((ctl & ~0x70) | 1));      // one message, enable
+    write16(d, 0x04, read16(d, 0x04) | (1u << 10));          // INTx disable
+    LOG("pci", "%02x:%02x.%u: MSI vector %#x", d.bus, d.slot, d.func, vec);
+    return true;
+}
+
+bool register_irq_msi(const Device& d, IrqHandler h, void* ctx) {
+    return register_msi(d, h, ctx) || register_irq(d, h, ctx);
+}
+
+int msi_count() { return g_msi_used; }
 
 } // namespace dev::pci

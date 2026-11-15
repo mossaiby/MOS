@@ -80,7 +80,7 @@ void block_register(BlockDevice* d) {
     g_devs[g_count++] = d;
     LOG("block", "%s: %lu sectors (%lu MiB)%s", d->name, d->sectors, d->sectors / 2048,
         d->part_type ? ", partition" : "");
-    if (!d->parent) scan_mbr(d);
+    if (!d->parent && !d->part_type) scan_mbr(d); // whole disks (a RAM disk is a bare partition)
 }
 
 BlockDevice* block_find(const char* name) {

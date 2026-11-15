@@ -40,6 +40,7 @@ enum PageFlags : uint64_t {
     PTE_USER = 1ull << 2,
     PTE_PWT = 1ull << 3,
     PTE_PCD = 1ull << 4,
+    PTE_WC = PTE_PWT,            // PAT entry 1, programmed as write-combining by cpu_setup
     PTE_ACCESSED = 1ull << 5,
     PTE_DIRTY = 1ull << 6,
     PTE_HUGE = 1ull << 7,
@@ -67,6 +68,9 @@ void unmap_user_range(AddressSpace* as, uint64_t va, uint64_t len, bool free_fra
 void switch_space(AddressSpace* as);
 // Map physical MMIO into kernel VA (uncached). Returns kernel virtual address.
 void* map_mmio(uint64_t phys, uint64_t len);
+// Framebuffer: write-combining when the PAT is available (PAT entry 1 = WC), else uncached.
+void* map_framebuffer(uint64_t phys, uint64_t len);
+uint64_t framebuffer_cache_bits();  // PTE cache bits for framebuffer mappings (also user ones)
 // Copy-on-write clone of a user address space (fork). Writable pages become read-only +
 // PTE_COW in both spaces and share their frame; PTE_SHARED mappings are not inherited.
 // The caller must flush the source's TLB entries (its CPU and any CPU running its threads).

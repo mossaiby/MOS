@@ -14,6 +14,7 @@ typedef uint64_t UINTN;
 #define EFI_SUCCESS 0
 #define EFI_ERROR(s) ((int64_t)(s) < 0)
 #define EFI_BUFFER_TOO_SMALL (0x8000000000000000ull | 5)
+#define EFI_NOT_FOUND (0x8000000000000000ull | 14)
 
 typedef struct {
     uint32_t d1;
@@ -85,7 +86,8 @@ typedef struct {
     void* CloseProtocol;
     void* OpenProtocolInformation;
     void* ProtocolsPerHandle;
-    void* LocateHandleBuffer;
+    EFI_STATUS (*LocateHandleBuffer)(UINTN search_type, const EFI_GUID* protocol, void* key, UINTN* count,
+                                     EFI_HANDLE** handles);
     EFI_STATUS (*LocateProtocol)(const EFI_GUID* guid, void* registration, void** iface);
 } EFI_BOOT_SERVICES;
 
@@ -176,5 +178,29 @@ typedef struct EFI_GRAPHICS_OUTPUT_PROTOCOL {
     void* Blt;
     EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE* Mode;
 } EFI_GRAPHICS_OUTPUT_PROTOCOL;
+
+/* block I/O and device paths (whole-disk access for the RAM-disk copy of the root fs) */
+enum { ByProtocol = 2 };
+typedef struct {
+    uint32_t MediaId;
+    uint8_t RemovableMedia, MediaPresent, LogicalPartition, ReadOnly, WriteCaching;
+    uint32_t BlockSize;
+    uint32_t IoAlign;
+    uint64_t LastBlock;
+} EFI_BLOCK_IO_MEDIA;
+
+typedef struct EFI_BLOCK_IO_PROTOCOL {
+    uint64_t Revision;
+    EFI_BLOCK_IO_MEDIA* Media;
+    void* Reset;
+    EFI_STATUS (*ReadBlocks)(struct EFI_BLOCK_IO_PROTOCOL* self, uint32_t media_id, uint64_t lba, UINTN size, void* buf);
+    void* WriteBlocks;
+    void* FlushBlocks;
+} EFI_BLOCK_IO_PROTOCOL;
+
+typedef struct {
+    uint8_t Type, SubType;
+    uint8_t Length[2];
+} EFI_DEVICE_PATH_PROTOCOL;
 
 #endif

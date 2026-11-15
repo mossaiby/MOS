@@ -178,8 +178,9 @@ void switch_space(AddressSpace* as) {
     if (arch::read_cr3() != as->pml4_phys) arch::write_cr3(as->pml4_phys);
 }
 
-void* map_mmio(uint64_t phys, uint64_t len) {
-    if (phys + len <= 0x100000000ull || phys + len <= max_phys_addr()) return phys_to_virt(phys);
+// Device memory gets its own uncached (or write-combining) mapping: MMIO can sit anywhere,
+// also inside the cached direct map (holes below the top of RAM, 64-bit BARs above 4 GiB).
+static void* map_device(uint64_t phys, uint64_t len, uint64_t cache) {
     kern::LockGuard g(g_vmm_lock);
     uint64_t base = g_mmio_next;
     uint64_t off = phys & (PAGE_SIZE - 1);
@@ -187,10 +188,16 @@ void* map_mmio(uint64_t phys, uint64_t len) {
     g_mmio_next += (pages + 1) * PAGE_SIZE;
     for (uint64_t i = 0; i < pages; i++) {
         uint64_t* pte = walk(g_kernel_space.pml4_phys, base + i * PAGE_SIZE, true, false);
-        *pte = (align_down(phys, PAGE_SIZE) + i * PAGE_SIZE) | PTE_PRESENT | PTE_WRITE | PTE_PCD | PTE_PWT | PTE_NX;
+        *pte = (align_down(phys, PAGE_SIZE) + i * PAGE_SIZE) | PTE_PRESENT | PTE_WRITE | cache | PTE_NX;
     }
     return reinterpret_cast<void*>(base + off);
 }
+
+void* map_mmio(uint64_t phys, uint64_t len) { return map_device(phys, len, PTE_PCD | PTE_PWT); }
+
+void* map_framebuffer(uint64_t phys, uint64_t len) { return map_device(phys, len, framebuffer_cache_bits()); }
+
+uint64_t framebuffer_cache_bits() { return arch::g_pat_wc ? PTE_WC : PTE_PCD | PTE_PWT; }
 
 AddressSpace* clone_address_space(AddressSpace* src) {
     AddressSpace* as = create_address_space();

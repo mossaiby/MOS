@@ -12,6 +12,9 @@
 #include "drivers/rtc.h"
 #include "drivers/pci.h"
 #include "drivers/virtio.h"
+#include "drivers/usb.h"
+#include "mm/mm.h"
+#include "mos_common.h"
 #include "fs/vfs.h"
 #include <mos/mosfs.h>
 
@@ -19,12 +22,40 @@ namespace kern {
 
 void subsystems_late_init();  // weak-style hook list: GUI, input, network (core/subsystems.cpp)
 
+// The loader's in-memory copy of the boot disk's MOSFS partition (UEFI, BOOT.CFG ramdisk=1):
+// used when no driver found the boot disk itself. Changes are lost at power-off.
+static int rd_read(dev::BlockDevice* d, uint64_t lba, uint32_t count, void* buf) {
+    memcpy(buf, (uint8_t*)d->priv + lba * 512, (size_t)count * 512);
+    return 0;
+}
+static int rd_write(dev::BlockDevice* d, uint64_t lba, uint32_t count, const void* buf) {
+    memcpy((uint8_t*)d->priv + lba * 512, buf, (size_t)count * 512);
+    return 0;
+}
+static dev::BlockDevice g_ramdisk;
+
+static dev::BlockDevice* ramdisk_root() {
+    if (!g_bootinfo.ramdisk_size) return nullptr;
+    memcpy(g_ramdisk.name, "rd0", 4);
+    g_ramdisk.sectors = g_bootinfo.ramdisk_size / 512;
+    g_ramdisk.part_type = 0x4D;
+    g_ramdisk.read = rd_read;
+    g_ramdisk.write = rd_write;
+    g_ramdisk.priv = mm::phys_to_virt(g_bootinfo.ramdisk_addr);
+    dev::block_register(&g_ramdisk);
+    kprintf("[init] boot disk not accessible: using the loader's RAM copy of the root file system "
+            "(changes are not saved)\n");
+    return &g_ramdisk;
+}
+
 static void mount_root() {
     dev::BlockDevice* root = dev::block_find_partition(0x4D);
+    if (!root) root = ramdisk_root();
     if (!root) {
         kprintf("[init] no MOSFS partition (type 0x4D) found; running without a root file system\n");
         return;
     }
+    kprintf("[init] root file system on %s\n", root->name);
     int r = fs::mosfs_mount_device("/", root->name);
     if (r) kprintf("[init] mounting %s failed: %d\n", root->name, r);
 }
@@ -35,6 +66,7 @@ static void kinit(void*) {
     dev::ata_init();
     dev::ahci_init();
     dev::virtio_blk_init();
+    usb::init();               // USB sticks may carry the root file system
     mount_root();
     fs::devfs_init();
     subsystems_late_init();

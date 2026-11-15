@@ -289,6 +289,17 @@ static void setup_bus_master() {
 }
 
 void ata_init() {
+    // Only probe the legacy ports when there is an IDE controller: on machines without one
+    // the ports may float to values that look like a busy drive.
+    bool ide = false;
+    for (int i = 0; i < pci::count() && !ide; i++) {
+        const pci::Device* p = pci::get(i);
+        ide = p->class_code == 0x01 && p->subclass == 0x01;
+    }
+    if (!ide) {
+        LOG("ata", "no IDE controller");
+        return;
+    }
     setup_bus_master();
     int idx = 0;
     for (int ch = 0; ch < 2; ch++)

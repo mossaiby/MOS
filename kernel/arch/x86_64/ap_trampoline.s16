@@ -1,7 +1,8 @@
-; Application-processor start-up code. Copied to physical 0x8000 and started
-; with INIT-SIPI-SIPI (vector 0x08). Parameters at offset 8 are patched by smp.cpp.
+; Application-processor start-up code. Position independent: smp.cpp copies it to a free page
+; below 1 MiB (BootInfo.ap_trampoline, 0x8000 with the BIOS loader) and starts the APs with
+; INIT-SIPI-SIPI at that page, so CS:IP = page:0. Parameters at offset 8 are patched by smp.cpp.
 bits 16
-org 0x8000
+org 0
 
 ap_start:
     jmp short ap_real
@@ -14,13 +15,23 @@ tr_cpu:   dq 0          ; +32 arch::Cpu*
 ap_real:
     cli
     cld
-    xor ax, ax
+    mov ax, cs
     mov ds, ax
-    lgdt [tr_gdt_desc]
+    mov ss, ax
+    mov sp, 0xFF0               ; stack at the end of this page (SS:SP is undefined after SIPI)
+    xor ebx, ebx
+    mov bx, ax
+    shl ebx, 4                  ; ebx = linear base of this page
+    lea eax, [ebx + tr_gdt]
+    mov [tr_gdt_desc + 2], eax  ; GDT base is linear
+    o32 lgdt [tr_gdt_desc]
     mov eax, cr0
     or eax, 1
     mov cr0, eax
-    jmp 0x08:ap32
+    lea eax, [ebx + ap32]
+    push dword 0x08
+    push eax
+    o32 retf                    ; far jump to 32-bit code at base + ap32
 
 bits 32
 ap32:
@@ -31,7 +42,7 @@ ap32:
     mov eax, cr4
     or eax, (1 << 5)            ; PAE
     mov cr4, eax
-    mov eax, [tr_cr3]
+    mov eax, [ebx + tr_cr3]
     mov cr3, eax
     mov ecx, 0xC0000080
     rdmsr
@@ -40,17 +51,22 @@ ap32:
     mov eax, cr0
     or eax, (1 << 31) | (1 << 16)      ; PG | WP
     mov cr0, eax
-    jmp 0x18:ap64
+    lea esp, [ebx + 0xFF0]             ; scratch stack at the end of this page for the far return
+    lea eax, [ebx + ap64]
+    push dword 0x18
+    push eax
+    retf
 
 bits 64
 ap64:
+    mov ebx, ebx                ; upper halves are undefined after the mode switch
     mov ax, 0x10
     mov ds, ax
     mov es, ax
     mov ss, ax
-    mov rsp, [tr_stack]
-    mov rdi, [tr_cpu]
-    mov rax, [tr_entry]
+    mov rsp, [rbx + tr_stack]
+    mov rdi, [rbx + tr_cpu]
+    mov rax, [rbx + tr_entry]
     jmp rax
 
 align 8
@@ -62,4 +78,4 @@ tr_gdt:
 tr_gdt_end:
 tr_gdt_desc:
     dw tr_gdt_end - tr_gdt - 1
-    dd tr_gdt
+    dd 0                        ; patched: linear address of tr_gdt

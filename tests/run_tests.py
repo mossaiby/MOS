@@ -37,6 +37,7 @@ def run_host_tests(build, results):
 
 
 SECURE_CPU = "qemu64,+apic,+smep,+smap,+rdrand"
+LAPTOP_CPU = "EPYC-Milan,+x2apic"   # AMD Zen 3, like the Ryzen 7 5800U (x2APIC, SMEP/SMAP, RDRAND, PAT)
 OVMF_CODE = "/usr/share/OVMF/OVMF_CODE_4M.fd"   # UEFI firmware (Debian/Ubuntu package ovmf)
 OVMF_VARS = "/usr/share/OVMF/OVMF_VARS_4M.fd"   # SMEP/SMAP/RDRAND enabled (TCG supports them)
 
@@ -101,6 +102,31 @@ def run_qemu(image, smp, mem, timeout, log_path, extra, results, label, variant=
                    "-drive", "if=pflash,format=raw,file=%s" % vars_copy,
                    "-drive", "file=%s,format=raw,if=ide" % image,
                    "-netdev", "user,id=n0", "-device", "e1000,netdev=n0"]
+    elif variant in ("laptop", "ramdisk"):
+        # Modelled on the development laptop (Acer Swift X: Ryzen 7 5800U, UEFI, NVMe disks, two
+        # AMD xHCI controllers, PS/2-emulated keyboard, no supported NIC): OVMF on q35 with an
+        # AMD Zen 3 CPU model, 8 CPUs, memory above 4 GiB, an NVMe disk MOS has no driver for, and
+        # USB devices split over two xHCI controllers.
+        #   laptop:  MOS boots from a USB stick (usb-storage) and mounts its root fs through it
+        #   ramdisk: MOS boots from the NVMe disk, which it cannot drive: the root fs is the
+        #            loader's RAM copy (BOOT.CFG ramdisk=1)
+        import shutil
+        vars_copy = log_path + ".vars.fd"
+        shutil.copyfile(OVMF_VARS, vars_copy)
+        blank = log_path + ".nvme.img"
+        with open(blank, "wb") as f:
+            f.truncate(16 << 20)
+        disk = image if variant == "ramdisk" else blank
+        devices = ["-drive", "if=pflash,format=raw,readonly=on,file=%s" % OVMF_CODE,
+                   "-drive", "if=pflash,format=raw,file=%s" % vars_copy,
+                   "-drive", "file=%s,format=raw,if=none,id=nv0" % disk, "-device", "nvme,drive=nv0,serial=MOSNVME0",
+                   "-nic", "none",
+                   "-device", "qemu-xhci,id=xhci0", "-device", "usb-hub,bus=xhci0.0,port=1",
+                   "-device", "usb-kbd,bus=xhci0.0,port=1.1,id=ukbd", "-device", "usb-tablet,bus=xhci0.0,port=2,id=utab",
+                   "-device", "qemu-xhci,id=xhci1"]
+        if variant == "laptop":
+            devices += ["-drive", "file=%s,format=raw,if=none,id=stick" % image,
+                        "-device", "usb-storage,bus=xhci1.0,port=1,drive=stick,bootindex=0"]
     elif variant == "e1000e":  # Intel 82574L, driven by the adapted Linux e1000e driver
         devices = ["-drive", "file=%s,format=raw,if=ide" % image,
                    "-netdev", "user,id=n0", "-device", "e1000e,netdev=n0"]
@@ -114,7 +140,8 @@ def run_qemu(image, smp, mem, timeout, log_path, extra, results, label, variant=
                    "-netdev", "user,id=n0", "-device", "e1000,netdev=n0",
                    "-device", "piix3-usb-uhci,id=uhci", "-device", "usb-hub,bus=uhci.0,port=1",
                    "-device", "usb-kbd,bus=uhci.0,port=1.1,id=ukbd", "-device", "usb-tablet,bus=uhci.0,port=2,id=utab"]
-    cmd = ["qemu-system-x86_64", "-machine", "q35" if variant == "q35" else "pc", "-cpu", cpu, "-smp", str(smp), "-m", mem,
+    q35 = variant in ("q35", "laptop", "ramdisk")
+    cmd = ["qemu-system-x86_64", "-machine", "q35" if q35 else "pc", "-cpu", cpu, "-smp", str(smp), "-m", mem,
            "-serial", "file:" + log_path, "-display", "none", "-no-reboot",
            "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"] + devices + extra
     t0 = time.time()
@@ -150,8 +177,12 @@ def run_qemu(image, smp, mem, timeout, log_path, extra, results, label, variant=
                               "" if m.group(2) == "PASS" else "see %s" % log_path))
     panic = re.search(r"KERNEL PANIC: (.*)", log)
     ok = (code == 1) and "KTEST-DONE" in log and not panic
-    if variant == "uefi":   # really started by the UEFI loader, not by the BIOS path
+    if variant in ("uefi", "laptop", "ramdisk"):   # really started by the UEFI loader, not by the BIOS path
         ok = ok and "MOS uefi: loader started" in log and "] UEFI boot" in log
+    if variant == "laptop":
+        ok = ok and "root file system on usb0p1" in log
+    if variant == "ramdisk":
+        ok = ok and "root file system on rd0" in log
     detail = "%.1fs" % dt
     if timed_out:
         detail += ", timeout"
@@ -500,10 +531,13 @@ def main():
     for smp in (1, 4):   # 1 CPU without SMEP/SMAP/RDRAND (fallback paths), 4 CPUs with them
         run_qemu(image, smp, "512M", a.timeout, os.path.join(build, "serial-smp%d.log" % smp), [], results,
                  "smp%d" % smp, cpu="qemu64,+apic" if smp == 1 else SECURE_CPU)
-    variants = ["virtio", "ahci", "e1000e", "q35"] + (["uefi"] if os.path.exists(OVMF_CODE) else [])
-    for variant in variants:
-        run_qemu(image, 2, "512M", a.timeout, os.path.join(build, "serial-%s.log" % variant), [], results,
-                 variant, variant=variant, cpu=SECURE_CPU if variant in ("q35", "uefi") else "qemu64,+apic")
+    uefi = os.path.exists(OVMF_CODE)
+    variants = ["virtio", "ahci", "e1000e", "q35"] + (["uefi", "laptop"] if uefi else [])
+    for variant in variants + (["ramdisk"] if uefi else []):
+        laptop = variant in ("laptop", "ramdisk")
+        run_qemu(image, 8 if laptop else 2, "3G" if laptop else "512M", a.timeout * (2 if laptop else 1),
+                 os.path.join(build, "serial-%s.log" % variant), [], results, variant, variant=variant,
+                 cpu=LAPTOP_CPU if laptop else SECURE_CPU if variant in ("q35", "uefi") else "qemu64,+apic")
 
     run_shell_session(build, results)
     run_crash_recovery(build, results)

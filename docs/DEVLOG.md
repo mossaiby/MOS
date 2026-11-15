@@ -179,7 +179,7 @@ had not translated. The old 8254x driver no longer claims the 82574L. A new
 Kernel image 234 KiB. The kernel binary is now GPL-2.0 when built with this
 directory (see DRIVERS.md). 280/280 tests pass.
 
-**Follow-up 1 — queue depth and zero-copy DMA.** `dev::dma_map` turns a kernel
+**Follow-up 1 â€” queue depth and zero-copy DMA.** `dev::dma_map` turns a kernel
 buffer (direct map, kernel image, heap, kernel stack) into physical segments.
 virtio-blk got 8 request slots (header, status and fallback bounce buffer each) on a
 256-entry queue; a transfer submits all of its 64 KiB requests before waiting, a
@@ -194,3 +194,27 @@ user or odd-aligned buffers. The only problem: `__builtin_popcount` pulled in
 libgcc's `__popcountdi2`, which the kernel does not link. QEMU reaches 8 in flight on
 both AHCI and virtio-blk; all but the deliberately odd-addressed test command go
 zero-copy. Kernel image 240 KiB. 285/285 tests pass.
+
+**Real hardware: the development laptop.** Before the remaining follow-ups, MOS was
+prepared to boot on the machine it is developed on (Acer Swift X: Ryzen 7 5800U, 16 GiB,
+Insyde UEFI with Secure Boot, two NVMe disks, AMD xHCI controllers, PS/2-emulated keyboard,
+I2C touchpad, MT7921 Wi-Fi). The audit (HARDWARE.md) found nothing that would mount a root
+file system (no NVMe driver, no USB storage) and several assumptions only QEMU satisfied:
+the loader demanded fixed low-memory pages, the AP trampoline lived at 0x8000, calibration
+used only the PIT with an unbounded wait, MMIO above 4 GiB or inside RAM holes went through
+the cached direct map, PCI INTx lines were taken from config space (on ACPI machines they
+come from AML), and only one xHCI controller was driven. Changes: the UEFI loader stages the
+kernel when 1 MiB is still in use (the handoff stub moves it after ExitBootServices, if the
+final map allows), allocates every boot structure below 1 MiB, keeps the native GOP mode and
+can copy the MOSFS partition into memory (`ramdisk=1`, BootInfo v3); the kernel got x2APIC,
+ACPI PM-timer calibration, PCI MSI (AHCI, e1000), uncached MMIO mappings and a write-combining
+framebuffer, AHCI BIOS handoff, ACPI S5 from the DSDT, multiple xHCI controllers with port
+power and link-training waits, bulk endpoints with halt recovery, and a USB mass-storage
+(bulk-only/SCSI) driver, so the root file system can live on the boot stick. Two new test
+boots model the laptop on q35 + OVMF with an EPYC-Milan CPU: one mounts root from a
+usb-storage stick behind the second xHCI, one boots from an NVMe disk MOS cannot drive and
+runs from the RAM copy. Problems on the way: a doc-editing heredoc lost the RAM-disk code
+(found because the log line was missing), and the loader's range check rejected free memory
+because it kept looking at descriptors past the range (found with a forced-staging boot,
+`stage=1`). `scripts/write-usb.ps1` writes the image to a stick from Windows. Not yet
+confirmed on the machine itself. 291/291 tests pass.

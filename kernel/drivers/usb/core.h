@@ -1,5 +1,5 @@
 // USB core: host-controller-independent device enumeration, the HID class driver
-// (boot keyboard, boot mouse, absolute tablet) and the hub class driver.
+// (boot keyboard, boot mouse, absolute tablet), the hub class driver and mass storage (msc.cpp).
 // Host controller drivers (uhci.cpp, xhci.cpp) implement Hcd and report root-port
 // devices with attach(); hubs found on any controller are enumerated the same way.
 // Hot-plug is not supported: devices are enumerated once, at initialisation.
@@ -45,6 +45,13 @@ struct Hcd {
     // A device turned out to be a hub with n ports (xHCI updates the slot context).
     void (*hub_configured)(Hcd* hc, Device* hub);
     void* priv;
+    // Bulk endpoints (mass storage); null on controllers without bulk support (UHCI).
+    // ep_addr has bit 7 set for IN; burst = SuperSpeed companion bMaxBurst.
+    Pipe* (*open_bulk)(Hcd* hc, Device* dev, uint8_t ep_addr, uint16_t maxp, uint8_t burst);
+    // One transfer of up to 64 KiB: bytes transferred, -1 error or timeout, -2 endpoint stalled
+    // (the controller side is reset; the caller sends CLEAR_FEATURE(ENDPOINT_HALT)).
+    int (*bulk)(Hcd* hc, Pipe* p, void* data, uint32_t len, uint32_t timeout_ms);
+    uint8_t (*pipe_endpoint)(Pipe* p);  // endpoint address of a pipe (for CLEAR_FEATURE)
 };
 
 // Called by controller drivers for each connected root port, and by the hub driver for
@@ -63,5 +70,11 @@ const Device* device(int i);
 
 void uhci_init();
 void xhci_init();
+int xhci_count();
+
+// Mass storage (bulk-only transport, SCSI transparent command set): called by attach() for
+// interfaces of class 8; registers usbN block devices.
+bool msc_probe(Device* d, const uint8_t* cfg, int len);
+int msc_count();
 
 } // namespace usb

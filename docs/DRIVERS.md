@@ -62,14 +62,37 @@ virtio-blk or a PCI AHCI controller, and QEMU `q35` (ICH9 built-in AHCI).
 - **UHCI** (`uhci.cpp`): control transfers on one queue head, one periodic queue head per
   interrupt pipe; devices behind (full-speed) hubs need nothing special (the LS bit
   makes the controller send the low-speed preamble).
-- **xHCI** (`xhci.cpp`, xHCI 1.2): BIOS hand-off, reset, DCBAA (with scratchpad buffers
-  if requested), command ring, one event-ring segment (polled), 32- or 64-byte contexts.
+- **xHCI** (`xhci.cpp`, xHCI 1.2): every xHCI controller in the machine (one driver instance
+  each; laptops typically have two or more). Wake from D3, BIOS hand-off (and USB legacy SMIs
+  off), reset, DCBAA (with scratchpad buffers if requested), command ring, one event-ring
+  segment (polled), 32- or 64-byte contexts; root ports are powered and the driver waits until
+  USB 3 links have trained and the set of connected ports is stable.
   Devices: Enable Slot → Address Device (slot context with route string, speed, root
   port, and TT hub/port for low/full-speed devices behind high-speed hubs) → endpoint-0
   packet size from the first 8 descriptor bytes (Evaluate Context if it differs) →
-  Configure Endpoint for interrupt-IN pipes (interval converted to 2^n × 125 µs).
+  Configure Endpoint for interrupt-IN pipes (interval converted to 2^n × 125 µs) and bulk
+  pipes (SuperSpeed MaxBurst from the endpoint companion). Bulk transfers of up to 64 KiB use
+  one chained Normal TRB per bounce page with TD sizes; a stall or timeout resets the endpoint
+  (Reset/Stop Endpoint, Set TR Dequeue Pointer), and failed control transfers recover the same way.
   Hubs get the Hub flag and port count in their slot context. USB2 root ports are reset
   by the driver, USB3 ports enable themselves after link training.
+- **Mass storage** (`msc.cpp`, USB MSC Bulk-Only Transport + SCSI SPC/SBC): interfaces of class
+  8 / subclass 6 / protocol 0x50 (alternate setting 0). CBW → data → CSW with tag and signature
+  checks; stalls clear the endpoint halt, phase errors and invalid CSWs trigger reset recovery
+  (Bulk-Only Mass Storage Reset + CLEAR_FEATURE on both pipes). INQUIRY, TEST UNIT READY until
+  the medium is ready (REQUEST SENSE on failure), READ CAPACITY (10, else 16), READ/WRITE (10, or
+  16 above 2^32 blocks) in 64 KiB commands with retries on unit attention / not ready. Disks
+  with 512-byte blocks become `usbN` block devices; their MBR partitions are scanned like any
+  disk, so a stick can carry the MOSFS root file system. xHCI only (UHCI has no bulk support).
+
+### Platform support for real machines
+
+See [HARDWARE.md](HARDWARE.md). Besides the drivers above: PCI **MSI** (`pci::register_msi`,
+one edge-triggered message to the boot CPU; AHCI and e1000 prefer it, INTx is the fallback,
+because INTx routing on ACPI machines needs the AML `_PRT` methods), PCI power state D0,
+**x2APIC**, the **ACPI PM timer** for calibration, separate uncached mappings for all MMIO, a
+write-combining framebuffer (PAT), the AHCI BIOS/OS handoff, and an IDE probe only when a PCI
+IDE controller exists.
 
 ## Reusing Linux drivers
 
@@ -150,6 +173,6 @@ ping, driver packet counters and interrupt delivery.
 
 1. ~~VirtIO block and network~~ (done).
 2. ~~ATA bus-master DMA (PIIX IDE) and AHCI~~ (done; NCQ and multiple slots are future work).
-3. ~~xHCI + USB hubs~~ (done); EHCI, USB mass storage, hot-plug.
+3. ~~xHCI + USB hubs~~ (done); ~~USB mass storage~~ (done); EHCI, hot-plug, NVMe, I2C HID (laptop touchpads).
 4. ~~Intel 82574L via Linux `e1000e`~~ (done); RTL8139 / RTL8169 and Intel I219 (the ich8lan path of the same e1000e code).
 5. ~~UEFI GOP framebuffer (with a UEFI loader)~~ (done, see BOOT.md).

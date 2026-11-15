@@ -16,12 +16,16 @@ struct AcpiInfo {
     bool found;
     uint64_t lapic_phys;
     int cpu_count;
-    uint8_t cpu_apic_ids[MAX_CPUS];
+    uint32_t cpu_apic_ids[MAX_CPUS];
     uint64_t ioapic_phys;
     uint32_t ioapic_gsi_base;
     int iso_count;
     IsoOverride iso[16];
     uint64_t fadt_phys;
+    uint16_t pm_timer_port;   // ACPI PM timer (3.579545 MHz), 0 if absent
+    bool pm_timer_32bit;
+    bool has_8042;            // FADT IAPC_BOOT_ARCH (ACPI 2+); true when unknown
+    int ioapic_count;
 };
 
 extern AcpiInfo g_acpi;

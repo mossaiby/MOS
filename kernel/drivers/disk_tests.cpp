@@ -6,6 +6,15 @@
 #include "sched/sched.h"
 #include "sched/sync.h"
 #include "mos_common.h"
+#include "drivers/pci.h"
+#include "drivers/usb/core.h"
+#include "arch/x86_64/acpi.h"
+#include "arch/x86_64/apic.h"
+#include "arch/x86_64/cpu.h"
+
+namespace usb {
+bool msc_stats(int i, uint64_t* commands, uint64_t* errors);
+}
 
 namespace dev {
 uint64_t ata_dma_commands(const char* name);
@@ -122,5 +131,43 @@ KTEST("late", ahci_io) {
     KEXPECT(irqs > 0);
     KEXPECT(queued > 0 && slots > 1 && depth > 1); // QEMU's ICH9 AHCI and disk support NCQ
     KEXPECT(zc > 0 && bounced > 0);                 // the odd-addressed read bounced
+    return true;
+}
+
+// USB stick (usb-storage on xHCI, "laptop" boot): the same data-path checks through the
+// bulk-only transport, which here also carries the root file system.
+KTEST("late", usb_msc_io) {
+    dev::BlockDevice* d = dev::block_find("usb0");
+    if (!d) {
+        kern::kprintf("  no USB disk: skipped\n");
+        return true;
+    }
+    KEXPECT(disk_io_check(d));
+    KEXPECT(block_parallel_check(d)); // serialised by the driver, but must stay correct
+    uint64_t cmds = 0, errors = 0;
+    KEXPECT(usb::msc_stats(0, &cmds, &errors));
+    kern::kprintf("  usb0: %lu SCSI commands, %lu transport errors, %d xHCI controller(s)\n", cmds, errors,
+                  usb::xhci_count());
+    KEXPECT(cmds > 0 && errors == 0);
+    return true;
+}
+
+// Platform features a real ACPI machine needs (exercised by the "laptop" boot: AMD Zen 3 CPU
+// model, q35, OVMF): MSI for the AHCI controller, the ACPI PM timer, and x2APIC when present.
+KTEST("late", platform_interrupts_and_timers) {
+    const dev::pci::Device* ahci = nullptr;
+    for (int i = 0; i < dev::pci::count() && !ahci; i++) {
+        const dev::pci::Device* p = dev::pci::get(i);
+        if (p->class_code == 0x01 && p->subclass == 0x06 && p->prog_if == 0x01) ahci = p;
+    }
+    bool msi_cap = ahci && dev::pci::find_capability(*ahci, 0x05);
+    uint32_t a, b, c, d;
+    arch::cpuid(1, 0, a, b, c, d);
+    bool x2 = c & (1u << 21);
+    kern::kprintf("  MSI vectors %d (AHCI MSI capability %d), PM timer %x, x2APIC %d/%d\n", dev::pci::msi_count(),
+                  msi_cap, arch::g_acpi.pm_timer_port, x2, arch::lapic_x2apic());
+    if (msi_cap) KEXPECT(dev::pci::msi_count() > 0);
+    KEXPECT(x2 == arch::lapic_x2apic());     // x2APIC whenever the CPU has it
+    if (arch::g_acpi.found) KEXPECT(arch::g_acpi.pm_timer_port != 0); // every QEMU machine has one
     return true;
 }

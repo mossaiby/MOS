@@ -95,8 +95,17 @@ void acpi_init() {
                 if ((*(uint32_t*)(p + 4) & 3) && g_acpi.cpu_count < MAX_CPUS)
                     g_acpi.cpu_apic_ids[g_acpi.cpu_count++] = p[3];
                 break;
-            case 1: // IOAPIC (use the first one)
-                if (!g_acpi.ioapic_gsi_base && g_acpi.ioapic_phys == 0xFEC00000) {
+            case 9: // processor local x2APIC (firmware lists CPUs here when IDs exceed 254)
+                if ((*(uint32_t*)(p + 8) & 3) && g_acpi.cpu_count < MAX_CPUS) {
+                    uint32_t id = *(uint32_t*)(p + 4);
+                    bool dup = false;
+                    for (int i = 0; i < g_acpi.cpu_count; i++) dup |= g_acpi.cpu_apic_ids[i] == id;
+                    if (!dup) g_acpi.cpu_apic_ids[g_acpi.cpu_count++] = id;
+                }
+                break;
+            case 1: // IOAPIC: use the one that serves GSI 0 (the ISA interrupts)
+                g_acpi.ioapic_count++;
+                if (*(uint32_t*)(p + 8) == 0 || g_acpi.ioapic_count == 1) {
                     g_acpi.ioapic_phys = *(uint32_t*)(p + 4);
                     g_acpi.ioapic_gsi_base = *(uint32_t*)(p + 8);
                 }
@@ -118,17 +127,64 @@ void acpi_init() {
     }
     if (g_acpi.cpu_count == 0) g_acpi.cpu_count = 1;
     g_acpi.fadt_phys = 0;
-    if (auto* fadt = acpi_find_table("FACP")) g_acpi.fadt_phys = mm::virt_to_phys_direct(fadt);
-    LOG("acpi", "rev %u, %d CPU(s), LAPIC %lx, IOAPIC %lx (GSI %u), %d override(s)", g_rsdp->rev,
-        g_acpi.cpu_count, g_acpi.lapic_phys, g_acpi.ioapic_phys, g_acpi.ioapic_gsi_base, g_acpi.iso_count);
+    g_acpi.has_8042 = true;
+    if (auto* fadt = (SdtHeader*)acpi_find_table("FACP")) {
+        g_acpi.fadt_phys = mm::virt_to_phys_direct(fadt);
+        uint8_t* f = (uint8_t*)fadt;
+        uint32_t len = fadt->length;
+        uint32_t flags = len >= 116 ? *(uint32_t*)(f + 112) : 0;
+        uint32_t port = len >= 80 ? *(uint32_t*)(f + 76) : 0;
+        if (len >= 220 && f[208] == 1 && *(uint64_t*)(f + 212)) port = (uint32_t)*(uint64_t*)(f + 212); // X_PM_TMR_BLK (I/O)
+        if (port && port < 0x10000) {
+            g_acpi.pm_timer_port = (uint16_t)port;
+            g_acpi.pm_timer_32bit = flags & (1u << 8); // TMR_VAL_EXT
+        }
+        if (fadt->rev >= 3 && len >= 111) g_acpi.has_8042 = *(uint16_t*)(f + 109) & 2;
+    }
+    LOG("acpi", "rev %u, %d CPU(s), LAPIC %lx, %d IOAPIC(s) (ISA: %lx, GSI %u), %d override(s), PM timer %x%s",
+        g_rsdp->rev, g_acpi.cpu_count, g_acpi.lapic_phys, g_acpi.ioapic_count, g_acpi.ioapic_phys,
+        g_acpi.ioapic_gsi_base, g_acpi.iso_count, g_acpi.pm_timer_port, g_acpi.pm_timer_32bit ? " (32-bit)" : "");
+}
+
+// \_S5 sleep type from the DSDT: the AML is not interpreted, but the package
+// "Name (_S5, Package () { a, b, ... })" has a fixed encoding that is easy to find.
+static bool s5_sleep_type(uint8_t* typa, uint8_t* typb) {
+    uint8_t* f = mm::phys_to_virt<uint8_t>(g_acpi.fadt_phys);
+    uint32_t flen = ((SdtHeader*)f)->length;
+    uint64_t dsdt = *(uint32_t*)(f + 40);
+    if (flen >= 148 && *(uint64_t*)(f + 140)) dsdt = *(uint64_t*)(f + 140);
+    if (!dsdt) return false;
+    auto* h = mm::phys_to_virt<SdtHeader>(dsdt);
+    if (memcmp(h->sig, "DSDT", 4)) return false;
+    uint8_t* p = (uint8_t*)h;
+    for (uint32_t i = sizeof(SdtHeader); i + 12 < h->length; i++) {
+        if (memcmp(p + i, "_S5_", 4) || p[i + 4] != 0x12) continue; // NameString, PackageOp
+        uint8_t* q = p + i + 5;
+        q += ((q[0] >> 6) & 3) + 1;  // PkgLength
+        q++;                         // NumElements
+        uint8_t v[2];
+        for (int k = 0; k < 2; k++) {
+            if (*q == 0x0A) { v[k] = q[1]; q += 2; }          // BytePrefix
+            else if (*q == 0x00 || *q == 0x01) v[k] = *q++;    // ZeroOp, OneOp
+            else if (*q == 0xFF) { v[k] = 0xFF; q++; }         // OnesOp
+            else v[k] = *q++;
+        }
+        *typa = v[0] & 7;
+        *typb = v[1] & 7;
+        return true;
+    }
+    return false;
 }
 
 void acpi_poweroff() {
-    // QEMU PIIX4: PM1a_CNT at FADT offset 64; SLP_TYPa for S5 is 0 on QEMU's DSDT, SLP_EN = bit 13.
+    // S5: SLP_TYP from the DSDT's \_S5 package (0 on QEMU) | SLP_EN (bit 13) to PM1a/PM1b_CNT.
     if (g_acpi.fadt_phys) {
         uint8_t* f = mm::phys_to_virt<uint8_t>(g_acpi.fadt_phys);
-        uint32_t pm1a = *(uint32_t*)(f + 64);
-        if (pm1a) outw(pm1a, (0 << 10) | (1 << 13));
+        uint8_t ta = 0, tb = 0;
+        s5_sleep_type(&ta, &tb);
+        uint32_t pm1a = *(uint32_t*)(f + 64), pm1b = *(uint32_t*)(f + 68);
+        if (pm1b) outw((uint16_t)pm1b, (uint16_t)(tb << 10 | 1 << 13));
+        if (pm1a) outw((uint16_t)pm1a, (uint16_t)(ta << 10 | 1 << 13));
     }
     outw(0x604, 0x2000); // QEMU q35/pc fallback
 }

@@ -22,6 +22,7 @@ const Device* get(int i);
 const Device* find(uint16_t vendor, uint16_t device);
 const Device* find_class(uint8_t cls, uint8_t sub, uint8_t prog_if);
 void enable_bus_master(const Device& d);
+void set_power_d0(const Device& d);   // power-management capability: leave D1..D3hot
 uint64_t bar_address(const Device& d, int i);   // memory BAR base (handles 64-bit BARs)
 uint8_t read8(const Device& d, uint8_t off);
 uint32_t read32(const Device& d, uint8_t off);
@@ -33,5 +34,9 @@ uint8_t find_capability(const Device& d, uint8_t id, uint8_t start = 0);
 // every interrupt on the line and must check its device's interrupt status itself.
 using IrqHandler = void (*)(void* ctx);
 bool register_irq(const Device& d, IrqHandler h, void* ctx);
+// Message-signalled interrupt (MSI capability) instead of INTx; false if the device has none.
+bool register_msi(const Device& d, IrqHandler h, void* ctx);
+bool register_irq_msi(const Device& d, IrqHandler h, void* ctx); // MSI, else INTx
+int msi_count();
 
 } // namespace dev::pci

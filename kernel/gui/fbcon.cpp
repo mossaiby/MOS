@@ -111,7 +111,7 @@ static void putc(char c) {
 void fbcon_init() {
     auto& bi = kern::g_bootinfo;
     if (!bi.fb_addr || bi.fb_bpp != 32) return;
-    g_fb = (uint32_t*)mm::map_mmio(bi.fb_addr, (uint64_t)bi.fb_pitch * bi.fb_height);
+    g_fb = (uint32_t*)mm::map_framebuffer(bi.fb_addr, (uint64_t)bi.fb_pitch * bi.fb_height);
     g_w = bi.fb_width;
     g_h = bi.fb_height;
     g_pitch = bi.fb_pitch / 4;

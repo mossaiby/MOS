@@ -446,6 +446,11 @@ void ahci_init() {
     pci::enable_bus_master(*pd);
     g_hba = (volatile uint8_t*)mm::map_mmio(abar, 0x1100);
     hwr(HBA_GHC, hrd(HBA_GHC) | GHC_AE);
+    if (hrd(0x24) & 1) { // CAP2.BOH: take ownership from the firmware (BIOS/OS handoff)
+        hwr(0x28, hrd(0x28) | 2);                                         // BOHC.OOS
+        for (int i = 0; i < 25 && (hrd(0x28) & 1); i++) arch::udelay(1000); // BOS clears
+        for (int i = 0; i < 2000 && (hrd(0x28) & 0x10); i++) arch::udelay(1000); // BIOS busy
+    }
     uint32_t cap = g_cap = hrd(HBA_CAP), pi = hrd(HBA_PI), vs = hrd(HBA_VS);
     LOG("ahci", "%02x:%02x.%u %04x:%04x, AHCI %u.%u, %u ports (pi %08x), %u slots%s%s, irq %u", pd->bus, pd->slot,
         pd->func, pd->vendor, pd->device, vs >> 16, (vs >> 8) & 0xFF, (cap & 0x1F) + 1, pi, ((cap >> 8) & 0x1F) + 1,
@@ -453,7 +458,7 @@ void ahci_init() {
     if (!(cap & (1u << 31)) && mm::max_phys_addr() > 0x100000000ull)
         LOG("ahci", "warning: 32-bit DMA only; memory above 4 GiB not supported");
     hwr(HBA_IS, 0xFFFFFFFF);
-    pci::register_irq(*pd, ahci_irq, nullptr);
+    if (!pci::register_irq_msi(*pd, ahci_irq, nullptr)) LOG("ahci", "no usable interrupt: polling");
     hwr(HBA_GHC, hrd(HBA_GHC) | GHC_IE);
     for (int i = 0; i < 32; i++)
         if (pi & (1u << i)) probe_port(i);

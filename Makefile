@@ -303,13 +303,15 @@ $(UEFI_DIR)/loader.obj: boot/uefi/loader.c boot/uefi/efi.h include/mos/bootinfo.
 $(UEFI_DIR)/BOOTX64.EFI: $(UEFI_DIR)/loader.obj
 	$(LD) -m i386pep --subsystem 10 -e efi_main --image-base 0x10000000 -nostdlib -o $@ $<
 
-# The ESP of the test image carries flags=1 (kernel self-tests), like mkimage --flags 1 for BIOS.
+# BOOT.CFG: flags=1 runs the kernel self-tests (like mkimage --flags 1 for BIOS); video=native keeps
+# the firmware's mode (the panel resolution on real machines); ramdisk=1 makes the loader copy the
+# MOSFS partition into memory for machines whose boot disk MOS cannot drive (e.g. NVMe).
 $(OUT)/esp.img: $(UEFI_DIR)/BOOTX64.EFI $(OUT)/kernel.bin tools/mkfat.py
-	printf 'flags=0\n' > $(UEFI_DIR)/boot.cfg
+	printf 'flags=0\nvideo=native\nramdisk=1\n' > $(UEFI_DIR)/boot.cfg
 	$(PY) tools/mkfat.py $@ 14336 2048 /EFI/BOOT/BOOTX64.EFI=$< /MOS/KERNEL.BIN=$(OUT)/kernel.bin /EFI/MOS/BOOT.CFG=$(UEFI_DIR)/boot.cfg
 
 $(OUT)/esp-test.img: $(UEFI_DIR)/BOOTX64.EFI $(OUT)/kernel.bin tools/mkfat.py
-	printf 'flags=1\n' > $(UEFI_DIR)/boot-test.cfg
+	printf 'flags=1\nvideo=1024x768\nramdisk=1\n' > $(UEFI_DIR)/boot-test.cfg
 	$(PY) tools/mkfat.py $@ 14336 2048 /EFI/BOOT/BOOTX64.EFI=$< /MOS/KERNEL.BIN=$(OUT)/kernel.bin /EFI/MOS/BOOT.CFG=$(UEFI_DIR)/boot-test.cfg
 
 IMAGE_DEPS := $(OUT)/boot/stage1.bin $(OUT)/boot/stage2.bin $(OUT)/kernel.bin tools/mkimage.py $(OUT)/rootfs.img

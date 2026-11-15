@@ -25,7 +25,7 @@ static uint32_t* g_fb_kernel;   // kernel view for screen_pixel
 void init() {
     auto& bi = kern::g_bootinfo;
     if (bi.fb_addr && bi.fb_bpp == 32)
-        g_fb_kernel = (uint32_t*)mm::map_mmio(bi.fb_addr, (uint64_t)bi.fb_pitch * bi.fb_height);
+        g_fb_kernel = (uint32_t*)mm::map_framebuffer(bi.fb_addr, (uint64_t)bi.fb_pitch * bi.fb_height);
 }
 
 void screen_size(uint32_t* w, uint32_t* h) {
@@ -65,7 +65,7 @@ int fb_acquire(proc::Process* p, mos_map_info* out) {
         gui::fbcon_disable();
         for (uint64_t off = 0; off < size; off += mm::PAGE_SIZE)
             mm::map_page(p->as, va + off, bi.fb_addr + off,
-                         mm::PTE_USER | mm::PTE_WRITE | mm::PTE_NX | mm::PTE_SHARED | mm::PTE_PCD | mm::PTE_PWT);
+                         mm::PTE_USER | mm::PTE_WRITE | mm::PTE_NX | mm::PTE_SHARED | mm::framebuffer_cache_bits());
         LOG("display", "framebuffer %ux%u handed to pid %d", bi.fb_width, bi.fb_height, p->pid);
     }
     memset(out, 0, sizeof *out);

@@ -257,7 +257,7 @@ Device* attach(Hcd* hc, Device* parent, int port, Speed speed) {
     for (int o = 0; !is_hub && o + 1 < total && cfg[o]; o += cfg[o])
         if (cfg[o + 1] == 4 && cfg[o + 5] == 9) is_hub = true;
     if (is_hub) setup_hub(d);
-    else setup_hid(d, cfg, total);
+    else if (!msc_probe(d, cfg, total)) setup_hid(d, cfg, total);
     mm::kfree(cfg);
     return d;
 }
@@ -271,6 +271,9 @@ uint32_t last_abs_x() { return g_last_abs_x; }
 const Device* device(int i) { return i >= 0 && i < g_ndev ? g_devs[i] : nullptr; }
 
 void init() {
+    static bool done;
+    if (done) return;
+    done = true;
     uhci_init();
     xhci_init();
     start_polling();

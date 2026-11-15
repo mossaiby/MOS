@@ -64,6 +64,7 @@ See [docs/SDK.md](docs/SDK.md) and the examples in [sdk/examples](sdk/examples).
 
 Details, limitations and plans: [docs/ROADMAP.md](docs/ROADMAP.md).
 Architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Test report: [docs/TEST_REPORT.md](docs/TEST_REPORT.md).
+Real hardware (booting from a USB stick): [docs/HARDWARE.md](docs/HARDWARE.md).
 
 ## Repository layout
 

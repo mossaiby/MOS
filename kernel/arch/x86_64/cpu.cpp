@@ -4,6 +4,7 @@
 #include "arch/x86_64/cpu.h"
 #include "mm/mm.h"
 #include "core/log.h"
+#include "mos_common.h"
 
 namespace arch {
 
@@ -12,6 +13,7 @@ int g_cpu_count = 1;
 extern "C" { bool g_smap_enabled; }
 bool g_smep_enabled;
 bool g_rdrand;
+bool g_pat_wc;
 FaultFixup g_fixup;
 
 void cpu_setup(Cpu* c) {
@@ -36,6 +38,16 @@ void cpu_setup(Cpu* c) {
     uint32_t max_leaf = a;
     cpuid(1, 0, a, b, cx, d);
     bool rdrand = cx & (1u << 30);
+    // PAT entry 1 (PWT=1, PCD=0): write-back -> write-combining, for framebuffers. Entries 0, 2
+    // and 3 keep their power-on meaning (WB, UC-, UC), which every other mapping relies on.
+    bool pat = d & (1u << 16);
+    if (pat) {
+        uint64_t v = rdmsr(MSR_PAT);
+        v = (v & ~0xFF00ull) | (0x01ull << 8);
+        asm volatile("wbinvd" ::: "memory");
+        wrmsr(MSR_PAT, v);
+        write_cr3(read_cr3()); // flush the TLB
+    }
     bool smep = false, smap = false;
     if (max_leaf >= 7) {
         cpuid(7, 0, a, b, cx, d);
@@ -50,8 +62,16 @@ void cpu_setup(Cpu* c) {
         g_smep_enabled = smep;
         g_smap_enabled = smap;
         g_rdrand = rdrand;
-        LOG("cpu", "SMEP %s, SMAP %s, RDRAND %s", smep ? "on" : "unsupported", smap ? "on" : "unsupported",
-            rdrand ? "yes" : "no");
+        g_pat_wc = pat;
+        char vendor[13];
+        uint32_t va, vb, vc, vd;
+        cpuid(0, 0, va, vb, vc, vd);
+        memcpy(vendor, &vb, 4);
+        memcpy(vendor + 4, &vd, 4);
+        memcpy(vendor + 8, &vc, 4);
+        vendor[12] = 0;
+        LOG("cpu", "%s, SMEP %s, SMAP %s, RDRAND %s, PAT %s", vendor, smep ? "on" : "unsupported",
+            smap ? "on" : "unsupported", rdrand ? "yes" : "no", pat ? "write-combining" : "unsupported");
     }
 }
 

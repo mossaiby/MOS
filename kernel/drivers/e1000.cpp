@@ -167,7 +167,7 @@ void e1000_init() {
     g_dev.nif.up = rd(REG_STATUS) & 2;
     g_dev.nif.poll = e1000_poll;
     // legacy INTx (possibly shared); the net thread also polls as a fallback
-    dev::pci::register_irq(*pd, irq, nullptr);
+    dev::pci::register_irq_msi(*pd, irq, nullptr);
     wr(REG_IMS, ICR_LSC | ICR_RXT0 | ICR_RXDMT0 | ICR_RXO);
     LOG("e1000", "%02x:%02x:%02x:%02x:%02x:%02x, irq %u, link %s", g_dev.nif.mac[0], g_dev.nif.mac[1],
         g_dev.nif.mac[2], g_dev.nif.mac[3], g_dev.nif.mac[4], g_dev.nif.mac[5], pd->irq_line,
