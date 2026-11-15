@@ -15,7 +15,7 @@ documented limitations; **planned** = not implemented.
 | 5 Libraries & shell | libc, libc++, shell, utilities, SDK | done |
 | 6 Graphics & input | framebuffer, compositor, WM, PS/2, USB HID, apps | done |
 | 7 Networking | e1000, ARP/IPv4/ICMP/UDP/TCP, DHCP, DNS, sockets | done |
-| 8 Driver expansion | VirtIO, DMA, Linux driver adaptation, optimisation | in progress: virtio-blk, virtio-net, ATA DMA, AHCI, copy-on-write fork, exec, POSIX signals, MOSFS journal + write-back cache, per-CPU scheduling, SMEP/SMAP, ASLR, user-space compositor + TrueType, users/login/permissions done; q35 machine supported |
+| 8 Driver expansion | VirtIO, DMA, Linux driver adaptation, optimisation | plan items done: virtio-blk, virtio-net, ATA DMA, AHCI, xHCI + hubs, UEFI loader, copy-on-write fork, exec, POSIX signals, MOSFS journal + write-back cache, per-CPU scheduling, SMEP/SMAP, ASLR, user-space compositor + TrueType, users/login/permissions; q35 machine supported. Open: a translated Linux driver (strategy in DRIVERS.md), real-hardware NICs |
 
 ## Definition-of-success checklist
 
@@ -49,9 +49,9 @@ documented limitations; **planned** = not implemented.
   them; ASLR for stack, mmap and thread stacks but not for the (static) program image.
 - Storage: all disk drivers use DMA through bounce buffers with one request in flight per disk; metadata journal with ordered data, 5 s write-back, no `fsync` yet.
 - GUI: user-space compositor without alpha blending or hardware cursor; TrueType without hinting/kerning; libmosgui single-threaded.
-- USB: UHCI only, root-hub ports only, polling.
+- USB: UHCI and xHCI with hubs; HID only (no mass storage), no hot-plug, polling, no EHCI.
 - Network: one interface, no loopback, no IP fragmentation, in-order TCP reception only.
-- Boot: BIOS only; kernel image limited to ~8 MiB by the disk layout.
+- Boot: BIOS and UEFI (hybrid image); kernel image limited to ~1 MiB by the disk layout (LBA 64–2047); no Secure Boot.
 
 ## Phase 8 plan (next steps)
 
@@ -60,5 +60,5 @@ documented limitations; **planned** = not implemented.
 3. ~~MOSFS journal (metadata write-ahead log) and write-back cache with periodic sync~~ done; next: `fsync`, extents, delayed allocation.
 4. ~~Per-CPU run queues with load balancing; SMEP/SMAP; ASLR~~ done; next: per-CPU scheduler locks, PIE executables, KASLR.
 5. ~~User-space compositor with shared-memory surfaces; TrueType font rendering~~ done; next: alpha blending, PAT write-combining, clipboard.
-6. xHCI + hub support; UEFI loader producing the same `BootInfo`.
+6. ~~xHCI + hub support; UEFI loader producing the same `BootInfo`~~ done; next: USB hot-plug and mass storage, EHCI, Secure Boot signing.
 7. ~~Login/user accounts and file permission enforcement~~ done; next: `useradd`, lock-out after failures, per-file ACLs.

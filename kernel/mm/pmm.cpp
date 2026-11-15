@@ -35,13 +35,20 @@ void pmm_init() {
     g_frames = top / PAGE_SIZE;
     uint64_t bitmap_bytes = align_up((g_frames + 63) / 64 * 8, PAGE_SIZE);
 
-    // Place the bitmap right after the kernel image (physical), inside the
-    // first GiB which the boot page tables map at KERNEL_VMA.
+    // Place the bitmap and the share counts in the first usable RAM after the kernel image,
+    // inside the first GiB (mapped at KERNEL_VMA by both loaders). Under UEFI the memory
+    // right after the kernel may belong to the firmware (e.g. ACPI NVS), so check the map.
     uint64_t kend_phys = align_up(kernel_virt_to_phys(__kernel_end), PAGE_SIZE);
-    uint64_t bitmap_phys = kend_phys;
-    if (bitmap_phys + bitmap_bytes > 0x40000000) kern::panic("pmm: bitmap does not fit in first GiB");
     uint64_t refs_bytes = align_up(g_frames * sizeof(uint16_t), PAGE_SIZE);
-    if (bitmap_phys + bitmap_bytes + refs_bytes > 0x40000000) kern::panic("pmm: share counts do not fit in first GiB");
+    uint64_t need = bitmap_bytes + refs_bytes, bitmap_phys = 0;
+    for (uint32_t i = 0; i < bi.mmap_count && !bitmap_phys; i++) {
+        auto& e = kern::g_mmap[i];
+        if (e.type != MOS_E820_USABLE) continue;
+        uint64_t start = align_up(e.base, PAGE_SIZE);
+        if (start < kend_phys) start = kend_phys;
+        if (start + need <= e.base + e.length && start + need <= 0x40000000) bitmap_phys = start;
+    }
+    if (!bitmap_phys) kern::panic("pmm: no usable memory for the page bitmap in the first GiB");
     g_bitmap = reinterpret_cast<uint64_t*>(bitmap_phys + KERNEL_VMA);
     memset(g_bitmap, 0xFF, bitmap_bytes);
     g_refs = reinterpret_cast<uint16_t*>(bitmap_phys + bitmap_bytes + KERNEL_VMA);
@@ -59,15 +66,19 @@ void pmm_init() {
         }
     }
     g_total_usable = g_free;
-    // Reserve: first 1 MiB (BIOS, boot structures, AP trampoline), kernel, bitmap.
-    uint64_t reserve_end = (bitmap_phys + bitmap_bytes) / PAGE_SIZE;
-    for (uint64_t f = 0; f < reserve_end && f < g_frames; f++) {
-        if (f >= 256 && f < 0x100000 / PAGE_SIZE) continue;
-        if (!is_used(f)) {
-            set_used(f);
-            g_free--;
+    // Reserve: first 1 MiB (BIOS, boot structures, AP trampoline) and the kernel image,
+    // then the bitmap and share counts.
+    auto reserve = [](uint64_t from, uint64_t to) {
+        for (uint64_t f = from; f < to && f < g_frames; f++) {
+            if (!is_used(f)) {
+                set_used(f);
+                g_free--;
+            }
         }
-    }
+    };
+    reserve(0, kend_phys / PAGE_SIZE);
+    reserve(bitmap_phys / PAGE_SIZE, (bitmap_phys + bitmap_bytes) / PAGE_SIZE);
+    uint64_t reserve_end = (bitmap_phys + bitmap_bytes) / PAGE_SIZE;
     g_hint = reserve_end;
     LOG("pmm", "%lu MiB usable, %lu MiB free, bitmap %lu KiB at %lx", g_total_usable * 4 / 1024,
         g_free * 4 / 1024, bitmap_bytes / 1024, bitmap_phys);

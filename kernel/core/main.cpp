@@ -46,9 +46,13 @@ extern "C" [[noreturn]] void kmain(uint64_t bootinfo_phys) {
 
     // Low memory is still identity mapped by stage 2: copy what we need.
     auto* bi = reinterpret_cast<mos_bootinfo*>(bootinfo_phys);
-    if (bi->magic != MOS_BOOTINFO_MAGIC || bi->version != MOS_BOOTINFO_VERSION)
+    if (bi->magic != MOS_BOOTINFO_MAGIC || bi->version < 1 || bi->version > MOS_BOOTINFO_VERSION)
         panic("bad boot info (magic %x version %u)", bi->magic, bi->version);
     g_bootinfo = *bi;
+    if (bi->version < 2) { // v1 (BIOS stage 2): fields after font_addr do not exist
+        g_bootinfo.rsdp = 0;
+        g_bootinfo.firmware = MOS_FIRMWARE_BIOS;
+    }
     uint32_t n = bi->mmap_count > 128 ? 128 : bi->mmap_count;
     auto* src = reinterpret_cast<mos_e820_entry*>(bi->mmap_addr);
     for (uint32_t i = 0; i < n; i++) g_mmap[i] = src[i];
@@ -57,8 +61,8 @@ extern "C" [[noreturn]] void kmain(uint64_t bootinfo_phys) {
 
     run_global_ctors();
 
-    LOG("boot", "kernel phys %lx-%lx, boot drive %x, flags %x", g_bootinfo.kernel_start, g_bootinfo.kernel_end,
-        g_bootinfo.boot_drive, g_bootinfo.flags);
+    LOG("boot", "%s boot, kernel phys %lx-%lx, flags %x", g_bootinfo.firmware == MOS_FIRMWARE_UEFI ? "UEFI" : "BIOS",
+        g_bootinfo.kernel_start, g_bootinfo.kernel_end, g_bootinfo.flags);
     for (uint32_t i = 0; i < n; i++)
         LOG("boot", "e820 %016lx-%016lx %s", g_mmap[i].base, g_mmap[i].base + g_mmap[i].length,
             e820_name(g_mmap[i].type));

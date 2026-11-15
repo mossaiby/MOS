@@ -2,6 +2,7 @@
 #include "arch/x86_64/cpu.h"
 #include "mm/mm.h"
 #include "core/log.h"
+#include "core/kernel.h"
 #include "mos_common.h"
 
 namespace arch {
@@ -63,8 +64,14 @@ void* acpi_find_table(const char sig[4]) {
 }
 
 void acpi_init() {
-    uint64_t ebda = (uint64_t)(*mm::phys_to_virt<uint16_t>(0x40E)) << 4;
-    g_rsdp = ebda ? scan(ebda, 1024) : nullptr;
+    if (kern::g_bootinfo.rsdp) { // UEFI: from the firmware's configuration table
+        auto* r = mm::phys_to_virt<Rsdp>(kern::g_bootinfo.rsdp);
+        if (!memcmp(r->sig, "RSD PTR ", 8) && checksum_ok(r, 20)) g_rsdp = r;
+    }
+    if (!g_rsdp) { // BIOS: EBDA, then 0xE0000-0xFFFFF
+        uint64_t ebda = (uint64_t)(*mm::phys_to_virt<uint16_t>(0x40E)) << 4;
+        g_rsdp = ebda ? scan(ebda, 1024) : nullptr;
+    }
     if (!g_rsdp) g_rsdp = scan(0xE0000, 0x20000);
     g_acpi.lapic_phys = 0xFEE00000;
     g_acpi.ioapic_phys = 0xFEC00000;

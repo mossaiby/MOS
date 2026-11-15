@@ -36,7 +36,52 @@ def run_host_tests(build, results):
         results.append(Result("host-tests", "host", False, "exit %d" % r.returncode))
 
 
-SECURE_CPU = "qemu64,+apic,+smep,+smap,+rdrand"   # SMEP/SMAP/RDRAND enabled (TCG supports them)
+SECURE_CPU = "qemu64,+apic,+smep,+smap,+rdrand"
+OVMF_CODE = "/usr/share/OVMF/OVMF_CODE_4M.fd"   # UEFI firmware (Debian/Ubuntu package ovmf)
+OVMF_VARS = "/usr/share/OVMF/OVMF_VARS_4M.fd"   # SMEP/SMAP/RDRAND enabled (TCG supports them)
+
+
+def usb_input_injector(log_path, qmp_path, deadline):
+    """When the kernel's usb_hid_reports test prints USB-INPUT-READY, inject a key press into
+    the USB keyboard and an absolute move into the USB tablet through QMP. (No "device"
+    argument: with -display none QEMU 10 aborts on it; QEMU routes the events to the USB
+    keyboard and tablet, its most recently activated keyboard/absolute handlers.)"""
+    import json
+    import socket
+    while time.time() < deadline:
+        try:
+            if "USB-INPUT-READY" in open(log_path, errors="replace").read():
+                break
+        except OSError:
+            pass
+        time.sleep(0.2)
+    else:
+        return
+    try:
+        s = socket.socket(socket.AF_UNIX)
+        s.connect(qmp_path)
+        f = s.makefile("rw")
+        f.readline()                                   # greeting
+
+        def cmd(obj):
+            f.write(json.dumps(obj) + "\n")
+            f.flush()
+            while True:                                # skip asynchronous events
+                reply = json.loads(f.readline())
+                if "return" in reply or "error" in reply:
+                    return reply
+
+        cmd({"execute": "qmp_capabilities"})
+        for down in (True, False):
+            cmd({"execute": "input-send-event", "arguments": {"events": [
+                {"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": "x"}}}]}})
+            time.sleep(0.1)
+        cmd({"execute": "input-send-event", "arguments": {"events": [
+            {"type": "abs", "data": {"axis": "x", "value": 20000}},
+            {"type": "abs", "data": {"axis": "y", "value": 10000}}]}})
+        s.close()
+    except (OSError, ValueError):
+        pass
 
 
 def run_qemu(image, smp, mem, timeout, log_path, extra, results, label, variant=None, cpu="qemu64,+apic"):
@@ -48,18 +93,40 @@ def run_qemu(image, smp, mem, timeout, log_path, extra, results, label, variant=
         devices = ["-device", "ahci,id=ahci", "-drive", "id=d0,file=%s,if=none,format=raw" % image,
                    "-device", "ide-hd,drive=d0,bus=ahci.0",
                    "-netdev", "user,id=n0", "-device", "e1000,netdev=n0"]
-    elif variant == "q35":    # ICH9 chipset: built-in AHCI (disk on its first port), e1000
-        devices = ["-drive", "file=%s,format=raw,if=none,id=d0" % image, "-device", "ide-hd,drive=d0,bus=ide.0",
+    elif variant == "uefi":   # OVMF firmware: the image's ESP (BOOTX64.EFI) instead of the MBR
+        import shutil
+        vars_copy = log_path + ".vars.fd"
+        shutil.copyfile(OVMF_VARS, vars_copy)
+        devices = ["-drive", "if=pflash,format=raw,readonly=on,file=%s" % OVMF_CODE,
+                   "-drive", "if=pflash,format=raw,file=%s" % vars_copy,
+                   "-drive", "file=%s,format=raw,if=ide" % image,
                    "-netdev", "user,id=n0", "-device", "e1000,netdev=n0"]
+    elif variant == "q35":    # ICH9 chipset: built-in AHCI (disk on its first port), e1000, xHCI + hub
+        devices = ["-drive", "file=%s,format=raw,if=none,id=d0" % image, "-device", "ide-hd,drive=d0,bus=ide.0",
+                   "-netdev", "user,id=n0", "-device", "e1000,netdev=n0",
+                   "-device", "qemu-xhci,id=xhci", "-device", "usb-hub,bus=xhci.0,port=1",
+                   "-device", "usb-kbd,bus=xhci.0,port=1.1,id=ukbd", "-device", "usb-tablet,bus=xhci.0,port=2,id=utab"]
     else:
         devices = ["-drive", "file=%s,format=raw,if=ide" % image,
                    "-netdev", "user,id=n0", "-device", "e1000,netdev=n0",
-                   "-device", "piix3-usb-uhci,id=uhci", "-device", "usb-kbd,bus=uhci.0,port=1",
-                   "-device", "usb-tablet,bus=uhci.0,port=2"]
+                   "-device", "piix3-usb-uhci,id=uhci", "-device", "usb-hub,bus=uhci.0,port=1",
+                   "-device", "usb-kbd,bus=uhci.0,port=1.1,id=ukbd", "-device", "usb-tablet,bus=uhci.0,port=2,id=utab"]
     cmd = ["qemu-system-x86_64", "-machine", "q35" if variant == "q35" else "pc", "-cpu", cpu, "-smp", str(smp), "-m", mem,
            "-serial", "file:" + log_path, "-display", "none", "-no-reboot",
            "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"] + devices + extra
     t0 = time.time()
+    injector = None
+    if "id=ukbd" in " ".join(devices):   # USB keyboard/tablet present: drive them through QMP
+        import threading
+        # Unix sockets need a native Linux file system (the build tree may be on /mnt/<drive>)
+        qmp_path = "/tmp/mos-qmp-%d-%s.sock" % (os.getpid(), label)
+        if os.path.exists(qmp_path):
+            os.remove(qmp_path)
+        cmd += ["-qmp", "unix:%s,server,nowait" % qmp_path]
+        if os.path.exists(log_path):
+            os.remove(log_path)
+        injector = threading.Thread(target=usb_input_injector, args=(log_path, qmp_path, t0 + timeout), daemon=True)
+        injector.start()
     try:
         p = subprocess.run(cmd, timeout=timeout, capture_output=True, text=True)
         code = p.returncode
@@ -80,6 +147,8 @@ def run_qemu(image, smp, mem, timeout, log_path, extra, results, label, variant=
                               "" if m.group(2) == "PASS" else "see %s" % log_path))
     panic = re.search(r"KERNEL PANIC: (.*)", log)
     ok = (code == 1) and "KTEST-DONE" in log and not panic
+    if variant == "uefi":   # really started by the UEFI loader, not by the BIOS path
+        ok = ok and "MOS uefi: loader started" in log and "] UEFI boot" in log
     detail = "%.1fs" % dt
     if timed_out:
         detail += ", timeout"
@@ -87,6 +156,9 @@ def run_qemu(image, smp, mem, timeout, log_path, extra, results, label, variant=
         detail += ", panic: " + panic.group(1).strip()
     if code not in (1, None):
         detail += ", qemu exit %s" % code
+        err = (p.stderr or "").strip().splitlines() if not timed_out else []
+        if err:
+            detail += " (" + err[-1][:160] + ")"
     results.append(Result("boot-" + label, "boot", ok, detail))
 
 
@@ -425,16 +497,17 @@ def main():
     for smp in (1, 4):   # 1 CPU without SMEP/SMAP/RDRAND (fallback paths), 4 CPUs with them
         run_qemu(image, smp, "512M", a.timeout, os.path.join(build, "serial-smp%d.log" % smp), [], results,
                  "smp%d" % smp, cpu="qemu64,+apic" if smp == 1 else SECURE_CPU)
-    for variant in ("virtio", "ahci", "q35"):
+    variants = ["virtio", "ahci", "q35"] + (["uefi"] if os.path.exists(OVMF_CODE) else [])
+    for variant in variants:
         run_qemu(image, 2, "512M", a.timeout, os.path.join(build, "serial-%s.log" % variant), [], results,
-                 variant, variant=variant, cpu=SECURE_CPU if variant == "q35" else "qemu64,+apic")
+                 variant, variant=variant, cpu=SECURE_CPU if variant in ("q35", "uefi") else "qemu64,+apic")
 
     run_shell_session(build, results)
     run_crash_recovery(build, results)
 
     # Disk persistence: both boots used the same image; the boot counter must have advanced.
     counts = []
-    for name in ("smp1", "smp4", "virtio", "ahci", "q35"):
+    for name in ["smp1", "smp4"] + variants:
         p = os.path.join(build, "serial-%s.log" % name)
         m = re.search(r"PERSIST-COUNT (\d+)", open(p, errors="replace").read()) if os.path.exists(p) else None
         counts.append(int(m.group(1)) if m else None)

@@ -42,7 +42,7 @@ KCOMMON_C  := $(COMMON_C) common/mosfs_core.c
 KERNEL_OBJ := $(KERNEL_ASM:%.asm=$(OUT)/%.asm.o) $(KERNEL_CXX:%.cpp=$(OUT)/%.o) \
               $(KCOMMON_C:common/%.c=$(OUT)/kernel/common/%.o)
 
-.PHONY: all kernel boot image run run-virtio run-ahci run-headless test clean debug libc sdk
+.PHONY: all kernel boot image run run-virtio run-ahci run-uefi run-headless test clean debug libc sdk
 .SECONDARY:
 
 all: image
@@ -261,23 +261,65 @@ $(OUT)/rootfs.img: $(USER_PROGS) $(EXAMPLES_STAMP) $(MOSFS_TOOL) $(shell find sy
 	$(MOSFS_TOOL) chmod $@ 4755 /bin/passwd
 	$(MOSFS_TOOL) check $@
 
+# ---------------------------------------------------------------- UEFI loader and EFI system partition
+# BOOTX64.EFI: clang emits COFF objects for the Microsoft x64 ABI that UEFI uses; GNU ld links
+# them into a PE32+ EFI application (subsystem 10).
+CLANG      := clang
+EFI_CFLAGS := -target x86_64-unknown-windows -ffreestanding -fshort-wchar -mno-red-zone -mno-stack-arg-probe \
+              -fno-stack-protector -fno-builtin -O2 -Wall -Wextra -Iinclude -I$(OUT)/boot/uefi
+UEFI_DIR   := $(OUT)/boot/uefi
+
+$(UEFI_DIR)/handoff.bin: boot/uefi/handoff.asm
+	@mkdir -p $(dir $@)
+	$(NASM) -f bin -o $@ $<
+
+$(UEFI_DIR)/uefi_handoff.h: $(UEFI_DIR)/handoff.bin tools/bin2c.py
+	$(PY) tools/bin2c.py mos_handoff $< $@
+
+$(OUT)/host/mkfont: tools/mkfont.c libgui/ttf.c libgui/mos/mosgui.h
+	@mkdir -p $(dir $@)
+	$(HOSTCC) $(HOSTCFLAGS) -Ilibgui -o $@ tools/mkfont.c libgui/ttf.c -lm
+
+$(UEFI_DIR)/font8x16.bin: $(OUT)/host/mkfont sysroot/usr/share/fonts/DejaVuSansMono.ttf
+	@mkdir -p $(dir $@)
+	$(OUT)/host/mkfont sysroot/usr/share/fonts/DejaVuSansMono.ttf $@
+
+$(UEFI_DIR)/uefi_font.h: $(UEFI_DIR)/font8x16.bin tools/bin2c.py
+	$(PY) tools/bin2c.py mos_font8x16 $< $@
+
+$(UEFI_DIR)/loader.obj: boot/uefi/loader.c boot/uefi/efi.h include/mos/bootinfo.h $(UEFI_DIR)/uefi_handoff.h $(UEFI_DIR)/uefi_font.h
+	$(CLANG) $(EFI_CFLAGS) -c -o $@ $<
+
+$(UEFI_DIR)/BOOTX64.EFI: $(UEFI_DIR)/loader.obj
+	$(LD) -m i386pep --subsystem 10 -e efi_main --image-base 0x10000000 -nostdlib -o $@ $<
+
+# The ESP of the test image carries flags=1 (kernel self-tests), like mkimage --flags 1 for BIOS.
+$(OUT)/esp.img: $(UEFI_DIR)/BOOTX64.EFI $(OUT)/kernel.bin tools/mkfat.py
+	printf 'flags=0\n' > $(UEFI_DIR)/boot.cfg
+	$(PY) tools/mkfat.py $@ 14336 2048 /EFI/BOOT/BOOTX64.EFI=$< /MOS/KERNEL.BIN=$(OUT)/kernel.bin /EFI/MOS/BOOT.CFG=$(UEFI_DIR)/boot.cfg
+
+$(OUT)/esp-test.img: $(UEFI_DIR)/BOOTX64.EFI $(OUT)/kernel.bin tools/mkfat.py
+	printf 'flags=1\n' > $(UEFI_DIR)/boot-test.cfg
+	$(PY) tools/mkfat.py $@ 14336 2048 /EFI/BOOT/BOOTX64.EFI=$< /MOS/KERNEL.BIN=$(OUT)/kernel.bin /EFI/MOS/BOOT.CFG=$(UEFI_DIR)/boot-test.cfg
+
 IMAGE_DEPS := $(OUT)/boot/stage1.bin $(OUT)/boot/stage2.bin $(OUT)/kernel.bin tools/mkimage.py $(OUT)/rootfs.img
 MKIMAGE    = $(PY) tools/mkimage.py --stage1 $(OUT)/boot/stage1.bin --stage2 $(OUT)/boot/stage2.bin \
              --kernel $(OUT)/kernel.bin --vbe $(VBE) --size-mb $(IMG_MB) --mosfs $(OUT)/rootfs.img
 
-$(OUT)/mos.img: $(IMAGE_DEPS)
-	$(MKIMAGE) --out $@
+# Both images boot with a BIOS and with UEFI (ESP on LBA 2048..16383).
+$(OUT)/mos.img: $(IMAGE_DEPS) $(OUT)/esp.img
+	$(MKIMAGE) --esp $(OUT)/esp.img --out $@
 
 # Test image: same binaries and root fs, flag bit 0 set (kernel runs self-tests and exits QEMU).
-$(OUT)/mos-test.img: $(IMAGE_DEPS)
-	$(MKIMAGE) --flags 1 --out $@
+$(OUT)/mos-test.img: $(IMAGE_DEPS) $(OUT)/esp-test.img
+	$(MKIMAGE) --flags 1 --esp $(OUT)/esp-test.img --out $@
 
 image: $(OUT)/mos.img
 
 QEMU_BASE := qemu-system-x86_64 -machine pc -cpu qemu64,+apic,+smep,+smap,+rdrand -smp $(SMP) -m $(MEM) \
              -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot \
              -netdev user,id=n0,hostfwd=tcp::5555-:7 -device e1000,netdev=n0 \
-             -device piix3-usb-uhci,id=uhci -device usb-kbd,bus=uhci.0,port=1 -device usb-tablet,bus=uhci.0,port=2
+             -device qemu-xhci,id=xhci -device usb-hub,bus=xhci.0,port=1 -device usb-kbd,bus=xhci.0,port=1.1              -device usb-tablet,bus=xhci.0,port=2
 
 run: $(OUT)/mos.img
 	$(QEMU_BASE) -drive file=$<,format=raw,if=ide -serial stdio
@@ -285,6 +327,13 @@ run: $(OUT)/mos.img
 # VirtIO disk and NIC (the virtio NIC becomes eth1 next to the e1000 eth0)
 run-virtio: $(OUT)/mos.img
 	$(QEMU_BASE) -drive file=$<,format=raw,if=virtio -netdev user,id=n1 -device virtio-net-pci,netdev=n1 -serial stdio
+
+# UEFI firmware (OVMF) instead of the BIOS: the image's ESP holds BOOTX64.EFI
+OVMF_CODE ?= /usr/share/OVMF/OVMF_CODE_4M.fd
+OVMF_VARS ?= /usr/share/OVMF/OVMF_VARS_4M.fd
+run-uefi: $(OUT)/mos.img
+	cp $(OVMF_VARS) $(OUT)/ovmf-vars.fd
+	$(QEMU_BASE) -drive if=pflash,format=raw,readonly=on,file=$(OVMF_CODE) -drive if=pflash,format=raw,file=$(OUT)/ovmf-vars.fd 	    -drive file=$<,format=raw,if=ide -serial stdio
 
 # SATA disk on an AHCI controller
 run-ahci: $(OUT)/mos.img

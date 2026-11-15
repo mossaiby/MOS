@@ -3,6 +3,7 @@ OUTPUT_FORMAT(elf64-x86-64)
 ENTRY(_start)
 
 KERNEL_VMA = 0xFFFFFFFF80000000;
+__kernel_size = __kernel_end - (KERNEL_VMA + 0x100000); /* header field for the loaders */
 
 SECTIONS
 {

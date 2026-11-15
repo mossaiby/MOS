@@ -12,7 +12,7 @@ devices to device-independent layers:
 | Layer | Interface | Drivers |
 |---|---|---|
 | block (`drivers/block.h`) | `read/write(lba, count, buf)`, MBR partitions | ATA (PIO + bus-master DMA), AHCI, virtio-blk |
-| input (`drivers/input.h`) | `key(...)`, `mouse_relative/absolute(...)` | PS/2, USB HID |
+| input (`drivers/input.h`) | `key(...)`, `mouse_relative/absolute(...)` | PS/2, USB HID (UHCI, xHCI) |
 | network (`net/net.h`) | `NetIf::transmit`, optional `NetIf::poll`, `net::receive()` | e1000, virtio-net |
 | display | framebuffer descriptor from the boot protocol | VBE (bootloader) |
 | bus | `dev::pci` enumeration, BARs, bus mastering, capability list, shared INTx (`register_irq`) | PCI |
@@ -47,6 +47,26 @@ All disk drivers are probed after PCI enumeration and before the root mount; the
 partition of type 0x4D on any of them becomes `/`. Tested machines: QEMU `pc` with IDE,
 virtio-blk or a PCI AHCI controller, and QEMU `q35` (ICH9 built-in AHCI).
 
+## USB (`kernel/drivers/usb/`)
+
+- **Core** (`core.cpp`): host-controller-independent enumeration (device and
+  configuration descriptors, SET_CONFIGURATION), the HID class driver (boot keyboard,
+  boot mouse, absolute tablet; one polling thread, 8 ms) and the **hub class driver**:
+  hub descriptor (USB 2 `0x29` / SuperSpeed `0x2A`), port power, GET_STATUS, port reset
+  and C_PORT_* acknowledgement, speed detection, then the new device is attached through
+  its controller like a root-port device. Up to 5 hub tiers. Hot-plug is not handled.
+- **UHCI** (`uhci.cpp`): control transfers on one queue head, one periodic queue head per
+  interrupt pipe; devices behind (full-speed) hubs need nothing special (the LS bit
+  makes the controller send the low-speed preamble).
+- **xHCI** (`xhci.cpp`, xHCI 1.2): BIOS hand-off, reset, DCBAA (with scratchpad buffers
+  if requested), command ring, one event-ring segment (polled), 32- or 64-byte contexts.
+  Devices: Enable Slot → Address Device (slot context with route string, speed, root
+  port, and TT hub/port for low/full-speed devices behind high-speed hubs) → endpoint-0
+  packet size from the first 8 descriptor bytes (Evaluate Context if it differs) →
+  Configure Endpoint for interrupt-IN pipes (interval converted to 2^n × 125 µs).
+  Hubs get the Hub flag and port count in their slot context. USB2 root ports are reset
+  by the driver, USB3 ports enable themselves after link training.
+
 ## Reusing Linux drivers
 
 Linux drivers cannot be copied: they depend on the Linux device model,
@@ -72,13 +92,13 @@ A thin compatibility header (`linuxcompat.h`) mapping the most common helpers
 is justified once two or more translated drivers need the same mappings; MOS
 will not implement the Linux driver API wholesale.
 
-The existing drivers (ATA, AHCI, e1000, UHCI, PS/2, VirtIO) were written from the hardware
+The existing drivers (ATA, AHCI, e1000, UHCI, xHCI, USB hubs, PS/2, VirtIO) were written from the hardware
 specifications and contain no Linux code.
 
 ## Priorities for new drivers
 
 1. ~~VirtIO block and network~~ (done).
 2. ~~ATA bus-master DMA (PIIX IDE) and AHCI~~ (done; NCQ and multiple slots are future work).
-3. xHCI + USB hubs (modern machines), EHCI.
+3. ~~xHCI + USB hubs~~ (done); EHCI, USB mass storage, hot-plug.
 4. RTL8139 / RTL8169 and Intel I219 (common real NICs; Linux `r8169`/`e1000e` as references).
-5. UEFI GOP framebuffer (with a UEFI loader).
+5. ~~UEFI GOP framebuffer (with a UEFI loader)~~ (done, see BOOT.md).

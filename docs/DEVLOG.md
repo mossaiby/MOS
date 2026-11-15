@@ -147,3 +147,18 @@ for root. The host tool stopped copying host permission bits (everything on
 built the wrong path for file arguments (it only worked by accident before), and
 the first permission run's `kill(1)` check assumed an init process that the test
 image does not have. 273/273 tests pass.
+
+**Phase 8 — UEFI and xHCI.** A UEFI loader (clang COFF objects linked by GNU ld
+into a PE32+ application, own UEFI headers, a position-independent handoff stub)
+produces the BIOS loader's machine state and `BootInfo` v2 (adds the RSDP). Images are
+hybrid: MBR + stage 2 + kernel, a FAT16 ESP built by `tools/mkfat.py`, MOSFS. The
+first UEFI boot stopped in the loader: OVMF has ACPI NVS memory at 8 MiB, so the
+kernel header now carries the exact memory size, and the PMM places its bitmap in
+usable memory instead of right after the kernel. With no VGA BIOS font under UEFI, an
+8×16 font is rendered from DejaVu Sans Mono at build time with MOS's own TrueType
+rasteriser. USB was split into a core (enumeration, HID, a new hub class driver) and
+host controller drivers; UHCI was ported to it and xHCI written from the
+specification. Hubs and xHCI enumerated on the first boot. The input test found two
+environment issues: QMP sockets cannot live on `/mnt/d`, and QEMU 10 aborts on
+`input-send-event` with a device argument under `-display none` (QEMU routes the
+events to the USB devices without it). 276/276 tests pass.

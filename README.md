@@ -31,7 +31,8 @@ The built-in accounts and their **default passwords** are `root` / `root` and `u
 `user` (`user` is in group `wheel`, which may shut down). Change them in MOS with
 `passwd`, or build with `make ROOT_PASSWORD=... USER_PASSWORD=...`.
 `make run-virtio` boots from a virtio-blk disk with a virtio-net NIC (eth1) next to the e1000;
-`make run-ahci` boots from a SATA disk on an AHCI controller.
+`make run-ahci` boots from a SATA disk on an AHCI controller;
+`make run-uefi` boots the same image with UEFI firmware (OVMF) through its EFI system partition.
 
 ## Writing applications
 
@@ -58,7 +59,7 @@ See [docs/SDK.md](docs/SDK.md) and the examples in [sdk/examples](sdk/examples).
 | Shell | `/bin/sh` with history, pipes, redirection, env vars, scripts; ~40 utilities |
 | Users | accounts in `/etc/passwd`, `/etc/group`, `/etc/shadow` (PBKDF2-HMAC-SHA256), graphical and console login, `su`, `passwd`, `id`, `chmod`, `chown`; Unix permissions enforced (owner/group/other, setuid/setgid, sticky `/tmp`) |
 | GUI | User-space compositor + window manager (ports, shared-memory surfaces), TrueType text (DejaVu Sans), decorated movable/resizable windows, desktop and task bar from `/etc/desktop.conf`, terminal, files, editor, system info, demo |
-| Input | PS/2 keyboard and mouse (wheel), USB UHCI with HID keyboard / mouse / tablet |
+| Input | PS/2 keyboard and mouse (wheel), USB (UHCI and xHCI, external hubs) with HID keyboard / mouse / tablet |
 | Network | e1000, ARP, IPv4, ICMP, UDP, TCP (retransmission, flow + congestion control), DHCP, DNS, BSD sockets |
 
 Details, limitations and plans: [docs/ROADMAP.md](docs/ROADMAP.md).

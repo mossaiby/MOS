@@ -6,8 +6,13 @@
 |---|---|---|
 | 0 | 1 | Stage 1 (MBR boot sector) + partition table |
 | 1 – 63 | 63 sectors (31.5 KiB) | Stage 2 |
-| 64 – 16383 | ≈8 MiB | Kernel flat binary (`kernel.bin`) |
+| 64 – 2047 | ≈1 MiB | Kernel flat binary (`kernel.bin`) for the BIOS path |
+| 2048 – 16383 | 7 MiB | EFI system partition: FAT16 (MBR entry 1, type `0xEF`) with `\EFI\BOOT\BOOTX64.EFI`, `\MOS\KERNEL.BIN`, `\EFI\MOS\BOOT.CFG` |
 | 16384 – end | rest | MOSFS partition (MBR partition entry 0, type `0x4D`) |
+
+Every image is **hybrid**: a BIOS runs the MBR code (stage 1 → stage 2 → kernel at
+LBA 64), UEFI firmware runs `BOOTX64.EFI` from the ESP. Both hand the kernel the same
+machine state and `BootInfo`.
 
 The image builder (`tools/mkimage.py`) writes the kernel location into the
 stage 2 *locator* block, so stage 2 needs no file system.
@@ -48,7 +53,7 @@ Failures print `MOS boot error: <reason>` and halt.
 | 8 | u16 | requested VBE width (0 = text mode) |
 | 10 | u16 | requested VBE height |
 | 12 | u16 | requested bpp (32) |
-| 14 | u16 | flags (reserved) |
+| 14 | u16 | flags (bit 0: self-test image) |
 
 ## Low memory map during boot
 
@@ -65,13 +70,47 @@ Failures print `MOS boot error: <reason>` and halt.
 
 ## Boot protocol (`include/mos/bootinfo.h`)
 
-`BootInfo` (magic `MOSB`, version 1) contains the kernel physical range, the
-E820 map pointer/count, framebuffer descriptor (address, width, height,
-pitch, bpp) and the boot drive. The kernel copies everything it needs before
-reclaiming low memory.
+`BootInfo` (magic `MOSB`) contains the kernel physical range, the E820 map
+pointer/count, framebuffer descriptor (address, width, height, pitch, bpp), the
+boot drive, flags and the 8×16 font address. Version 2 (UEFI loader) adds the ACPI
+RSDP address and the firmware type; the kernel accepts versions 1 and 2. The
+kernel copies everything it needs before reclaiming low memory.
 
-## Future: UEFI
+Kernel image header (`kernel/arch/x86_64/entry.asm`): `jmp`, `MOSK` at offset 8,
+header version (2) at 12, and at 16 the image's memory size including bss
+(`__kernel_size`, from the linker script), so a loader can reserve exactly that.
 
-A UEFI loader would produce the same `BootInfo` (memory map translated from
-the UEFI map, framebuffer from GOP) and jump to the same entry point, so the
-kernel does not change.
+Machine state at the kernel entry (both loaders): long mode, interrupts off, page
+tables identity-mapping 0–4 GiB in 2 MiB pages plus the same tables at
+`0xFFFF800000000000` and the first GiB at `0xFFFFFFFF80000000`, GDT with code64 0x18
+and data 0x20, RDI = physical address of the `BootInfo`.
+
+## UEFI loader (`boot/uefi/loader.c`)
+
+A PE32+ EFI application built with clang (`-target x86_64-unknown-windows`, Microsoft
+x64 calling convention) and linked by GNU ld (`-m i386pep --subsystem 10`); own minimal
+UEFI definitions (`boot/uefi/efi.h`), no EDK2 or gnu-efi.
+
+1. `LoadedImage` → `SimpleFileSystem` of the boot partition; read `\EFI\MOS\BOOT.CFG`
+   (`flags=N`, e.g. 1 for the self-test image) and `\MOS\KERNEL.BIN`.
+2. Allocate exactly the kernel's memory size (header field) at physical 1 MiB
+   (`AllocateAddress`) and copy the image there. OVMF keeps ACPI NVS memory at 8 MiB,
+   so this must not over-allocate.
+3. GOP: choose 1024×768 BGRX if available (else the closest 32-bit mode) → framebuffer.
+4. RSDP from the configuration table (ACPI 2.0 GUID, else 1.0).
+5. Low memory (kept reserved by the kernel): 8×16 font at 0x1000 (generated at build
+   time from DejaVu Sans Mono by `tools/mkfont.c` with the TrueType rasteriser — there
+   is no VGA BIOS font under UEFI), `BootInfo` at 0x5000, memory map at 0x6000, GDT and
+   the handoff stub at 0x9000, page tables at 0x20000 (same layout as stage 2).
+6. `GetMemoryMap`, conversion to E820 entries (loader/boot-services/conventional memory
+   become usable, ACPI reclaim/NVS keep their types, runtime services and MMIO are
+   reserved), `ExitBootServices` (retried if the map changed).
+7. The position-independent handoff stub (`boot/uefi/handoff.asm`) loads CR3 and the GDT,
+   reloads the segments and jumps to `0xFFFFFFFF80100000` with RDI = `BootInfo`.
+
+The kernel side needed two changes: ACPI uses `BootInfo.rsdp` when present, and the
+PMM places its bitmap in the first usable E820 range after the kernel instead of
+assuming the memory right after the image is free.
+
+The ESP is built by `tools/mkfat.py` (FAT16, 8.3 names, 1 KiB clusters). Run with
+`make run-uefi` (OVMF from the `ovmf` package).

@@ -1,6 +1,6 @@
 # MOS test report
 
-Generated 2026-11-15 10:50:20
+Generated 2026-11-15 11:23:57
 
 | Test | Subsystem | Result | Details |
 |---|---|---|---|
@@ -115,7 +115,8 @@ Generated 2026-11-15 10:50:20
 | sched_per_cpu_balance_and_affinity | kernel | PASS |  |
 | ata_dma_io | kernel | PASS |  |
 | ahci_io | kernel | PASS |  |
-| usb_uhci_hid_enumeration | kernel | PASS |  |
+| usb_hub_and_hid_enumeration | kernel | PASS |  |
+| usb_hid_reports | kernel | PASS |  |
 | virtio_blk_io | kernel | PASS |  |
 | virtio_net_present | kernel | PASS |  |
 | vfs_path_resolve | kernel | PASS |  |
@@ -134,7 +135,7 @@ Generated 2026-11-15 10:50:20
 | user_fault_kills_process | kernel | PASS |  |
 | user_cxx_runtime | kernel | PASS |  |
 | user_fork_exec_signals | kernel | PASS |  |
-| boot-smp1 | boot | PASS | 4.8s |
+| boot-smp1 | boot | PASS | 5.4s |
 | fork_returns_child_pid@smp4 | process | PASS |  |
 | fork_child_exit_status@smp4 | process | PASS |  |
 | cow_child_sees_its_writes@smp4 | process | PASS |  |
@@ -195,7 +196,8 @@ Generated 2026-11-15 10:50:20
 | sched_per_cpu_balance_and_affinity | kernel | PASS |  |
 | ata_dma_io | kernel | PASS |  |
 | ahci_io | kernel | PASS |  |
-| usb_uhci_hid_enumeration | kernel | PASS |  |
+| usb_hub_and_hid_enumeration | kernel | PASS |  |
+| usb_hid_reports | kernel | PASS |  |
 | virtio_blk_io | kernel | PASS |  |
 | virtio_net_present | kernel | PASS |  |
 | vfs_path_resolve | kernel | PASS |  |
@@ -214,13 +216,14 @@ Generated 2026-11-15 10:50:20
 | user_fault_kills_process | kernel | PASS |  |
 | user_cxx_runtime | kernel | PASS |  |
 | user_fork_exec_signals | kernel | PASS |  |
-| boot-smp4 | boot | PASS | 5.4s |
+| boot-smp4 | boot | PASS | 6.0s |
 | virtio_blk_io@virtio | kernel | PASS |  |
 | virtio_net_present@virtio | kernel | PASS |  |
-| boot-virtio | boot | PASS | 5.8s |
+| boot-virtio | boot | PASS | 4.9s |
 | ahci_io@ahci | kernel | PASS |  |
-| boot-ahci | boot | PASS | 4.8s |
-| boot-q35 | boot | PASS | 4.8s |
+| boot-ahci | boot | PASS | 5.9s |
+| boot-q35 | boot | PASS | 5.7s |
+| boot-uefi | boot | PASS | 11.5s |
 | console_login_root | accounts | PASS |  |
 | shell_prompt | shell | PASS |  |
 | sh: echo hello-from-mos | shell | PASS |  |
@@ -270,12 +273,12 @@ Generated 2026-11-15 10:50:20
 | shell_poweroff | shell | PASS | qemu exit 1 |
 | crash_host_recovery_1 | fs | PASS | cut after 0.5s: mosfs: journal replayed 38 transaction(s), 0 problem(s) |
 | crash_boot_after_cut_1 | fs | PASS | MOS: replayed 38 transaction(s), check 0 problem(s) |
-| crash_host_recovery_2 | fs | PASS | cut after 1.5s: mosfs: journal replayed 39 transaction(s), 0 problem(s) |
-| crash_boot_after_cut_2 | fs | PASS | MOS: replayed 39 transaction(s), check 0 problem(s) |
+| crash_host_recovery_2 | fs | PASS | cut after 1.5s: mosfs: journal replayed 38 transaction(s), 0 problem(s) |
+| crash_boot_after_cut_2 | fs | PASS | MOS: replayed 38 transaction(s), check 0 problem(s) |
 | crash_host_recovery_3 | fs | PASS | cut after 3.0s: mosfs: journal replayed 39 transaction(s), 0 problem(s) |
 | crash_boot_after_cut_3 | fs | PASS | MOS: replayed 39 transaction(s), check 0 problem(s) |
 | crash_host_recovery_4 | fs | PASS | cut after 6.5s: mosfs: journal replayed 0 transaction(s), 0 problem(s) |
 | crash_boot_after_cut_4 | fs | PASS | MOS: replayed 0 transaction(s), check 0 problem(s) |
-| disk_persistence_reboot | fs | PASS | boot counts [6, 7, 8, 9, 10] |
+| disk_persistence_reboot | fs | PASS | boot counts [7, 8, 9, 10, 11, 12] |
 
-**273 passed, 0 failed**
+**276 passed, 0 failed**

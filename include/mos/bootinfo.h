@@ -1,12 +1,13 @@
-/* MOS boot protocol v1 - shared between stage2 (asm) and the kernel.
- * Keep offsets in sync with boot/stage2.asm (BI_* constants). */
+/* MOS boot protocol - shared between the loaders (BIOS stage2 in asm, UEFI loader in C)
+ * and the kernel. Keep offsets in sync with boot/stage2.asm (BI_* constants).
+ * Version 1: BIOS stage 2. Version 2 adds rsdp (UEFI loader); the kernel accepts both. */
 #ifndef MOS_BOOTINFO_H
 #define MOS_BOOTINFO_H
 
 #include <stdint.h>
 
 #define MOS_BOOTINFO_MAGIC 0x42534F4Du /* "MOSB" */
-#define MOS_BOOTINFO_VERSION 1
+#define MOS_BOOTINFO_VERSION 2      /* highest version the kernel understands */
 #define MOS_BOOTINFO_PHYS 0x5000
 
 #define MOS_E820_USABLE 1
@@ -38,7 +39,13 @@ typedef struct __attribute__((packed)) {
     uint32_t boot_drive;     /* 64 BIOS drive number */
     uint32_t flags;          /* 68 bit0: test mode */
     uint64_t font_addr;      /* 72 physical, 256 glyphs x 16 bytes (8x16), 0 if none */
+    uint64_t rsdp;           /* 80 physical ACPI RSDP (v2; 0 = scan the BIOS areas) */
+    uint32_t firmware;       /* 88 MOS_FIRMWARE_* (v2) */
+    uint32_t reserved;       /* 92 */
 } mos_bootinfo;
+
+#define MOS_FIRMWARE_BIOS 0
+#define MOS_FIRMWARE_UEFI 1
 
 #define MOS_BOOT_FLAG_TEST 1u
 

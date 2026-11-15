@@ -8,7 +8,7 @@
  /bin/compositor   compositor + window manager             user space, one process
    │  SYS_FB_ACQUIRE (framebuffer mapping), SYS_INPUT_ATTACH, SYS_PROC_WATCH
  kernel: ports, shared memory, display hand-over (kernel/ipc), framebuffer console
- input layer (drivers/input.cpp) ← PS/2 (IRQ 1/12), USB HID (UHCI poll thread)
+ input layer (drivers/input.cpp) ← PS/2 (IRQ 1/12), USB HID (UHCI or xHCI, hubs; poll thread)
 ```
 
 The window system is an ordinary user process. The kernel only provides generic
@@ -119,14 +119,15 @@ buttons), 8×16 bitmap text (the VGA BIOS font copied by the bootloader,
 
 - PS/2: i8042 initialisation, keyboard scan set 1 with shift/caps/ctrl,
   extended keys; mouse 3-byte packets or IntelliMouse 4-byte (wheel).
-- USB: UHCI controller, devices on root ports: HID boot keyboard (8-byte
-  reports, press/release diffing), boot mouse, QEMU tablet (absolute).
+- USB (`kernel/drivers/usb/`): UHCI and xHCI host controllers, external hubs
+  (any depth up to 5 tiers), HID boot keyboard (8-byte reports, press/release
+  diffing), boot mouse, QEMU tablet (absolute). See DRIVERS.md.
 - Without a compositor (or after it exits), keys go to the console TTY
   (arrows as VT100 sequences).
 
 ## Limitations / plans
 
 UEFI GOP framebuffer provider, alpha-blended windows and shadows, hardware
-cursor, write-combining framebuffer mapping (PAT), xHCI/EHCI and USB hubs,
+cursor, write-combining framebuffer mapping (PAT), EHCI, USB hot-plug,
 clipboard, multi-threaded clients (libmosgui is single-threaded), font hinting
 and kerning.

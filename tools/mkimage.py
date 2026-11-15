@@ -2,7 +2,9 @@
 """Build a bootable MOS raw disk image.
 
 Layout (docs/BOOT.md): LBA 0 stage1 + MBR, LBA 1..63 stage2, LBA 64.. kernel,
-LBA 16384.. MOSFS partition (MBR entry 0, type 0x4D)."""
+LBA 2048..16383 EFI system partition (FAT16, MBR entry 1, type 0xEF; with --esp),
+LBA 16384.. MOSFS partition (MBR entry 0, type 0x4D).
+The same image boots with a BIOS (MBR -> stage 2) and with UEFI (ESP -> BOOTX64.EFI)."""
 import argparse
 import struct
 import sys
@@ -13,6 +15,9 @@ STAGE2_MAX = 63
 KERNEL_LBA = 64
 MOSFS_LBA = 16384
 MOSFS_TYPE = 0x4D
+ESP_LBA = 2048
+ESP_SECTORS = MOSFS_LBA - ESP_LBA
+ESP_TYPE = 0xEF
 
 
 def main():
@@ -25,6 +30,7 @@ def main():
     ap.add_argument("--size-mb", type=int, default=64)
     ap.add_argument("--vbe", default="1024x768", help="WxH or 'text'")
     ap.add_argument("--flags", type=int, default=0)
+    ap.add_argument("--esp", help="FAT image of the EFI system partition (LBA %d, %d sectors)" % (ESP_LBA, ESP_SECTORS))
     a = ap.parse_args()
 
     s1 = bytearray(open(a.stage1, "rb").read())
@@ -37,8 +43,9 @@ def main():
     if kern[8:12] != b"MOSK":
         sys.exit("mkimage: kernel header magic missing")
     ksectors = (len(kern) + SECTOR - 1) // SECTOR
-    if KERNEL_LBA + ksectors > MOSFS_LBA:
-        sys.exit("mkimage: kernel too large (%d sectors)" % ksectors)
+    limit = ESP_LBA if a.esp else MOSFS_LBA
+    if KERNEL_LBA + ksectors > limit:
+        sys.exit("mkimage: kernel too large (%d sectors, limit %d)" % (ksectors, limit - KERNEL_LBA))
 
     if a.vbe == "text":
         w = h = 0
@@ -53,12 +60,20 @@ def main():
     part = struct.pack("<B3sB3sII", 0x00, b"\xfe\xff\xff", MOSFS_TYPE, b"\xfe\xff\xff",
                        MOSFS_LBA, total - MOSFS_LBA)
     s1[446:462] = part
+    if a.esp:  # MBR partition entry 1: EFI system partition
+        s1[462:478] = struct.pack("<B3sB3sII", 0x00, b"\xfe\xff\xff", ESP_TYPE, b"\xfe\xff\xff",
+                                  ESP_LBA, ESP_SECTORS)
     s1[440:444] = b"MOS!"
 
     img = bytearray(total * SECTOR)
     img[0:SECTOR] = s1
     img[STAGE2_LBA * SECTOR:STAGE2_LBA * SECTOR + len(s2)] = s2
     img[KERNEL_LBA * SECTOR:KERNEL_LBA * SECTOR + len(kern)] = kern
+    if a.esp:
+        esp = open(a.esp, "rb").read()
+        if len(esp) > ESP_SECTORS * SECTOR:
+            sys.exit("mkimage: ESP image larger than its partition")
+        img[ESP_LBA * SECTOR:ESP_LBA * SECTOR + len(esp)] = esp
     if a.mosfs:
         fs = open(a.mosfs, "rb").read()
         if len(fs) > (total - MOSFS_LBA) * SECTOR:
@@ -66,8 +81,8 @@ def main():
         img[MOSFS_LBA * SECTOR:MOSFS_LBA * SECTOR + len(fs)] = fs
     with open(a.out, "wb") as f:
         f.write(img)
-    print("mkimage: %s (%d MiB, kernel %d sectors, vbe %s, flags %d)"
-          % (a.out, a.size_mb, ksectors, a.vbe, a.flags))
+    print("mkimage: %s (%d MiB, kernel %d sectors, vbe %s, flags %d%s)"
+          % (a.out, a.size_mb, ksectors, a.vbe, a.flags, ", BIOS + UEFI" if a.esp else ""))
 
 
 if __name__ == "__main__":
