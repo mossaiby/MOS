@@ -1,6 +1,6 @@
 # MOS test report
 
-Generated 2026-11-15 04:57:19
+Generated 2026-11-15 07:45:01
 
 | Test | Subsystem | Result | Details |
 |---|---|---|---|
@@ -41,6 +41,8 @@ Generated 2026-11-15 04:57:19
 | format_strings | kernel | PASS |  |
 | timer_ticks | kernel | PASS |  |
 | usb_uhci_hid_enumeration | kernel | PASS |  |
+| virtio_blk_io | kernel | PASS |  |
+| virtio_net_present | kernel | PASS |  |
 | vfs_path_resolve | kernel | PASS |  |
 | vfs_file_rw | kernel | PASS |  |
 | vfs_directories | kernel | PASS |  |
@@ -55,7 +57,7 @@ Generated 2026-11-15 04:57:19
 | user_process_from_disk | kernel | PASS |  |
 | user_fault_kills_process | kernel | PASS |  |
 | user_cxx_runtime | kernel | PASS |  |
-| boot-smp1 | boot | PASS | 3.6s |
+| boot-smp1 | boot | PASS | 3.7s |
 | pmm_alloc_free | kernel | PASS |  |
 | pmm_contiguous | kernel | PASS |  |
 | vmm_map_translate | kernel | PASS |  |
@@ -65,6 +67,8 @@ Generated 2026-11-15 04:57:19
 | format_strings | kernel | PASS |  |
 | timer_ticks | kernel | PASS |  |
 | usb_uhci_hid_enumeration | kernel | PASS |  |
+| virtio_blk_io | kernel | PASS |  |
+| virtio_net_present | kernel | PASS |  |
 | vfs_path_resolve | kernel | PASS |  |
 | vfs_file_rw | kernel | PASS |  |
 | vfs_directories | kernel | PASS |  |
@@ -80,6 +84,9 @@ Generated 2026-11-15 04:57:19
 | user_fault_kills_process | kernel | PASS |  |
 | user_cxx_runtime | kernel | PASS |  |
 | boot-smp4 | boot | PASS | 3.6s |
+| virtio_blk_io@virtio | kernel | PASS |  |
+| virtio_net_present@virtio | kernel | PASS |  |
+| boot-virtio | boot | PASS | 2.4s |
 | shell_prompt | shell | PASS |  |
 | sh: echo hello-from-mos | shell | PASS |  |
 | sh: cd /tmp; pwd | shell | PASS |  |
@@ -112,6 +119,6 @@ Generated 2026-11-15 04:57:19
 | sh: nc -l 7 -e & | shell | PASS |  |
 | tcp_inbound_hostfwd | net | PASS | b'inbound-test' |
 | shell_poweroff | shell | PASS | qemu exit 1 |
-| disk_persistence_reboot | fs | PASS | boot counts [3, 4] |
+| disk_persistence_reboot | fs | PASS | boot counts [1, 2, 3] |
 
-**109 passed, 0 failed**
+**116 passed, 0 failed**

@@ -23,5 +23,15 @@ const Device* find(uint16_t vendor, uint16_t device);
 const Device* find_class(uint8_t cls, uint8_t sub, uint8_t prog_if);
 void enable_bus_master(const Device& d);
 uint64_t bar_address(const Device& d, int i);   // memory BAR base (handles 64-bit BARs)
+uint8_t read8(const Device& d, uint8_t off);
+uint32_t read32(const Device& d, uint8_t off);
+// Walk the capability list: offset of the first capability with this id at or after `start`
+// (0 = from the beginning of the list); 0 if none.
+uint8_t find_capability(const Device& d, uint8_t id, uint8_t start = 0);
+
+// Legacy INTx interrupts, shared between devices on the same line: the handler is called for
+// every interrupt on the line and must check its device's interrupt status itself.
+using IrqHandler = void (*)(void* ctx);
+bool register_irq(const Device& d, IrqHandler h, void* ctx);
 
 } // namespace dev::pci

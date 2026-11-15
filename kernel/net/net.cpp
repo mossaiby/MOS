@@ -8,7 +8,6 @@
 
 namespace net {
 
-void e1000_poll();
 
 sched::Mutex g_lock;
 static NetIf* g_ifs[4];
@@ -69,6 +68,8 @@ void register_netif(NetIf* nif) {
     if (g_nifs < 4) g_ifs[g_nifs++] = nif;
 }
 NetIf* default_if() { return g_nifs ? g_ifs[0] : nullptr; }
+int netif_count() { return g_nifs; }
+NetIf* netif_get(int i) { return i >= 0 && i < g_nifs ? g_ifs[i] : nullptr; }
 
 static int eth_send(NetIf* nif, const uint8_t dst[6], uint16_t type, const void* payload, size_t len) {
     uint8_t frame[MTU + sizeof(EthHdr)];
@@ -380,7 +381,8 @@ static void net_thread(void*) {
     for (;;) {
         g_net_wake.down_timeout(10);
         __atomic_store_n(&g_wake_pending, false, __ATOMIC_RELEASE);
-        e1000_poll(); // interrupt fallback
+        for (int i = 0; i < g_nifs; i++) // interrupt fallback
+            if (g_ifs[i]->poll) g_ifs[i]->poll(g_ifs[i]);
         for (;;) {
             {
                 kern::IrqLockGuard g(g_rx_lock);
@@ -418,6 +420,7 @@ static void configure_thread(void*) {
 
 void init() {
     e1000_init();
+    virtio_net_init();
     if (!default_if()) {
         LOG("net", "no network interface");
         return;

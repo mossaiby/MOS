@@ -33,6 +33,7 @@ struct NetIf {
     bool up;
     bool dhcp;
     int (*transmit)(NetIf* nif, const void* frame, size_t len);
+    void (*poll)(NetIf* nif);   // optional: drain completed RX work (interrupt fallback)
     void* priv;
     uint64_t rx_packets, tx_packets, rx_bytes, tx_bytes, rx_dropped;
 };
@@ -68,7 +69,10 @@ int tcp_connection_count();
 // DHCP (dhcp.cpp)
 int dhcp_configure(NetIf* nif, uint32_t timeout_ms);
 
-// drivers
+// drivers (each registers zero or more interfaces; the first registered is the default)
 void e1000_init();
+void virtio_net_init();
+int netif_count();
+NetIf* netif_get(int i);
 
 } // namespace net

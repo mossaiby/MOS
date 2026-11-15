@@ -10,6 +10,8 @@
 #include "drivers/console.h"
 #include "drivers/block.h"
 #include "drivers/rtc.h"
+#include "drivers/pci.h"
+#include "drivers/virtio.h"
 #include "fs/vfs.h"
 #include <mos/mosfs.h>
 
@@ -30,6 +32,8 @@ static void mount_root() {
 static void kinit(void*) {
     dev::rtc::init();
     dev::ata_init();
+    dev::pci::enumerate();     // PCI disks must be known before the root mount
+    dev::virtio_blk_init();
     mount_root();
     fs::devfs_init();
     subsystems_late_init();

@@ -1,6 +1,9 @@
 #include "drivers/pci.h"
 #include "arch/x86_64/cpu.h"
 #include "core/log.h"
+#include "core/spinlock.h"
+#include "arch/x86_64/apic.h"
+#include "arch/x86_64/idt.h"
 
 namespace dev::pci {
 
@@ -83,6 +86,65 @@ uint64_t bar_address(const Device& d, int i) {
     uint64_t a = b & ~0xFu;
     if (((b >> 1) & 3) == 2 && i < 5) a |= (uint64_t)d.bar[i + 1] << 32;
     return a;
+}
+
+uint8_t read8(const Device& d, uint8_t off) {
+    return (uint8_t)(read32(d.bus, d.slot, d.func, off) >> ((off & 3) * 8));
+}
+
+uint32_t read32(const Device& d, uint8_t off) { return read32(d.bus, d.slot, d.func, off); }
+
+uint8_t find_capability(const Device& d, uint8_t id, uint8_t start) {
+    if (!(read16(d, 0x06) & 0x10)) return 0; // status: capabilities list present
+    uint8_t p = start ? read8(d, start + 1) : (uint8_t)(read8(d, 0x34) & 0xFC);
+    for (int guard = 0; p && guard < 48; guard++) {
+        if (read8(d, p) == id) return p;
+        p = read8(d, p + 1) & 0xFC;
+    }
+    return 0;
+}
+
+// INTx lines 0..15 map to vectors VEC_PCI_BASE + line; each line has a small handler chain.
+struct IrqSlot {
+    IrqHandler h;
+    void* ctx;
+};
+static constexpr int MAX_SHARED = 6;
+static IrqSlot g_irq[16][MAX_SHARED];
+static bool g_routed[16];
+static kern::IrqSpinlock g_irq_lock;
+
+template <int LINE>
+static void irq_entry(arch::InterruptFrame*) {
+    for (int i = 0; i < MAX_SHARED; i++) {
+        IrqSlot s = g_irq[LINE][i];
+        if (s.h) s.h(s.ctx);
+    }
+}
+
+template <int... L>
+struct IrqTable {
+    static constexpr arch::InterruptHandler entries[] = {irq_entry<L>...};
+};
+using Lines = IrqTable<0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15>;
+
+bool register_irq(const Device& d, IrqHandler h, void* ctx) {
+    uint8_t line = d.irq_line;
+    if (!line || line >= 16) return false;
+    kern::IrqLockGuard g(g_irq_lock);
+    int slot = -1;
+    for (int i = 0; i < MAX_SHARED; i++)
+        if (!g_irq[line][i].h) { slot = i; break; }
+    if (slot < 0) return false;
+    g_irq[line][slot].ctx = ctx;
+    __atomic_store_n(&g_irq[line][slot].h, h, __ATOMIC_RELEASE);
+    if (!g_routed[line]) {
+        g_routed[line] = true;
+        arch::set_handler(arch::VEC_PCI_BASE + line, Lines::entries[line]);
+        // ISA routing honours the ACPI interrupt source overrides (level/polarity of PCI links)
+        arch::ioapic_route_isa(line, arch::VEC_PCI_BASE + line, 0);
+    }
+    return true;
 }
 
 } // namespace dev::pci

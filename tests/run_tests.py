@@ -36,14 +36,18 @@ def run_host_tests(build, results):
         results.append(Result("host-tests", "host", False, "exit %d" % r.returncode))
 
 
-def run_qemu(image, smp, mem, timeout, log_path, extra, results, label):
+def run_qemu(image, smp, mem, timeout, log_path, extra, results, label, virtio=False):
+    if virtio:   # VirtIO disk + NIC instead of IDE + e1000 (no USB controller)
+        devices = ["-drive", "file=%s,format=raw,if=virtio" % image,
+                   "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"]
+    else:
+        devices = ["-drive", "file=%s,format=raw,if=ide" % image,
+                   "-netdev", "user,id=n0", "-device", "e1000,netdev=n0",
+                   "-device", "piix3-usb-uhci,id=uhci", "-device", "usb-kbd,bus=uhci.0,port=1",
+                   "-device", "usb-tablet,bus=uhci.0,port=2"]
     cmd = ["qemu-system-x86_64", "-machine", "pc", "-cpu", "qemu64,+apic", "-smp", str(smp), "-m", mem,
-           "-drive", "file=%s,format=raw,if=ide" % image,
            "-serial", "file:" + log_path, "-display", "none", "-no-reboot",
-           "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04",
-           "-netdev", "user,id=n0", "-device", "e1000,netdev=n0",
-           "-device", "piix3-usb-uhci,id=uhci", "-device", "usb-kbd,bus=uhci.0,port=1",
-           "-device", "usb-tablet,bus=uhci.0,port=2"] + extra
+           "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"] + devices + extra
     t0 = time.time()
     try:
         p = subprocess.run(cmd, timeout=timeout, capture_output=True, text=True)
@@ -55,7 +59,9 @@ def run_qemu(image, smp, mem, timeout, log_path, extra, results, label):
     dt = time.time() - t0
     log = open(log_path, errors="replace").read() if os.path.exists(log_path) else ""
     for m in re.finditer(r"^KTEST (\S+) (PASS|FAIL)", log, re.M):
-        results.append(Result(m.group(1), "kernel", m.group(2) == "PASS",
+        if virtio and m.group(2) == "PASS" and not m.group(1).startswith("virtio"):
+            continue   # the VirtIO boot reruns every test; report only failures and VirtIO tests
+        results.append(Result(m.group(1) + ("@virtio" if virtio else ""), "kernel", m.group(2) == "PASS",
                               "" if m.group(2) == "PASS" else "see %s" % log_path))
     panic = re.search(r"KERNEL PANIC: (.*)", log)
     ok = (code == 1) and "KTEST-DONE" in log and not panic
@@ -270,16 +276,19 @@ def main():
     for smp in (1, 4):
         run_qemu(image, smp, "512M", a.timeout, os.path.join(build, "serial-smp%d.log" % smp), [], results,
                  "smp%d" % smp)
+    run_qemu(image, 2, "512M", a.timeout, os.path.join(build, "serial-virtio.log"), [], results, "virtio",
+             virtio=True)
 
     run_shell_session(build, results)
 
     # Disk persistence: both boots used the same image; the boot counter must have advanced.
     counts = []
-    for smp in (1, 4):
-        p = os.path.join(build, "serial-smp%d.log" % smp)
+    for name in ("smp1", "smp4", "virtio"):
+        p = os.path.join(build, "serial-%s.log" % name)
         m = re.search(r"PERSIST-COUNT (\d+)", open(p, errors="replace").read()) if os.path.exists(p) else None
         counts.append(int(m.group(1)) if m else None)
-    ok = None not in counts and counts[1] == counts[0] + 1
+    # (the third boot used the same image through virtio-blk instead of IDE)
+    ok = None not in counts and counts[1] == counts[0] + 1 and counts[2] == counts[1] + 1
     results.append(Result("disk_persistence_reboot", "fs", ok, "boot counts %s" % counts))
 
     passed = sum(r.ok for r in results)

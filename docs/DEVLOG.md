@@ -56,3 +56,12 @@ ports (hubs are a planned feature). Found and fixed an argument evaluation
 order bug in key-release handling.
 
 Final state: 109/109 automated tests pass (`make test`).
+
+**Phase 8 — VirtIO.** Modern PCI transport (capability list walk added to the PCI
+layer), split virtqueues, virtio-blk and virtio-net. PCI INTx handling became a shared
+per-line handler chain (`pci::register_irq`), now also used by e1000 — in QEMU both
+VirtIO devices and the e1000 sit on IRQ 11. `NetIf` gained an optional `poll` hook so
+the net thread no longer calls the e1000 directly. PCI enumeration moved before the
+root mount so MOS can boot from a virtio disk. Both drivers worked on the first boot;
+the runner now boots the test image a third time on VirtIO and checks that the
+persistence counter written over virtio-blk continues the IDE count. 116/116 tests pass.

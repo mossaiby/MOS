@@ -42,7 +42,7 @@ KCOMMON_C  := $(COMMON_C) common/mosfs_core.c
 KERNEL_OBJ := $(KERNEL_ASM:%.asm=$(OUT)/%.asm.o) $(KERNEL_CXX:%.cpp=$(OUT)/%.o) \
               $(KCOMMON_C:common/%.c=$(OUT)/kernel/common/%.o)
 
-.PHONY: all kernel boot image run run-headless test clean debug libc sdk
+.PHONY: all kernel boot image run run-virtio run-headless test clean debug libc sdk
 .SECONDARY:
 
 all: image
@@ -256,6 +256,10 @@ QEMU_BASE := qemu-system-x86_64 -machine pc -cpu qemu64,+apic -smp $(SMP) -m $(M
 
 run: $(OUT)/mos.img
 	$(QEMU_BASE) -drive file=$<,format=raw,if=ide -serial stdio
+
+# VirtIO disk and NIC (the virtio NIC becomes eth1 next to the e1000 eth0)
+run-virtio: $(OUT)/mos.img
+	$(QEMU_BASE) -drive file=$<,format=raw,if=virtio -netdev user,id=n1 -device virtio-net-pci,netdev=n1 -serial stdio
 
 run-headless: $(OUT)/mos.img
 	$(QEMU_BASE) -drive file=$<,format=raw,if=ide -serial stdio -display none

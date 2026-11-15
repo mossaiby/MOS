@@ -103,7 +103,8 @@ static void rx_poll() {
     }
 }
 
-static void irq(arch::InterruptFrame*) {
+static void irq(void*) {
+    if (!g_dev.regs) return;
     uint32_t icr = rd(REG_ICR); // reading clears
     if (icr & ICR_LSC) {
         g_dev.nif.up = rd(REG_STATUS) & 2;
@@ -112,9 +113,7 @@ static void irq(arch::InterruptFrame*) {
     if (icr & (ICR_RXT0 | ICR_RXDMT0 | ICR_RXO)) rx_poll();
 }
 
-static void poll_hook() { rx_poll(); }
-
-void e1000_poll() { if (g_dev.regs) poll_hook(); }
+static void e1000_poll(NetIf*) { rx_poll(); }
 
 void e1000_init() {
     const dev::pci::Device* pd = dev::pci::find(0x8086, 0x100E);
@@ -167,11 +166,9 @@ void e1000_init() {
     g_dev.nif.transmit = e1000_transmit;
     g_dev.nif.priv = &g_dev;
     g_dev.nif.up = rd(REG_STATUS) & 2;
-    // legacy INTx: the PCI interrupt line names the ISA IRQ; ACPI overrides give level/polarity
-    if (pd->irq_line && pd->irq_line < 16) {
-        arch::set_handler(arch::VEC_PCI_BASE, irq);
-        arch::ioapic_route_isa(pd->irq_line, arch::VEC_PCI_BASE, 0);
-    }
+    g_dev.nif.poll = e1000_poll;
+    // legacy INTx (possibly shared); the net thread also polls as a fallback
+    dev::pci::register_irq(*pd, irq, nullptr);
     wr(REG_IMS, ICR_LSC | ICR_RXT0 | ICR_RXDMT0 | ICR_RXO);
     LOG("e1000", "%02x:%02x:%02x:%02x:%02x:%02x, irq %u, link %s", g_dev.nif.mac[0], g_dev.nif.mac[1],
         g_dev.nif.mac[2], g_dev.nif.mac[3], g_dev.nif.mac[4], g_dev.nif.mac[5], pd->irq_line,

@@ -11,11 +11,29 @@ devices to device-independent layers:
 
 | Layer | Interface | Drivers |
 |---|---|---|
-| block (`drivers/block.h`) | `read/write(lba, count, buf)`, MBR partitions | ATA |
+| block (`drivers/block.h`) | `read/write(lba, count, buf)`, MBR partitions | ATA, virtio-blk |
 | input (`drivers/input.h`) | `key(...)`, `mouse_relative/absolute(...)` | PS/2, USB HID |
-| network (`net/net.h`) | `NetIf::transmit`, `net::receive()` | e1000 |
+| network (`net/net.h`) | `NetIf::transmit`, optional `NetIf::poll`, `net::receive()` | e1000, virtio-net |
 | display | framebuffer descriptor from the boot protocol | VBE (bootloader) |
-| bus | `dev::pci` enumeration, BARs, bus mastering | PCI |
+| bus | `dev::pci` enumeration, BARs, bus mastering, capability list, shared INTx (`register_irq`) | PCI |
+| VirtIO (`drivers/virtio.h`) | modern PCI transport, feature negotiation, split virtqueues | virtio-blk, virtio-net |
+
+### VirtIO
+
+`dev::virtio::Device` finds the vendor capabilities (common, notify, ISR, device
+config), resets the device, negotiates features (`VIRTIO_F_VERSION_1` required) and
+sets up split virtqueues in physically contiguous memory. MSI-X stays disabled, so
+devices raise legacy INTx; the handler reads the ISR register (which acknowledges it),
+and several devices may share one line through `dev::pci::register_irq`.
+
+- **virtio-blk** registers `vda`, `vdb`, ... One request in flight per disk; data
+  goes through a 64 KiB DMA bounce buffer; writes are followed by a FLUSH when the
+  device offers it (the block cache is write-through). Completion: interrupt, short
+  spin, 2 ms polling fallback. PCI disks are probed before the root mount, so MOS
+  boots from a virtio disk (SeaBIOS loads stage 1/2 and the kernel through INT 13h).
+- **virtio-net**: RX queue of 64 2 KiB buffers, TX queue of 64 single-descriptor
+  requests (descriptor id = buffer slot); MAC and link status from device config;
+  no offloads. The net thread polls every interface as an interrupt fallback.
 
 ## Reusing Linux drivers
 
@@ -42,12 +60,12 @@ A thin compatibility header (`linuxcompat.h`) mapping the most common helpers
 is justified once two or more translated drivers need the same mappings; MOS
 will not implement the Linux driver API wholesale.
 
-The existing drivers (ATA, e1000, UHCI, PS/2) were written from the hardware
+The existing drivers (ATA, e1000, UHCI, PS/2, VirtIO) were written from the hardware
 specifications and contain no Linux code.
 
 ## Priorities for new drivers
 
-1. VirtIO block and network (simple, fast in QEMU, well specified).
+1. ~~VirtIO block and network~~ (done).
 2. ATA bus-master DMA (PIIX IDE) and AHCI (SATA, QEMU q35 and real PCs).
 3. xHCI + USB hubs (modern machines), EHCI.
 4. RTL8139 / RTL8169 and Intel I219 (common real NICs; Linux `r8169`/`e1000e` as references).

@@ -15,7 +15,7 @@ documented limitations; **planned** = not implemented.
 | 5 Libraries & shell | libc, libc++, shell, utilities, SDK | done |
 | 6 Graphics & input | framebuffer, compositor, WM, PS/2, USB HID, apps | done |
 | 7 Networking | e1000, ARP/IPv4/ICMP/UDP/TCP, DHCP, DNS, sockets | done |
-| 8 Driver expansion | VirtIO, DMA, Linux driver adaptation, optimisation | planned (see below) |
+| 8 Driver expansion | VirtIO, DMA, Linux driver adaptation, optimisation | in progress: virtio-blk and virtio-net done |
 
 ## Definition-of-success checklist
 
@@ -45,7 +45,7 @@ documented limitations; **planned** = not implemented.
   virtual range is not recycled.
 - Security: single user, no permission checks, no ASLR; user pointers are
   validated but there is no SMAP/SMEP yet.
-- Storage: PIO only, write-through cache, no journal.
+- Storage: ATA is PIO only (virtio-blk uses DMA but one request at a time), write-through cache, no journal.
 - GUI: compositor in the kernel; no alpha blending; fixed 8×16 bitmap font.
 - USB: UHCI only, root-hub ports only, polling.
 - Network: one interface, no loopback, no IP fragmentation, in-order TCP reception only.
@@ -53,7 +53,7 @@ documented limitations; **planned** = not implemented.
 
 ## Phase 8 plan (next steps)
 
-1. VirtIO-blk and VirtIO-net drivers (modern PCI transport), then ATA DMA/AHCI.
+1. ~~VirtIO-blk and VirtIO-net drivers (modern PCI transport)~~ done; next ATA DMA/AHCI.
 2. Copy-on-write, `fork`/`exec` compatibility layer, POSIX signals.
 3. MOSFS journal (metadata write-ahead log) and write-back cache with periodic sync.
 4. Per-CPU run queues with load balancing; SMEP/SMAP; ASLR.

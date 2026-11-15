@@ -9,11 +9,12 @@
 |---|---|---|
 | Host unit tests | `tests/host/host_tests.c` (built with the host compiler) | formatter; MOSFS core on a RAM disk: format, large files through double-indirect blocks, sparse files, truncate, 200-entry directories, rename/unlink/rmdir errors, space reclamation, remount persistence, corruption detection by `mosfs_check` |
 | Kernel "early" tests | `KTEST("early", ...)` after memory/interrupt init | PMM, contiguous allocation, VMM map/translate, address-space lifecycle (no leaked frames), heap stress + integrity walk, aligned/realloc/new, formatter, timer ticks |
-| Kernel "late" tests | `KTEST("late", ...)` with scheduler, SMP, disk, GUI and network up | kernel mutex across 8 threads (verifies threads ran on several CPUs), sleep, semaphore timeout, condvar; ring-3 process from disk running the user test suite; user fault isolation; C++ runtime test program; VFS file/directory/pipe operations; disk persistence counter; GUI compositing + injected mouse/keyboard input + title-bar drag + close button; DHCP + ICMP; USB enumeration |
+| Kernel "late" tests | `KTEST("late", ...)` with scheduler, SMP, disk, GUI and network up | kernel mutex across 8 threads (verifies threads ran on several CPUs), sleep, semaphore timeout, condvar; ring-3 process from disk running the user test suite; user fault isolation; C++ runtime test program; VFS file/directory/pipe operations; disk persistence counter; GUI compositing + injected mouse/keyboard input + title-bar drag + close button; DHCP + ICMP; USB enumeration; virtio-blk I/O (multi-request reads, write/read-back, interrupt delivery) and virtio-net presence (skipped without VirtIO devices) |
 | User-mode tests | `user/tests/utest.c`, `cxxtest.cpp`, `gtest.c` | libc (malloc, printf/scanf, math, qsort, setjmp, EFAULT/EBADF), pthreads mutex/cond/TLS, sleep, sysinfo; C++ exceptions, RTTI, containers, smart pointers, std::thread; GUI client |
 | QEMU boot tests | runner | test image (boot flag bit 0) booted with 1 and 4 CPUs; pass = all KTESTs pass, `KTEST-DONE`, QEMU exit code via `isa-debug-exit`; kernel panics are detected and reported |
 | System tests | runner | normal image booted; `/bin/sh` driven over the serial console: utilities, pipes, redirection, env, SDK example programs, networking against host peers (TCP/UDP echo, DNS), inbound TCP via port forward, power-off |
-| Reboot persistence | runner | both test boots share one disk image; the on-disk boot counter must advance |
+| VirtIO boot | runner | test image booted with `-drive if=virtio` and `virtio-net-pci` (no IDE disk, no e1000): root mount, programs, DHCP/ping all over VirtIO; only failures and VirtIO tests are listed separately |
+| Reboot persistence | runner | all three test boots (IDE smp1, IDE smp4, virtio) share one disk image; the on-disk boot counter must advance each time |
 
 ## QEMU configuration used by tests
 
