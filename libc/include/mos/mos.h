@@ -43,7 +43,8 @@ int mos_input_attach(int port);
 int mos_proc_watch(int port);
 /* CPU affinity of a thread of this process (tid 0 = caller); bit n = CPU n */
 int mos_set_affinity(int tid, unsigned long mask);
-long mos_get_affinity(int tid);
+long mos_get_affinity(int tid); /* -1 on error, but also for a full mask of 64 CPUs: prefer the next one */
+int mos_get_affinity_mask(int tid, unsigned long* mask);
 int mos_futex_wait(volatile int* addr, int val, unsigned timeout_ms);
 int mos_futex_wake(volatile int* addr, int count);
 void* mos_mmap(size_t len, int prot);

@@ -58,6 +58,11 @@ static void mount_root() {
     kprintf("[init] root file system on %s\n", root->name);
     int r = fs::mosfs_mount_device("/", root->name);
     if (r) kprintf("[init] mounting %s failed: %d\n", root->name, r);
+    else if (root != &g_ramdisk && g_bootinfo.ramdisk_size) { // the loader's copy was not needed
+        mm::pmm_add_region(g_bootinfo.ramdisk_addr, g_bootinfo.ramdisk_size);
+        LOG("init", "released the unused RAM disk (%lu MiB)", g_bootinfo.ramdisk_size >> 20);
+        g_bootinfo.ramdisk_size = 0;
+    }
 }
 
 static void kinit(void*) {

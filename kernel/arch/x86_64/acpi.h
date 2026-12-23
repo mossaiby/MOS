@@ -4,7 +4,7 @@
 
 namespace arch {
 
-constexpr int MAX_CPUS = 32;
+constexpr int MAX_CPUS = 64; // one bit each in sched::Thread::affinity
 
 struct IsoOverride {
     uint8_t source;  // ISA IRQ

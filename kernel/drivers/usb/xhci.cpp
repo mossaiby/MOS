@@ -115,7 +115,7 @@ static inline void wr64(volatile uint8_t* b, uint32_t off, uint64_t v) {
 }
 
 static void* page(uint64_t* phys) {
-    uint64_t p = mm::alloc_page();
+    uint64_t p = mm::alloc_pages_low(1); // all DMA goes through these pages; not every xHC has 64-bit addressing
     *phys = p;
     if (!p) return nullptr;
     void* v = mm::phys_to_virt(p);
@@ -580,8 +580,6 @@ static void controller_init(const dev::pci::Device* pd) {
     if (x->max_slots > 64) x->max_slots = 64;
     x->max_ports = (int)(hcs1 >> 24);
     x->evt_cycle = 1;
-    if (!(hcc1 & 1) && mm::max_phys_addr() > 0x100000000ull)
-        LOG("usb", "%s: warning: 32-bit DMA only; memory above 4 GiB not supported", x->name);
     // BIOS hand-off (USB legacy support capability)
     for (uint32_t c = (hcc1 >> 16) * 4; c; ) {
         uint32_t v = rd32(x->cap, c);

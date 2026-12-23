@@ -216,7 +216,8 @@ void get_stats(SchedStats* out) {
     out->steals = g_steals;
     out->balance_moves = g_balance_moves;
     out->migrations = g_migrations;
-    for (int i = 0; i < 32; i++) out->queued[i] = i < arch::MAX_CPUS ? g_rqs[i].queued : 0;
+    static_assert(sizeof out->queued / sizeof out->queued[0] == arch::MAX_CPUS);
+    for (int i = 0; i < arch::MAX_CPUS; i++) out->queued[i] = g_rqs[i].queued;
     unlock(f);
 }
 

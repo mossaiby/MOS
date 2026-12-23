@@ -19,7 +19,7 @@ extern "C" void (*__init_array_end[])();
 
 namespace kern {
 mos_bootinfo g_bootinfo;          // copy of the boot info (low memory is reclaimed later)
-mos_e820_entry g_mmap[256];
+mos_e820_entry g_mmap[512];
 uint8_t g_font[4096];
 [[noreturn]] void kernel_main_late(); // core/init.cpp
 }
@@ -58,7 +58,7 @@ extern "C" [[noreturn]] void kmain(uint64_t bootinfo_phys) {
         g_bootinfo.ramdisk_addr = 0;
         g_bootinfo.ramdisk_size = 0;
     }
-    uint32_t n = bi->mmap_count > 256 ? 256 : bi->mmap_count;
+    uint32_t n = bi->mmap_count > 512 ? 512 : bi->mmap_count;
     auto* src = reinterpret_cast<mos_e820_entry*>(bi->mmap_addr);
     for (uint32_t i = 0; i < n; i++) g_mmap[i] = src[i];
     g_bootinfo.mmap_count = n;

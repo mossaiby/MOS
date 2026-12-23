@@ -1,6 +1,7 @@
 // Kernel integration tests for memory management.
 #include "core/ktest.h"
 #include "core/time.h"
+#include "core/kernel.h"
 #include "mm/mm.h"
 #include "arch/x86_64/cpu.h"
 #include "mos_common.h"
@@ -32,6 +33,54 @@ KTEST("early", pmm_contiguous) {
     memset(phys_to_virt(p), 0x5A, 64 * PAGE_SIZE);
     free_pages(p, 64);
     KEXPECT(free_page_count() == before);
+    return true;
+}
+
+KTEST("early", pmm_low_and_high_memory) {
+    constexpr uint64_t LOW_END = 0x100000000ull;
+    uint64_t low = alloc_pages_low(4), any = alloc_page(), high_ram = 0, uncached = 0, cached = 0;
+    KEXPECT(low && low + 4 * PAGE_SIZE <= LOW_END && any);
+    for (uint32_t i = 0; i < kern::g_bootinfo.mmap_count; i++) {
+        auto& e = kern::g_mmap[i];
+        if (e.type != MOS_E820_USABLE) continue;
+        if (e.base >= LOW_END) high_ram += e.length;
+        for (uint64_t pa = align_up(e.base, 0x200000); pa + 0x200000 <= e.base + e.length; pa += 0x200000) {
+            uint64_t ent[4]; // every 2 MiB of RAM is in the direct map, with caching
+            int n = walk_entries(kernel_space(), DIRECT_MAP_BASE + pa, ent);
+            KEXPECT(n == 3 && (ent[2] & PTE_PRESENT) && (ent[2] & PTE_HUGE));
+            (ent[2] & PTE_PCD ? uncached : cached)++;
+        }
+    }
+    KEXPECT(!high_ram || any >= LOW_END); // general allocations leave the low memory to devices
+    kern::kprintf("  %lu MiB of RAM above 4 GiB, %lu MiB mapped cached, %lu MiB uncached\n", high_ram >> 20, cached * 2,
+                  uncached * 2);
+    KEXPECT(uncached == 0);
+    free_pages(low, 4);
+    free_page(any);
+    return true;
+}
+
+// Every free page can be allocated, above and below 4 GiB, and comes back.
+KTEST("early", pmm_exhaustion) {
+    uint64_t before = free_page_count();
+    if (before > 0x40000000 / PAGE_SIZE) {
+        kern::kprintf("  more than 1 GiB free: skipped\n");
+        return true;
+    }
+    uint64_t n = 0, list = 0;
+    while (uint64_t p = alloc_page()) {
+        *phys_to_virt<uint64_t>(p) = list;
+        list = p;
+        n++;
+    }
+    uint64_t left = free_page_count();
+    while (list) {
+        uint64_t next = *phys_to_virt<uint64_t>(list);
+        free_page(list);
+        list = next;
+    }
+    kern::kprintf("  allocated %lu of %lu free pages\n", n, before);
+    KEXPECT(n == before && left == 0 && free_page_count() == before);
     return true;
 }
 

@@ -79,7 +79,8 @@ void smp_init() {
         kern::panic("smp: bad AP start-up page %lx (code %lu bytes)", TRAMPOLINE_PHYS, tsize);
     memcpy(mm::phys_to_virt(TRAMPOLINE_PHYS), ap_trampoline_start, tsize);
     // Temporary PML4: kernel half + identity map of the first GiB for the mode switch.
-    uint64_t pml4 = mm::alloc_page(), pdpt = mm::alloc_page(), pd = mm::alloc_page();
+    uint64_t pml4 = mm::alloc_pages_low(1), pdpt = mm::alloc_pages_low(1), pd = mm::alloc_pages_low(1);
+    if (!pml4 || !pdpt || !pd) kern::panic("smp: no memory below 4 GiB for the trampoline page tables");
     uint64_t* p4 = mm::phys_to_virt<uint64_t>(pml4);
     uint64_t* kp4 = mm::phys_to_virt<uint64_t>(mm::kernel_space()->pml4_phys);
     for (int i = 256; i < 512; i++) p4[i] = kp4[i];
@@ -87,7 +88,6 @@ void smp_init() {
     mm::phys_to_virt<uint64_t>(pdpt)[0] = pd | 3;
     uint64_t* pdv = mm::phys_to_virt<uint64_t>(pd);
     for (int i = 0; i < 512; i++) pdv[i] = ((uint64_t)i << 21) | 0x83;
-    if (pml4 >= 0x100000000ull) kern::panic("smp: trampoline page table above 4 GiB");
 
     uint64_t* params = mm::phys_to_virt<uint64_t>(TRAMPOLINE_PHYS + 8);
     uint32_t bsp = lapic_id();
@@ -113,6 +113,7 @@ void smp_init() {
         for (int w = 0; w < 1000 && g_online == before; w++) udelay(100);
         if (g_online == before) {
             kern::kprintf("[smp] CPU apic %u failed to start\n", id);
+            lapic_send_init(id); // park it: the next CPU reuses this slot
             continue;
         }
         idx++;

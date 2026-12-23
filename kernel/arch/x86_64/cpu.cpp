@@ -1,5 +1,6 @@
 // Per-CPU setup: descriptor tables, GS base, CPU features (SSE for user code).
 #include "arch/x86_64/percpu.h"
+#include "arch/x86_64/acpi.h"
 #include "arch/x86_64/idt.h"
 #include "arch/x86_64/cpu.h"
 #include "mm/mm.h"
@@ -8,7 +9,7 @@
 
 namespace arch {
 
-Cpu g_cpus[32];
+Cpu g_cpus[MAX_CPUS];
 int g_cpu_count = 1;
 extern "C" { bool g_smap_enabled; }
 bool g_smep_enabled;

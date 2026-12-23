@@ -11,7 +11,7 @@ The first real-hardware target is the development laptop:
 | Component | Device (PCI ID) | MOS support |
 |---|---|---|
 | System | Acer Swift X SFX14-41G, Insyde UEFI firmware V1.11, Secure Boot on | UEFI loader (`BOOTX64.EFI`); Secure Boot must be off or the loader trusted (see below) |
-| CPU | AMD Ryzen 7 5800U (Zen 3), 8 cores / 16 threads | SMP (MADT, up to 32 CPUs), x2APIC, SMEP/SMAP, RDRAND, PAT |
+| CPU | AMD Ryzen 7 5800U (Zen 3), 8 cores / 16 threads | SMP (MADT, up to 64 CPUs), x2APIC, SMEP/SMAP, RDRAND, PAT |
 | Memory | 16 GiB | direct map of all RAM; MMIO and framebuffer mapped separately (uncached / write-combining) |
 | Chipset | AMD FCH: IOAPICs, ACPI PM timer, i8042 emulation, CMOS RTC | IOAPIC (the one serving GSI 0), PM-timer calibration, PS/2, RTC, ACPI S5 power-off |
 | Display | AMD Radeon (1002:1638) iGPU + NVIDIA RTX 3050 Ti (10de:25a0) | UEFI GOP framebuffer in the panel's native mode; no GPU drivers |

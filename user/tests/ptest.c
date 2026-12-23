@@ -851,10 +851,10 @@ static void test_permissions(void) {
 }
 
 static void test_affinity(void) {
-    long mask = mos_get_affinity(0);
-    int cpus = 0, pinned_ok = 1;
-    for (int c = 0; c < 32; c++) {
-        if (!(mask & (1L << c))) continue;
+    unsigned long mask = 0;
+    int cpus = 0, pinned_ok = mos_get_affinity_mask(0, &mask) == 0 && (long)mask == mos_get_affinity(0);
+    for (int c = 0; c < 64; c++) {
+        if (!(mask & (1UL << c))) continue;
         cpus++;
         if (mos_set_affinity(0, 1UL << c)) { pinned_ok = 0; break; }
         for (int i = 0; i < 200 && pinned_ok; i++) {
@@ -862,9 +862,9 @@ static void test_affinity(void) {
             sched_yield();
         }
     }
-    mos_set_affinity(0, (unsigned long)mask);
+    mos_set_affinity(0, mask);
     printf("  %d CPU(s) in the affinity mask\n", cpus);
-    CHECK("affinity_pins_thread", mask > 0 && cpus >= 1 && pinned_ok);
+    CHECK("affinity_pins_thread", mask && cpus >= 1 && pinned_ok);
     errno = 0;
     CHECK("affinity_rejects_empty_mask", mos_set_affinity(0, 0) == -1 && errno == EINVAL);
     unsigned char r1[32], r2[32];

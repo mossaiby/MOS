@@ -25,6 +25,8 @@ inline uint64_t kernel_virt_to_phys(const void* v) { return (uint64_t)v - KERNEL
 void pmm_init();
 uint64_t alloc_page();            // zeroed 4 KiB page, 0 if out of memory
 uint64_t alloc_pages(size_t n);   // physically contiguous, zeroed
+uint64_t alloc_pages_low(size_t n); // the same below 4 GiB (32-bit DMA, AP start-up)
+void pmm_add_region(uint64_t phys, uint64_t len); // hand reserved RAM that is no longer needed to the allocator
 void free_page(uint64_t phys);      // drops one owner of a shared frame
 bool page_ref(uint64_t phys);       // add an owner (copy-on-write sharing); false if not possible
 uint32_t page_owners(uint64_t phys);

@@ -250,7 +250,11 @@ int mos_fb_acquire(mos_map_info* info) { return (int)R(mos_syscall1(SYS_FB_ACQUI
 int mos_input_attach(int port) { return (int)R(mos_syscall1(SYS_INPUT_ATTACH, port)); }
 int mos_proc_watch(int port) { return (int)R(mos_syscall1(SYS_PROC_WATCH, port)); }
 int mos_set_affinity(int tid, unsigned long mask) { return (int)R(mos_syscall2(SYS_SET_AFFINITY, tid, mask)); }
-long mos_get_affinity(int tid) { return R(mos_syscall1(SYS_GET_AFFINITY, tid)); }
+int mos_get_affinity_mask(int tid, unsigned long* mask) { return (int)R(mos_syscall2(SYS_GET_AFFINITY, tid, mask)); }
+long mos_get_affinity(int tid) {
+    unsigned long mask;
+    return mos_get_affinity_mask(tid, &mask) ? -1 : (long)mask;
+}
 int sched_getcpu(void) { return (int)mos_syscall0(SYS_GETCPU); }
 ssize_t getrandom(void* buf, size_t len, unsigned flags) {
     size_t done = 0;

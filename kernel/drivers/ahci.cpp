@@ -220,7 +220,9 @@ static void submit(AhciPort* p, Slot* s, uint8_t cmd, uint64_t lba, uint32_t sec
         DmaSeg segs[MAX_PRDS];
         int ns = dma_map(buf, bytes, segs, MAX_PRDS);
         for (int i = 0; i < ns && ns > 0; i++)
-            if ((segs[i].phys & 1) || (segs[i].len & 1)) ns = -1; // PRDs need word alignment
+            if ((segs[i].phys & 1) || (segs[i].len & 1) || // PRDs need word alignment
+                (!(g_cap & (1u << 31)) && segs[i].phys + segs[i].len > 0x100000000ull)) // no 64-bit DMA
+                ns = -1;
         if (ns > 0) {
             for (int i = 0; i < ns; i++) tbl->prdt[i] = {segs[i].phys, 0, segs[i].len - 1};
             nprd = ns;
@@ -347,14 +349,14 @@ static bool port_start(AhciPort* p) {
     if (!wait_clear(p, P_CMD, CMD_CR, 500)) return false;
     pwr(p, P_CMD, prd(p, P_CMD) & ~CMD_FRE);
     if (!wait_clear(p, P_CMD, CMD_FR, 500)) return false;
-    p->mem_phys = mm::alloc_pages(2); // command list + FIS, then MAX_SLOTS command tables
+    p->mem_phys = mm::alloc_pages_low(2); // command list + FIS, then MAX_SLOTS command tables
     if (!p->mem_phys) return false;
     p->mem = mm::phys_to_virt<uint8_t>(p->mem_phys);
     for (int i = 0; i < MAX_SLOTS; i++) {
         Slot& s = p->slots[i];
         s.tbl_phys = p->mem_phys + mm::PAGE_SIZE + (uint64_t)i * TABLE_STRIDE;
         s.tbl = mm::phys_to_virt<CmdTable>(s.tbl_phys);
-        s.bounce_phys = mm::alloc_pages(CHUNK_SECTORS * 512 / mm::PAGE_SIZE);
+        s.bounce_phys = mm::alloc_pages_low(CHUNK_SECTORS * 512 / mm::PAGE_SIZE);
         if (!s.bounce_phys) return false;
         s.bounce = mm::phys_to_virt<uint8_t>(s.bounce_phys);
     }
@@ -455,8 +457,6 @@ void ahci_init() {
     LOG("ahci", "%02x:%02x.%u %04x:%04x, AHCI %u.%u, %u ports (pi %08x), %u slots%s%s, irq %u", pd->bus, pd->slot,
         pd->func, pd->vendor, pd->device, vs >> 16, (vs >> 8) & 0xFF, (cap & 0x1F) + 1, pi, ((cap >> 8) & 0x1F) + 1,
         (cap & (1u << 31)) ? ", 64-bit" : "", (cap & CAP_SNCQ) ? ", NCQ" : "", pd->irq_line);
-    if (!(cap & (1u << 31)) && mm::max_phys_addr() > 0x100000000ull)
-        LOG("ahci", "warning: 32-bit DMA only; memory above 4 GiB not supported");
     hwr(HBA_IS, 0xFFFFFFFF);
     if (!pci::register_irq_msi(*pd, ahci_irq, nullptr)) LOG("ahci", "no usable interrupt: polling");
     hwr(HBA_GHC, hrd(HBA_GHC) | GHC_IE);

@@ -20,7 +20,7 @@ devfs → PCI → PS/2 → USB → GUI → network → `/bin/init` (or the "late
 | `0x0000100000000000` | user `mmap` area (and window surfaces) |
 | `0x0000600000000000` | user thread stacks |
 | `0x00007FFFFFFFE000` (top) | main user stack, grows down on demand (8 MiB max) |
-| `0xFFFF800000000000` | direct map of all physical memory (2 MiB pages; 3–4 GiB uncached) |
+| `0xFFFF800000000000` | direct map of all physical memory (2 MiB pages; device memory in 3–4 GiB uncached) |
 | `0xFFFFC00000000000` | kernel heap |
 | `0xFFFFD00000000000` | MMIO mappings above the direct map |
 | `0xFFFFDA0000000000` | window surfaces (kernel view) |
@@ -35,6 +35,9 @@ space, so kernel mappings never need to be synchronised between processes.
 - **PMM**: one bit per 4 KiB frame, next-fit search, contiguous allocations
   for DMA, double-free detection, and a 16-bit share count per frame
   (`page_ref`, `page_owners`; `free_page` drops one owner).
+  All RAM the firmware reports as usable is managed. General allocations come from above
+  4 GiB first; `alloc_pages_low` serves devices with 32-bit DMA. `pmm_add_region` returns
+  boot-time reservations such as an unused RAM disk.
 - **VMM**: 4-level paging; map/unmap/translate; user ranges; address-space
   creation, destruction (frees all owned user frames and page tables) and
   copy-on-write clone. NX and write-protect (CR0.WP) enabled.

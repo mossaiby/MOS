@@ -49,7 +49,7 @@ static Hcd g_hcd;
 static inline uint32_t phys32(const void* v) { return (uint32_t)mm::virt_to_phys_direct(v); }
 
 static void* dma_alloc(uint64_t* phys) {
-    uint64_t p = mm::alloc_page();
+    uint64_t p = mm::alloc_pages_low(1); // UHCI has 32-bit pointers
     *phys = p;
     return mm::phys_to_virt(p);
 }

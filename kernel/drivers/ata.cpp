@@ -276,7 +276,7 @@ static void setup_bus_master() {
     for (int ch = 0; ch < 2; ch++) {
         AtaChannel* c = &g_channels[ch];
         // PRD table and buffer must be below 4 GiB; a PRD region must not cross 64 KiB
-        uint64_t prdt = mm::alloc_page(), buf = mm::alloc_pages(32); // 128 KiB holds an aligned 64 KiB
+        uint64_t prdt = mm::alloc_pages_low(1), buf = mm::alloc_pages_low(32); // 128 KiB holds an aligned 64 KiB
         if (!prdt || !buf || prdt >= 0x100000000ull || buf + 0x20000 > 0x100000000ull) return;
         uint64_t aligned = (buf + 0xFFFF) & ~0xFFFFull;
         c->prdt_phys = prdt;

@@ -1,6 +1,6 @@
 # MOS test report
 
-Generated 2026-11-15 17:08:51
+Generated 2026-12-24 02:46:22
 
 | Test | Subsystem | Result | Details |
 |---|---|---|---|
@@ -78,7 +78,39 @@ Generated 2026-11-15 17:08:51
 | abort_raises_sigabrt@smp1 | process | PASS |  |
 | sigpipe_default_terminates@smp1 | process | PASS |  |
 | sigpipe_ignored_gives_epipe@smp1 | process | PASS |  |
-| sigstop_ignored@smp1 | process | PASS |  |
+| stop_reported_by_waitpid@smp1 | process | PASS |  |
+| stop_reported_once@smp1 | process | PASS |  |
+| stopped_process_does_not_run@smp1 | process | PASS |  |
+| continue_reported@smp1 | process | PASS |  |
+| read_restarts_after_stop@smp1 | process | PASS |  |
+| sigkill_ends_stopped_process@smp1 | process | PASS |  |
+| sleep_keeps_deadline_after_stop@smp1 | process | PASS |  |
+| setpgid_joins_group@smp1 | process | PASS |  |
+| setpgid_rejects_foreign_group@smp1 | process | PASS |  |
+| waitpid_group_filter@smp1 | process | PASS |  |
+| killpg_reaches_every_member@smp1 | process | PASS |  |
+| setsid_and_orphaned_group@smp1 | process | PASS |  |
+| pty_open@smp1 | process | PASS |  |
+| terminal_foreground_background@smp1 | process | PASS |  |
+| terminal_hangup_sighup@smp1 | process | PASS |  |
+| alarm_cancel_returns_rest@smp1 | process | PASS |  |
+| alarm_interrupts_sleep@smp1 | process | PASS |  |
+| itimer_repeats@smp1 | process | PASS |  |
+| sigalrm_default_terminates@smp1 | process | PASS |  |
+| sa_restart_resumes_read@smp1 | process | PASS |  |
+| pipe2_cloexec@smp1 | process | PASS |  |
+| fcntl_dupfd@smp1 | process | PASS |  |
+| exec_closes_cloexec_only@smp1 | process | PASS |  |
+| fork_and_parent_keep_cloexec@smp1 | process | PASS |  |
+| fcntl_nonblock@smp1 | process | PASS |  |
+| fcntl_bad_fd@smp1 | process | PASS |  |
+| poll_writable_and_ignored@smp1 | process | PASS |  |
+| poll_timeout@smp1 | process | PASS |  |
+| poll_wakes_on_data@smp1 | process | PASS |  |
+| poll_hangup@smp1 | process | PASS |  |
+| poll_nval@smp1 | process | PASS |  |
+| select_timeout_and_ready@smp1 | process | PASS |  |
+| poll_eintr@smp1 | process | PASS |  |
 | blocking_read_eintr@smp1 | process | PASS |  |
 | sigsuspend_waits_and_restores_mask@smp1 | process | PASS |  |
 | sigchld_on_child_exit@smp1 | process | PASS |  |
@@ -104,6 +136,8 @@ Generated 2026-11-15 17:08:51
 | root_cleans_up@smp1 | process | PASS |  |
 | pmm_alloc_free | kernel | PASS |  |
 | pmm_contiguous | kernel | PASS |  |
+| pmm_low_and_high_memory | kernel | PASS |  |
+| pmm_exhaustion | kernel | PASS |  |
 | vmm_map_translate | kernel | PASS |  |
 | vmm_user_space_lifecycle | kernel | PASS |  |
 | heap_stress | kernel | PASS |  |
@@ -140,7 +174,7 @@ Generated 2026-11-15 17:08:51
 | user_fault_kills_process | kernel | PASS |  |
 | user_cxx_runtime | kernel | PASS |  |
 | user_fork_exec_signals | kernel | PASS |  |
-| boot-smp1 | boot | PASS | 6.1s |
+| boot-smp1 | boot | PASS | 27.3s |
 | fork_returns_child_pid@smp4 | process | PASS |  |
 | fork_child_exit_status@smp4 | process | PASS |  |
 | cow_child_sees_its_writes@smp4 | process | PASS |  |
@@ -164,7 +198,39 @@ Generated 2026-11-15 17:08:51
 | abort_raises_sigabrt@smp4 | process | PASS |  |
 | sigpipe_default_terminates@smp4 | process | PASS |  |
 | sigpipe_ignored_gives_epipe@smp4 | process | PASS |  |
-| sigstop_ignored@smp4 | process | PASS |  |
+| stop_reported_by_waitpid@smp4 | process | PASS |  |
+| stop_reported_once@smp4 | process | PASS |  |
+| stopped_process_does_not_run@smp4 | process | PASS |  |
+| continue_reported@smp4 | process | PASS |  |
+| read_restarts_after_stop@smp4 | process | PASS |  |
+| sigkill_ends_stopped_process@smp4 | process | PASS |  |
+| sleep_keeps_deadline_after_stop@smp4 | process | PASS |  |
+| setpgid_joins_group@smp4 | process | PASS |  |
+| setpgid_rejects_foreign_group@smp4 | process | PASS |  |
+| waitpid_group_filter@smp4 | process | PASS |  |
+| killpg_reaches_every_member@smp4 | process | PASS |  |
+| setsid_and_orphaned_group@smp4 | process | PASS |  |
+| pty_open@smp4 | process | PASS |  |
+| terminal_foreground_background@smp4 | process | PASS |  |
+| terminal_hangup_sighup@smp4 | process | PASS |  |
+| alarm_cancel_returns_rest@smp4 | process | PASS |  |
+| alarm_interrupts_sleep@smp4 | process | PASS |  |
+| itimer_repeats@smp4 | process | PASS |  |
+| sigalrm_default_terminates@smp4 | process | PASS |  |
+| sa_restart_resumes_read@smp4 | process | PASS |  |
+| pipe2_cloexec@smp4 | process | PASS |  |
+| fcntl_dupfd@smp4 | process | PASS |  |
+| exec_closes_cloexec_only@smp4 | process | PASS |  |
+| fork_and_parent_keep_cloexec@smp4 | process | PASS |  |
+| fcntl_nonblock@smp4 | process | PASS |  |
+| fcntl_bad_fd@smp4 | process | PASS |  |
+| poll_writable_and_ignored@smp4 | process | PASS |  |
+| poll_timeout@smp4 | process | PASS |  |
+| poll_wakes_on_data@smp4 | process | PASS |  |
+| poll_hangup@smp4 | process | PASS |  |
+| poll_nval@smp4 | process | PASS |  |
+| select_timeout_and_ready@smp4 | process | PASS |  |
+| poll_eintr@smp4 | process | PASS |  |
 | blocking_read_eintr@smp4 | process | PASS |  |
 | sigsuspend_waits_and_restores_mask@smp4 | process | PASS |  |
 | sigchld_on_child_exit@smp4 | process | PASS |  |
@@ -190,6 +256,8 @@ Generated 2026-11-15 17:08:51
 | root_cleans_up@smp4 | process | PASS |  |
 | pmm_alloc_free | kernel | PASS |  |
 | pmm_contiguous | kernel | PASS |  |
+| pmm_low_and_high_memory | kernel | PASS |  |
+| pmm_exhaustion | kernel | PASS |  |
 | vmm_map_translate | kernel | PASS |  |
 | vmm_user_space_lifecycle | kernel | PASS |  |
 | heap_stress | kernel | PASS |  |
@@ -226,19 +294,23 @@ Generated 2026-11-15 17:08:51
 | user_fault_kills_process | kernel | PASS |  |
 | user_cxx_runtime | kernel | PASS |  |
 | user_fork_exec_signals | kernel | PASS |  |
-| boot-smp4 | boot | PASS | 6.6s |
+| boot-smp4 | boot | PASS | 35.4s |
 | virtio_blk_parallel@virtio | kernel | PASS |  |
 | virtio_blk_io@virtio | kernel | PASS |  |
 | virtio_net_present@virtio | kernel | PASS |  |
-| boot-virtio | boot | PASS | 6.4s |
+| boot-virtio | boot | PASS | 21.8s |
 | ahci_io@ahci | kernel | PASS |  |
-| boot-ahci | boot | PASS | 6.5s |
+| boot-ahci | boot | PASS | 22.8s |
+| disk_persistence_reboot_pc | fs | PASS | smp1, smp4, virtio, ahci: boot counts [1, 2, 3, 4] |
 | e1000e_linux_driver@e1000e | kernel | PASS |  |
-| boot-e1000e | boot | PASS | 11.7s |
-| boot-q35 | boot | PASS | 24.3s |
-| boot-uefi | boot | PASS | 48.8s |
-| boot-laptop | boot | PASS | 15.1s |
-| boot-ramdisk | boot | PASS | 14.5s |
+| boot-e1000e | boot | PASS | 29.0s |
+| boot-q35 | boot | PASS | 23.5s |
+| disk_persistence_reboot_q35 | fs | PASS | e1000e, q35: boot counts [1, 2] |
+| boot-uefi | boot | PASS | 66.8s |
+| boot-laptop | boot | PASS | 39.0s |
+| disk_persistence_reboot_uefi | fs | PASS | uefi, laptop: boot counts [1, 2] |
+| boot-ramdisk | boot | PASS | 37.2s |
+| boot-big | boot | PASS | 90.9s |
 | console_login_root | accounts | PASS |  |
 | shell_prompt | shell | PASS |  |
 | sh: echo hello-from-mos | shell | PASS |  |
@@ -270,6 +342,19 @@ Generated 2026-11-15 17:08:51
 | sh: exit | shell | PASS |  |
 | sh: sleep 25 | shell | PASS |  |
 | sh: echo status=$? | shell | PASS |  |
+| sh: sleep 300 | shell | PASS |  |
+| sh: echo status=$?; ps | grep sleep | shell | PASS |  |
+| sh: bg | shell | PASS |  |
+| sh: jobs | shell | PASS |  |
+| sh: fg %1 | shell | PASS |  |
+| sh: echo status=$? | shell | PASS |  |
+| sh: sleep 300 | cat & | shell | PASS |  |
+| sh: kill %1; wait; echo waited=$? | shell | PASS |  |
+| sh: jobs; echo none=$? | shell | PASS |  |
+| sh: cat & | shell | PASS |  |
+| sh: sleep 1; jobs | shell | PASS |  |
+| sh: kill -KILL %1; sleep 1; echo gone=$? | shell | PASS |  |
+| sh: sleep 1 & echo first; wait; echo second=$? | shell | PASS |  |
 | sh: hello a b | shell | PASS |  |
 | sh: hellocpp | shell | PASS |  |
 | sh: threads | shell | PASS |  |
@@ -287,14 +372,13 @@ Generated 2026-11-15 17:08:51
 | sh: nc -l 7 -e & | shell | PASS |  |
 | tcp_inbound_hostfwd | net | PASS | b'inbound-test' |
 | shell_poweroff | shell | PASS | qemu exit 1 |
-| crash_host_recovery_1 | fs | PASS | cut after 0.5s: mosfs: journal replayed 0 transaction(s), 0 problem(s) |
-| crash_boot_after_cut_1 | fs | PASS | MOS: replayed 0 transaction(s), check skipped (clean) |
-| crash_host_recovery_2 | fs | PASS | cut after 1.5s: mosfs: journal replayed 39 transaction(s), 0 problem(s) |
-| crash_boot_after_cut_2 | fs | PASS | MOS: replayed 39 transaction(s), check 0 problem(s) |
-| crash_host_recovery_3 | fs | PASS | cut after 3.0s: mosfs: journal replayed 40 transaction(s), 0 problem(s) |
-| crash_boot_after_cut_3 | fs | PASS | MOS: replayed 40 transaction(s), check 0 problem(s) |
+| crash_host_recovery_1 | fs | PASS | cut after 0.5s: mosfs: journal replayed 24 transaction(s), 0 problem(s) |
+| crash_boot_after_cut_1 | fs | PASS | MOS: replayed 24 transaction(s), check 0 problem(s) |
+| crash_host_recovery_2 | fs | PASS | cut after 1.5s: mosfs: journal replayed 19 transaction(s), 0 problem(s) |
+| crash_boot_after_cut_2 | fs | PASS | MOS: replayed 19 transaction(s), check 0 problem(s) |
+| crash_host_recovery_3 | fs | PASS | cut after 3.0s: mosfs: journal replayed 38 transaction(s), 0 problem(s) |
+| crash_boot_after_cut_3 | fs | PASS | MOS: replayed 38 transaction(s), check 0 problem(s) |
 | crash_host_recovery_4 | fs | PASS | cut after 6.5s: mosfs: journal replayed 0 transaction(s), 0 problem(s) |
 | crash_boot_after_cut_4 | fs | PASS | MOS: replayed 0 transaction(s), check 0 problem(s) |
-| disk_persistence_reboot | fs | PASS | boot counts [9, 10, 11, 12, 13, 14, 15, 16] |
 
-**292 passed, 0 failed**
+**376 passed, 0 failed**

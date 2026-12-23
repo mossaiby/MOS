@@ -95,7 +95,7 @@ int set_affinity(Thread* t, uint64_t mask);
 uint64_t online_mask();
 struct SchedStats {
     uint64_t steals, balance_moves, migrations;
-    int queued[32];
+    int queued[64]; // per CPU
 };
 void get_stats(SchedStats* out);
 

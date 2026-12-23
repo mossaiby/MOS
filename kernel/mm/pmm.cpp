@@ -1,6 +1,8 @@
 // Physical page allocator: one bit per 4 KiB frame (1 = used), plus a 16-bit share count per
 // frame for copy-on-write. A used frame with share count 0 has exactly one owner; page_ref()
 // adds owners and free_page() drops one owner, releasing the frame when the last one goes.
+// General allocations come from above 4 GiB first; that keeps the memory below for devices
+// with 32-bit DMA (alloc_pages_low).
 #include "mm/mm.h"
 #include "core/log.h"
 #include "core/spinlock.h"
@@ -16,7 +18,9 @@ static uint16_t* g_refs;       // extra owners per frame (same placement rules a
 static uint64_t g_frames;      // number of frames covered
 static uint64_t g_free;
 static uint64_t g_total_usable;
-static uint64_t g_hint;
+static uint64_t g_hint, g_hint_high; // next-fit positions below and above 4 GiB
+static bool g_high_ready;            // the direct map covers memory above 4 GiB
+constexpr uint64_t LOW_FRAMES = 0x100000000ull / PAGE_SIZE;
 static uint64_t g_max_phys;
 static kern::IrqSpinlock g_lock;
 
@@ -61,8 +65,20 @@ void pmm_init() {
         uint64_t s = align_up(e.base, PAGE_SIZE) / PAGE_SIZE;
         uint64_t en = align_down(e.base + e.length, PAGE_SIZE) / PAGE_SIZE;
         for (uint64_t f = s; f < en && f < g_frames; f++) {
+            if (!is_used(f)) continue; // firmware maps may overlap: count every frame once
             set_free(f);
             g_free++;
+        }
+    }
+    // Where entries overlap, the one that is not usable wins.
+    for (uint32_t i = 0; i < bi.mmap_count; i++) {
+        auto& e = kern::g_mmap[i];
+        if (e.type == MOS_E820_USABLE) continue;
+        uint64_t en = align_up(e.base + e.length, PAGE_SIZE) / PAGE_SIZE;
+        for (uint64_t f = e.base / PAGE_SIZE; f < en && f < g_frames; f++) {
+            if (is_used(f)) continue;
+            set_used(f);
+            g_free--;
         }
     }
     g_total_usable = g_free;
@@ -88,15 +104,16 @@ void pmm_init() {
 void pmm_relocate_bitmap() {
     g_bitmap = phys_to_virt<uint64_t>((uint64_t)g_bitmap - KERNEL_VMA);
     g_refs = phys_to_virt<uint16_t>((uint64_t)g_refs - KERNEL_VMA);
+    g_high_ready = true;
 }
 
-static uint64_t find_run(size_t n) {
-    // next-fit search for n free frames
+// Next-fit search for n free frames in [lo, hi), starting at the zone's hint.
+static uint64_t find_run(size_t n, uint64_t lo, uint64_t hi, uint64_t hint) {
+    if (hint < lo || hint >= hi) hint = lo;
     for (int pass = 0; pass < 2; pass++) {
-        uint64_t start = pass == 0 ? g_hint : 256;
-        uint64_t end = g_frames;
+        uint64_t start = pass == 0 ? hint : lo;
         uint64_t run = 0, run_start = 0;
-        for (uint64_t f = start; f < end; f++) {
+        for (uint64_t f = start; f < hi; f++) {
             if ((f % 64) == 0 && g_bitmap[f / 64] == ~0ull) {
                 run = 0;
                 f += 63;
@@ -113,20 +130,35 @@ static uint64_t find_run(size_t n) {
     return 0;
 }
 
-uint64_t alloc_pages(size_t n) {
-    uint64_t f;
+static uint64_t alloc_run(size_t n, bool low_only) {
+    uint64_t f = 0;
     {
         kern::IrqLockGuard g(g_lock);
-        if (g_free < n) return 0;
-        f = find_run(n);
+        if (!n || g_free < n) return 0;
+        if (!low_only && g_high_ready && g_frames > LOW_FRAMES) f = find_run(n, LOW_FRAMES, g_frames, g_hint_high);
+        if (!f) f = find_run(n, 256, g_frames < LOW_FRAMES ? g_frames : LOW_FRAMES, g_hint);
         if (!f) return 0;
         for (size_t i = 0; i < n; i++) set_used(f + i);
         g_free -= n;
-        g_hint = f + n;
+        (f >= LOW_FRAMES ? g_hint_high : g_hint) = f + n;
     }
     uint64_t pa = f * PAGE_SIZE;
     memset(phys_to_virt(pa), 0, n * PAGE_SIZE);
     return pa;
+}
+
+uint64_t alloc_pages(size_t n) { return alloc_run(n, false); }
+uint64_t alloc_pages_low(size_t n) { return alloc_run(n, true); }
+
+void pmm_add_region(uint64_t phys, uint64_t len) {
+    kern::IrqLockGuard g(g_lock);
+    uint64_t end = align_down(phys + len, PAGE_SIZE) / PAGE_SIZE;
+    for (uint64_t f = align_up(phys, PAGE_SIZE) / PAGE_SIZE; f < end && f < g_frames; f++) {
+        if (!is_used(f)) continue;
+        set_free(f);
+        g_free++;
+        g_total_usable++;
+    }
 }
 
 uint64_t alloc_page() { return alloc_pages(1); }
@@ -145,7 +177,8 @@ void free_pages(uint64_t phys, size_t n) {
         freed++;
     }
     g_free += freed;
-    if (freed && f < g_hint) g_hint = f;
+    uint64_t& hint = f >= LOW_FRAMES ? g_hint_high : g_hint;
+    if (freed && f < hint) hint = f;
 }
 
 void free_page(uint64_t phys) { free_pages(phys, 1); }

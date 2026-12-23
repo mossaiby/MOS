@@ -63,6 +63,14 @@ void* acpi_find_table(const char sig[4]) {
     return nullptr;
 }
 
+static int g_cpus_ignored;
+static void add_cpu(uint32_t apic_id) {
+    for (int i = 0; i < g_acpi.cpu_count; i++)
+        if (g_acpi.cpu_apic_ids[i] == apic_id) return;
+    if (g_acpi.cpu_count < MAX_CPUS) g_acpi.cpu_apic_ids[g_acpi.cpu_count++] = apic_id;
+    else g_cpus_ignored++;
+}
+
 void acpi_init() {
     if (kern::g_bootinfo.rsdp) { // UEFI: from the firmware's configuration table
         auto* r = mm::phys_to_virt<Rsdp>(kern::g_bootinfo.rsdp);
@@ -92,16 +100,10 @@ void acpi_init() {
             if (len < 2) break;
             switch (type) {
             case 0: // processor local APIC
-                if ((*(uint32_t*)(p + 4) & 3) && g_acpi.cpu_count < MAX_CPUS)
-                    g_acpi.cpu_apic_ids[g_acpi.cpu_count++] = p[3];
+                if (*(uint32_t*)(p + 4) & 1) add_cpu(p[3]); // enabled (not just hot-pluggable)
                 break;
             case 9: // processor local x2APIC (firmware lists CPUs here when IDs exceed 254)
-                if ((*(uint32_t*)(p + 8) & 3) && g_acpi.cpu_count < MAX_CPUS) {
-                    uint32_t id = *(uint32_t*)(p + 4);
-                    bool dup = false;
-                    for (int i = 0; i < g_acpi.cpu_count; i++) dup |= g_acpi.cpu_apic_ids[i] == id;
-                    if (!dup) g_acpi.cpu_apic_ids[g_acpi.cpu_count++] = id;
-                }
+                if (*(uint32_t*)(p + 8) & 1) add_cpu(*(uint32_t*)(p + 4));
                 break;
             case 1: // IOAPIC: use the one that serves GSI 0 (the ISA interrupts)
                 g_acpi.ioapic_count++;
@@ -126,6 +128,7 @@ void acpi_init() {
         }
     }
     if (g_acpi.cpu_count == 0) g_acpi.cpu_count = 1;
+    if (g_cpus_ignored) LOG("acpi", "%d CPU(s) not used: the kernel supports %d", g_cpus_ignored, MAX_CPUS);
     g_acpi.fadt_phys = 0;
     g_acpi.has_8042 = true;
     if (auto* fadt = (SdtHeader*)acpi_find_table("FACP")) {

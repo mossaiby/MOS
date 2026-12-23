@@ -95,7 +95,7 @@ KTEST("late", aslr_layouts_differ) {
 }
 
 namespace {
-volatile uint64_t g_cpu_ticks[32];
+volatile uint64_t g_cpu_ticks[64];
 volatile int g_spinners_done;
 volatile int g_pinned_bad;
 void spinner(void*) {

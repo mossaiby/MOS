@@ -282,3 +282,17 @@ The laptop's 14-inch 1080p panel made the 13 px UI text look thin and soft, and 
 - **Tests:** ptest grew by the job-control, timer, descriptor and poll checks, and the shell
   session drives real ^Z/bg/fg. The runner now runs its independent parts at the same time,
   each on its own copy of the image; boots that depend on each other stay in sequence.
+
+### More CPUs and all of the memory
+
+- **CPUs:** the limit is 64 (was 32) and CPUs beyond it are reported instead of silently ignored.
+  Only CPUs the firmware marks as enabled are started, not hot-plug placeholders.
+  `mos_get_affinity_mask` returns the mask separately from the error.
+- **Memory:** RAM between 3 and 4 GiB was mapped uncached and therefore very slow; now only device
+  memory there is. The allocator serves general requests from above 4 GiB and keeps the memory
+  below for `alloc_pages_low`: IDE, UHCI, xHCI and AHCI structures and the AP start-up tables no
+  longer depend on being allocated early. The UEFI loader's RAM disk is freed when the real disk
+  could be mounted. Overlapping firmware map entries are counted once and the reserved one wins.
+- **Still set aside:** the first MiB and the ACPI tables (needed for power-off).
+- **Test runner:** machines run from a native temporary directory. On `/mnt/d` every guest write
+  went through Windows, which caused the time-outs seen after the runner became parallel.

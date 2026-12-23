@@ -3,6 +3,7 @@
 #include "mm/mm.h"
 #include "arch/x86_64/cpu.h"
 #include "core/log.h"
+#include "core/kernel.h"
 #include "core/spinlock.h"
 #include "mos_common.h"
 
@@ -39,6 +40,15 @@ static uint64_t* walk(uint64_t pml4, uint64_t va, bool create, bool user) {
     return &t[(va >> 12) & 0x1FF];
 }
 
+// Is [pa, pa + len) entirely RAM according to the firmware?
+static bool is_ram(uint64_t pa, uint64_t len) {
+    for (uint32_t i = 0; i < kern::g_bootinfo.mmap_count; i++) {
+        auto& e = kern::g_mmap[i];
+        if (e.type == MOS_E820_USABLE && pa >= e.base && pa + len <= e.base + e.length) return true;
+    }
+    return false;
+}
+
 void vmm_init() {
     uint64_t pml4 = alloc_page();
     if (!pml4) kern::panic("vmm: no memory for PML4");
@@ -49,7 +59,8 @@ void vmm_init() {
         if (!pdpt) kern::panic("vmm: out of memory");
         p4[i] = pdpt | PTE_PRESENT | PTE_WRITE;
     }
-    // Direct map: max(4 GiB, top of RAM) with 2 MiB pages. 3..4 GiB is MMIO -> uncached.
+    // Direct map: max(4 GiB, top of RAM) with 2 MiB pages. What is not RAM
+    // in 3..4 GiB is MMIO -> uncached.
     uint64_t top = max_phys_addr();
     if (top < 0x100000000ull) top = 0x100000000ull;
     top = align_up(top, 0x40000000ull);
@@ -60,7 +71,7 @@ void vmm_init() {
         if (!(pdpte & PTE_PRESENT)) pdpte = alloc_page() | PTE_PRESENT | PTE_WRITE;
         uint64_t* pd = table(pdpte);
         uint64_t fl = PTE_PRESENT | PTE_WRITE | PTE_HUGE | PTE_GLOBAL | PTE_NX;
-        if (pa >= 0xC0000000ull && pa < 0x100000000ull) fl |= PTE_PCD | PTE_PWT;
+        if (pa >= 0xC0000000ull && pa < 0x100000000ull && !is_ram(pa, 0x200000)) fl |= PTE_PCD | PTE_PWT;
         pd[(va >> 21) & 0x1FF] = pa | fl;
     }
     // Kernel image: 0xFFFFFFFF80000000 -> phys 0 (first GiB), 2 MiB pages.

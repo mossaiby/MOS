@@ -110,7 +110,9 @@ KTEST("late", ata_dma_io) {
     uint64_t zc = 0, bounced = 0;
     KEXPECT(dev::ata_dma_stats("hd0", &zc, &bounced));
     kern::kprintf("  hd0: %lu zero-copy, %lu bounced DMA commands\n", zc, bounced);
-    KEXPECT(zc > 0 && bounced > 0); // heap buffers go direct; the odd-addressed read bounces
+    // Heap buffers go direct and the odd-addressed read bounces. With RAM above 4 GiB most
+    // buffers live there, out of reach of the controller's 32-bit addresses: they bounce too.
+    KEXPECT(bounced > 0 && (zc > 0 || mm::max_phys_addr() > 0x100000000ull));
     return true;
 }
 

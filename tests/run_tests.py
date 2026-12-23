@@ -7,12 +7,14 @@
 
 Writes build/<cfg>/test-report.md and exits non-zero on any failure."""
 import argparse
+import atexit
 import contextlib
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -66,6 +68,11 @@ OVMF_CODE = "/usr/share/OVMF/OVMF_CODE_4M.fd"   # UEFI firmware (Debian/Ubuntu p
 OVMF_VARS = "/usr/share/OVMF/OVMF_VARS_4M.fd"   # SMEP/SMAP/RDRAND enabled (TCG supports them)
 
 
+BIG_CPUS = 40
+# Disk images and serial logs of running machines. The build tree may be on /mnt/<drive>, where
+# every guest disk write and log character is a round trip to Windows: boots took minutes.
+WORK = tempfile.mkdtemp(prefix="mos-test-")
+atexit.register(shutil.rmtree, WORK, ignore_errors=True)
 HARD_LIMIT = 600   # seconds for one test boot
 
 
@@ -166,7 +173,7 @@ def run_qemu(image, smp, mem, timeout, log_path, extra, results, label, variant=
                    "-device", "piix3-usb-uhci,id=uhci", "-device", "usb-hub,bus=uhci.0,port=1",
                    "-device", "usb-kbd,bus=uhci.0,port=1.1,id=ukbd", "-device", "usb-tablet,bus=uhci.0,port=2,id=utab"]
     q35 = variant in ("q35", "laptop", "ramdisk")
-    cmd = ["qemu-system-x86_64", "-machine", "q35" if q35 else "pc", "-cpu", cpu, "-smp", str(smp), "-m", mem,
+    cmd = ["qemu-system-x86_64", "-machine", "q35" if q35 else "pc,max-ram-below-4g=3584M" if variant == "big" else "pc", "-cpu", cpu, "-smp", str(smp), "-m", mem,
            "-serial", "file:" + log_path, "-display", "none", "-no-reboot",
            "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"] + devices + extra
     t0 = time.time()
@@ -205,18 +212,20 @@ def run_qemu(image, smp, mem, timeout, log_path, extra, results, label, variant=
     if not virtio:   # user-mode process-model tests (fork/exec/signals) print PTEST lines
         for m in re.finditer(r"^PTEST (\S+) (PASS|FAIL)", log, re.M):
             results.append(Result(m.group(1) + "@" + label, "process", m.group(2) == "PASS",
-                                  "" if m.group(2) == "PASS" else "see %s" % log_path))
+                                  "" if m.group(2) == "PASS" else "see build log %s" % os.path.basename(log_path)))
     for m in re.finditer(r"^KTEST (\S+) (PASS|FAIL)", log, re.M):
         if virtio and m.group(2) == "PASS" and not m.group(1).startswith(variant):
             continue   # variant boots rerun every test; report only failures and their own tests
         results.append(Result(m.group(1) + ("@" + variant if virtio else ""), "kernel", m.group(2) == "PASS",
-                              "" if m.group(2) == "PASS" else "see %s" % log_path))
+                              "" if m.group(2) == "PASS" else "see build log %s" % os.path.basename(log_path)))
     panic = re.search(r"KERNEL PANIC: (.*)", log)
     ok = (code == 1) and "KTEST-DONE" in log and not panic
     if variant in ("uefi", "laptop", "ramdisk"):   # really started by the UEFI loader, not by the BIOS path
         ok = ok and "MOS uefi: loader started" in log and "] UEFI boot" in log
     if variant == "laptop":
         ok = ok and "root file system on usb0p1" in log
+    if variant == "big":
+        ok = ok and "[smp] %d CPU(s) online" % BIG_CPUS in log
     if variant == "ramdisk":
         ok = ok and "root file system on rd0" in log
     detail = "%.1fs" % dt
@@ -338,8 +347,8 @@ def run_crash_recovery(build, results):
     same core code) and checks it, (2) MOS boots the crashed disk itself: it must replay,
     find no inconsistency and reach the shell prompt."""
     src = os.path.join(build, "mos.img")
-    img = os.path.join(build, "mos-crash.img")
-    snap = os.path.join(build, "mos-crash-snapshot.img")
+    img = os.path.join(WORK, "mos-crash.img")
+    snap = os.path.join(WORK, "mos-crash-snapshot.img")
     tool = os.path.join(build, "host", "mosfs")
     if not os.path.exists(src) or not os.path.exists(tool):
         return
@@ -409,7 +418,7 @@ def run_crash_recovery(build, results):
 def run_shell_session(build, results):
     """Boot the normal image, drive /bin/sh over the serial console, check outputs."""
     src = os.path.join(build, "mos.img")
-    img = os.path.join(build, "mos-shelltest.img")
+    img = os.path.join(WORK, "mos-shelltest.img")
     if not os.path.exists(src):
         results.append(Result("shell-image", "shell", False, "mos.img missing"))
         return
@@ -584,18 +593,24 @@ def main():
             cpu = "qemu64,+apic" if smp == 1 else SECURE_CPU
         elif label in ("laptop", "ramdisk"):
             smp, mem, cpu = 8, "3G", LAPTOP_CPU
+        elif label == "big":   # RAM in 3..3.5 GiB and above 4 GiB, more than 32 CPUs, 32-bit DMA devices
+            smp, mem, cpu = BIG_CPUS, "6G", SECURE_CPU
         elif label in ("q35", "uefi"):
             cpu = SECURE_CPU
         with cpus.take(smp):
-            run_qemu(img, smp, mem, timeout, os.path.join(build, "serial-%s.log" % label), [], results, label,
-                     variant=variant, cpu=cpu)
+            log = "serial-%s.log" % label
+            try:
+                run_qemu(img, smp, mem, timeout, os.path.join(WORK, log), [], results, label, variant=variant, cpu=cpu)
+            finally:
+                if os.path.exists(os.path.join(WORK, log)):
+                    shutil.copyfile(os.path.join(WORK, log), os.path.join(build, log))
 
     def chain(name, labels, results):
-        img = os.path.join(build, "mos-test-%s.img" % name)
+        img = os.path.join(WORK, "mos-test-%s.img" % name)
         shutil.copyfile(image, img)
         for label in labels:
             boot(img, label, results)
-        if name == "ramdisk":   # runs from a RAM copy: nothing persists
+        if len(labels) == 1:   # a single boot: nothing to compare
             return
         counts = []
         for label in labels:
@@ -614,6 +629,7 @@ def main():
     if uefi:
         parts.append(("uefi", lambda r: chain("uefi", ["uefi", "laptop"], r)))
         parts.append(("ramdisk", lambda r: chain("ramdisk", ["ramdisk"], r)))
+    parts.append(("big", lambda r: chain("big", ["big"], r)))
     parts.append(("shell", lambda r: run_shell_session(build, r)))
     parts.append(("crash", lambda r: run_crash_recovery(build, r)))
     outcome = [[] for _ in parts]

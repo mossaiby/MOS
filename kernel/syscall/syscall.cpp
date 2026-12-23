@@ -159,10 +159,12 @@ static int64_t sys_set_affinity(uint64_t tid, uint64_t mask, uint64_t, uint64_t,
     return sched::set_affinity(t, mask);
 }
 
-static int64_t sys_get_affinity(uint64_t tid, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+static int64_t sys_get_affinity(uint64_t tid, uint64_t umask, uint64_t, uint64_t, uint64_t, uint64_t) {
     sched::Thread* t = own_thread(tid);
     if (!t) return -MOS_ESRCH;
-    return (int64_t)(t->affinity & sched::online_mask());
+    uint64_t mask = t->affinity & sched::online_mask();
+    if (!umask) return (int64_t)mask; // original form: ambiguous with an error when CPU 63 is in the mask
+    return copy_to_user((void*)umask, &mask, sizeof mask) < 0 ? -MOS_EFAULT : 0;
 }
 
 static int64_t sys_getcpu(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {

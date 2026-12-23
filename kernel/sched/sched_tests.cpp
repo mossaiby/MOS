@@ -13,7 +13,7 @@ namespace {
 sched::Mutex g_mu;
 volatile long g_count;
 volatile int g_done;
-volatile uint32_t g_cpu_mask;
+volatile uint64_t g_cpu_mask;
 sched::Semaphore g_sem(0);
 
 void counter_thread(void*) {
@@ -23,7 +23,7 @@ void counter_thread(void*) {
         if ((i & 63) == 0) sched::yield(); // provoke contention while holding the lock
         g_count = v + 1;
         g_mu.unlock();
-        __atomic_or_fetch(&g_cpu_mask, 1u << arch::this_cpu()->id, __ATOMIC_RELAXED);
+        __atomic_or_fetch(&g_cpu_mask, 1ull << arch::this_cpu()->id, __ATOMIC_RELAXED);
     }
     __atomic_add_fetch(&g_done, 1, __ATOMIC_SEQ_CST);
     g_sem.up();
@@ -43,7 +43,7 @@ KTEST("late", sched_mutex_threads) {
     // workload is serialised and may legitimately stay on one CPU. CPU spreading is checked
     // by sched_per_cpu_balance_and_affinity with independent CPU-bound threads.
     int cpus = 0;
-    for (uint32_t m = g_cpu_mask; m; m &= m - 1) cpus++;
+    for (uint64_t m = g_cpu_mask; m; m &= m - 1) cpus++;
     kern::kprintf("  threads ran on %d CPU(s)\n", cpus);
     return true;
 }
