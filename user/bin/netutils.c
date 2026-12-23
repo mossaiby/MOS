@@ -10,7 +10,8 @@
 #include <string.h>
 #include <unistd.h>
 #include <errno.h>
-#include <pthread.h>
+#include <fcntl.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -99,15 +100,41 @@ static int nslookup(int argc, char** argv) {
     return 0;
 }
 
-static int g_sock;
-static void* pump_stdin(void* arg) {
-    (void)arg;
-    char buf[1024];
-    ssize_t n;
-    while ((n = read(0, buf, sizeof buf)) > 0)
-        if (send(g_sock, buf, (size_t)n, 0) < 0) break;
-    shutdown(g_sock, SHUT_WR);
-    return 0;
+/* stdin -> socket and socket -> stdout until the peer closes. The socket is non-blocking:
+ * waiting in send() while the peer waits for us to read its reply would deadlock. */
+static void relay(int sock) {
+    char in[2048], out[2048];
+    size_t len = 0, off = 0; /* stdin data not sent yet: out[off..len) */
+    int eof = 0;
+    fcntl(sock, F_SETFL, O_NONBLOCK);
+    for (;;) {
+        int pending = off < len;
+        struct pollfd p[2] = {{eof || pending ? -1 : 0, POLLIN, 0}, {sock, (short)(POLLIN | (pending ? POLLOUT : 0)), 0}};
+        if (poll(p, 2, -1) < 0) {
+            if (errno == EINTR) continue;
+            perror("poll");
+            return;
+        }
+        if (p[1].revents & (POLLIN | POLLHUP | POLLERR)) {
+            ssize_t n = recv(sock, in, sizeof in, 0);
+            if (n > 0) write(1, in, (size_t)n);
+            else if (n == 0 || errno != EAGAIN) return;
+        }
+        if (p[0].revents) {
+            ssize_t n = read(0, out, sizeof out);
+            off = 0;
+            len = n > 0 ? (size_t)n : 0;
+            if (n <= 0) {
+                eof = 1;
+                shutdown(sock, SHUT_WR);
+            }
+        }
+        if (off < len) {
+            ssize_t n = send(sock, out + off, len - off, 0);
+            if (n > 0) off += (size_t)n;
+            else if (n < 0 && errno != EAGAIN) return;
+        }
+    }
 }
 
 static int nc(int argc, char** argv) {
@@ -141,19 +168,15 @@ static int nc(int argc, char** argv) {
     if (argc < 3) { fputs("usage: nc HOST PORT | nc -l PORT [-e]\n", stderr); return 2; }
     uint32_t ip;
     if (resolve(argv[1], &ip)) return 1;
-    g_sock = socket(AF_INET, SOCK_STREAM, 0);
+    int sock = socket(AF_INET, SOCK_STREAM, 0);
     struct sockaddr_in a;
     memset(&a, 0, sizeof a);
     a.sin_family = AF_INET;
     a.sin_port = htons((uint16_t)atoi(argv[2]));
     a.sin_addr.s_addr = ip;
-    if (connect(g_sock, (struct sockaddr*)&a, sizeof a) < 0) { perror("connect"); return 1; }
-    pthread_t t;
-    pthread_create(&t, 0, pump_stdin, 0);
-    char buf[2048];
-    ssize_t n;
-    while ((n = recv(g_sock, buf, sizeof buf, 0)) > 0) write(1, buf, (size_t)n);
-    close(g_sock);
+    if (connect(sock, (struct sockaddr*)&a, sizeof a) < 0) { perror("connect"); return 1; }
+    relay(sock);
+    close(sock);
     return 0;
 }
 

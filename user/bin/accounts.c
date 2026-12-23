@@ -79,6 +79,7 @@ static void session_env(const struct passwd* pw) {
 
 static int login_main(void) {
     char user[64], password[128];
+    mos_ioctl(0, MOS_TTY_SET_CTTY, 0); /* started by init: the console belongs to this session */
     for (;;) {
         if (read_line("\nMOS login: ", user, sizeof user, 1) < 0) return 1;
         if (!user[0]) continue;

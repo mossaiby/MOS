@@ -7,11 +7,35 @@
 
 Writes build/<cfg>/test-report.md and exits non-zero on any failure."""
 import argparse
+import contextlib
 import os
 import re
+import shutil
 import subprocess
 import sys
+import threading
 import time
+
+class CpuBudget:
+    """Limits the virtual CPUs running at once: on an overloaded host the machines run slowly
+    enough to hit their timeouts. It also keeps the two 8-CPU, 3 GiB machines apart."""
+    def __init__(self, total):
+        self.free = self.total = total
+        self.cond = threading.Condition()
+
+    @contextlib.contextmanager
+    def take(self, n):
+        n = min(n, self.total)
+        with self.cond:
+            self.cond.wait_for(lambda: self.free >= n)
+            self.free -= n
+        try:
+            yield
+        finally:
+            with self.cond:
+                self.free += n
+                self.cond.notify_all()
+
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -40,6 +64,9 @@ SECURE_CPU = "qemu64,+apic,+smep,+smap,+rdrand"
 LAPTOP_CPU = "EPYC-Milan,+x2apic"   # AMD Zen 3, like the Ryzen 7 5800U (x2APIC, SMEP/SMAP, RDRAND, PAT)
 OVMF_CODE = "/usr/share/OVMF/OVMF_CODE_4M.fd"   # UEFI firmware (Debian/Ubuntu package ovmf)
 OVMF_VARS = "/usr/share/OVMF/OVMF_VARS_4M.fd"   # SMEP/SMAP/RDRAND enabled (TCG supports them)
+
+
+HARD_LIMIT = 600   # seconds for one test boot
 
 
 def usb_input_injector(log_path, qmp_path, deadline):
@@ -95,7 +122,6 @@ def run_qemu(image, smp, mem, timeout, log_path, extra, results, label, variant=
                    "-device", "ide-hd,drive=d0,bus=ahci.0",
                    "-netdev", "user,id=n0", "-device", "e1000,netdev=n0"]
     elif variant == "uefi":   # OVMF firmware: the image's ESP (BOOTX64.EFI) instead of the MBR
-        import shutil
         vars_copy = log_path + ".vars.fd"
         shutil.copyfile(OVMF_VARS, vars_copy)
         devices = ["-drive", "if=pflash,format=raw,readonly=on,file=%s" % OVMF_CODE,
@@ -110,7 +136,6 @@ def run_qemu(image, smp, mem, timeout, log_path, extra, results, label, variant=
         #   laptop:  MOS boots from a USB stick (usb-storage) and mounts its root fs through it
         #   ramdisk: MOS boots from the NVMe disk, which it cannot drive: the root fs is the
         #            loader's RAM copy (BOOT.CFG ramdisk=1)
-        import shutil
         vars_copy = log_path + ".vars.fd"
         shutil.copyfile(OVMF_VARS, vars_copy)
         blank = log_path + ".nvme.img"
@@ -145,25 +170,36 @@ def run_qemu(image, smp, mem, timeout, log_path, extra, results, label, variant=
            "-serial", "file:" + log_path, "-display", "none", "-no-reboot",
            "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"] + devices + extra
     t0 = time.time()
+    if os.path.exists(log_path):
+        os.remove(log_path)
     injector = None
     if "id=ukbd" in " ".join(devices):   # USB keyboard/tablet present: drive them through QMP
-        import threading
         # Unix sockets need a native Linux file system (the build tree may be on /mnt/<drive>)
         qmp_path = "/tmp/mos-qmp-%d-%s.sock" % (os.getpid(), label)
         if os.path.exists(qmp_path):
             os.remove(qmp_path)
         cmd += ["-qmp", "unix:%s,server,nowait" % qmp_path]
-        if os.path.exists(log_path):
-            os.remove(log_path)
-        injector = threading.Thread(target=usb_input_injector, args=(log_path, qmp_path, t0 + timeout), daemon=True)
+        injector = threading.Thread(target=usb_input_injector, args=(log_path, qmp_path, t0 + HARD_LIMIT), daemon=True)
         injector.start()
-    try:
-        p = subprocess.run(cmd, timeout=timeout, capture_output=True, text=True)
-        code = p.returncode
-        timed_out = False
-    except subprocess.TimeoutExpired:
-        code = None
-        timed_out = True
+    # A boot fails when its log stops growing for `timeout` seconds (a hang), not when a busy
+    # host makes it slow; HARD_LIMIT stops one that logs forever.
+    p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    size, moved, timed_out, errors = 0, t0, False, ""
+    while True:
+        try:
+            errors = p.communicate(timeout=1)[1]
+            break
+        except subprocess.TimeoutExpired:
+            now = time.time()
+            n = os.path.getsize(log_path) if os.path.exists(log_path) else 0
+            if n != size:
+                size, moved = n, now
+            if now - moved > timeout or now - t0 > HARD_LIMIT:
+                timed_out = True
+                p.kill()
+                p.communicate()
+                break
+    code = None if timed_out else p.returncode
     dt = time.time() - t0
     log = open(log_path, errors="replace").read() if os.path.exists(log_path) else ""
     if not virtio:   # user-mode process-model tests (fork/exec/signals) print PTEST lines
@@ -190,7 +226,7 @@ def run_qemu(image, smp, mem, timeout, log_path, extra, results, label, variant=
         detail += ", panic: " + panic.group(1).strip()
     if code not in (1, None):
         detail += ", qemu exit %s" % code
-        err = (p.stderr or "").strip().splitlines() if not timed_out else []
+        err = (errors or "").strip().splitlines()
         if err:
             detail += " (" + err[-1][:160] + ")"
     results.append(Result("boot-" + label, "boot", ok, detail))
@@ -301,8 +337,6 @@ def run_crash_recovery(build, results):
     After every cut, (1) the host tool recovers a copy of the disk (journal replay with the
     same core code) and checks it, (2) MOS boots the crashed disk itself: it must replay,
     find no inconsistency and reach the shell prompt."""
-    import shutil
-    import threading
     src = os.path.join(build, "mos.img")
     img = os.path.join(build, "mos-crash.img")
     snap = os.path.join(build, "mos-crash-snapshot.img")
@@ -374,8 +408,6 @@ def run_crash_recovery(build, results):
 
 def run_shell_session(build, results):
     """Boot the normal image, drive /bin/sh over the serial console, check outputs."""
-    import shutil
-    import threading
     src = os.path.join(build, "mos.img")
     img = os.path.join(build, "mos-shelltest.img")
     if not os.path.exists(src):
@@ -456,6 +488,20 @@ def run_shell_session(build, results):
         ("exit", "root@mos"),
         ("sleep 25", "^C", 1.0),
         ("echo status=$?", "status=130"),
+        # job control: ^Z stops the foreground job; jobs, bg, fg, kill %N, wait
+        ("sleep 300", "Stopped", (b"\x1a", 1.0)),
+        ("echo status=$?; ps | grep sleep", "stopped"),
+        ("bg", "[1] sleep 300 &"),
+        ("jobs", "Running    sleep 300"),
+        ("fg %1", "^C", 1.0),
+        ("echo status=$?", "status=130"),
+        ("sleep 300 | cat &", "[1] "),
+        ("kill %1; wait; echo waited=$?", "waited=0"),
+        ("jobs; echo none=$?", "$?\nnone=0"),
+        ("cat &", "[1] "),
+        ("sleep 1; jobs", "Stopped    cat"),              # background read: SIGTTIN
+        ("kill -KILL %1; sleep 1; echo gone=$?", "SIGKILL    cat"),
+        ("sleep 1 & echo first; wait; echo second=$?", "first\nsecond=0"),
         # SDK examples, compiled on the host with moscc / mosc++
         ("hello a b", "Hello from C on MOS"),
         ("hellocpp", "caught: exceptions work"),
@@ -477,7 +523,7 @@ def run_shell_session(build, results):
     for step in script:
         c, expect = step[0], step[1]
         extra = step[2] if len(step) > 2 else None
-        interrupt_after = extra if isinstance(extra, float) else None
+        key, interrupt_after = extra if isinstance(extra, tuple) else (b"\x03", extra if isinstance(extra, float) else None)
         answers = extra if isinstance(extra, list) else []
         if not booted:
             break
@@ -486,9 +532,9 @@ def run_shell_session(build, results):
         p.stdin.flush()
         t0 = time.time()
         ok = False
-        if interrupt_after is not None:   # type ^C while the command runs
+        if interrupt_after is not None:   # type ^C (or the given key) while the command runs
             time.sleep(interrupt_after)
-            p.stdin.write(b"\x03")
+            p.stdin.write(key)
             p.stdin.flush()
         for prompt_text, answer in answers:   # answer interactive prompts (passwords...)
             t1 = time.time()
@@ -521,37 +567,70 @@ def run_shell_session(build, results):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--build", default="build/debug")
-    ap.add_argument("--timeout", type=int, default=120)
+    ap.add_argument("--timeout", type=int, default=90, help="seconds without log output before a boot counts as hung")
     ap.add_argument("--no-host", action="store_true")
     a = ap.parse_args()
     build = os.path.join(ROOT, a.build)
-    results = []
-    if not a.no_host and os.path.exists(os.path.join(ROOT, "tests", "host")):
-        run_host_tests(a.build, results)
     image = os.path.join(build, "mos-test.img")
-    for smp in (1, 4):   # 1 CPU without SMEP/SMAP/RDRAND (fallback paths), 4 CPUs with them
-        run_qemu(image, smp, "512M", a.timeout, os.path.join(build, "serial-smp%d.log" % smp), [], results,
-                 "smp%d" % smp, cpu="qemu64,+apic" if smp == 1 else SECURE_CPU)
     uefi = os.path.exists(OVMF_CODE)
-    variants = ["virtio", "ahci", "e1000e", "q35"] + (["uefi", "laptop"] if uefi else [])
-    for variant in variants + (["ramdisk"] if uefi else []):
-        laptop = variant in ("laptop", "ramdisk")
-        run_qemu(image, 8 if laptop else 2, "3G" if laptop else "512M", a.timeout * (2 if laptop else 1),
-                 os.path.join(build, "serial-%s.log" % variant), [], results, variant, variant=variant,
-                 cpu=LAPTOP_CPU if laptop else SECURE_CPU if variant in ("q35", "uefi") else "qemu64,+apic")
 
-    run_shell_session(build, results)
-    run_crash_recovery(build, results)
+    # Independent parts run at the same time, each with its own results and disk image. The
+    # boots within one chain share an image and depend on each other: the boot counter must
+    # advance from one to the next, whatever disk controller the image is attached to.
+    def boot(img, label, results):
+        smp, mem, timeout, cpu, variant = 2, "512M", a.timeout, "qemu64,+apic", label
+        if label.startswith("smp"):   # 1 CPU without SMEP/SMAP/RDRAND (fallback paths), 4 CPUs with them
+            smp, variant = int(label[3:]), None
+            cpu = "qemu64,+apic" if smp == 1 else SECURE_CPU
+        elif label in ("laptop", "ramdisk"):
+            smp, mem, cpu = 8, "3G", LAPTOP_CPU
+        elif label in ("q35", "uefi"):
+            cpu = SECURE_CPU
+        with cpus.take(smp):
+            run_qemu(img, smp, mem, timeout, os.path.join(build, "serial-%s.log" % label), [], results, label,
+                     variant=variant, cpu=cpu)
 
-    # Disk persistence: both boots used the same image; the boot counter must have advanced.
-    counts = []
-    for name in ["smp1", "smp4"] + variants:
-        p = os.path.join(build, "serial-%s.log" % name)
-        m = re.search(r"PERSIST-COUNT (\d+)", open(p, errors="replace").read()) if os.path.exists(p) else None
-        counts.append(int(m.group(1)) if m else None)
-    # (later boots used the same image through virtio-blk and AHCI instead of IDE)
-    ok = None not in counts and all(counts[i + 1] == counts[i] + 1 for i in range(len(counts) - 1))
-    results.append(Result("disk_persistence_reboot", "fs", ok, "boot counts %s" % counts))
+    def chain(name, labels, results):
+        img = os.path.join(build, "mos-test-%s.img" % name)
+        shutil.copyfile(image, img)
+        for label in labels:
+            boot(img, label, results)
+        if name == "ramdisk":   # runs from a RAM copy: nothing persists
+            return
+        counts = []
+        for label in labels:
+            p = os.path.join(build, "serial-%s.log" % label)
+            m = re.search(r"PERSIST-COUNT (\d+)", open(p, errors="replace").read()) if os.path.exists(p) else None
+            counts.append(int(m.group(1)) if m else None)
+        ok = None not in counts and all(counts[i + 1] == counts[i] + 1 for i in range(len(counts) - 1))
+        results.append(Result("disk_persistence_reboot_%s" % name, "fs", ok, "%s: boot counts %s" % (", ".join(labels), counts)))
+
+    cpus = CpuBudget(min(12, max(2, (os.cpu_count() or 2) * 3 // 4)))
+    parts = []
+    if not a.no_host and os.path.exists(os.path.join(ROOT, "tests", "host")):
+        parts.append(("host", lambda r: run_host_tests(a.build, r)))
+    parts.append(("pc", lambda r: chain("pc", ["smp1", "smp4", "virtio", "ahci"], r)))
+    parts.append(("q35", lambda r: chain("q35", ["e1000e", "q35"], r)))
+    if uefi:
+        parts.append(("uefi", lambda r: chain("uefi", ["uefi", "laptop"], r)))
+        parts.append(("ramdisk", lambda r: chain("ramdisk", ["ramdisk"], r)))
+    parts.append(("shell", lambda r: run_shell_session(build, r)))
+    parts.append(("crash", lambda r: run_crash_recovery(build, r)))
+    outcome = [[] for _ in parts]
+
+    def run_part(i):
+        try:
+            with cpus.take(2 if parts[i][0] in ("shell", "crash") else 0):   # one 2-CPU machine each
+                parts[i][1](outcome[i])
+        except Exception as e:   # a crashed part is a failure, not a shorter report
+            outcome[i].append(Result("part-" + parts[i][0], "runner", False, repr(e)))
+
+    threads = [threading.Thread(target=run_part, args=(i,)) for i in range(len(parts))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    results = [r for part in outcome for r in part]
 
     passed = sum(r.ok for r in results)
     failed = len(results) - passed

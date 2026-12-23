@@ -1,5 +1,7 @@
 #include "fs/file.h"
 #include "mm/mm.h"
+#include "sched/sched.h"
+#include "proc/process.h"
 
 namespace fs {
 
@@ -22,6 +24,31 @@ void file_unref(File* f) {
         if (f->ops->close) f->ops->close(f);
         mm::kfree(f);
     }
+}
+
+static sched::WaitQueue g_poll_wq;
+static uint64_t g_poll_gen;
+
+void poll_notify_locked() {
+    g_poll_gen++;
+    sched::wake_all_locked(&g_poll_wq);
+}
+
+void poll_notify() {
+    uint64_t f = sched::lock();
+    poll_notify_locked();
+    sched::unlock(f);
+}
+
+uint64_t poll_generation() { return __atomic_load_n(&g_poll_gen, __ATOMIC_ACQUIRE); }
+
+int poll_wait(uint64_t gen, uint64_t timeout_ms) {
+    int why = 0;
+    uint64_t f = sched::lock();
+    if (g_poll_gen == gen && !proc::interrupted()) why = sched::block_locked(&g_poll_wq, timeout_ms);
+    if (proc::interrupted()) why = 2;
+    sched::unlock(f);
+    return why;
 }
 
 } // namespace fs

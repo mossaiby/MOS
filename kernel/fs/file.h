@@ -17,6 +17,7 @@ struct FileOps {
     int (*stat)(File* f, mos_stat* st);
     int (*ioctl)(File* f, uint64_t req, uint64_t arg);
     void (*close)(File* f);                                  // last reference dropped
+    uint32_t (*poll)(File* f);                               // ready MOS_POLL* bits; null: always ready
 };
 
 struct File {
@@ -31,6 +32,15 @@ struct File {
 File* file_new(const FileOps* ops, void* priv, uint32_t flags, uint32_t type);
 void file_ref(File* f);
 void file_unref(File* f);
+
+// poll(2): every change that can make a descriptor ready calls poll_notify (the _locked
+// form with the scheduler lock held). Waiters share one queue and rescan their set.
+void poll_notify();
+void poll_notify_locked();
+uint64_t poll_generation();
+// Sleep until something changed after `gen` was read. Returns 0, or the wake reason
+// (1 timeout, 2 interrupted). timeout_ms 0 = none.
+int poll_wait(uint64_t gen, uint64_t timeout_ms);
 
 // ioctl requests
 constexpr uint64_t IOCTL_TTY_SET_RAW = 0x5401;  // arg: 1 raw (no echo, no line buffering), 0 cooked

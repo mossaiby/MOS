@@ -46,6 +46,9 @@ constexpr size_t TCP_BUF = 65536;
 
 Tcb* tcp_create();
 int tcp_connect(Tcb* t, ip4 dst, uint16_t port, uint16_t lport, bool nonblock);
+// Wait for a connection under way. Returns 0, the connection error, -EAGAIN or -EINTR.
+int tcp_connect_wait(Tcb* t, bool nonblock);
+uint32_t tcp_poll(Tcb* t);   // ready MOS_POLL* bits
 int tcp_listen(Tcb* t, uint16_t port, int backlog);
 int tcp_accept(Tcb* l, Tcb** out, bool nonblock);
 int64_t tcp_send(Tcb* t, const uint8_t* data, size_t len, bool nonblock);

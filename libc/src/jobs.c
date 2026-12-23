@@ -1,0 +1,111 @@
+/* Process groups, sessions, timers, fcntl, poll and select. */
+#include <unistd.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <errno.h>
+#include <poll.h>
+#include <sys/select.h>
+#include <sys/time.h>
+#include <time.h>
+#include <mos/mos.h>
+#include <mos/usys.h>
+#include "libc_internal.h"
+
+#define R(x) __mos_ret(x)
+
+int setpgid(pid_t pid, pid_t pgid) { return (int)R(mos_syscall2(SYS_SETPGID, pid, pgid)); }
+pid_t getpgid(pid_t pid) { return (pid_t)R(mos_syscall1(SYS_GETPGID, pid)); }
+pid_t getpgrp(void) { return getpgid(0); }
+pid_t setsid(void) { return (pid_t)R(mos_syscall0(SYS_SETSID)); }
+pid_t getsid(pid_t pid) { return (pid_t)R(mos_syscall1(SYS_GETSID, pid)); }
+int tcsetpgrp(int fd, pid_t pgid) { return mos_ioctl(fd, MOS_TTY_SET_FG, (unsigned long)pgid); }
+pid_t tcgetpgrp(int fd) { return mos_ioctl(fd, MOS_TTY_GET_FG, 0); }
+int killpg(pid_t pgid, int sig) {
+    if (pgid <= 1) { errno = EINVAL; return -1; }
+    return kill(-pgid, sig);
+}
+
+int fcntl(int fd, int cmd, ...) {
+    va_list ap;
+    va_start(ap, cmd);
+    long arg = cmd == F_GETFD || cmd == F_GETFL ? 0 : va_arg(ap, int);
+    va_end(ap);
+    return (int)R(mos_syscall3(SYS_FCNTL, fd, cmd, arg));
+}
+int dup(int fd) { return fcntl(fd, F_DUPFD, 0); }
+int pipe2(int fds[2], int flags) { return (int)R(mos_syscall2(SYS_PIPE2, fds, flags)); }
+
+/* ---- timers */
+static uint64_t to_us(const struct timeval* t) { return (uint64_t)t->tv_sec * 1000000u + (uint64_t)t->tv_usec; }
+static struct timeval from_us(uint64_t us) {
+    struct timeval t = {(time_t)(us / 1000000u), (suseconds_t)(us % 1000000u)};
+    return t;
+}
+static int bad_time(const struct timeval* t) { return t->tv_sec < 0 || t->tv_usec < 0 || t->tv_usec >= 1000000; }
+
+int setitimer(int which, const struct itimerval* set, struct itimerval* old) {
+    mos_itimer n, o;
+    if (set) {
+        if (bad_time(&set->it_value) || bad_time(&set->it_interval)) { errno = EINVAL; return -1; }
+        n.value_us = to_us(&set->it_value);
+        n.interval_us = to_us(&set->it_interval);
+    }
+    if (R(mos_syscall3(SYS_SETITIMER, which, set ? &n : 0, old ? &o : 0)) < 0) return -1;
+    if (old) {
+        old->it_value = from_us(o.value_us);
+        old->it_interval = from_us(o.interval_us);
+    }
+    return 0;
+}
+int getitimer(int which, struct itimerval* cur) { return setitimer(which, 0, cur); }
+
+unsigned alarm(unsigned seconds) {
+    mos_itimer n = {0, (uint64_t)seconds * 1000000u}, o = {0, 0};
+    mos_syscall3(SYS_SETITIMER, MOS_ITIMER_REAL, &n, &o);
+    return (unsigned)((o.value_us + 999999u) / 1000000u);
+}
+
+int gettimeofday(struct timeval* tv, void* tz) {
+    (void)tz;
+    tv->tv_sec = time(0);
+    tv->tv_usec = 0;
+    return 0;
+}
+
+/* ---- poll, select */
+int poll(struct pollfd* fds, nfds_t n, int timeout_ms) {
+    return (int)R(mos_syscall3(SYS_POLL, fds, n, (long)timeout_ms));
+}
+
+int select(int n, fd_set* rd, fd_set* wr, fd_set* ex, struct timeval* timeout) {
+    struct pollfd p[FD_SETSIZE];
+    int k = 0, ready = 0;
+    if (n < 0 || n > FD_SETSIZE || (timeout && bad_time(timeout))) { errno = EINVAL; return -1; }
+    for (int fd = 0; fd < n; fd++) {
+        short ev = 0;
+        if (rd && FD_ISSET(fd, rd)) ev |= POLLIN;
+        if (wr && FD_ISSET(fd, wr)) ev |= POLLOUT;
+        if (ex && FD_ISSET(fd, ex)) ev |= POLLPRI;
+        if (!ev) continue;
+        p[k].fd = fd;
+        p[k++].events = ev;
+    }
+    long ms = -1;
+    if (timeout) {
+        uint64_t v = (to_us(timeout) + 999) / 1000;
+        ms = v > 0x7fffffff ? 0x7fffffff : (long)v;
+    }
+    if (poll(p, (nfds_t)k, (int)ms) < 0) return -1;
+    for (int i = 0; i < k; i++)
+        if (p[i].revents & POLLNVAL) { errno = EBADF; return -1; }
+    if (rd) FD_ZERO(rd);
+    if (wr) FD_ZERO(wr);
+    if (ex) FD_ZERO(ex);
+    for (int i = 0; i < k; i++) {
+        short ev = p[i].events, re = p[i].revents;
+        if ((ev & POLLIN) && (re & (POLLIN | POLLHUP | POLLERR))) { FD_SET(p[i].fd, rd); ready++; }
+        if ((ev & POLLOUT) && (re & (POLLOUT | POLLERR | POLLHUP))) { FD_SET(p[i].fd, wr); ready++; }
+    }
+    return ready;
+}

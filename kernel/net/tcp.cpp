@@ -3,6 +3,7 @@
 // segments are dropped and re-requested with duplicate ACKs. No window scaling,
 // SACK or timestamps. All functions run with net::g_lock held.
 #include "net/socket.h"
+#include "fs/file.h"
 #include "arch/x86_64/cpu.h"
 #include "proc/process.h"
 #include "core/time.h"
@@ -123,7 +124,7 @@ static void become_closed(Tcb* t, int err) {
     t->state = TcpState::Closed;
     t->rtx_deadline = 0;
     if (err) t->error = err;
-    t->cv.broadcast();
+    t->cv.broadcast(), fs::poll_notify();
 }
 
 // Send new data / FIN as allowed by the windows.
@@ -258,7 +259,7 @@ static void process_ack(Tcb* t, uint32_t ack, uint16_t wnd) {
                 become_closed(t, 0);
             }
         }
-        t->cv.broadcast();
+        t->cv.broadcast(), fs::poll_notify();
     } else if (ack == t->snd_una && t->snd_una != t->snd_nxt) {
         if (++t->dupacks == 3) { // fast retransmit
             t->ssthresh = (t->snd_nxt - t->snd_una) / 2 > 2 * t->mss ? (t->snd_nxt - t->snd_una) / 2 : 2 * t->mss;
@@ -364,7 +365,7 @@ void tcp_input(NetIf*, ip4 src, ip4 dst, const uint8_t* data, size_t len) {
             t->rtx_deadline = 0;
             t->retries = 0;
             send_segment(t, t->snd_nxt, ACK, nullptr, 0);
-            t->cv.broadcast();
+            t->cv.broadcast(), fs::poll_notify();
         }
         return;
     }
@@ -397,7 +398,7 @@ void tcp_input(NetIf*, ip4 src, ip4 dst, const uint8_t* data, size_t len) {
         t->retries = 0;
         if (t->parent) {
             t->parent->accept_q.push_back(&t->qlink);
-            t->parent->cv.broadcast();
+            t->parent->cv.broadcast(), fs::poll_notify();
         }
     }
     process_ack(t, ack, wnd);
@@ -410,7 +411,7 @@ void tcp_input(NetIf*, ip4 src, ip4 dst, const uint8_t* data, size_t len) {
             for (size_t i = 0; i < n; i++) t->rbuf[(t->rhead + t->rlen + i) % TCP_BUF] = payload[i];
             t->rlen += n;
             t->rcv_nxt += (uint32_t)n;
-            if (n) t->cv.broadcast();
+            if (n) t->cv.broadcast(), fs::poll_notify();
             if (n < plen) plen = n; // rest will be retransmitted; FIN (if any) is not yet in sequence
         }
         need_ack = true;
@@ -428,7 +429,7 @@ void tcp_input(NetIf*, ip4 src, ip4 dst, const uint8_t* data, size_t len) {
         default: break;
         }
         if (t->state == TcpState::TimeWait) t->timewait_deadline = kern::uptime_ms() + 2000;
-        t->cv.broadcast();
+        t->cv.broadcast(), fs::poll_notify();
     }
     if (need_ack) send_segment(t, t->snd_nxt, ACK, nullptr, 0);
     output(t);
@@ -453,8 +454,12 @@ int tcp_connect(Tcb* t, ip4 dst, uint16_t port, uint16_t lport, bool nonblock) {
     t->error = 0;
     send_segment(t, t->iss, SYN, nullptr, 0);
     arm_rtx(t);
-    if (nonblock) return -MOS_EAGAIN;
+    return tcp_connect_wait(t, nonblock);
+}
+
+int tcp_connect_wait(Tcb* t, bool nonblock) {
     while (t->state == TcpState::SynSent) {
+        if (nonblock) return -MOS_EAGAIN;
         t->cv.wait(g_lock);
         if (interrupted()) return -MOS_EINTR;
     }
@@ -530,6 +535,18 @@ int64_t tcp_recv(Tcb* t, uint8_t* out, size_t len, bool nonblock, bool peek) {
     return (int64_t)n;
 }
 
+uint32_t tcp_poll(Tcb* t) {
+    if (t->state == TcpState::Listen) return t->accept_q.empty() ? 0 : MOS_POLLIN;
+    if (t->state == TcpState::SynSent || t->state == TcpState::SynRcvd) return 0;
+    uint32_t r = 0;
+    if (t->rlen || t->fin_rcvd || t->state == TcpState::Closed) r |= MOS_POLLIN;
+    if (t->state == TcpState::Closed) r |= MOS_POLLHUP;
+    if (t->error) r |= MOS_POLLERR;
+    if ((t->state == TcpState::Established || t->state == TcpState::CloseWait) && !t->fin_queued && t->slen < TCP_BUF)
+        r |= MOS_POLLOUT;
+    return r;
+}
+
 void tcp_shutdown_write(Tcb* t) {
     if (t->state == TcpState::Established || t->state == TcpState::CloseWait || t->state == TcpState::SynRcvd) {
         t->fin_queued = true;
@@ -548,7 +565,7 @@ void tcp_close(Tcb* t) {
         return;
     default:
         tcp_shutdown_write(t);
-        t->cv.broadcast();
+        t->cv.broadcast(), fs::poll_notify();
     }
 }
 

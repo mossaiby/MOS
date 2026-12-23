@@ -29,6 +29,7 @@ extern bool g_aslr;  // default on
 struct Process {
     int pid;
     int ppid;
+    int pgid, sid;               // process group and session (scheduler lock)
     char name[32];
     mm::AddressSpace* as;
     List threads;
@@ -40,6 +41,7 @@ struct Process {
     sched::WaitQueue child_wq;   // parent waits here for child exits
     sched::Mutex fd_lock;
     fs::File* fds[MAX_FDS];
+    uint64_t fd_cloexec;         // bit fd: close on exec (fd_lock)
     char cwd[256];
     Cred cred;                   // users and groups (cred.h)
     uint64_t mmap_next;
@@ -53,6 +55,13 @@ struct Process {
     mos_siginfo siginfo[MOS_NSIG];
     uint64_t sig_pending;        // bit (sig - 1)
     int term_signal;             // signal that terminated the process (0: normal exit)
+    // job control (signal.cpp); scheduler lock
+    volatile bool stopped;       // threads park in deliver_signals until SIGCONT or SIGKILL
+    int stop_signal;
+    bool report_stop, report_cont; // not yet collected by the parent's waitpid
+    sched::WaitQueue stop_wq;
+    // ITIMER_REAL in ticks (0: disarmed)
+    uint64_t alarm_at, alarm_interval;
 };
 
 void init();
@@ -65,6 +74,8 @@ struct SpawnArgs {
     fs::File* stdio[3];       // optional; inherited from parent if null
     int ppid;
     bool detach;
+    uint32_t flags;           // MOS_SPAWN_PGROUP / FOREGROUND / SETSID / CTTY
+    int pgid;                 // with MOS_SPAWN_PGROUP (0: new group)
     const mos_stat* image;    // set by spawn_path: owner/mode for setuid/setgid images
 };
 
@@ -73,9 +84,10 @@ int spawn_image(const char* name, const uint8_t* elf, size_t len, const SpawnArg
 // Load path from the file system and spawn it.
 int spawn_path(const char* path, const SpawnArgs& args);
 
-// pid -1: any child. *status = exit code (128 + signal when killed); *term_signal = the
-// terminating signal or 0. Returns pid, 0 (WNOHANG), -ECHILD or -EINTR.
-int wait(int pid, int* status, int flags, int* term_signal = nullptr);
+// pid -1: any child, 0: any in the caller's process group, < -1: any in group -pid.
+// *status = exit code (128 + signal when killed); *wstatus = POSIX wait status, which also
+// describes stops and continues. Returns pid, 0 (WNOHANG), -ECHILD or -EINTR.
+int wait(int pid, int* status, int flags, int* wstatus = nullptr);
 int kill(int pid);                            // SIGKILL
 // fork(): duplicate the calling process (copy-on-write); the child resumes from `frame`
 // with rax = 0. Returns the child's pid.
@@ -86,7 +98,7 @@ int exec(const char* path, const char* const* argv, const char* const* envp, arc
 void on_thread_exit(sched::Thread* t);        // called by sched::exit_current
 [[noreturn]] void exit_process(int code);     // terminate all threads of the current process
 
-int fd_alloc(Process* p, fs::File* f, int min_fd = 0);
+int fd_alloc(Process* p, fs::File* f, int min_fd = 0, bool cloexec = false);
 fs::File* fd_get(Process* p, int fd);         // takes a reference
 int fd_close(Process* p, int fd);
 
@@ -98,7 +110,8 @@ bool handle_user_page_fault(uint64_t addr, uint64_t err);
 
 // ---- signals (signal.cpp)
 void signals_init();
-int send_signal(int pid, int sig, int code);  // kill(2): sig 0 = existence check
+// kill(2): sig 0 = existence check; pid 0 = own group, -1 = everyone, < -1 = group -pid
+int send_signal(int pid, int sig, int code);
 void signal_current(int sig);                 // e.g. SIGPIPE for the calling process
 // True if the current thread should abandon a blocking wait (killed, or a deliverable signal).
 bool interrupted();
@@ -113,5 +126,22 @@ int64_t sys_sigreturn(arch::InterruptFrame* frame);
 Process* find_locked(int pid);
 void kill_locked(Process* p, int code);
 void post_signal_locked(Process* p, int sig, const mos_siginfo* info);
+void signal_group_locked(int pgid, int sig);  // kernel-generated (terminal): no permission check
+
+// ---- process groups, sessions, timers (jobs.cpp)
+int setpgid(int pid, int pgid);
+int getpgid(int pid);
+int setsid();
+int getsid(int pid);
+bool group_in_session_locked(int pgid, int sid); // some member (zombies count) exists
+bool group_orphaned_locked(int pgid);            // nobody outside it could continue its members
+void session_ended_locked(int sid);              // the leader exited: hang up stopped jobs
+// Terminal access from a background group: 0 = allowed, -EINTR = the group was sent `sig`
+// (the call restarts once it is continued), -EIO = refused.
+int tty_background_locked(int tty_sid, int tty_pgid, int sig);
+int set_itimer(const mos_itimer* set, mos_itimer* old);
+extern uint64_t g_next_timer;                    // tick of the earliest armed timer
+void timers_expire_locked(uint64_t now);
+List& all_locked();
 
 } // namespace proc

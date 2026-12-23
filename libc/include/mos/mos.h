@@ -11,6 +11,10 @@ extern "C" {
 /* Start a program. stdio_fds: {in, out, err} of the caller to pass, or NULL to inherit.
  * Returns pid or -1 (errno set). */
 pid_t mos_spawn(const char* path, char* const argv[], char* const envp[], const int* stdio_fds, int flags);
+/* The same with a process group: MOS_SPAWN_PGROUP puts the child into group pgid (0: a new
+ * one) before it runs, MOS_SPAWN_FOREGROUND also gives that group the terminal. */
+pid_t mos_spawn_group(const char* path, char* const argv[], char* const envp[], const int* stdio_fds, int flags,
+                      pid_t pgid);
 pid_t waitpid(pid_t pid, int* status, int flags);
 pid_t wait(int* status);
 int mos_get_sysinfo(mos_sysinfo* info);
@@ -59,7 +63,10 @@ int mos_ping(uint32_t ip_be, int seq, unsigned timeout_ms, unsigned* rtt_ms);
 
 #define MOS_TTY_SET_RAW 0x5401
 #define MOS_TTY_GET_RAW 0x5402
-#define MOS_TTY_SET_FG  0x5403
+#define MOS_TTY_SET_FG  0x5403   /* tcsetpgrp */
+#define MOS_TTY_GET_FG  0x5404   /* tcgetpgrp */
+#define MOS_TTY_SET_CTTY 0x5405  /* session leader without a terminal: take this one */
+#define MOS_TTY_GET_SID 0x5406
 
 extern char** environ;
 

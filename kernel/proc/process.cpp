@@ -42,6 +42,7 @@ static void apply_layout(Process* p, const Layout& l) {
 }
 
 static List g_procs;          // protected by the scheduler lock
+List& all_locked() { return g_procs; }
 static int g_next_pid = 1;
 static int g_count;
 
@@ -186,6 +187,15 @@ int spawn_image(const char* name, const uint8_t* elf, size_t len, const SpawnArg
     }
     uint64_t f = sched::lock();
     p->pid = g_next_pid++;
+    p->pgid = parent ? parent->pgid : p->pid;
+    p->sid = parent ? parent->sid : p->pid;
+    if (args.flags & MOS_SPAWN_SETSID) {
+        p->sid = p->pgid = p->pid;
+        if (args.flags & MOS_SPAWN_CTTY) dev::console::acquire_locked(p->fds[0], p->sid, p->pgid);
+    } else if (args.flags & MOS_SPAWN_PGROUP) {
+        p->pgid = args.pgid && group_in_session_locked(args.pgid, p->sid) ? args.pgid : p->pid;
+        if (args.flags & MOS_SPAWN_FOREGROUND) dev::console::hand_over_locked(p->sid, parent ? parent->pgid : 0, p->pgid);
+    }
     p->threads.push_back(&t->proc_link);
     p->live_threads = 1;
     g_procs.push_back(&p->all_link);
@@ -221,6 +231,13 @@ void on_thread_exit(sched::Thread* t) {
     sched::unlock(f);
     if (!last) return;
 
+    f = sched::lock();
+    p->alarm_at = 0;
+    if (p->sid == p->pid) { // session leader: the terminal hangs up, stopped jobs are released
+        dev::console::session_ended_locked(p->sid);
+        session_ended_locked(p->sid);
+    }
+    sched::unlock(f);
     for (int i = 0; i < MAX_FDS; i++) {
         if (p->fds[i]) {
             fs::file_unref(p->fds[i]);
@@ -243,6 +260,10 @@ void on_thread_exit(sched::Thread* t) {
         if (c->ppid == p->pid) {
             c->ppid = 0;
             c->detached = true;
+            if (c->stopped && group_orphaned_locked(c->pgid)) { // nobody is left to continue it
+                signal_group_locked(c->pgid, MOS_SIGHUP);
+                signal_group_locked(c->pgid, MOS_SIGCONT);
+            }
         }
     }
     // free orphaned zombies
@@ -326,6 +347,7 @@ int fork(arch::InterruptFrame* frame) {
     c->cred = p->cred;
     {
         sched::MutexGuard g(p->fd_lock);
+        c->fd_cloexec = p->fd_cloexec;
         for (int i = 0; i < MAX_FDS; i++) {
             c->fds[i] = p->fds[i];
             if (c->fds[i]) fs::file_ref(c->fds[i]);
@@ -356,6 +378,8 @@ int fork(arch::InterruptFrame* frame) {
     ct->sig_blocked = t->sig_blocked;
     f = sched::lock();
     c->pid = g_next_pid++;
+    c->pgid = p->pgid;
+    c->sid = p->sid;
     c->threads.push_back(&ct->proc_link);
     c->live_threads = 1;
     g_procs.push_back(&c->all_link);
@@ -390,6 +414,8 @@ int exec(const char* path, const char* const* argv, const char* const* envp, arc
         return r;
     }
     // point of no return
+    for (int i = 0; i < MAX_FDS; i++)
+        if (p->fd_cloexec >> i & 1) fd_close(p, i);
     ipc::on_process_exit(p, false); // shared mappings belong to the old image
     mm::AddressSpace* old = p->as;
     uint64_t f = sched::lock();
@@ -418,7 +444,7 @@ int exec(const char* path, const char* const* argv, const char* const* envp, arc
     return 0;
 }
 
-int wait(int pid, int* status, int flags, int* term_signal) {
+int wait(int pid, int* status, int flags, int* wstatus) {
     Process* me = current();
     int mypid = me ? me->pid : 0;
     uint64_t f = sched::lock();
@@ -429,8 +455,24 @@ int wait(int pid, int* status, int flags, int* term_signal) {
             Process* c = container_of(n, Process, all_link);
             if (c->ppid != mypid || c->detached) continue;
             if (pid > 0 && c->pid != pid) continue;
+            if (pid == 0 && c->pgid != (me ? me->pgid : 0)) continue;
+            if (pid < -1 && c->pgid != -pid) continue;
             have_child = true;
             if (c->zombie) { found = c; break; }
+            int ws = 0;
+            if ((flags & MOS_WUNTRACED) && c->report_stop) {
+                c->report_stop = false;
+                ws = MOS_WSTATUS_STOP(c->stop_signal);
+            } else if ((flags & MOS_WCONTINUED) && c->report_cont) {
+                c->report_cont = false;
+                ws = MOS_WSTATUS_CONT;
+            }
+            if (ws) {
+                int r = c->pid;
+                sched::unlock(f);
+                if (wstatus) *wstatus = ws;
+                return r;
+            }
         }
         if (found) {
             g_procs.remove(&found->all_link);
@@ -438,7 +480,7 @@ int wait(int pid, int* status, int flags, int* term_signal) {
             sched::unlock(f);
             int r = found->pid;
             if (status) *status = found->exit_code;
-            if (term_signal) *term_signal = found->term_signal;
+            if (wstatus) *wstatus = found->term_signal ? found->term_signal : MOS_WSTATUS_EXIT(found->exit_code);
             free_process(found);
             return r;
         }
@@ -455,11 +497,13 @@ int wait(int pid, int* status, int flags, int* term_signal) {
     }
 }
 
-int fd_alloc(Process* p, fs::File* f, int min_fd) {
+int fd_alloc(Process* p, fs::File* f, int min_fd, bool cloexec) {
     sched::MutexGuard g(p->fd_lock);
     for (int i = min_fd; i < MAX_FDS; i++) {
         if (!p->fds[i]) {
             p->fds[i] = f;
+            if (cloexec) p->fd_cloexec |= 1ull << i;
+            else p->fd_cloexec &= ~(1ull << i);
             return i;
         }
     }
@@ -481,6 +525,7 @@ int fd_close(Process* p, int fd) {
         sched::MutexGuard g(p->fd_lock);
         f = p->fds[fd];
         p->fds[fd] = nullptr;
+        p->fd_cloexec &= ~(1ull << fd);
     }
     if (!f) return -MOS_EBADF;
     fs::file_unref(f);
@@ -498,7 +543,7 @@ int list(mos_procinfo* out, int max) {
         i.pid = p->pid;
         i.ppid = p->ppid;
         i.threads = p->live_threads;
-        i.state = p->zombie ? 1 : 0;
+        i.state = p->zombie ? 1 : p->stopped ? 2 : 0;
         i.cpu_ticks = p->cpu_ticks;
         list_for_each(tn, p->threads) i.cpu_ticks += container_of(tn, sched::Thread, proc_link)->cpu_ticks;
         strlcpy(i.name, p->name, sizeof i.name);

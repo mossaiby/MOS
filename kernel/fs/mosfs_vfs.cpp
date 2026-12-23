@@ -263,7 +263,7 @@ static int mf_stat(File* f, mos_stat* st) {
 
 static void mf_close(File* f) { mm::kfree(f->priv); }
 
-static const FileOps g_file_ops = {mf_read, mf_write, mf_seek, mf_readdir, mf_stat, nullptr, mf_close};
+static const FileOps g_file_ops = {mf_read, mf_write, mf_seek, mf_readdir, mf_stat, nullptr, mf_close, nullptr};
 
 // ---- FsOps (with Unix permission checks for the calling process's credentials)
 static bool is_dir(const mosfs_inode& in) { return (in.mode & MOSFS_TYPE_MASK) == MOSFS_TYPE_DIR; }

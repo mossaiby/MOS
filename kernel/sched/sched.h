@@ -50,6 +50,8 @@ struct Thread {
     uint64_t sig_saved_mask = 0;  // sigsuspend: mask to restore after delivery
     bool sig_suspended = false;
     arch::InterruptFrame* uframe = nullptr; // user frame of the system call in progress
+    int64_t restart_nr = -1;      // system call that returned EINTR and may be restarted
+    uint64_t restart_deadline = 0; // its deadline (uptime ms), kept across the restart
     char name[24];
     alignas(16) uint8_t fxstate[512];
 };

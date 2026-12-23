@@ -33,6 +33,7 @@ static int64_t p_read(File* f, void* out, size_t n) {
     p->head = (p->head + c) % PIPE_SIZE;
     p->count -= c;
     sched::wake_all_locked(&p->wq);
+    poll_notify_locked();
     sched::unlock(fl);
     return (int64_t)c;
 }
@@ -51,7 +52,10 @@ static int64_t p_write(File* f, const void* in, size_t n) {
         if (p->count == PIPE_SIZE) {
             if (f->flags & MOS_O_NONBLOCK) break;
             sched::block_locked(&p->wq);
-            if (interrupted()) break;
+            if (interrupted()) {
+                sched::unlock(fl);
+                return done ? (int64_t)done : -MOS_EINTR;
+            }
             continue;
         }
         size_t space = PIPE_SIZE - p->count;
@@ -61,9 +65,10 @@ static int64_t p_write(File* f, const void* in, size_t n) {
         p->count += c;
         done += c;
         sched::wake_all_locked(&p->rq);
+        poll_notify_locked();
     }
     sched::unlock(fl);
-    return done ? (int64_t)done : -MOS_EAGAIN;
+    return done || !n ? (int64_t)done : -MOS_EAGAIN;
 }
 
 static int p_stat(File* f, mos_stat* st) {
@@ -81,6 +86,7 @@ static void p_close(File* f) {
     else p->writers--;
     sched::wake_all_locked(&p->rq);
     sched::wake_all_locked(&p->wq);
+    poll_notify_locked();
     bool dead = p->readers == 0 && p->writers == 0;
     sched::unlock(fl);
     if (dead) {
@@ -89,7 +95,22 @@ static void p_close(File* f) {
     }
 }
 
-static const FileOps g_pipe = {p_read, p_write, nullptr, nullptr, p_stat, nullptr, p_close};
+static uint32_t p_poll(File* f) {
+    Pipe* p = (Pipe*)f->priv;
+    uint32_t r = 0;
+    uint64_t fl = sched::lock();
+    if ((f->flags & MOS_O_ACCMODE) == MOS_O_RDONLY) {
+        if (p->count) r |= MOS_POLLIN;
+        if (!p->writers) r |= MOS_POLLHUP;
+    } else {
+        if (p->count < PIPE_SIZE) r |= MOS_POLLOUT;
+        if (!p->readers) r |= MOS_POLLERR;
+    }
+    sched::unlock(fl);
+    return r;
+}
+
+static const FileOps g_pipe = {p_read, p_write, nullptr, nullptr, p_stat, nullptr, p_close, p_poll};
 
 int pipe_create(File** r, File** w) {
     Pipe* p = (Pipe*)mm::kcalloc(1, sizeof(Pipe));

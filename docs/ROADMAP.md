@@ -40,9 +40,8 @@ documented limitations; **planned** = not implemented.
 
 ## Known limitations (selected)
 
-- Kernel: no swapping; signals without job control, process groups,
-  `sigaltstack`, `alarm` or SA_RESTART; `exec` only from single-threaded
-  processes and without close-on-exec; per-CPU run queues but one global
+- Kernel: no swapping; signals without `sigaltstack` or queued
+  real-time signals; `exec` only from single-threaded processes; per-CPU run queues but one global
   scheduler lock; kernel stacks' virtual range is not recycled.
 - Security: Unix users/groups and file permissions (no ACLs, no capabilities, no
   per-user quotas); default passwords must be changed; SMEP/SMAP when the CPU has
@@ -59,7 +58,7 @@ documented limitations; **planned** = not implemented.
 0. ~~Real-hardware bring-up on the development laptop (Ryzen 7 5800U, UEFI)~~ done: hardware audit (HARDWARE.md), UEFI loader robustness (staged kernel, relocatable boot structures, native GOP mode, RAM-disk root), x2APIC, ACPI PM timer, PCI MSI, uncached MMIO / write-combining framebuffer, multiple xHCI controllers, USB mass storage, ACPI S5 from the DSDT, a USB-stick writer, and a QEMU model of the laptop in the test suite; next: NVMe, I2C HID touchpad, a NIC for the machine (Realtek USB / MT7921), confirmation on the machine itself.
 
 1. ~~VirtIO-blk and VirtIO-net drivers, ATA bus-master DMA, AHCI~~ done; ~~multiple outstanding requests (AHCI NCQ, virtqueue depth) and zero-copy DMA~~ done; next: read-ahead and concurrent I/O from the MOSFS cache, MSI-X.
-2. ~~Copy-on-write, `fork`/`exec`, POSIX signals~~ done; next: process groups and job control, `alarm`/timers, close-on-exec, `poll`.
+2. ~~Copy-on-write, `fork`/`exec`, POSIX signals~~ done; ~~process groups and job control, `alarm`/timers, close-on-exec, `poll`~~ done; next: `sigaltstack`, terminal window size (SIGWINCH), exec from multi-threaded processes.
 3. ~~MOSFS journal (metadata write-ahead log) and write-back cache with periodic sync~~ done; next: `fsync`, extents, delayed allocation.
 4. ~~Per-CPU run queues with load balancing; SMEP/SMAP; ASLR~~ done; next: per-CPU scheduler locks, PIE executables, KASLR.
 5. ~~User-space compositor with shared-memory surfaces; TrueType font rendering~~ done; ~~PAT write-combining~~ done; next: alpha blending, clipboard.

@@ -5,10 +5,15 @@
 // wins), one blocked mask per thread. A signal is delivered to the first thread that
 // does not block it. Handlers run on the thread's stack with a mos_ucontext frame
 // (include/mos/syscall.h). Blocking system calls return EINTR when a deliverable signal
-// arrives (SA_RESTART is accepted but not implemented). There is no job control: the
-// default action of the stop signals and of SIGCONT is to ignore them.
+// arrives; the system call dispatcher restarts them when no handler ran (the process was
+// stopped and continued) or the handler was installed with SA_RESTART.
+//
+// Job control: the default action of a stop signal sets Process::stopped and interrupts
+// every thread; each parks in deliver_signals until SIGCONT or SIGKILL. SIGCONT continues
+// the process when it is generated, whatever its disposition.
 #include "proc/process.h"
 #include "syscall/uaccess.h"
+#include "syscall/syscall.h"
 #include "arch/x86_64/idt.h"
 #include "arch/x86_64/gdt.h"
 #include "arch/x86_64/cpu.h"
@@ -26,11 +31,48 @@ static constexpr uint64_t UNBLOCKABLE = (1ull << (MOS_SIGKILL - 1)) | (1ull << (
 static bool default_ignores(int s) {
     switch (s) {
     case MOS_SIGCHLD: case MOS_SIGCONT: case MOS_SIGURG: case MOS_SIGWINCH:
-    case MOS_SIGSTOP: case MOS_SIGTSTP: case MOS_SIGTTIN: case MOS_SIGTTOU:
         return true;
     default:
         return false;
     }
+}
+
+static bool default_stops(int s) {
+    return s == MOS_SIGSTOP || s == MOS_SIGTSTP || s == MOS_SIGTTIN || s == MOS_SIGTTOU;
+}
+static constexpr uint64_t STOP_SIGNALS = (1ull << (MOS_SIGSTOP - 1)) | (1ull << (MOS_SIGTSTP - 1)) |
+                                         (1ull << (MOS_SIGTTIN - 1)) | (1ull << (MOS_SIGTTOU - 1));
+
+// Tell the parent that p stopped or continued.
+static void notify_parent_locked(Process* p, int wstatus) {
+    Process* parent = p->ppid && !p->detached ? find_locked(p->ppid) : nullptr;
+    if (!parent) return;
+    sched::wake_all_locked(&parent->child_wq);
+    if (parent->sigact[MOS_SIGCHLD].flags & MOS_SA_NOCLDSTOP) return;
+    mos_siginfo info{};
+    info.si_signo = MOS_SIGCHLD;
+    info.si_code = MOS_SI_KERNEL;
+    info.si_pid = p->pid;
+    info.si_status = wstatus;
+    post_signal_locked(parent, MOS_SIGCHLD, &info);
+}
+
+static void stop_locked(Process* p, int sig) {
+    p->stopped = true;
+    p->stop_signal = sig;
+    p->report_stop = true;
+    p->report_cont = false;
+    list_for_each(n, p->threads) sched::wake_thread_locked(container_of(n, sched::Thread, proc_link), 2);
+    notify_parent_locked(p, MOS_WSTATUS_STOP(sig));
+}
+
+static void continue_locked(Process* p) {
+    if (!p->stopped) return;
+    p->stopped = false;
+    p->report_stop = false;
+    p->report_cont = true;
+    sched::wake_all_locked(&p->stop_wq);
+    notify_parent_locked(p, MOS_WSTATUS_CONT);
 }
 
 static bool is_ignored(Process* p, int s) {
@@ -45,6 +87,12 @@ void post_signal_locked(Process* p, int sig, const mos_siginfo* info) {
         if (!p->killed) p->term_signal = MOS_SIGKILL;
         kill_locked(p, 128 + MOS_SIGKILL);
         return;
+    }
+    if (sig == MOS_SIGCONT) {
+        p->sig_pending &= ~STOP_SIGNALS;
+        continue_locked(p);
+    } else if (sigbit(sig) & STOP_SIGNALS) {
+        p->sig_pending &= ~sigbit(MOS_SIGCONT);
     }
     if (is_ignored(p, sig)) return; // discarded at generation
     p->sig_pending |= sigbit(sig);
@@ -65,33 +113,47 @@ void post_signal_locked(Process* p, int sig, const mos_siginfo* info) {
     }
 }
 
+void signal_group_locked(int pgid, int sig) {
+    if (pgid <= 0) return;
+    list_for_each(n, all_locked()) {
+        Process* p = container_of(n, Process, all_link);
+        if (p->pgid == pgid) post_signal_locked(p, sig, nullptr);
+    }
+}
+
+// POSIX: root, or the sender's real/effective uid matches the target's real/saved uid.
+// SIGCONT may go to any process of the sender's session (a shell resuming a setuid job).
+static bool may_signal(const Process* me, const Process* p, int sig) {
+    if (!me) return true;
+    const Cred& s = me->cred;
+    const Cred& t = p->cred;
+    if (s.euid == 0 || s.uid == t.uid || s.uid == t.suid || s.euid == t.uid || s.euid == t.suid) return true;
+    return sig == MOS_SIGCONT && me->sid == p->sid;
+}
+
 int send_signal(int pid, int sig, int code) {
     if (sig < 0 || sig >= MOS_NSIG) return -MOS_EINVAL;
-    if (pid <= 0) return -MOS_EINVAL; // no process groups
     Process* me = current();
+    mos_siginfo info{};
+    info.si_signo = sig;
+    info.si_code = code;
+    info.si_pid = me ? me->pid : 0;
+    int pgid = pid == 0 ? (me ? me->pgid : 0) : pid < -1 ? -pid : 0;
+    int r = -MOS_ESRCH;
     uint64_t f = sched::lock();
-    Process* p = find_locked(pid);
-    if (!p || p->zombie) {
-        sched::unlock(f);
-        return -MOS_ESRCH;
-    }
-    if (me) { // POSIX: root, or the sender's real/effective uid matches the target's real/saved uid
-        const Cred& s = me->cred;
-        const Cred& t = p->cred;
-        if (s.euid != 0 && s.uid != t.uid && s.uid != t.suid && s.euid != t.uid && s.euid != t.suid) {
-            sched::unlock(f);
-            return -MOS_EPERM;
+    list_for_each(n, all_locked()) {
+        Process* p = container_of(n, Process, all_link);
+        if (p->zombie) continue;
+        if (pid > 0 ? p->pid != pid : pid == -1 ? p->pid == 1 || p == me : p->pgid != pgid) continue;
+        if (!may_signal(me, p, sig)) {
+            if (r) r = -MOS_EPERM;
+            continue;
         }
-    }
-    if (sig) {
-        mos_siginfo info{};
-        info.si_signo = sig;
-        info.si_code = code;
-        info.si_pid = me ? me->pid : 0;
-        post_signal_locked(p, sig, &info);
+        if (sig) post_signal_locked(p, sig, &info);
+        r = 0; // at least one process was signalled
     }
     sched::unlock(f);
-    return 0;
+    return r;
 }
 
 void signal_current(int sig) {
@@ -106,7 +168,7 @@ bool interrupted() {
     sched::Thread* t = sched::current();
     Process* p = t ? t->process : nullptr;
     if (!p) return false;
-    return p->killed || (__atomic_load_n(&p->sig_pending, __ATOMIC_RELAXED) & ~t->sig_blocked);
+    return p->killed || p->stopped || (__atomic_load_n(&p->sig_pending, __ATOMIC_RELAXED) & ~t->sig_blocked);
 }
 
 [[noreturn]] static void terminate_by(int sig) {
@@ -121,6 +183,11 @@ bool interrupted() {
 static bool setup_frame(arch::InterruptFrame* fr, int sig, const mos_sigaction& act, const mos_siginfo& info) {
     sched::Thread* t = sched::current();
     if (!(act.flags & MOS_SA_RESTORER) || !act.restorer) return false;
+    if (t->restart_nr >= 0) { // the handler interrupted a system call
+        if ((act.flags & MOS_SA_RESTART) && sys::restarts_after_handler(t->restart_nr)) sys::rewind_syscall(fr, t->restart_nr);
+        t->restart_nr = -1;
+    }
+    t->restart_deadline = 0;
     static_assert(sizeof(mos_ucontext) % 16 == 0, "ucontext keeps the stack aligned");
     static_assert(__builtin_offsetof(mos_ucontext, fxstate) % 16 == 0, "FXSAVE area alignment");
     auto* uc = (mos_ucontext*)mm::kmalloc_aligned(sizeof(mos_ucontext), 16);
@@ -164,6 +231,7 @@ void deliver_signals(arch::InterruptFrame* fr) {
     if (!p || !(fr->cs & 3)) return;
     for (int guard = 0; guard < MOS_NSIG; guard++) {
         uint64_t f = sched::lock();
+        while (p->stopped && !p->killed) sched::block_locked(&p->stop_wq);
         uint64_t ready = p->sig_pending & ~t->sig_blocked;
         if (!ready || p->killed) {
             sched::unlock(f);
@@ -173,6 +241,12 @@ void deliver_signals(arch::InterruptFrame* fr) {
         p->sig_pending &= ~sigbit(sig);
         mos_sigaction act = p->sigact[sig];
         mos_siginfo info = p->siginfo[sig];
+        if (act.handler == MOS_SIG_DFL && default_stops(sig)) {
+            // an orphaned group has no shell to continue it: only SIGSTOP stops it
+            if (sig == MOS_SIGSTOP || !group_orphaned_locked(p->pgid)) stop_locked(p, sig);
+            sched::unlock(f);
+            continue;                  // parks at the top of the loop
+        }
         sched::unlock(f);
         if (act.handler == MOS_SIG_IGN) continue;
         if (act.handler == MOS_SIG_DFL) {
@@ -197,6 +271,7 @@ static void user_return_hook(arch::InterruptFrame* fr) {
     arch::sti();
     if (current()->killed) sched::exit_current(-1);
     deliver_signals(fr);
+    if (current()->killed) sched::exit_current(-1); // SIGKILL while stopped
     arch::cli();
 }
 

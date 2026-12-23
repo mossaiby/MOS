@@ -48,6 +48,8 @@ make -C sdk/examples install IMG=../../build/debug/mos.img
 | sys/socket.h, netinet/in.h, arpa/inet.h, netdb.h | BSD sockets, address conversion, DNS |
 | unistd.h, sys/wait.h | fork, execve/execv/execvp/execvpe/execl/execlp/execle, pause, wait/waitpid with POSIX status macros |
 | signal.h | sigaction (SA_SIGINFO, SA_NODEFER, SA_RESETHAND), signal, kill, raise, sigprocmask, pthread_sigmask, sigpending, sigsuspend, sigset operations |
+| unistd.h, sys/wait.h (jobs) | setpgid, getpgid, getpgrp, setsid, getsid, tcsetpgrp, tcgetpgrp, killpg; WUNTRACED, WCONTINUED |
+| fcntl.h, poll.h, sys/select.h, sys/time.h | fcntl (F_DUPFD, F_GETFD/SETFD, F_GETFL/SETFL), dup, pipe2, O_CLOEXEC; poll, select; alarm, setitimer, getitimer (ITIMER_REAL) |
 | setjmp.h, errno.h, assert.h, limits.h, stdint.h, inttypes.h | setjmp/longjmp, sigsetjmp/siglongjmp |
 | sched.h, sys/random.h | sched_yield, sched_getcpu; getrandom |
 | pwd.h, grp.h, shadow.h, crypt.h | getpwnam/getpwuid/getpwent, getgrnam/getgrgid, getgrouplist, initgroups, setgroups, getspnam; `crypt()` with `$pbkdf2-sha256$` hashes, `mos/crypt.h`: SHA-256, HMAC-SHA256, PBKDF2 |
@@ -61,8 +63,7 @@ make -C sdk/examples install IMG=../../build/debug/mos.img
 to start a program; `fork` + `exec*` work as on POSIX systems. `abort()` raises
 SIGABRT.
 
-**Not supported**: `select`/`poll`, close-on-exec, job control and process
-groups, `alarm`, `sigaltstack`, locales, wide characters, `long double` printf,
+**Not supported**: `sigaltstack`, locales, wide characters, `long double` printf,
 dynamic linking.
 
 ## MOS libc++ (`libcpp/`)

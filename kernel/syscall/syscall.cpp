@@ -28,6 +28,32 @@ void register_syscall(int num, SyscallFn fn) {
     if (num >= 0 && num < SYS_COUNT) g_table[num] = fn;
 }
 
+bool restarts_after_handler(int64_t nr) {
+    switch (nr) {
+    case SYS_READ: case SYS_WRITE: case SYS_WAITPID: case SYS_FUTEX_WAIT: case SYS_THREAD_JOIN: case SYS_IOCTL:
+    case SYS_ACCEPT: case SYS_CONNECT: case SYS_SENDTO: case SYS_RECVFROM:
+        return true;
+    default:
+        return false; // sleeps and poll report EINTR, as on other systems
+    }
+}
+
+// Interrupted, but no handler ran (stopped and continued): invisible to the program.
+static bool restarts_silently(int64_t nr) {
+    return restarts_after_handler(nr) || nr == SYS_SLEEP_MS || nr == SYS_POLL || nr == SYS_SIGSUSPEND || nr == SYS_PORT_RECV;
+}
+
+void rewind_syscall(arch::InterruptFrame* f, int64_t nr) {
+    f->rax = (uint64_t)nr;
+    f->rip -= 2; // both `syscall` (0F 05) and `int 0x80` (CD 80) are two bytes
+}
+
+uint64_t restart_deadline(uint64_t timeout_ms) {
+    sched::Thread* t = sched::current();
+    if (!t->restart_deadline) t->restart_deadline = kern::uptime_ms() + timeout_ms;
+    return t->restart_deadline;
+}
+
 extern "C" void syscall_dispatch(arch::InterruptFrame* f) {
     uint64_t n = f->rax;
     int64_t r = -MOS_ENOSYS;
@@ -38,7 +64,14 @@ extern "C" void syscall_dispatch(arch::InterruptFrame* f) {
     t->uframe = nullptr;
     proc::Process* p = proc::current();
     if (p && p->killed) sched::exit_current(-1);
-    if (p && proc::interrupted()) proc::deliver_signals(f);
+    if (!p) return;
+    // Only these calls return a real EINTR; sigreturn may return -EINTR as a restored value.
+    t->restart_nr = r == -MOS_EINTR && restarts_silently((int64_t)n) ? (int64_t)n : -1;
+    if (proc::interrupted()) proc::deliver_signals(f);
+    if (p->killed) sched::exit_current(-1); // SIGKILL while stopped
+    if (t->restart_nr >= 0) rewind_syscall(f, t->restart_nr); // no handler ran
+    else t->restart_deadline = 0;
+    t->restart_nr = -1;
 }
 
 static void int80_handler(arch::InterruptFrame* f) {
@@ -108,7 +141,8 @@ static int64_t sys_yield(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint6
 
 static int64_t sys_sleep_ms(uint64_t ms, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
     if (proc::interrupted()) return -MOS_EINTR;
-    sched::sleep_ms(ms); // a signal wakes the sleeper early
+    uint64_t end = restart_deadline(ms), now = kern::uptime_ms();
+    if (now < end || !ms) sched::sleep_ms(ms ? end - now : 0); // a signal wakes the sleeper early
     return proc::interrupted() ? -MOS_EINTR : 0;
 }
 
@@ -203,7 +237,7 @@ static int64_t sys_uptime(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint
     return (int64_t)kern::uptime_ms();
 }
 
-static int64_t sys_spawn(uint64_t upath, uint64_t uargv, uint64_t uenvp, uint64_t flags, uint64_t ustdio, uint64_t) {
+static int64_t sys_spawn(uint64_t upath, uint64_t uargv, uint64_t uenvp, uint64_t flags, uint64_t ustdio, uint64_t pgid) {
     char path[256];
     int64_t r = strncpy_from_user(path, (const char*)upath, sizeof path);
     if (r < 0) return r;
@@ -218,6 +252,8 @@ static int64_t sys_spawn(uint64_t upath, uint64_t uargv, uint64_t uenvp, uint64_
     a.envp = envp;
     a.ppid = me->pid;
     a.detach = flags & MOS_SPAWN_DETACH;
+    a.flags = (uint32_t)flags;
+    a.pgid = flags & MOS_SPAWN_PGROUP ? (int)pgid : 0;
     int stdio_fds[3] = {0, 1, 2};
     if (ustdio && copy_from_user(stdio_fds, (void*)ustdio, sizeof stdio_fds) < 0) r = -MOS_EFAULT;
     for (int i = 0; i < 3 && r >= 0; i++) {
@@ -237,15 +273,34 @@ static int64_t sys_spawn(uint64_t upath, uint64_t uargv, uint64_t uenvp, uint64_
 }
 
 static int64_t sys_waitpid(uint64_t pid, uint64_t ustatus, uint64_t flags, uint64_t, uint64_t, uint64_t) {
-    int code = 0, sig = 0;
-    int r = proc::wait((int)pid, &code, (int)flags, &sig);
-    int status = sig ? sig : MOS_WSTATUS_EXIT(code); // POSIX wait status layout
+    int status = 0;
+    int r = proc::wait((int)pid, nullptr, (int)flags, &status);
     if (r > 0 && ustatus && copy_to_user((void*)ustatus, &status, sizeof status) < 0) return -MOS_EFAULT;
     return r;
 }
 
 static int64_t sys_kill(uint64_t pid, uint64_t sig, uint64_t, uint64_t, uint64_t, uint64_t) {
     return proc::send_signal((int)pid, (int)sig, MOS_SI_USER);
+}
+
+static int64_t sys_setpgid(uint64_t pid, uint64_t pgid, uint64_t, uint64_t, uint64_t, uint64_t) {
+    return proc::setpgid((int)pid, (int)pgid);
+}
+static int64_t sys_getpgid(uint64_t pid, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+    return proc::getpgid((int)pid);
+}
+static int64_t sys_setsid(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) { return proc::setsid(); }
+static int64_t sys_getsid(uint64_t pid, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+    return proc::getsid((int)pid);
+}
+
+static int64_t sys_setitimer(uint64_t which, uint64_t unew, uint64_t uold, uint64_t, uint64_t, uint64_t) {
+    if (which != MOS_ITIMER_REAL) return -MOS_EINVAL;
+    mos_itimer set, old;
+    if (unew && copy_from_user(&set, (const void*)unew, sizeof set) < 0) return -MOS_EFAULT;
+    int r = proc::set_itimer(unew ? &set : nullptr, uold ? &old : nullptr);
+    if (r == 0 && uold && copy_to_user((void*)uold, &old, sizeof old) < 0) return -MOS_EFAULT;
+    return r;
 }
 
 static int64_t sys_mmap(uint64_t, uint64_t len, uint64_t prot, uint64_t, uint64_t, uint64_t) {
@@ -337,7 +392,10 @@ static int64_t sys_futex_wait(uint64_t addr, uint64_t val, uint64_t timeout_ms, 
         return -MOS_EAGAIN;
     }
     sched::current()->futex_key = key;
-    int why = sched::block_locked(wq, timeout_ms);
+    int why = 1;
+    uint64_t now = kern::uptime_ms(), end = timeout_ms ? restart_deadline(timeout_ms) : 0;
+    if (proc::interrupted()) why = 2;
+    else if (!timeout_ms || now < end) why = sched::block_locked(wq, timeout_ms ? end - now : 0);
     sched::current()->futex_key = 0;
     sched::unlock(f);
     if (why == 1) return -MOS_ETIMEDOUT;
@@ -478,6 +536,11 @@ void register_process_syscalls() {
     register_syscall(SYS_SPAWN, sys_spawn);
     register_syscall(SYS_WAITPID, sys_waitpid);
     register_syscall(SYS_KILL, sys_kill);
+    register_syscall(SYS_SETPGID, sys_setpgid);
+    register_syscall(SYS_GETPGID, sys_getpgid);
+    register_syscall(SYS_SETSID, sys_setsid);
+    register_syscall(SYS_GETSID, sys_getsid);
+    register_syscall(SYS_SETITIMER, sys_setitimer);
     register_syscall(SYS_FORK, sys_fork);
     register_syscall(SYS_GETCRED, sys_getcred);
     register_syscall(SYS_SETUID, sys_setuid);

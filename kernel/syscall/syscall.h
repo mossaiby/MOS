@@ -4,11 +4,19 @@
 #include <stddef.h>
 #include <mos/syscall.h>
 
+namespace arch { struct InterruptFrame; }
+
 namespace sys {
 
 using SyscallFn = int64_t (*)(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5);
 void register_syscall(int num, SyscallFn fn);
 void init();                 // per CPU: SYSCALL MSRs; first call also installs handlers
+
+// Restarting interrupted calls (EINTR without a handler, or with an SA_RESTART handler).
+bool restarts_after_handler(int64_t nr);
+void rewind_syscall(arch::InterruptFrame* f, int64_t nr); // the user re-executes the instruction
+// Absolute deadline (uptime ms) of a timed call; unchanged when the call is restarted.
+uint64_t restart_deadline(uint64_t timeout_ms);
 
 void register_process_syscalls();
 void register_fs_syscalls();

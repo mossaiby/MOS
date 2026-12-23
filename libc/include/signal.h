@@ -1,8 +1,8 @@
 #ifndef _SIGNAL_H
 #define _SIGNAL_H
-/* POSIX signals on MOS (see docs/KERNEL.md "Signals"). Linux signal numbers; no job
- * control (stop signals are ignored by default); SA_RESTART is accepted but blocking
- * calls always fail with EINTR when a handler runs. */
+/* POSIX signals on MOS (see docs/KERNEL.md "Signals"). Linux signal numbers.
+ * With SA_RESTART (which signal() sets) interrupted reads, writes and waits resume after the
+ * handler; sleeps, poll, select and sigsuspend always fail with EINTR. */
 #include <sys/types.h>
 #include <mos/syscall.h>
 
@@ -96,6 +96,7 @@ struct sigaction {
 };
 
 int kill(pid_t pid, int sig);
+int killpg(pid_t pgid, int sig);
 int raise(int sig);
 sighandler_t signal(int sig, sighandler_t handler);
 int sigaction(int sig, const struct sigaction* act, struct sigaction* old);

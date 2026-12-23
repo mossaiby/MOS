@@ -3,16 +3,21 @@
 #include <stdlib.h>
 #include <string.h>
 #include <signal.h>
+#include <unistd.h>
 #include <mos/mos.h>
 
-static int ps(void) {
+static int ps(int jobs) {
     mos_procinfo p[128];
     int n = mos_proc_list(p, 128);
     if (n < 0) { perror("ps"); return 1; }
-    printf("  PID  PPID THR STATE    CPU(ms) NAME\n");
-    for (int i = 0; i < n; i++)
-        printf("%5d %5d %3u %-7s %8lu %s\n", p[i].pid, p[i].ppid, p[i].threads, p[i].state ? "zombie" : "running",
+    static const char* const states[] = {"running", "zombie", "stopped"};
+    printf("  PID  PPID %sTHR STATE    CPU(ms) NAME\n", jobs ? " PGID   SID " : "");
+    for (int i = 0; i < n; i++) {
+        printf("%5d %5d ", p[i].pid, p[i].ppid);
+        if (jobs) printf("%5d %5d ", getpgid(p[i].pid), getsid(p[i].pid));
+        printf("%3u %-7s %8lu %s\n", p[i].threads, p[i].state < 3 ? states[p[i].state] : "?",
                (unsigned long)p[i].cpu_ticks, p[i].name);
+    }
     return 0;
 }
 
@@ -31,7 +36,8 @@ static int kill_cmd(int argc, char** argv) {
         return 0;
     }
     for (int i = 1; i < argc; i++) {
-        if (argv[i][0] == '-') {
+        if (i == 1 && !strcmp(argv[i], "--")) continue;
+        if (i == 1 && argv[i][0] == '-') { /* later: -PGID names a process group */
             sig = parse_signal(argv[i] + 1);
             if (sig < 0) { fprintf(stderr, "kill: unknown signal %s\n", argv[i]); return 1; }
             continue;
@@ -87,7 +93,7 @@ int main(int argc, char** argv) {
     const char* n = strrchr(argv[0], '/');
     n = n ? n + 1 : argv[0];
     if (!strcmp(n, "sysutils") && argc > 1) { argv++; argc--; n = argv[0]; }
-    if (!strcmp(n, "ps")) return ps();
+    if (!strcmp(n, "ps")) return ps(argc > 1 && !strcmp(argv[1], "-j"));
     if (!strcmp(n, "kill")) return kill_cmd(argc, argv);
     if (!strcmp(n, "free")) return free_cmd(0);
     if (!strcmp(n, "meminfo")) return free_cmd(1);

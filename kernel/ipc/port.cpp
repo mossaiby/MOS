@@ -2,6 +2,7 @@
 // lock (so interrupt handlers can send and receivers block without lost wake-ups).
 #include "ipc/ipc.h"
 #include "proc/process.h"
+#include "syscall/syscall.h"
 #include "sched/sched.h"
 #include "core/time.h"
 #include "mm/mm.h"
@@ -145,7 +146,7 @@ int port_send(int id, int sender_pid, const void* msg, uint32_t len) {
 }
 
 int port_recv(proc::Process* proc_, int id, void* buf, uint32_t cap, uint32_t timeout_ms, int* sender_pid) {
-    uint64_t deadline = timeout_ms == MOS_PORT_NOWAIT ? 0 : kern::uptime_ms() + timeout_ms;
+    uint64_t deadline = timeout_ms == MOS_PORT_NOWAIT || !timeout_ms ? 0 : sys::restart_deadline(timeout_ms);
     uint64_t f = sched::lock();
     for (;;) {
         Port* p = find_locked(id);

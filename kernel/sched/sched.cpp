@@ -450,6 +450,7 @@ void on_tick(arch::InterruptFrame* frame) {
             if (t->wake_tick > now) break;
             wake_thread_locked(t, t->state == State::Blocked ? 1 : 0);
         }
+        if (now >= proc::g_next_timer) proc::timers_expire_locked(now);
     }
     if ((c->idle_ticks + c->busy_ticks + (uint64_t)c->id * 7) % BALANCE_TICKS == 0) balance_locked(c->id);
     bool resched = false;

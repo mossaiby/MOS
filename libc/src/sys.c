@@ -81,20 +81,19 @@ int fstat(int fd, struct stat* st) {
 }
 
 int isatty(int fd) {
-    mos_stat m;
-    if (mos_syscall2(SYS_FSTAT, fd, &m) < 0) return 0;
-    return m.type == MOS_FT_DEV;
+    return mos_ioctl(fd, MOS_TTY_GET_RAW, 0) >= 0; /* other devices have no terminal ioctls */
 }
 
 
 unsigned sleep(unsigned s) {
-    mos_syscall1(SYS_SLEEP_MS, (long)s * 1000);
-    return 0;
+    long end = mos_syscall0(SYS_UPTIME_MS) + (long)s * 1000;
+    if (mos_syscall1(SYS_SLEEP_MS, (long)s * 1000) >= 0) return 0;
+    long left = end - mos_syscall0(SYS_UPTIME_MS); /* a handler ran */
+    return left > 0 ? (unsigned)((left + 999) / 1000) : 0;
 }
 
 int usleep(unsigned long us) {
-    mos_syscall1(SYS_SLEEP_MS, (us + 999) / 1000);
-    return 0;
+    return (int)R(mos_syscall1(SYS_SLEEP_MS, (us + 999) / 1000));
 }
 
 /* ---- dirent */
@@ -106,7 +105,7 @@ struct DIR {
 };
 
 DIR* opendir(const char* path) {
-    int fd = open(path, O_RDONLY | O_DIRECTORY);
+    int fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd < 0) return 0;
     DIR* d = (DIR*)calloc(1, sizeof(DIR));
     if (!d) { close(fd); errno = ENOMEM; return 0; }
@@ -154,9 +153,16 @@ int clock_gettime(int clk, struct timespec* ts) {
 }
 int nanosleep(const struct timespec* req, struct timespec* rem) {
     long ms = req->tv_sec * 1000 + (req->tv_nsec + 999999) / 1000000;
-    mos_syscall1(SYS_SLEEP_MS, ms);
-    if (rem) rem->tv_sec = rem->tv_nsec = 0;
-    return 0;
+    if (req->tv_sec < 0 || req->tv_nsec < 0 || req->tv_nsec > 999999999L) { errno = EINVAL; return -1; }
+    long end = mos_syscall0(SYS_UPTIME_MS) + ms;
+    long r = mos_syscall1(SYS_SLEEP_MS, ms);
+    if (rem) {
+        long left = r < 0 ? end - mos_syscall0(SYS_UPTIME_MS) : 0;
+        if (left < 0) left = 0;
+        rem->tv_sec = left / 1000;
+        rem->tv_nsec = left % 1000 * 1000000L;
+    }
+    return (int)R(r);
 }
 struct tm* gmtime(const time_t* t) {
     static struct tm tm;
@@ -206,6 +212,10 @@ size_t strftime(char* s, size_t max, const char* fmt, const struct tm* tm) {
 /* ---- MOS API */
 pid_t mos_spawn(const char* path, char* const argv[], char* const envp[], const int* stdio_fds, int flags) {
     return (pid_t)R(mos_syscall5(SYS_SPAWN, path, argv, envp ? envp : environ, flags, stdio_fds));
+}
+pid_t mos_spawn_group(const char* path, char* const argv[], char* const envp[], const int* stdio_fds, int flags,
+                      pid_t pgid) {
+    return (pid_t)R(__mos_syscall6(SYS_SPAWN, (long)path, (long)argv, (long)(envp ? envp : environ), flags, (long)stdio_fds, pgid));
 }
 pid_t waitpid(pid_t pid, int* status, int flags) { return (pid_t)R(mos_syscall3(SYS_WAITPID, pid, status, flags)); }
 pid_t wait(int* status) { return waitpid(-1, status, 0); }

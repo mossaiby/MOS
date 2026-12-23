@@ -224,7 +224,7 @@ int main(int argc, char** argv) {
     int stdio_fds[3] = {fds[1], fds[1], fds[1]};
     char path[128];
     snprintf(path, sizeof path, "%s%s", cmd[0][0] == '/' ? "" : "/bin/", cmd[0]);
-    g_child = mos_spawn(path, cmd, environ, stdio_fds, 0);
+    g_child = mos_spawn(path, cmd, environ, stdio_fds, MOS_SPAWN_SETSID | MOS_SPAWN_CTTY);
     close(fds[1]);
     if (g_child < 0) { perror("spawn"); return 1; }
     pthread_t t;

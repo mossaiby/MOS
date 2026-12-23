@@ -5,6 +5,7 @@
 #include "fs/file.h"
 #include "fs/vfs.h"
 #include "mm/mm.h"
+#include "core/time.h"
 #include "mos_common.h"
 
 namespace sys {
@@ -66,9 +67,80 @@ static int64_t sys_dup2(uint64_t oldfd, uint64_t newfd, uint64_t, uint64_t, uint
         sched::MutexGuard g(p->fd_lock);
         old = p->fds[newfd];
         p->fds[newfd] = f;
+        p->fd_cloexec &= ~(1ull << newfd);
     }
     fs::file_unref(old);
     return (int64_t)newfd;
+}
+
+static int64_t sys_fcntl(uint64_t fd, uint64_t cmd, uint64_t arg, uint64_t, uint64_t, uint64_t) {
+    proc::Process* p = proc::current();
+    FileRef r((int)fd);
+    if (!r.f) return -MOS_EBADF;
+    switch (cmd) {
+    case MOS_F_DUPFD:
+    case MOS_F_DUPFD_CLOEXEC: {
+        if (arg >= (uint64_t)proc::MAX_FDS) return -MOS_EINVAL;
+        fs::file_ref(r.f);
+        int n = proc::fd_alloc(p, r.f, (int)arg, cmd == MOS_F_DUPFD_CLOEXEC);
+        if (n < 0) fs::file_unref(r.f);
+        return n;
+    }
+    case MOS_F_GETFD: {
+        sched::MutexGuard g(p->fd_lock);
+        return p->fd_cloexec >> fd & 1 ? MOS_FD_CLOEXEC : 0;
+    }
+    case MOS_F_SETFD: {
+        sched::MutexGuard g(p->fd_lock);
+        if (arg & MOS_FD_CLOEXEC) p->fd_cloexec |= 1ull << fd;
+        else p->fd_cloexec &= ~(1ull << fd);
+        return 0;
+    }
+    case MOS_F_GETFL:
+        return r.f->flags & (MOS_O_ACCMODE | MOS_O_NONBLOCK | MOS_O_APPEND);
+    case MOS_F_SETFL: {
+        constexpr uint32_t CHANGEABLE = MOS_O_NONBLOCK | MOS_O_APPEND;
+        r.f->flags = (r.f->flags & ~CHANGEABLE) | ((uint32_t)arg & CHANGEABLE);
+        return 0;
+    }
+    }
+    return -MOS_EINVAL;
+}
+
+static int64_t sys_poll(uint64_t ufds, uint64_t n, uint64_t timeout, uint64_t, uint64_t, uint64_t) {
+    int ms = (int)timeout;
+    if (n > MOS_POLL_MAX) return -MOS_EINVAL;
+    if (n && !user_range_ok(ufds, n * sizeof(mos_pollfd), true)) return -MOS_EFAULT;
+    size_t bytes = n * sizeof(mos_pollfd);
+    auto* fds = (mos_pollfd*)mm::kmalloc(bytes + n * sizeof(fs::File*) + 1);
+    if (!fds) return -MOS_ENOMEM;
+    auto** files = (fs::File**)(fds + n);
+    if (n) user_memcpy(fds, (const void*)ufds, bytes);
+    proc::Process* p = proc::current();
+    for (uint64_t i = 0; i < n; i++) files[i] = fds[i].fd < 0 ? nullptr : proc::fd_get(p, fds[i].fd);
+    uint64_t end = ms > 0 ? restart_deadline((uint64_t)ms) : 0;
+    int64_t ready;
+    for (;;) {
+        uint64_t gen = fs::poll_generation(); // read before the scan: later changes end the wait
+        ready = 0;
+        for (uint64_t i = 0; i < n; i++) {
+            uint32_t want = (uint16_t)fds[i].events | MOS_POLLERR | MOS_POLLHUP, got = 0;
+            if (files[i]) got = (files[i]->ops->poll ? files[i]->ops->poll(files[i]) : MOS_POLLIN | MOS_POLLOUT) & want;
+            else if (fds[i].fd >= 0) got = MOS_POLLNVAL;
+            fds[i].revents = (int16_t)got;
+            ready += got != 0;
+        }
+        uint64_t now = kern::uptime_ms();
+        if (ready || !ms || (ms > 0 && now >= end)) break;
+        if (fs::poll_wait(gen, ms > 0 ? end - now : 0) == 2) {
+            ready = -MOS_EINTR;
+            break;
+        }
+    }
+    for (uint64_t i = 0; i < n; i++) fs::file_unref(files[i]);
+    if (ready >= 0 && n && copy_to_user((void*)ufds, fds, bytes) < 0) ready = -MOS_EFAULT;
+    mm::kfree(fds);
+    return ready;
 }
 
 static int64_t sys_ioctl(uint64_t fd, uint64_t req, uint64_t arg, uint64_t, uint64_t, uint64_t) {
@@ -117,6 +189,8 @@ void register_fd_syscalls() {
     register_syscall(SYS_CLOSE, sys_close);
     register_syscall(SYS_DUP2, sys_dup2);
     register_syscall(SYS_IOCTL, sys_ioctl);
+    register_syscall(SYS_FCNTL, sys_fcntl);
+    register_syscall(SYS_POLL, sys_poll);
     register_syscall(SYS_FSTAT, sys_fstat);
     register_syscall(SYS_SEEK, sys_seek);
     register_syscall(SYS_READDIR, sys_readdir);

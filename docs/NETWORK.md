@@ -61,4 +61,4 @@ host to `nc -l 7 -e` through a QEMU port forward.
 ## Limitations / plans
 
 Loopback interface, IPv6, IP fragmentation, multiple interfaces/routes,
-`select`/`poll`, VirtIO-net.
+VirtIO-net.

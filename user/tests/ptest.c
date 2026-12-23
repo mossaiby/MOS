@@ -1,4 +1,5 @@
-/* Process model tests: fork (copy-on-write), exec, wait status, POSIX signals.
+/* Process model tests: fork (copy-on-write), exec, wait status, POSIX signals,
+ * job control, timers, descriptor flags, poll.
  * Output: "PTEST name PASS|FAIL" lines, then "PTEST-DONE fail=N"; exit status = N. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -9,6 +10,8 @@
 #include <setjmp.h>
 #include <sys/wait.h>
 #include <sys/random.h>
+#include <sys/select.h>
+#include <poll.h>
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <grp.h>
@@ -277,16 +280,298 @@ static void test_default_actions(void) {
     CHECK("sigpipe_ignored_gives_epipe", write(fds[1], "x", 1) == -1 && errno == EPIPE);
     signal(SIGPIPE, SIG_DFL);
     close(fds[1]);
+}
 
-    // stop signals are ignored (no job control)
+/* ---- job control: stop, continue, process groups, sessions */
+static void test_stop_continue(void) {
+    int fds[2], st = 0;
+    pipe(fds);
+    pid_t pid = fork();
+    if (pid == 0) { // blocked in read() while stopped: the program must not notice
+        char c = 0;
+        _exit(read(fds[0], &c, 1) == 1 && c == 'k' ? 3 : 1);
+    }
+    mos_sleep_ms(30);
+    kill(pid, SIGSTOP);
+    CHECK("stop_reported_by_waitpid", waitpid(pid, &st, WUNTRACED) == pid && WIFSTOPPED(st) && WSTOPSIG(st) == SIGSTOP);
+    CHECK("stop_reported_once", waitpid(pid, &st, WUNTRACED | WNOHANG) == 0);
+    write(fds[1], "k", 1);
+    mos_sleep_ms(50);
+    CHECK("stopped_process_does_not_run", waitpid(pid, &st, WNOHANG) == 0);
+    kill(pid, SIGCONT);
+    CHECK("continue_reported", waitpid(pid, &st, WCONTINUED) == pid && (WIFCONTINUED(st) || WIFEXITED(st)));
+    if (WIFCONTINUED(st)) st = wait_status(pid);
+    CHECK("read_restarts_after_stop", WIFEXITED(st) && WEXITSTATUS(st) == 3);
+
+    // a busy process stops too, and SIGKILL ends it while it is stopped
     pid = fork();
+    if (pid == 0) for (;;) {}
+    kill(pid, SIGSTOP);
+    int stopped = waitpid(pid, &st, WUNTRACED) == pid && WIFSTOPPED(st);
+    kill(pid, SIGTERM); // stays pending
+    mos_sleep_ms(30);
+    stopped = stopped && waitpid(pid, &st, WNOHANG) == 0;
+    kill(pid, SIGKILL);
+    st = wait_status(pid);
+    CHECK("sigkill_ends_stopped_process", stopped && WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL);
+
+    // a sleep keeps its deadline: 1 s in total although 0.7 s of it were spent stopped
+    long t0 = mos_uptime_ms();
+    pid = fork();
+    if (pid == 0) _exit(mos_sleep_ms(1000) == 0 ? 0 : 1);
+    mos_sleep_ms(100);
+    kill(pid, SIGSTOP);
+    mos_sleep_ms(700);
+    kill(pid, SIGCONT);
+    st = wait_status(pid);
+    long dt = mos_uptime_ms() - t0;
+    CHECK("sleep_keeps_deadline_after_stop", st == 0 && dt >= 1000 && dt < 1700);
+}
+
+static void test_groups(void) {
+    int st;
+    pid_t a = fork();
+    if (a == 0) { setpgid(0, 0); for (;;) pause(); }
+    setpgid(a, a);
+    pid_t b = fork();
+    if (b == 0) for (;;) pause();
+    CHECK("setpgid_joins_group", setpgid(b, a) == 0 && getpgid(b) == a && getpgid(a) == a && getpgrp() != a);
+    errno = 0;
+    CHECK("setpgid_rejects_foreign_group", setpgid(b, 99999) == -1 && errno == EPERM);
+    CHECK("waitpid_group_filter", waitpid(-a, &st, WNOHANG) == 0 && waitpid(-getpid() - 5000, &st, WNOHANG) == -1);
+    killpg(a, SIGTERM);
+    int ended = 0;
+    for (int i = 0; i < 2; i++) ended += waitpid(-a, &st, 0) > 0 && WIFSIGNALED(st) && WTERMSIG(st) == SIGTERM;
+    CHECK("killpg_reaches_every_member", ended == 2);
+
+    pid_t pid = fork();
+    if (pid == 0) {
+        pid_t me = getpid();
+        int ok = setsid() == me && getsid(0) == me && getpgrp() == me && getsid(getppid()) != me;
+        ok = ok && setsid() == -1 && errno == EPERM && setpgid(0, 0) == -1;
+        // no one could continue this orphaned group: the terminal stop signal is ignored
+        kill(me, SIGTSTP);
+        _exit(ok ? 0 : 1);
+    }
+    CHECK("setsid_and_orphaned_group", wait_status(pid) == 0);
+}
+
+/* Session leader on a pty: background read -> SIGTTIN, foreground -> read, ^Z, ^C. */
+static int pty_session(int slave) {
+    int st;
+    char buf[16];
+    if (setsid() < 0 || mos_ioctl(slave, MOS_TTY_SET_CTTY, 0) || tcgetpgrp(slave) != getpid()) return 1;
+    signal(SIGTTOU, SIG_IGN);
+    pid_t pid = fork();
+    if (pid == 0) {
+        setpgid(0, 0);
+        int n = read(slave, buf, sizeof buf);
+        if (n != 3 || memcmp(buf, "hi\n", 3)) _exit(9);
+        write(slave, "got\n", 4);
+        for (;;) pause();
+    }
+    setpgid(pid, pid);
+    if (waitpid(pid, &st, WUNTRACED) != pid || !WIFSTOPPED(st) || WSTOPSIG(st) != SIGTTIN) return 2;
+    if (tcsetpgrp(slave, pid) || tcgetpgrp(slave) != pid) return 3;
+    kill(pid, SIGCONT);
+    write(slave, "ready\n", 6);
+    if (waitpid(pid, &st, WUNTRACED) != pid || !WIFSTOPPED(st) || WSTOPSIG(st) != SIGTSTP) return 4; // ^Z
+    kill(pid, SIGCONT);
+    write(slave, "again\n", 6);
+    if (waitpid(pid, &st, 0) != pid || !WIFSIGNALED(st) || WTERMSIG(st) != SIGINT) return 5;         // ^C
+    if (tcsetpgrp(slave, getpgrp())) return 6;
+    write(slave, "last\n", 5);
+    for (;;) pause(); // until the terminal hangs up
+}
+
+static int expect_output(int master, const char* s) {
+    static char all[1024];
+    static size_t len;
+    long end = mos_uptime_ms() + 10000;
+    for (;;) {
+        all[len] = 0;
+        char* hit = strstr(all, s);
+        if (hit) {
+            len -= (size_t)(hit - all) + strlen(s);
+            memmove(all, hit + strlen(s), len);
+            return 1;
+        }
+        struct pollfd p = {master, POLLIN, 0};
+        long left = end - mos_uptime_ms();
+        if (left <= 0 || poll(&p, 1, (int)left) <= 0 || len > sizeof all - 200) return 0;
+        ssize_t n = read(master, all + len, 100);
+        if (n <= 0) return 0;
+        len += (size_t)n;
+    }
+}
+
+static void test_terminal_jobs(void) {
+    int fds[2], st = 0;
+    CHECK("pty_open", mos_pty_open(fds) == 0 && isatty(fds[1]));
+    pid_t pid = fork();
+    if (pid == 0) {
+        close(fds[0]);
+        _exit(pty_session(fds[1]));
+    }
+    close(fds[1]);
+    int ok = expect_output(fds[0], "ready");
+    write(fds[0], "hi\r", 3);
+    ok = ok && expect_output(fds[0], "got");
+    write(fds[0], "\x1a", 1);
+    ok = ok && expect_output(fds[0], "again");
+    write(fds[0], "\x03", 1);
+    ok = ok && expect_output(fds[0], "last");
+    CHECK("terminal_foreground_background", ok);
+    close(fds[0]);
+    if (!ok) { mos_sleep_ms(200); kill(pid, SIGKILL); }
+    st = wait_status(pid);
+    if (WIFEXITED(st)) printf("  pty session failed at step %d\n", WEXITSTATUS(st));
+    CHECK("terminal_hangup_sighup", WIFSIGNALED(st) && WTERMSIG(st) == SIGHUP);
+}
+
+/* ---- timers, descriptor flags, poll */
+static void test_timers(void) {
+    set_handler(SIGALRM, on_signal, 0);
+    g_hits = 0;
+    alarm(100);
+    unsigned left = alarm(0);
+    CHECK("alarm_cancel_returns_rest", left >= 99 && left <= 101 && alarm(0) == 0);
+    long t0 = mos_uptime_ms();
+    alarm(1);
+    unsigned unslept = sleep(20);
+    long dt = mos_uptime_ms() - t0;
+    CHECK("alarm_interrupts_sleep", g_hits == 1 && g_last_sig == SIGALRM && dt >= 1000 && dt < 10000 && unslept > 9);
+
+    struct itimerval it = {{0, 20000}, {0, 20000}}, off = {{0, 0}, {0, 0}}, cur;
+    g_hits = 0;
+    t0 = mos_uptime_ms();
+    setitimer(ITIMER_REAL, &it, 0);
+    while (g_hits < 5 && mos_uptime_ms() - t0 < 10000) pause();
+    dt = mos_uptime_ms() - t0;
+    getitimer(ITIMER_REAL, &cur);
+    setitimer(ITIMER_REAL, &off, 0);
+    CHECK("itimer_repeats", g_hits >= 5 && dt >= 100 && cur.it_interval.tv_usec == 20000 && cur.it_value.tv_usec <= 21000);
+    signal(SIGALRM, SIG_DFL);
+
+    pid_t pid = fork();
+    if (pid == 0) {
+        struct itimerval once = {{0, 0}, {0, 10000}};
+        setitimer(ITIMER_REAL, &once, 0);
+        for (;;) {}
+    }
+    int st = wait_status(pid);
+    CHECK("sigalrm_default_terminates", WIFSIGNALED(st) && WTERMSIG(st) == SIGALRM);
+}
+
+static void test_restart(void) {
+    struct itimerval once = {{0, 0}, {0, 50000}};
+    int fds[2];
+    char c = 0;
+    pipe(fds);
+    pid_t pid = fork();
+    if (pid == 0) {
+        mos_sleep_ms(300);
+        write(fds[1], "r", 1);
+        _exit(0);
+    }
+    set_handler(SIGALRM, on_signal, SA_RESTART);
+    g_hits = 0;
+    setitimer(ITIMER_REAL, &once, 0);
+    ssize_t n = read(fds[0], &c, 1);
+    CHECK("sa_restart_resumes_read", n == 1 && c == 'r' && g_hits == 1);
+    wait_status(pid);
+    signal(SIGALRM, SIG_DFL);
+    close(fds[0]);
+    close(fds[1]);
+}
+
+static void test_descriptors(void) {
+    int p[2], q[2];
+    int ok = pipe2(p, O_CLOEXEC) == 0 && fcntl(p[0], F_GETFD) == FD_CLOEXEC && fcntl(p[1], F_GETFD) == FD_CLOEXEC;
+    pipe(q);
+    ok = ok && fcntl(q[0], F_GETFD) == 0;
+    CHECK("pipe2_cloexec", ok);
+    int f = open("/etc/passwd", O_RDONLY | O_CLOEXEC);
+    int d = fcntl(f, F_DUPFD, 40), e = fcntl(f, F_DUPFD_CLOEXEC, 40);
+    CHECK("fcntl_dupfd", d == 40 && e == 41 && fcntl(d, F_GETFD) == 0 && fcntl(e, F_GETFD) == FD_CLOEXEC &&
+                             fcntl(f, F_GETFD) == FD_CLOEXEC);
+    int k = dup2(f, 42);
+    fcntl(q[1], F_SETFD, FD_CLOEXEC);
+    pid_t pid = fork(); // fork keeps them all; exec closes f, e, p[0], p[1], q[1]
+    if (pid == 0) {
+        char a[7][8];
+        int v[7] = {f, e, p[0], p[1], q[1], q[0], k};
+        for (int i = 0; i < 7; i++) snprintf(a[i], sizeof a[i], "%d", v[i]);
+        execl("/bin/ptest", "ptest", "--fds", a[0], a[1], a[2], a[3], a[4], a[5], a[6], (char*)0);
+        _exit(99);
+    }
+    int st = wait_status(pid);
+    CHECK("exec_closes_cloexec_only", WIFEXITED(st) && WEXITSTATUS(st) == 0x60); // bits 5, 6 open
+    CHECK("fork_and_parent_keep_cloexec", fcntl(p[0], F_GETFD) == FD_CLOEXEC);
+    char c;
+    errno = 0;
+    ok = fcntl(q[0], F_SETFL, O_NONBLOCK) == 0 && (fcntl(q[0], F_GETFL) & O_NONBLOCK) && read(q[0], &c, 1) == -1 &&
+         errno == EAGAIN;
+    CHECK("fcntl_nonblock", ok);
+    errno = 0;
+    CHECK("fcntl_bad_fd", fcntl(63, F_GETFD) == -1 && errno == EBADF);
+    close(f); close(d); close(e); close(k);
+    close(p[0]); close(p[1]); close(q[0]); close(q[1]);
+}
+
+static int check_fds(int argc, char** argv) {
+    int open_mask = 0;
+    for (int i = 2; i < argc; i++)
+        if (fcntl(atoi(argv[i]), F_GETFD) >= 0) open_mask |= 1 << (i - 2);
+    return open_mask;
+}
+
+static void test_poll(void) {
+    int a[2], b[2];
+    char c;
+    pipe(a);
+    pipe(b);
+    struct pollfd p[4] = {{a[0], POLLIN, 0}, {b[0], POLLIN, 0}, {a[1], POLLOUT, 0}, {-1, POLLIN, 7}};
+    CHECK("poll_writable_and_ignored", poll(p, 4, 0) == 1 && p[2].revents == POLLOUT && !p[0].revents && !p[3].revents);
+    long t0 = mos_uptime_ms();
+    int r = poll(p, 2, 50);
+    long dt = mos_uptime_ms() - t0;
+    CHECK("poll_timeout", r == 0 && dt >= 50);
+    pid_t pid = fork();
     if (pid == 0) {
         mos_sleep_ms(50);
-        _exit(3);
+        write(b[1], "x", 1);
+        _exit(0);
     }
-    kill(pid, SIGSTOP);
-    st = wait_status(pid);
-    CHECK("sigstop_ignored", WIFEXITED(st) && WEXITSTATUS(st) == 3);
+    r = poll(p, 2, 10000);
+    CHECK("poll_wakes_on_data", r == 1 && p[1].revents == POLLIN && !p[0].revents);
+    wait_status(pid);
+    read(b[0], &c, 1);
+    close(b[1]);
+    CHECK("poll_hangup", poll(&p[1], 1, 10000) == 1 && p[1].revents == POLLHUP);
+    struct pollfd bad = {63, POLLIN, 0};
+    CHECK("poll_nval", poll(&bad, 1, -1) == 1 && bad.revents == POLLNVAL);
+
+    fd_set rd;
+    FD_ZERO(&rd);
+    FD_SET(a[0], &rd);
+    struct timeval tv = {0, 20000};
+    r = select(a[0] + 1, &rd, 0, 0, &tv);
+    int empty = r == 0 && !FD_ISSET(a[0], &rd);
+    write(a[1], "y", 1);
+    FD_SET(a[0], &rd);
+    r = select(a[0] + 1, &rd, 0, 0, 0);
+    CHECK("select_timeout_and_ready", empty && r == 1 && FD_ISSET(a[0], &rd));
+    read(a[0], &c, 1);
+
+    set_handler(SIGALRM, on_signal, SA_RESTART); // poll reports EINTR even so
+    struct itimerval once = {{0, 0}, {0, 30000}};
+    setitimer(ITIMER_REAL, &once, 0);
+    errno = 0;
+    r = poll(p, 1, 10000);
+    CHECK("poll_eintr", r == -1 && errno == EINTR);
+    signal(SIGALRM, SIG_DFL);
+    close(a[0]); close(a[1]); close(b[0]);
 }
 
 static void test_eintr_and_sigchld(void) {
@@ -588,6 +873,7 @@ static void test_affinity(void) {
 
 int main(int argc, char** argv) {
     if (argc > 1 && !strcmp(argv[1], "--addr")) return print_addresses();
+    if (argc > 1 && !strcmp(argv[1], "--fds")) return check_fds(argc, argv);
     setvbuf(stdout, 0, _IONBF, 0); // forked children must not re-flush buffered output
     test_fork_basic();
     test_cow();
@@ -596,6 +882,13 @@ int main(int argc, char** argv) {
     test_handlers();
     test_fault_signal();
     test_default_actions();
+    test_stop_continue();
+    test_groups();
+    test_terminal_jobs();
+    test_timers();
+    test_restart();
+    test_descriptors();
+    test_poll();
     test_eintr_and_sigchld();
     test_layout();
     test_affinity();

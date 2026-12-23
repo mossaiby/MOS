@@ -29,9 +29,9 @@ static int user_path(uint64_t upath, char* out, size_t n) {
 static int64_t sys_open(uint64_t upath, uint64_t flags, uint64_t mode, uint64_t, uint64_t, uint64_t) {
     PATH(path, upath);
     fs::File* f;
-    int r = fs::open(path, (uint32_t)flags & ~fs::O_EXEC_CHECK, (uint32_t)mode, &f);
+    int r = fs::open(path, (uint32_t)flags & ~(fs::O_EXEC_CHECK | MOS_O_CLOEXEC), (uint32_t)mode, &f);
     if (r) return r;
-    int fd = proc::fd_alloc(proc::current(), f);
+    int fd = proc::fd_alloc(proc::current(), f, 0, flags & MOS_O_CLOEXEC);
     if (fd < 0) fs::file_unref(f);
     return fd;
 }
@@ -104,13 +104,17 @@ static int64_t sys_getcwd(uint64_t ubuf, uint64_t n, uint64_t, uint64_t, uint64_
     return r < 0 ? r : (int64_t)len;
 }
 
-static int64_t sys_pipe(uint64_t ufds, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+static int64_t sys_pipe2(uint64_t ufds, uint64_t flags, uint64_t, uint64_t, uint64_t, uint64_t) {
+    if (flags & ~(uint64_t)(MOS_O_CLOEXEC | MOS_O_NONBLOCK)) return -MOS_EINVAL;
+    bool cloexec = flags & MOS_O_CLOEXEC;
     fs::File *r, *w;
     int e = fs::pipe_create(&r, &w);
     if (e) return e;
+    r->flags |= flags & MOS_O_NONBLOCK;
+    w->flags |= flags & MOS_O_NONBLOCK;
     proc::Process* p = proc::current();
-    int fds[2] = {proc::fd_alloc(p, r), -1};
-    if (fds[0] >= 0) fds[1] = proc::fd_alloc(p, w);
+    int fds[2] = {proc::fd_alloc(p, r, 0, cloexec), -1};
+    if (fds[0] >= 0) fds[1] = proc::fd_alloc(p, w, 0, cloexec);
     if (fds[0] < 0 || fds[1] < 0) {
         if (fds[0] >= 0) proc::fd_close(p, fds[0]);
         else fs::file_unref(r);
@@ -123,6 +127,10 @@ static int64_t sys_pipe(uint64_t ufds, uint64_t, uint64_t, uint64_t, uint64_t, u
         return -MOS_EFAULT;
     }
     return 0;
+}
+
+static int64_t sys_pipe(uint64_t ufds, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+    return sys_pipe2(ufds, 0, 0, 0, 0, 0); // the old call has one argument: rsi is undefined
 }
 
 void register_fs_syscalls() {
@@ -140,6 +148,7 @@ void register_fs_syscalls() {
     register_syscall(SYS_ACCESS, sys_access);
     register_syscall(SYS_GETCWD, sys_getcwd);
     register_syscall(SYS_PIPE, sys_pipe);
+    register_syscall(SYS_PIPE2, sys_pipe2);
 }
 
 } // namespace sys

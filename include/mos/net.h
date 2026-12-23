@@ -7,6 +7,7 @@
 #define MOS_SOCK_STREAM 1
 #define MOS_SOCK_DGRAM 2
 #define MOS_SOCK_NONBLOCK 0x800
+#define MOS_SOCK_CLOEXEC 0x80000
 
 /* sockaddr_in: port and address in network byte order */
 typedef struct {

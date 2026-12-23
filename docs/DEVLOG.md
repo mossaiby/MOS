@@ -263,3 +263,22 @@ The laptop's 14-inch 1080p panel made the 13 px UI text look thin and soft, and 
 - **Console font unchanged:** tools/mkfont builds the 8x16 console font with the same
   rasteriser. It sets `mgui_ttf_plain`, so the hint and the coverage curve are off and its
   thresholded output stays byte-for-byte the same.
+
+### Job control, timers, close-on-exec and poll
+
+- **Kernel:** process groups, sessions, controlling terminals, stop/continue, `setitimer`,
+  `fcntl`, `pipe2` and `poll` (system calls 98-105; the ABI only grew). Interrupted calls are
+  now restarted: without that, ^Z followed by `fg` would have made a blocked `cat` fail with
+  EINTR.
+- **Shell:** every interactive pipeline is a job in its own group: `^Z`, `&`, `jobs`, `fg`,
+  `bg`, `wait`, `kill %N`. `a & b` now runs both commands; `&` used to swallow the rest of the line
+  as arguments. ^C reaches the whole pipeline instead of its last process.
+- **Programs:** `nc` is one `poll` loop instead of two threads, `ps -j` shows groups and
+  sessions, `isatty` no longer says yes to `/dev/null`.
+- **Bugs found on the way:** ^C checked permissions against whichever process the keyboard
+  interrupt happened to interrupt, so it could be refused; it is now sent by the kernel without
+  a check. Closing the terminal side of a pty woke the master before dropping the reference,
+  which could leave the master's reader asleep. An interrupted pipe write returned EAGAIN.
+- **Tests:** ptest grew by the job-control, timer, descriptor and poll checks, and the shell
+  session drives real ^Z/bg/fg. The runner now runs its independent parts at the same time,
+  each on its own copy of the image; boots that depend on each other stay in sequence.

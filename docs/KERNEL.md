@@ -135,37 +135,65 @@ caller's system-call frame with RAX = 0, with the caller's FPU state and FS base
 destroys the process's windows and old address space, resets caught signals
 to the default (ignored ones stay ignored), clears FS base and FPU state and
 rewrites the system-call frame to enter the new program. File descriptors are
-kept (there is no close-on-exec flag). Only single-threaded processes may exec
+kept unless marked close-on-exec (`O_CLOEXEC`, `pipe2`, `SOCK_CLOEXEC`,
+`fcntl(F_SETFD)`). Only single-threaded processes may exec
 (EBUSY otherwise).
 
 Wait status uses the POSIX layout: `(code & 0xff) << 8` for a normal exit,
-the signal number for a process terminated by a signal (`<sys/wait.h>`).
+the signal number for a process terminated by a signal, `(sig << 8) | 0x7f` for
+a stopped child (WUNTRACED) and 0xffff for a continued one (WCONTINUED).
 
 ### Signals (`kernel/proc/signal.cpp`)
 
 - Linux numbering, 31 signals; one pending set per process (non-queued, last
   siginfo wins), a blocked mask per thread, dispositions per process.
 - Generation: `kill(pid, sig)` (sig 0 probes), CPU exceptions (synchronous,
-  delivered to the faulting thread; terminate if blocked or not caught), ^C on
-  a terminal (SIGINT to the foreground process), SIGCHLD on child exit, SIGPIPE
+  delivered to the faulting thread; terminate if blocked or not caught), ^C, ^Z and
+  ^\\ on a terminal (SIGINT, SIGTSTP, SIGQUIT to the foreground process group),
+  SIGCHLD when a child exits, stops or continues, `alarm`/`setitimer`, SIGPIPE
   on writing to a pipe without readers. Ignored signals are discarded at
   generation. SIGKILL and SIGSTOP cannot be caught or blocked.
 - Generation interrupts one thread that does not block the signal: blocking
   calls (pipe/TTY/socket reads, waitpid, sleep, futex, GUI events, sigsuspend)
-  return EINTR. SA_RESTART is accepted but not implemented.
+  return EINTR. The dispatcher then restarts the call by moving the user's rip back
+  onto the system-call instruction: always when no handler ran (the process was stopped
+  and continued), and for reads, writes, waits and socket calls when the handler has
+  SA_RESTART. Timed calls keep their original deadline across a restart. Sleeps, `poll`
+  and `sigsuspend` report EINTR after any handler.
 - Delivery happens on every return to user mode (end of a system call, and
   after interrupts/exceptions taken in user mode, so a busy thread sees a signal
-  within one timer tick). Default actions: terminate (exit code 128+sig) or
-  ignore (SIGCHLD, SIGURG, SIGWINCH, SIGCONT and — since there is no job
-  control — the stop signals).
+  within one timer tick). Default actions: terminate (exit code 128+sig), stop
+  (SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU) or ignore (SIGCHLD, SIGURG, SIGWINCH, SIGCONT).
 - Handler frame: below the red zone the kernel pushes a `mos_ucontext`
   (general registers, rip/rflags/rsp, old mask, FXSAVE image, siginfo) and the
   restorer address, then enters `handler(sig, &info, &uc)` with a clean FPU
   state and the action's mask plus the signal blocked (unless SA_NODEFER).
   The libc restorer issues `SYS_SIGRETURN`, which validates and restores the
   context (canonical rip/rsp, user selectors, sanitised RFLAGS and MXCSR).
-- Not implemented: process groups/sessions and job control, `sigaltstack`,
-  real-time signals, `alarm`/interval timers, SA_RESTART.
+- Not implemented: `sigaltstack`, real-time signals, ITIMER_VIRTUAL/ITIMER_PROF.
+
+### Job control and timers (`kernel/proc/jobs.cpp`, `kernel/drivers/console.cpp`)
+
+- Every process has a process group and a session, inherited by fork and spawn.
+  `setpgid`, `setsid`, `kill(-pgid)` and `waitpid(-pgid)` follow POSIX. `SYS_SPAWN` can
+  place the child into a group and hand that group the terminal before it runs, so a
+  shell needs no fork and there is no start-up race.
+- A stopped process has `Process::stopped` set; its threads leave their blocking calls and
+  park on the way back to user mode until SIGCONT or SIGKILL. An orphaned group (no
+  parent in the same session outside it) ignores the terminal stop signals.
+- A terminal belongs to one session and has a foreground group. A read from a background
+  group sends it SIGTTIN; changing the terminal's mode or foreground group sends SIGTTOU;
+  background output is allowed. When the session leader exits, the foreground group and
+  stopped jobs get SIGHUP and SIGCONT; closing a pty's master also sends SIGHUP to the leader.
+- ITIMER_REAL has 1 ms resolution. The CPU 0 tick compares one global "next expiry" and
+  scans the process list only when it is due.
+
+### poll
+
+`FileOps::poll` returns the ready bits of a descriptor (regular files have none and are
+always ready). All waiters share one queue with a generation counter: anything that can
+make a descriptor ready calls `fs::poll_notify`, and each waiter rescans its set. The
+counter is read before the scan, so no change is lost. `select` is built on `poll` in libc.
 
 System call ABI (stable, see `include/mos/syscall.h`): `syscall` with RAX =
 number, arguments in RDI, RSI, RDX, R10, R8, R9; result in RAX, negative

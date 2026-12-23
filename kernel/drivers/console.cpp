@@ -39,7 +39,7 @@ struct Tty {
     char line[512];                // cooked-mode line being edited
     size_t line_len;
     bool raw;
-    int fg_pid;
+    int sid, fg_pgid;              // session it controls and foreground process group (0: none)
     sched::WaitQueue readers;
     bool is_console;
     // pty only
@@ -47,9 +47,11 @@ struct Tty {
     sched::WaitQueue master_readers;
     int refs;                      // open master + slave files
     bool master_open;
+    ListNode link;                 // g_ptys
 };
 
 static Tty g_console = {};
+static List g_ptys;                // scheduler lock
 static void (*g_output_hook)(const char*, size_t);
 
 // Output from the terminal side (program writes, echo).
@@ -65,6 +67,7 @@ static void tty_output(Tty* t, const char* s, size_t n) {
         t->out.push(s[i]);
     }
     sched::wake_all_locked(&t->master_readers);
+    fs::poll_notify_locked();
     sched::unlock(f);
 }
 
@@ -73,17 +76,17 @@ void set_output_hook(void (*hook)(const char*, size_t)) { g_output_hook = hook; 
 
 static void tty_input(Tty* t, char c) {
     uint64_t f = sched::lock();
-    if (c == 3 && !t->raw) { // ^C sends SIGINT to the foreground process
-        int pid = t->fg_pid;
+    if (!t->raw && (c == 3 || c == 26 || c == 28)) { // ^C ^Z ^\\: signal the foreground group
         t->line_len = 0;
+        proc::signal_group_locked(t->fg_pgid, c == 3 ? MOS_SIGINT : c == 26 ? MOS_SIGTSTP : MOS_SIGQUIT);
         sched::unlock(f);
-        if (pid > 0) proc::send_signal(pid, MOS_SIGINT, MOS_SI_KERNEL);
-        tty_output(t, "^C\n", 3);
+        tty_output(t, c == 3 ? "^C\n" : c == 26 ? "^Z\n" : "^\\\n", 3);
         return;
     }
     if (t->raw) {
         t->in.push(c);
         sched::wake_all_locked(&t->readers);
+        fs::poll_notify_locked();
         sched::unlock(f);
         return;
     }
@@ -103,11 +106,13 @@ static void tty_input(Tty* t, char c) {
         echo[0] = '\n';
         en = 1;
         sched::wake_all_locked(&t->readers);
+        fs::poll_notify_locked();
     } else if (c == 4) { // ^D: flush line, EOF if empty
         for (size_t i = 0; i < t->line_len; i++) t->in.push(t->line[i]);
         if (!t->line_len) t->in.push(4);
         t->line_len = 0;
         sched::wake_all_locked(&t->readers);
+        fs::poll_notify_locked();
     } else if ((uint8_t)c >= 32 && t->line_len < sizeof t->line - 1) {
         t->line[t->line_len++] = c;
         echo[0] = c;
@@ -126,6 +131,10 @@ static int64_t tty_read(fs::File* f, void* buf, size_t n) {
     Tty* t = (Tty*)f->priv;
     char* out = (char*)buf;
     uint64_t fl = sched::lock();
+    if (int e = proc::tty_background_locked(t->sid, t->fg_pgid, MOS_SIGTTIN)) { // background read
+        sched::unlock(fl);
+        return e;
+    }
     while (t->in.avail() == 0) {
         if (!t->is_console && !t->master_open) { sched::unlock(fl); return 0; }
         if (f->flags & MOS_O_NONBLOCK) { sched::unlock(fl); return -MOS_EAGAIN; }
@@ -154,10 +163,26 @@ static int64_t tty_write(fs::File* f, const void* buf, size_t n) {
 
 static int tty_ioctl(fs::File* f, uint64_t req, uint64_t arg) {
     Tty* t = (Tty*)f->priv;
+    if (req == IOCTL_TTY_SET_FG || req == IOCTL_TTY_SET_CTTY || req == fs::IOCTL_TTY_SET_RAW) {
+        proc::Process* p = proc::current();
+        int r = 0;
+        uint64_t fl = sched::lock();
+        if (req == IOCTL_TTY_SET_CTTY) {
+            if (t->sid != p->sid && (p->sid != p->pid || !acquire_locked(f, p->sid, p->pgid))) r = -MOS_EPERM;
+        } else if (req == IOCTL_TTY_SET_FG && p->sid != t->sid) {
+            r = -MOS_ENOTTY; // not this process's controlling terminal
+        } else if ((r = proc::tty_background_locked(t->sid, t->fg_pgid, MOS_SIGTTOU)) == 0) {
+            if (req == fs::IOCTL_TTY_SET_RAW) t->raw = arg != 0;
+            else if (proc::group_in_session_locked((int)arg, t->sid)) t->fg_pgid = (int)arg;
+            else r = -MOS_EPERM;
+        }
+        sched::unlock(fl);
+        return r;
+    }
     switch (req) {
-    case fs::IOCTL_TTY_SET_RAW: t->raw = arg != 0; return 0;
     case fs::IOCTL_TTY_GET_RAW: return t->raw ? 1 : 0;
-    case IOCTL_TTY_SET_FG: t->fg_pid = (int)arg; return 0;
+    case IOCTL_TTY_GET_FG: return t->sid && t->sid == proc::current()->sid ? t->fg_pgid : -MOS_ENOTTY;
+    case IOCTL_TTY_GET_SID: return t->sid ? t->sid : -MOS_ENOTTY;
     }
     return -MOS_ENOTTY;
 }
@@ -172,19 +197,64 @@ static int tty_stat(fs::File*, mos_stat* st) {
 static void pty_release(Tty* t) {
     uint64_t f = sched::lock();
     bool dead = --t->refs == 0;
+    if (dead) g_ptys.remove(&t->link);
+    else { // the other side sees the hang-up
+        sched::wake_all_locked(&t->master_readers);
+        sched::wake_all_locked(&t->readers);
+        fs::poll_notify_locked();
+    }
     sched::unlock(f);
     if (dead) mm::kfree(t);
 }
 
 static void slave_close(fs::File* f) {
     Tty* t = (Tty*)f->priv;
-    if (!t->is_console) {
-        sched::wake_all(&t->master_readers);
-        pty_release(t);
-    }
+    if (!t->is_console) pty_release(t);
 }
 
-static const fs::FileOps g_tty_ops = {tty_read, tty_write, nullptr, nullptr, tty_stat, tty_ioctl, slave_close};
+static uint32_t tty_poll(fs::File* f) {
+    Tty* t = (Tty*)f->priv;
+    uint32_t r = MOS_POLLOUT;
+    uint64_t fl = sched::lock();
+    if (t->in.avail()) r |= MOS_POLLIN;
+    if (!t->is_console && !t->master_open) r |= MOS_POLLHUP | MOS_POLLIN;
+    sched::unlock(fl);
+    return r;
+}
+
+static const fs::FileOps g_tty_ops = {tty_read, tty_write, nullptr, nullptr, tty_stat, tty_ioctl, slave_close, tty_poll};
+
+// ---- job control
+template <typename F> static void for_each_tty(F fn) {
+    fn(&g_console);
+    list_for_each(n, g_ptys) fn(container_of(n, Tty, link));
+}
+
+bool acquire_locked(fs::File* f, int sid, int pgid) {
+    if (f->ops != &g_tty_ops) return false;
+    Tty* t = (Tty*)f->priv;
+    bool taken = t->sid != 0;
+    for_each_tty([&](Tty* o) { taken |= o->sid == sid; }); // one terminal per session
+    if (taken) return false;
+    t->sid = sid;
+    t->fg_pgid = pgid;
+    return true;
+}
+
+void hand_over_locked(int sid, int from_pgid, int pgid) {
+    for_each_tty([&](Tty* t) { if (t->sid == sid && t->fg_pgid == from_pgid) t->fg_pgid = pgid; });
+}
+
+void session_ended_locked(int sid) {
+    for_each_tty([&](Tty* t) {
+        if (t->sid != sid) return;
+        proc::signal_group_locked(t->fg_pgid, MOS_SIGHUP);
+        proc::signal_group_locked(t->fg_pgid, MOS_SIGCONT);
+        t->sid = t->fg_pgid = 0;
+        t->raw = false;
+        t->line_len = 0;
+    });
+}
 
 fs::File* open() {
     g_console.is_console = true;
@@ -225,18 +295,36 @@ static void master_close(fs::File* f) {
     Tty* t = (Tty*)f->priv;
     uint64_t fl = sched::lock();
     t->master_open = false;
+    if (t->sid) { // hang up: the session leader and the foreground job
+        if (proc::Process* leader = proc::find_locked(t->sid)) proc::post_signal_locked(leader, MOS_SIGHUP, nullptr);
+        if (t->fg_pgid != t->sid) proc::signal_group_locked(t->fg_pgid, MOS_SIGHUP);
+        proc::signal_group_locked(t->fg_pgid, MOS_SIGCONT);
+    }
     sched::wake_all_locked(&t->readers);
     sched::unlock(fl);
     pty_release(t);
 }
 
-static const fs::FileOps g_master_ops = {master_read, master_write, nullptr, nullptr, master_stat, nullptr, master_close};
+static uint32_t master_poll(fs::File* f) {
+    Tty* t = (Tty*)f->priv;
+    uint32_t r = MOS_POLLOUT;
+    uint64_t fl = sched::lock();
+    if (t->out.avail()) r |= MOS_POLLIN;
+    if (t->refs < 2) r |= MOS_POLLHUP;
+    sched::unlock(fl);
+    return r;
+}
+
+static const fs::FileOps g_master_ops = {master_read, master_write, nullptr, nullptr, master_stat, nullptr, master_close, master_poll};
 
 int pty_open(fs::File** master, fs::File** slave) {
     Tty* t = (Tty*)mm::kcalloc(1, sizeof(Tty));
     if (!t) return -MOS_ENOMEM;
     t->refs = 2;
     t->master_open = true;
+    uint64_t fl = sched::lock();
+    g_ptys.push_back(&t->link);
+    sched::unlock(fl);
     *master = fs::file_new(&g_master_ops, t, MOS_O_RDWR, MOS_FT_PIPE);
     *slave = fs::file_new(&g_tty_ops, t, MOS_O_RDWR, MOS_FT_DEV);
     return 0;
@@ -250,6 +338,7 @@ static void serial_irq(arch::InterruptFrame*) {
 
 void init() {
     g_console.is_console = true;
+    g_ptys.init();
     arch::set_handler(arch::VEC_IRQ_BASE + 4, serial_irq);
     arch::outb(0x3F8 + 1, 0x01); // UART: interrupt on received data
     arch::ioapic_route_isa(4, arch::VEC_IRQ_BASE + 4, 0);

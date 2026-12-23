@@ -1,5 +1,6 @@
 /* MOS shell: line editing with history, quoting, $VAR expansion, pipes (|),
- * redirection (< > >>), background jobs (&), command lists (;), builtins and scripts.
+ * redirection (< > >>), command lists (;), builtins and scripts. Interactive shells run
+ * every pipeline as a job in its own process group: & ^Z jobs fg bg wait kill %N.
  *   sh              interactive
  *   sh -c "cmd"     run one command line
  *   sh FILE         run a script */
@@ -23,6 +24,7 @@
 
 static int g_status;
 static int g_interactive;
+static int g_eof_typed; /* ^D, as opposed to a terminal that went away */
 static char* g_hist[HIST];
 static int g_hist_n;
 
@@ -69,7 +71,7 @@ static int read_line(char* buf, int cap) {
             len = 0;
             break;
         } else if (c == 4) { /* ^D */
-            if (len == 0) { out("\n"); mos_ioctl(0, MOS_TTY_SET_RAW, 0); return -1; }
+            if (len == 0) { g_eof_typed = 1; out("\n"); mos_ioctl(0, MOS_TTY_SET_RAW, 0); return -1; }
         } else if (c == 21) { /* ^U */
             while (len) { len--; out("\b \b"); }
         } else if (c == 27) { /* ESC [ A/B: history */
@@ -118,6 +120,8 @@ typedef struct {
     cmd_t cmds[MAX_CMDS];
     int n;
     int background;
+    const char* text; /* source, for the job list */
+    int text_len;
 } pipeline_t;
 
 static char g_store[MAX_LINE * 4];
@@ -154,6 +158,7 @@ static void expand_var(const char** p) {
 static int parse(const char** line, pipeline_t* pl) {
     memset(pl, 0, sizeof *pl);
     const char* p = *line;
+    pl->text = p;
     cmd_t* c = &pl->cmds[0];
     pl->n = 1;
     char** redirect = 0;
@@ -166,7 +171,12 @@ static int parse(const char** line, pipeline_t* pl) {
             p++;
             continue;
         }
-        if (*p == '&') { pl->background = 1; p++; continue; }
+        if (*p == '&') { /* ends the pipeline, like ';' */
+            pl->background = 1;
+            p++;
+            while (*p == ' ' || *p == '\t') p++;
+            break;
+        }
         if (*p == '<') { redirect = &c->in; p++; continue; }
         if (*p == '>') {
             p++;
@@ -210,6 +220,7 @@ static int parse(const char** line, pipeline_t* pl) {
             c->argv[c->argc++] = word;
         }
     }
+    pl->text_len = (int)(p - *line);
     if (*p == ';') p++;
     if (*p == '#') while (*p) p++;
     *line = p;
@@ -243,14 +254,272 @@ static int find_program(const char* name, char* out, size_t n) {
 
 static int run_script(const char* path);
 
+/* ------------------------------------------------------------ jobs */
+#define MAX_JOBS 16
+enum { RUNNING, STOPPED, DONE };
+typedef struct {
+    int used;
+    pid_t pgid;                 /* also the pid of its first process */
+    pid_t pids[MAX_CMDS];
+    int state[MAX_CMDS];
+    int n;
+    int status;                 /* wait status of the last process, or the stop status */
+    int seq;                    /* most recently used job = current job */
+    int raw;                    /* terminal mode when it stopped */
+    char text[64];
+} job_t;
+static job_t g_jobs[MAX_JOBS];  /* job N is g_jobs[N-1] */
+static int g_job_control, g_seq, g_exit_warned;
+static pid_t g_pgid, g_orig_pgid;
+
+/* Take the terminal: own process group in the foreground; stop signals ignored. */
+static void job_control_init(void) {
+    mos_ioctl(0, MOS_TTY_SET_CTTY, 0); /* only succeeds for a session leader without one */
+    if ((g_orig_pgid = tcgetpgrp(0)) < 0) return; /* not our terminal: no job control */
+    for (int tries = 0; tcgetpgrp(0) != getpgrp(); tries++) {
+        if (tries == 20) return; /* nobody can bring us to the foreground (orphaned group) */
+        kill(0, SIGTTIN);        /* started in the background: stop until fg */
+    }
+    g_orig_pgid = getpgrp();
+    signal(SIGINT, SIG_IGN);
+    signal(SIGQUIT, SIG_IGN);
+    signal(SIGTSTP, SIG_IGN);
+    signal(SIGTTIN, SIG_IGN);
+    signal(SIGTTOU, SIG_IGN);
+    setpgid(0, 0);              /* fails for a session leader, which already leads its group */
+    g_pgid = getpgrp();
+    g_job_control = tcsetpgrp(0, g_pgid) == 0;
+}
+
+static int job_state(const job_t* j) { /* running if any process runs, else stopped if any is */
+    int st = DONE;
+    for (int i = 0; i < j->n; i++) {
+        if (j->state[i] == RUNNING) return RUNNING;
+        if (j->state[i] == STOPPED) st = STOPPED;
+    }
+    return st;
+}
+
+static job_t* job_new(const pipeline_t* pl) {
+    for (int i = 0; i < MAX_JOBS; i++) {
+        job_t* j = &g_jobs[i];
+        if (j->used) continue;
+        memset(j, 0, sizeof *j);
+        int n = pl->text_len;
+        const char* s = pl->text;
+        while (n && (*s == ' ' || *s == '\t')) { s++; n--; }
+        while (n && strchr(" \t&", s[n - 1])) n--;
+        snprintf(j->text, sizeof j->text, "%.*s", n, s);
+        j->used = 1;
+        j->seq = ++g_seq;
+        return j;
+    }
+    return 0;
+}
+
+static job_t* job_current(void) {
+    job_t* best = 0;
+    for (int i = 0; i < MAX_JOBS; i++)
+        if (g_jobs[i].used && (!best || g_jobs[i].seq > best->seq)) best = &g_jobs[i];
+    return best;
+}
+
+/* "%N", "%%", "%+" or a missing argument (the current job). */
+static job_t* job_arg(const char* who, const char* a) {
+    job_t* j = 0;
+    if (!a || !strcmp(a, "%") || !strcmp(a, "%%") || !strcmp(a, "%+")) j = job_current();
+    else {
+        int n = atoi(*a == '%' ? a + 1 : a);
+        if (n >= 1 && n <= MAX_JOBS && g_jobs[n - 1].used) j = &g_jobs[n - 1];
+    }
+    if (!j) fprintf(stderr, "%s: %s: no such job\n", who, a ? a : "current");
+    return j;
+}
+
+static void job_print(const job_t* j) {
+    int st = job_state(j);
+    char what[32] = "Running";
+    if (st == STOPPED) strcpy(what, "Stopped");
+    else if (st == DONE && WIFSIGNALED(j->status)) snprintf(what, sizeof what, "%s", strsignal_name(WTERMSIG(j->status)));
+    else if (st == DONE && WEXITSTATUS(j->status)) snprintf(what, sizeof what, "Exit %d", WEXITSTATUS(j->status));
+    else if (st == DONE) strcpy(what, "Done");
+    printf("[%d]%c %-10s %s\n", (int)(j - g_jobs) + 1, j == job_current() ? '+' : ' ', what, j->text);
+}
+
+/* Record a wait status reported for pid. */
+static void job_update(pid_t pid, int status) {
+    for (int k = 0; k < MAX_JOBS; k++) {
+        job_t* j = &g_jobs[k];
+        for (int i = 0; j->used && i < j->n; i++) {
+            if (j->pids[i] != pid || j->state[i] == DONE) continue;
+            j->state[i] = WIFSTOPPED(status) ? STOPPED : WIFCONTINUED(status) ? RUNNING : DONE;
+            if (WIFSTOPPED(status) || (i == j->n - 1 && !WIFCONTINUED(status))) j->status = status;
+            return;
+        }
+    }
+}
+
+/* Before a prompt: collect state changes; report jobs that finished or stopped. */
+static void jobs_notify(void) {
+    int before[MAX_JOBS], st;
+    pid_t pid;
+    for (int i = 0; i < MAX_JOBS; i++) before[i] = job_state(&g_jobs[i]);
+    while ((pid = waitpid(-1, &st, WNOHANG | WUNTRACED | WCONTINUED)) > 0) job_update(pid, st);
+    for (int i = 0; i < MAX_JOBS; i++) {
+        job_t* j = &g_jobs[i];
+        if (!j->used) continue;
+        int now = job_state(j);
+        if (now != before[i] && now != RUNNING) job_print(j);
+        if (now == DONE) j->used = 0;
+    }
+}
+
+/* Wait until a foreground job finishes or stops, then take the terminal back. */
+static void job_foreground(job_t* j) {
+    int st;
+    while (job_state(j) == RUNNING) {
+        pid_t pid = waitpid(-j->pgid, &st, WUNTRACED);
+        if (pid > 0) job_update(pid, st);
+        else if (errno != EINTR) { /* nothing left to wait for */
+            for (int i = 0; i < j->n; i++) j->state[i] = DONE;
+        }
+    }
+    tcsetpgrp(0, g_pgid);
+    j->raw = mos_ioctl(0, MOS_TTY_GET_RAW, 0) == 1;
+    mos_ioctl(0, MOS_TTY_SET_RAW, 0); /* the program may have been killed in raw mode */
+    st = j->status;
+    if (job_state(j) == STOPPED) {
+        g_status = 128 + WSTOPSIG(st);
+        j->seq = ++g_seq;
+        job_print(j);
+        return;
+    }
+    g_status = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
+    if (WIFSIGNALED(st) && WTERMSIG(st) != SIGINT && WTERMSIG(st) != SIGPIPE)
+        fprintf(stderr, "%s\n", strsignal_name(WTERMSIG(st)));
+    j->used = 0;
+}
+
+static void job_continue(job_t* j, int foreground) {
+    for (int i = 0; i < j->n; i++)
+        if (j->state[i] == STOPPED) j->state[i] = RUNNING;
+    j->seq = ++g_seq;
+    if (foreground) {
+        puts(j->text);
+        fflush(stdout);
+        if (j->raw) mos_ioctl(0, MOS_TTY_SET_RAW, 1);
+        tcsetpgrp(0, j->pgid);
+    } else {
+        printf("[%d] %s &\n", (int)(j - g_jobs) + 1, j->text);
+    }
+    kill(-j->pgid, SIGCONT);
+    if (foreground) job_foreground(j);
+}
+
+static volatile sig_atomic_t g_interrupted;
+static void on_interrupt(int sig) { (void)sig; g_interrupted = 1; }
+
+/* jobs fg bg wait, and kill with a %N argument. Returns 1 if handled. */
+static int job_builtin(cmd_t* c) {
+    const char* n = c->argv[0];
+    const char* arg = c->argc > 1 ? c->argv[1] : 0;
+    int is_kill = 0;
+    if (!strcmp(n, "kill"))
+        for (int i = 1; i < c->argc; i++) is_kill |= c->argv[i][0] == '%';
+    if (strcmp(n, "jobs") && strcmp(n, "fg") && strcmp(n, "bg") && strcmp(n, "wait") && !is_kill) return 0;
+    g_status = 0;
+    if (!g_job_control) {
+        if (!strcmp(n, "wait") || !strcmp(n, "jobs")) return 1; /* background programs are detached */
+        fprintf(stderr, "%s: no job control in this shell\n", n);
+        g_status = 1;
+        return 1;
+    }
+    if (!strcmp(n, "jobs")) {
+        int st;
+        pid_t pid;
+        while ((pid = waitpid(-1, &st, WNOHANG | WUNTRACED | WCONTINUED)) > 0) job_update(pid, st);
+        for (int i = 0; i < MAX_JOBS; i++) {
+            if (!g_jobs[i].used) continue;
+            job_print(&g_jobs[i]);
+            if (job_state(&g_jobs[i]) == DONE) g_jobs[i].used = 0;
+        }
+        return 1;
+    }
+    if (is_kill) {
+        int sig = SIGTERM;
+        for (int i = 1; i < c->argc; i++) {
+            const char* a = c->argv[i];
+            if (i == 1 && *a == '-') {
+                a++;
+                if (!strncmp(a, "SIG", 3)) a += 3;
+                sig = isdigit((unsigned char)*a) ? atoi(a) : 0;
+                for (int k = 1; k < NSIG && !sig; k++)
+                    if (!strcmp(strsignal_name(k) + 3, a)) sig = k;
+                if (!sig) { fprintf(stderr, "kill: %s: unknown signal\n", c->argv[i]); g_status = 1; return 1; }
+                continue;
+            }
+            pid_t target = atoi(a);
+            job_t* j = 0;
+            if (*a == '%') {
+                if (!(j = job_arg("kill", a))) { g_status = 1; continue; }
+                target = -j->pgid;
+            }
+            if (kill(target, sig)) { perror("kill"); g_status = 1; }
+            else if (j && job_state(j) == STOPPED && (sig == SIGTERM || sig == SIGHUP)) kill(target, SIGCONT);
+        }
+        return 1;
+    }
+    if (!strcmp(n, "wait")) { /* for one job, or for all running ones; ^C ends the wait */
+        job_t* only = arg ? job_arg("wait", arg) : 0;
+        if (arg && !only) { g_status = 127; return 1; }
+        struct sigaction sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sa_handler = on_interrupt; /* no SA_RESTART: waitpid returns */
+        sigaction(SIGINT, &sa, 0);
+        g_interrupted = 0;
+        for (int i = 0; i < MAX_JOBS; i++) {
+            job_t* j = &g_jobs[i];
+            int st;
+            if (!j->used || (only && j != only)) continue;
+            while (job_state(j) == RUNNING) {
+                pid_t pid = waitpid(-j->pgid, &st, WUNTRACED);
+                if (pid <= 0) break;
+                job_update(pid, st);
+            }
+            if (g_interrupted) break;
+            if (job_state(j) != DONE) continue;
+            if (only) g_status = WIFEXITED(j->status) ? WEXITSTATUS(j->status) : 128 + WTERMSIG(j->status);
+            j->used = 0;
+        }
+        signal(SIGINT, SIG_IGN);
+        if (g_interrupted) g_status = 128 + SIGINT;
+        return 1;
+    }
+    job_t* j = job_arg(n, arg);
+    if (!j) g_status = 1;
+    else job_continue(j, n[0] == 'f');
+    return 1;
+}
+
 static void help(void) {
     puts("MOS shell builtins:\n"
          "  cd [dir]  pwd  exit [code]  export NAME=VALUE  unset NAME  set  help  clear\n"
          "  run PROG [ARGS]   start a program detached in the background\n"
          "  source FILE       run a script in this shell\n"
+         "  jobs  fg [%N]  bg [%N]  wait [%N]  kill [-SIG] %N   (^Z stops the running program)\n"
          "Syntax: cmd args | cmd > file >> file < file & ; 'quotes' \"$VAR\" $? ~\n"
          "Programs in /bin: ls cat cp mv rm mkdir rmdir touch echo ps kill free meminfo cpuinfo uname\n"
          "                  sleep wc grep head env hexdump poweroff (and more: ls /bin)");
+}
+
+/* The first exit with stopped jobs only warns (they are hung up when the shell ends). */
+static int exit_blocked(void) {
+    int stopped = 0;
+    for (int i = 0; i < MAX_JOBS; i++) stopped |= g_jobs[i].used && job_state(&g_jobs[i]) == STOPPED;
+    if (!stopped || g_exit_warned) return 0;
+    g_exit_warned = 2;
+    fputs("There are stopped jobs.\n", stderr);
+    return 1;
 }
 
 /* Returns 1 if handled as a builtin. */
@@ -273,7 +542,9 @@ static int builtin(cmd_t* c) {
         return 1;
     }
     if (!strcmp(n, "exit")) {
+        if (exit_blocked()) { g_status = 1; return 1; }
         fflush(stdout);
+        if (g_job_control) tcsetpgrp(0, g_orig_pgid);
         exit(c->argc > 1 ? atoi(c->argv[1]) : g_status);
     }
     if (!strcmp(n, "export")) {
@@ -302,6 +573,7 @@ static int builtin(cmd_t* c) {
         g_status = c->argc > 1 ? run_script(c->argv[1]) : 1;
         return 1;
     }
+    if (job_builtin(c)) return 1;
     if (!strcmp(n, "run")) {
         if (c->argc < 2) { fputs("usage: run PROG [ARGS]\n", stderr); g_status = 1; return 1; }
         char path[256];
@@ -310,7 +582,7 @@ static int builtin(cmd_t* c) {
             g_status = 127;
             return 1;
         }
-        pid_t pid = mos_spawn(path, c->argv + 1, environ, 0, MOS_SPAWN_DETACH);
+        pid_t pid = mos_spawn_group(path, c->argv + 1, environ, 0, MOS_SPAWN_DETACH | (g_job_control ? MOS_SPAWN_PGROUP : 0), 0);
         if (pid < 0) perror("run");
         else printf("[started %s, pid %d]\n", c->argv[1], pid);
         g_status = pid < 0;
@@ -325,6 +597,9 @@ static int execute(pipeline_t* pl) {
     int npids = 0;
     int prev_read = -1;
     int failed = 0;
+    job_t* job = g_job_control ? job_new(pl) : 0;
+    if (g_job_control && !job) { fputs("sh: too many jobs\n", stderr); return g_status = 1; }
+    int flags = job ? MOS_SPAWN_PGROUP | (pl->background ? 0 : MOS_SPAWN_FOREGROUND) : pl->background ? MOS_SPAWN_DETACH : 0;
     for (int i = 0; i < pl->n; i++) {
         cmd_t* c = &pl->cmds[i];
         int fds[3] = {0, 1, 2};
@@ -355,12 +630,16 @@ static int execute(pipeline_t* pl) {
         if (!failed) {
             c->argv[c->argc] = 0;
             fflush(stdout);
-            pid_t pid = mos_spawn(path, c->argv, environ, fds, pl->background ? MOS_SPAWN_DETACH : 0);
+            pid_t pid = mos_spawn_group(path, c->argv, environ, fds, flags, job ? job->pgid : 0);
             if (pid < 0) {
                 fprintf(stderr, "sh: %s: %s\n", c->argv[0], strerror(errno));
                 failed = 1;
             } else {
                 pids[npids++] = pid;
+                if (job) {
+                    if (!job->pgid) job->pgid = pid;
+                    job->pids[job->n++] = pid;
+                }
             }
         }
         for (int k = 0; k < ntc; k++) close(to_close[k]);
@@ -368,20 +647,26 @@ static int execute(pipeline_t* pl) {
         if (failed) break;
     }
     if (prev_read >= 0) close(prev_read);
+    if (job && !npids) job->used = 0;
     if (pl->background) {
-        for (int i = 0; i < npids; i++) printf("[%d]\n", pids[i]);
-        return 0;
+        if (job && npids) printf("[%d] %d\n", (int)(job - g_jobs) + 1, pids[npids - 1]);
+        else for (int i = 0; i < npids; i++) printf("[%d]\n", pids[i]);
+        return failed ? g_status : (g_status = 0);
     }
-    if (npids) mos_ioctl(0, MOS_TTY_SET_FG, pids[npids - 1]);
-    for (int i = 0; i < npids; i++) {
-        int st = 0;
-        if (waitpid(pids[i], &st, 0) > 0 && i == npids - 1) {
-            g_status = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
-            if (WIFSIGNALED(st) && WTERMSIG(st) != SIGINT && WTERMSIG(st) != SIGPIPE)
-                fprintf(stderr, "%s\n", strsignal_name(WTERMSIG(st)));
+    if (job) {
+        int before = g_status;
+        if (npids) job_foreground(job);
+        if (failed) g_status = before; /* e.g. 127: a later command was not found */
+    } else {
+        for (int i = 0; i < npids; i++) {
+            int st = 0;
+            if (waitpid(pids[i], &st, 0) > 0 && i == npids - 1) {
+                g_status = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
+                if (WIFSIGNALED(st) && WTERMSIG(st) != SIGINT && WTERMSIG(st) != SIGPIPE)
+                    fprintf(stderr, "%s\n", strsignal_name(WTERMSIG(st)));
+            }
         }
     }
-    mos_ioctl(0, MOS_TTY_SET_FG, 0);
     if (failed && g_status == 0) g_status = 1;
     return g_status;
 }
@@ -420,12 +705,19 @@ int main(int argc, char** argv) {
     if (argc > 2 && !strcmp(argv[1], "-c")) return run_line(argv[2]);
     if (argc > 1) return run_script(argv[1]);
     g_interactive = isatty(0);
+    if (g_interactive) job_control_init();
     char line[MAX_LINE];
     for (;;) {
+        if (g_job_control) jobs_notify();
+        if (g_exit_warned) g_exit_warned--; /* the warning holds for the next command only */
         if (g_interactive) prompt();
         int n = read_line(line, sizeof line);
-        if (n < 0) break;
+        if (n < 0) {
+            if (g_eof_typed && exit_blocked()) { g_eof_typed = 0; continue; }
+            break;
+        }
         run_line(line);
     }
+    if (g_job_control) tcsetpgrp(0, g_orig_pgid);
     return g_status;
 }

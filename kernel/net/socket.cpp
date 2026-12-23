@@ -51,6 +51,7 @@ void udp_deliver(ip4 src, uint16_t sport, uint16_t dport, const uint8_t* data, s
         u->queue.push_back(&d->link);
         u->qlen++;
         u->cv.broadcast();
+        fs::poll_notify();
         return;
     }
 }
@@ -59,7 +60,7 @@ static bool interrupted() { return proc::interrupted(); }
 
 static int64_t udp_recv(UdpSocket* u, uint8_t* out, size_t len, bool nonblock, bool peek, ip4* src, uint16_t* sport,
                         uint32_t timeout_ms = 0) {
-    uint64_t deadline = kern::uptime_ms() + timeout_ms;
+    uint64_t deadline = timeout_ms ? sys::restart_deadline(timeout_ms) : 0;
     while (u->queue.empty()) {
         if (nonblock) return -MOS_EAGAIN;
         if (timeout_ms) {
@@ -126,7 +127,14 @@ static void s_close(fs::File* f) {
     mm::kfree(s);
 }
 
-static const fs::FileOps g_sock_ops = {s_read, s_write, nullptr, nullptr, s_stat, nullptr, s_close};
+static uint32_t s_poll(fs::File* f) {
+    Socket* s = sock_of(f);
+    sched::MutexGuard g(g_lock);
+    if (s->type == MOS_SOCK_STREAM) return s->tcb ? tcp_poll(s->tcb) : MOS_POLLHUP | MOS_POLLOUT;
+    return MOS_POLLOUT | (s->udp && !s->udp->queue.empty() ? MOS_POLLIN : 0);
+}
+
+static const fs::FileOps g_sock_ops = {s_read, s_write, nullptr, nullptr, s_stat, nullptr, s_close, s_poll};
 
 static Socket* get_socket(int fd, fs::File** fout) {
     fs::File* f = proc::fd_get(proc::current(), fd);
@@ -171,7 +179,7 @@ static int64_t sys_socket(uint64_t domain, uint64_t type, uint64_t, uint64_t, ui
     s->type = t;
     fs::File* f = fs::file_new(&g_sock_ops, s, MOS_O_RDWR | (type & MOS_SOCK_NONBLOCK ? MOS_O_NONBLOCK : 0), MOS_FT_PIPE);
     if (!f) { mm::kfree(s); return -MOS_ENOMEM; }
-    int fd = proc::fd_alloc(proc::current(), f);
+    int fd = proc::fd_alloc(proc::current(), f, 0, type & MOS_SOCK_CLOEXEC);
     if (fd < 0) fs::file_unref(f);
     return fd;
 }
@@ -228,7 +236,10 @@ static int64_t sys_connect(uint64_t fd, uint64_t uaddr, uint64_t, uint64_t, uint
         r.s->udp->connected = true;
         return 0;
     }
-    if (r.s->tcb) return -MOS_EINVAL;
+    if (r.s->tcb) { // a second call reports how a non-blocking or interrupted connect went
+        if (r.s->tcb->state == TcpState::Listen) return -MOS_EINVAL;
+        return tcp_connect_wait(r.s->tcb, r.f->flags & MOS_O_NONBLOCK);
+    }
     r.s->tcb = tcp_create();
     if (!r.s->tcb) return -MOS_ENOMEM;
     return tcp_connect(r.s->tcb, ip, port, r.s->bound_port, r.f->flags & MOS_O_NONBLOCK);

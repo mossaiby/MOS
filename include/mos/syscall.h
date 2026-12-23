@@ -105,6 +105,15 @@
 #define SYS_UMASK         95   /* (mask) -> old mask */
 #define SYS_ACCESS        96   /* (path, MOS_R_OK|MOS_W_OK|MOS_X_OK or 0) with the real ids */
 #define SYS_KLOG          97   /* (from, buf, len, uint64_t* next) -> bytes of the kernel log ring */
+/* process groups, sessions, timers, descriptors */
+#define SYS_SETPGID       98   /* (pid or 0, pgid or 0) */
+#define SYS_GETPGID       99   /* (pid or 0) */
+#define SYS_SETSID        100  /* new session and process group; -> sid */
+#define SYS_GETSID        101  /* (pid or 0) */
+#define SYS_SETITIMER     102  /* (MOS_ITIMER_REAL, const mos_itimer* new or 0, mos_itimer* old or 0) */
+#define SYS_POLL          103  /* (mos_pollfd*, n, int timeout_ms; negative = forever) -> ready count */
+#define SYS_FCNTL         104  /* (fd, MOS_F_*, arg) */
+#define SYS_PIPE2         105  /* (int fds[2], MOS_O_CLOEXEC | MOS_O_NONBLOCK) */
 #define SYS_COUNT         112
 
 /* error codes (returned negated) */
@@ -160,6 +169,37 @@
 #define MOS_O_APPEND  0x400
 #define MOS_O_NONBLOCK 0x800
 #define MOS_O_DIRECTORY 0x10000
+#define MOS_O_CLOEXEC 0x80000    /* descriptor flag: closed by execve */
+
+/* fcntl commands */
+#define MOS_F_DUPFD  0
+#define MOS_F_GETFD  1
+#define MOS_F_SETFD  2
+#define MOS_F_GETFL  3
+#define MOS_F_SETFL  4           /* changes MOS_O_NONBLOCK and MOS_O_APPEND only */
+#define MOS_F_DUPFD_CLOEXEC 1030
+#define MOS_FD_CLOEXEC 1
+
+/* poll */
+#define MOS_POLLIN   0x001
+#define MOS_POLLPRI  0x002       /* never reported */
+#define MOS_POLLOUT  0x004
+#define MOS_POLLERR  0x008       /* always reported, like HUP and NVAL */
+#define MOS_POLLHUP  0x010
+#define MOS_POLLNVAL 0x020
+#define MOS_POLL_MAX 256         /* descriptors per call */
+typedef struct {
+    int32_t fd;                  /* negative: entry ignored */
+    int16_t events;
+    int16_t revents;
+} mos_pollfd;
+
+/* interval timers */
+#define MOS_ITIMER_REAL 0        /* SIGALRM; wall-clock, 1 ms resolution */
+typedef struct {
+    uint64_t interval_us;        /* 0: one shot */
+    uint64_t value_us;           /* time to the next expiry; 0 disarms */
+} mos_itimer;
 
 /* mmap prot / flags */
 #define MOS_PROT_READ  1
@@ -176,13 +216,17 @@
 
 /* waitpid flags */
 #define MOS_WNOHANG 1
+#define MOS_WUNTRACED 2          /* also report stopped children */
+#define MOS_WCONTINUED 8         /* also report continued children */
 
 /* Wait status (as returned by waitpid): POSIX layout.
- * exited normally: (code & 0xff) << 8; terminated by a signal: signal number (1..127). */
+ * exited normally: (code & 0xff) << 8; terminated by a signal: signal number (1..127);
+ * stopped: (signal << 8) | 0x7f; continued: 0xffff. */
 #define MOS_WSTATUS_EXIT(code) (((code) & 0xff) << 8)
+#define MOS_WSTATUS_STOP(sig)  (((sig) << 8) | 0x7f)
+#define MOS_WSTATUS_CONT       0xffff
 
-/* Signals (Linux numbering). Stop/continue signals are accepted but MOS has no job
- * control: their default action is to ignore them. */
+/* Signals (Linux numbering). */
 #define MOS_SIGHUP    1
 #define MOS_SIGINT    2
 #define MOS_SIGQUIT   3
@@ -224,7 +268,7 @@
 #define MOS_SA_SIGINFO   0x00000004
 #define MOS_SA_RESTORER  0x04000000
 #define MOS_SA_ONSTACK   0x08000000
-#define MOS_SA_RESTART   0x10000000   /* accepted; MOS always returns EINTR */
+#define MOS_SA_RESTART   0x10000000   /* interrupted read/write/wait... calls resume after the handler */
 #define MOS_SA_NODEFER   0x40000000
 #define MOS_SA_RESETHAND 0x80000000
 
@@ -269,6 +313,10 @@ typedef struct {
 
 /* spawn flags */
 #define MOS_SPAWN_DETACH 1   /* do not keep as child of caller */
+#define MOS_SPAWN_PGROUP 2   /* join process group arg 6 (0: a new group led by the child) */
+#define MOS_SPAWN_FOREGROUND 4 /* with PGROUP: the group gets the terminal before the child runs */
+#define MOS_SPAWN_SETSID 8   /* new session */
+#define MOS_SPAWN_CTTY   16  /* with SETSID: the child's stdin becomes its controlling terminal */
 
 /* file types (mos_stat.type) */
 #define MOS_FT_FILE 1
@@ -328,7 +376,7 @@ typedef struct {
     int32_t pid;
     int32_t ppid;
     uint32_t threads;
-    uint32_t state;      /* 0 running, 1 zombie */
+    uint32_t state;      /* 0 running, 1 zombie, 2 stopped */
     uint64_t mem_pages;
     uint64_t cpu_ticks;
     char name[32];

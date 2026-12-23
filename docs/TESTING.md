@@ -2,6 +2,9 @@
 
 `make test` runs everything and writes `build/<cfg>/test-report.md`
 (snapshot: [TEST_REPORT.md](TEST_REPORT.md)). The runner is `tests/run_tests.py`.
+It runs the host tests, the boot chains, the RAM-disk boot, the shell session and the power-cut
+test at the same time, within a budget of virtual CPUs (3/4 of the host's threads, at most 12).
+A boot counts as hung when its log does not grow for 90 seconds.
 
 ## Levels
 
@@ -22,7 +25,7 @@
 | RAM-disk boot | runner | the same machine with the image on the NVMe disk only: OVMF boots it, MOS cannot drive it, and the root file system must be the loader's RAM copy (`rd0`); not part of the persistence chain |
 | USB input | runner + kernel | `usb_hid_reports` prints `USB-INPUT-READY`; the runner injects a key press and a tablet move through QMP (`input-send-event`); the kernel checks the decoded key and position. UHCI boots put the keyboard behind a hub too |
 | Power-cut recovery | runner | the normal image is killed (`SIGKILL` of QEMU) 0.5–6.5 s into a shell session that copies, renames and deletes files; after each cut the host tool recovers and checks a copy, then MOS boots the crashed disk (journal replay, kernel check with 0 problems, shell prompt); 4 cuts on one disk |
-| Reboot persistence | runner | eight test boots (IDE smp1, IDE smp4, virtio, AHCI, e1000e, q35, UEFI, laptop over USB storage) share one disk image; the on-disk boot counter must advance each time |
+| Reboot persistence | runner | three chains of test boots (IDE smp1, IDE smp4, virtio, AHCI; e1000e, q35; UEFI, laptop over USB storage) each share one disk image; the on-disk boot counter must advance from boot to boot |
 
 ## QEMU configuration used by tests
 

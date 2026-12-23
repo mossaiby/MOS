@@ -35,7 +35,7 @@ static void parse(char* line) {
 }
 
 static void start(entry* e) {
-    e->pid = mos_spawn(e->argv[0], e->argv, environ, 0, e->respawn ? 0 : MOS_SPAWN_DETACH);
+    e->pid = mos_spawn(e->argv[0], e->argv, environ, 0, (e->respawn ? 0 : MOS_SPAWN_DETACH) | MOS_SPAWN_SETSID);
     if (e->pid < 0) fprintf(stderr, "init: cannot start %s\n", e->argv[0]);
 }
 

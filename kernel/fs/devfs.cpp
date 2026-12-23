@@ -19,8 +19,8 @@ static int dev_stat(File*, mos_stat* st) {
     st->mode = 0666;
     return 0;
 }
-static const FileOps g_null = {null_read, null_write, nullptr, nullptr, dev_stat, nullptr, nullptr};
-static const FileOps g_zero = {zero_read, null_write, nullptr, nullptr, dev_stat, nullptr, nullptr};
+static const FileOps g_null = {null_read, null_write, nullptr, nullptr, dev_stat, nullptr, nullptr, nullptr};
+static const FileOps g_zero = {zero_read, null_write, nullptr, nullptr, dev_stat, nullptr, nullptr, nullptr};
 
 static const char* const k_names[] = {"console", "null", "zero"};
 static constexpr int N = 3;
@@ -42,7 +42,7 @@ static int dir_stat(File*, mos_stat* st) {
     st->mode = 0755;
     return 0;
 }
-static const FileOps g_dir = {nullptr, nullptr, nullptr, dir_readdir, dir_stat, nullptr, nullptr};
+static const FileOps g_dir = {nullptr, nullptr, nullptr, dir_readdir, dir_stat, nullptr, nullptr, nullptr};
 
 static int find(const char* rel) {
     for (int i = 0; i < N; i++)
