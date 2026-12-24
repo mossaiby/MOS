@@ -19,7 +19,17 @@ struct Socket {
     Tcb* tcb;
     UdpSocket* udp;
     uint16_t bound_port;
+    ListNode bound_link;    // in g_bound_tcp while a stream socket holds bound_port
 };
+
+// TCP sockets that are bound but may have no TCB on the port yet (not listening or connected)
+static List g_bound_tcp;
+
+static bool tcp_port_taken(uint16_t port) {
+    if (tcp_port_in_use(port)) return true;
+    list_for_each(n, g_bound_tcp) if (container_of(n, Socket, bound_link)->bound_port == port) return true;
+    return false;
+}
 
 bool udp_port_in_use(uint16_t port) {
     list_for_each(n, g_udp) if (container_of(n, UdpSocket, link)->lport == port) return true;
@@ -31,7 +41,7 @@ uint16_t alloc_ephemeral_port(bool tcp) {
         uint16_t p = g_next_port++;
         if (g_next_port == 0) g_next_port = 49152;
         if (p < 49152) continue;
-        if (tcp ? !tcp_port_in_use(p) : !udp_port_in_use(p)) return p;
+        if (tcp ? !tcp_port_taken(p) : !udp_port_in_use(p)) return p;
     }
     return 0;
 }
@@ -117,6 +127,7 @@ static void s_close(fs::File* f) {
     Socket* s = sock_of(f);
     {
         sched::MutexGuard g(g_lock);
+        if (s->bound_link.linked()) g_bound_tcp.remove(&s->bound_link);
         if (s->tcb) tcp_close(s->tcb);
         if (s->udp) {
             g_udp.remove(&s->udp->link);
@@ -216,8 +227,11 @@ static int64_t sys_bind(uint64_t fd, uint64_t uaddr, uint64_t, uint64_t, uint64_
         if (r.s->udp) return -MOS_EINVAL;
         return make_udp(r.s, port);
     }
-    if (port && tcp_port_in_use(port)) return -MOS_EADDRINUSE;
+    if (r.s->bound_port || r.s->tcb) return -MOS_EINVAL; // already bound
+    if (port && tcp_port_taken(port)) return -MOS_EADDRINUSE;
     r.s->bound_port = port ? port : alloc_ephemeral_port(true);
+    if (!r.s->bound_port) return -MOS_EADDRINUSE;
+    g_bound_tcp.push_back(&r.s->bound_link);
     return 0;
 }
 
@@ -269,9 +283,22 @@ static int64_t sys_accept(uint64_t fd, uint64_t uaddr, uint64_t, uint64_t, uint6
         rport = c->rport;
     }
     Socket* s = (Socket*)mm::kcalloc(1, sizeof(Socket));
+    if (!s) {
+        sched::MutexGuard g(g_lock);
+        tcp_close(c);
+        return -MOS_ENOMEM;
+    }
     s->type = MOS_SOCK_STREAM;
     s->tcb = c;
     fs::File* f = fs::file_new(&g_sock_ops, s, MOS_O_RDWR, MOS_FT_PIPE);
+    if (!f) {
+        {
+            sched::MutexGuard g(g_lock);
+            tcp_close(c);
+        }
+        mm::kfree(s);
+        return -MOS_ENOMEM;
+    }
     int nfd = proc::fd_alloc(proc::current(), f);
     if (nfd < 0) {
         fs::file_unref(f);

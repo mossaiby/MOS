@@ -64,6 +64,7 @@ static void scan_mbr(BlockDevice* d) {
             if (!parts[i].type || !parts[i].count) continue;
             if ((uint64_t)parts[i].lba + parts[i].count > d->sectors) continue;
             auto* p = (BlockDevice*)mm::kcalloc(1, sizeof(BlockDevice));
+            if (!p) break;
             kern::ksnprintf(p->name, sizeof p->name, "%sp%d", d->name, i + 1);
             p->sectors = parts[i].count;
             p->part_type = parts[i].type;

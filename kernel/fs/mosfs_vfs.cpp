@@ -50,7 +50,43 @@ struct Volume {
     uint64_t clock;
     int dirty;
     uint64_t hits, misses, flushes, block_writes, device_writes;
+    // open inodes with their open counts: an open file keeps its inode after unlink
+    struct OpenIno { uint32_t ino, count; };
+    OpenIno* open;
+    int nopen, capopen;
 };
+
+static Volume::OpenIno* open_find(Volume* v, uint32_t ino) {
+    for (int i = 0; i < v->nopen; i++)
+        if (v->open[i].ino == ino) return &v->open[i];
+    return nullptr;
+}
+
+static bool open_ref(Volume* v, uint32_t ino) {
+    if (auto* o = open_find(v, ino)) {
+        o->count++;
+        return true;
+    }
+    if (v->nopen == v->capopen) {
+        int cap = v->capopen ? v->capopen * 2 : 32;
+        auto* n = (Volume::OpenIno*)mm::krealloc(v->open, cap * sizeof(Volume::OpenIno));
+        if (!n) return false;
+        v->open = n;
+        v->capopen = cap;
+    }
+    v->open[v->nopen++] = {ino, 1};
+    return true;
+}
+
+// Returns true when this was the last open of the inode.
+static bool open_unref(Volume* v, uint32_t ino) {
+    auto* o = open_find(v, ino);
+    if (!o || --o->count) return false;
+    *o = v->open[--v->nopen];
+    return true;
+}
+
+static int vol_in_use(void* ctx, uint32_t ino) { return open_find((Volume*)ctx, ino) != nullptr; }
 
 static Volume* g_volumes[8];
 static int g_nvolumes;
@@ -261,7 +297,15 @@ static int mf_stat(File* f, mos_stat* st) {
     return r;
 }
 
-static void mf_close(File* f) { mm::kfree(f->priv); }
+static void mf_close(File* f) {
+    auto* mf = (MFile*)f->priv;
+    {
+        sched::MutexGuard g(mf->v->lock);
+        // the last close of a file that lost all its names frees it
+        if (open_unref(mf->v, mf->ino)) mosfs_release(&mf->v->fs, mf->ino);
+    }
+    mm::kfree(mf);
+}
 
 static const FileOps g_file_ops = {mf_read, mf_write, mf_seek, mf_readdir, mf_stat, nullptr, mf_close, nullptr};
 
@@ -376,11 +420,16 @@ static int m_open(Mount* m, const char* rel, uint32_t flags, uint32_t mode, File
     }
     auto* mf = (MFile*)mm::kcalloc(1, sizeof(MFile));
     if (!mf) return -MOS_ENOMEM;
+    if (!open_ref(v, ino)) {
+        mm::kfree(mf);
+        return -MOS_ENOMEM;
+    }
     mf->v = v;
     mf->ino = ino;
     mf->dir = dir;
     File* f = file_new(&g_file_ops, mf, flags & ~O_EXEC_CHECK, dir ? MOS_FT_DIR : MOS_FT_FILE);
     if (!f) {
+        open_unref(v, ino);
         mm::kfree(mf);
         return -MOS_ENOMEM;
     }
@@ -568,7 +617,7 @@ int mosfs_mount_device(const char* prefix, const char* blockdev) {
     v->sortbuf = (CacheEntry**)mm::kcalloc(CACHE_BLOCKS, sizeof(CacheEntry*));
     v->mergebuf = (uint8_t*)mm::kmalloc_aligned(MERGE_BLOCKS * MOSFS_BLOCK_SIZE, 16);
     if (!v->sortbuf || !v->mergebuf) return -MOS_ENOMEM;
-    mosfs_dev d = {v, vol_read, vol_write, vol_now, mm::kmalloc, mm::kfree, vol_write_data, vol_sync};
+    mosfs_dev d = {v, vol_read, vol_write, vol_now, mm::kmalloc, mm::kfree, vol_write_data, vol_sync, vol_in_use};
     bool was_clean;
     {
         mosfs_super sb;
@@ -582,6 +631,8 @@ int mosfs_mount_device(const char* prefix, const char* blockdev) {
     }
     if (v->fs.replayed) kern::kprintf("[mosfs] %s: journal replayed %lu transaction(s)\n", blockdev, v->fs.replayed);
     if (!was_clean || v->fs.replayed) {
+        int orphans = mosfs_reclaim_orphans(&v->fs); // files that were open (unlinked) at the crash
+        if (orphans > 0) kern::kprintf("[mosfs] %s: freed %d orphaned inode(s)\n", blockdev, orphans);
         int problems = mosfs_check(&v->fs, report, nullptr);
         kern::kprintf("[mosfs] %s: check after unclean shutdown: %d problem(s)\n", blockdev, problems);
     }
@@ -610,13 +661,14 @@ uint64_t raw_now(void*) { return 0; }
 // Is `path` present with `len` bytes of `data` in what is on the disk right now (no cache)?
 int on_disk(const char* path, const void* data, size_t len) {
     mosfs view;
-    mosfs_dev d = {nullptr, raw_read, raw_drop, raw_now, mm::kmalloc, mm::kfree, nullptr, nullptr};
+    mosfs_dev d = {nullptr, raw_read, raw_drop, raw_now, mm::kmalloc, mm::kfree, nullptr, nullptr, nullptr};
     if (mosfs_mount(&view, &d)) return -1;
     uint32_t ino;
     int r = mosfs_lookup(&view, path, &ino);
     if (r == 0) {
         uint8_t* back = (uint8_t*)mm::kmalloc(len + 1);
-        r = mosfs_read(&view, ino, 0, back, len + 1) == (int64_t)len && !memcmp(back, data, len) ? 1 : -2;
+        if (!back) r = -2;
+        else r = mosfs_read(&view, ino, 0, back, len + 1) == (int64_t)len && !memcmp(back, data, len) ? 1 : -2;
         mm::kfree(back);
     } else {
         r = 0;

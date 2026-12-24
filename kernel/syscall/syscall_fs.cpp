@@ -28,7 +28,10 @@ static int64_t sys_write(uint64_t fd, uint64_t ubuf, uint64_t n, uint64_t, uint6
     int64_t done = 0;
     while ((uint64_t)done < n) {
         size_t c = n - done < IO_CHUNK ? n - done : IO_CHUNK;
-        user_memcpy(tmp, (void*)(ubuf + done), c);
+        if (user_memcpy(tmp, (void*)(ubuf + done), c) < 0) {
+            if (!done) done = -MOS_EFAULT;
+            break;
+        }
         int64_t w = r.f->ops->write(r.f, tmp, c);
         if (w < 0) { if (!done) done = w; break; }
         done += w;
@@ -47,7 +50,7 @@ static int64_t sys_read(uint64_t fd, uint64_t ubuf, uint64_t n, uint64_t, uint64
     uint8_t* tmp = (uint8_t*)mm::kmalloc(c ? c : 1);
     if (!tmp) return -MOS_ENOMEM;
     int64_t got = r.f->ops->read(r.f, tmp, c);
-    if (got > 0) user_memcpy((void*)ubuf, tmp, got);
+    if (got > 0 && user_memcpy((void*)ubuf, tmp, got) < 0) got = -MOS_EFAULT;
     mm::kfree(tmp);
     return got;
 }
@@ -115,7 +118,10 @@ static int64_t sys_poll(uint64_t ufds, uint64_t n, uint64_t timeout, uint64_t, u
     auto* fds = (mos_pollfd*)mm::kmalloc(bytes + n * sizeof(fs::File*) + 1);
     if (!fds) return -MOS_ENOMEM;
     auto** files = (fs::File**)(fds + n);
-    if (n) user_memcpy(fds, (const void*)ufds, bytes);
+    if (n && user_memcpy(fds, (const void*)ufds, bytes) < 0) {
+        mm::kfree(fds);
+        return -MOS_EFAULT;
+    }
     proc::Process* p = proc::current();
     for (uint64_t i = 0; i < n; i++) files[i] = fds[i].fd < 0 ? nullptr : proc::fd_get(p, fds[i].fd);
     uint64_t end = ms > 0 ? restart_deadline((uint64_t)ms) : 0;

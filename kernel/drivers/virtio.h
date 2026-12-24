@@ -83,6 +83,7 @@ public:
     bool setup_queue(uint16_t index, uint16_t max_size, Queue& q);
     void driver_ok();
     void fail();
+    void reset();                                  // stop the device: no more DMA after it returns
     uint8_t read_isr();                            // reading acknowledges the interrupt
     uint16_t num_queues() const;
     // Device-specific configuration space

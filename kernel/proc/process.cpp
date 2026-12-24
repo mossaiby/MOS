@@ -72,7 +72,13 @@ static void free_process(Process* p) {
 
 static bool page_fault(arch::InterruptFrame* f, uint64_t addr) {
     if (!(f->cs & 3) && addr >= 0x800000000000ull) return false; // kernel fault on kernel address
-    return handle_user_page_fault(addr, f->error);
+    // The interrupted code ran with interrupts on (always so in ring 3): keep them on, so the
+    // handler may wait for other CPUs (TLB shootdown) and be preempted like that code.
+    bool irq = f->rflags & (1ull << 9);
+    if (irq) arch::sti();
+    bool ok = handle_user_page_fault(addr, f->error);
+    if (irq) arch::cli();
+    return ok;
 }
 
 void init() {
@@ -81,15 +87,27 @@ void init() {
     signals_init();
 }
 
+bool resolve_cow(Process* p, uint64_t addr) {
+    uint64_t old = 0;
+    if (!mm::cow_fault(p->as, addr, &old)) return false;
+    if (old) {
+        // Other threads' CPUs may still read the old frame through stale read-only entries:
+        // flush them before our share of it is dropped (another owner may free it next).
+        if (p->live_threads > 1 && arch::irqs_enabled()) arch::tlb_shootdown();
+        mm::free_page(old);
+    }
+    return true;
+}
+
 bool handle_user_page_fault(uint64_t addr, uint64_t err) {
     Process* p = current();
     if (!p) return false;
-    if (err & 1) return (err & 2) && mm::cow_fault(p->as, addr); // write to a present page
+    if (err & 1) return (err & 2) && resolve_cow(p, addr); // write to a present page
     if (addr >= p->stack_top - USER_STACK_SIZE && addr < p->stack_top) {
-        uint64_t page = mm::align_down(addr, mm::PAGE_SIZE);
-        uint64_t f = mm::alloc_page();
-        if (!f) return false;
-        return mm::map_page(p->as, page, f, mm::PTE_USER | mm::PTE_WRITE | mm::PTE_NX);
+        // map_user_range checks and maps under the page-table lock: two threads faulting on
+        // the same page get one frame
+        return mm::map_user_range(p->as, mm::align_down(addr, mm::PAGE_SIZE), mm::PAGE_SIZE,
+                                  mm::PTE_WRITE | mm::PTE_NX);
     }
     return false;
 }
@@ -292,8 +310,8 @@ void on_thread_exit(sched::Thread* t) {
     }
     t->process = nullptr;
     t->user = true; // still save FPU state on the final switch (harmless)
+    int exited_pid = p->pid; // before the unlock: the parent may reap and free p at once
     sched::unlock(f);
-    int exited_pid = p->pid;
     if (free_now) free_process(p);
     ipc::notify_exit(exited_pid); // e.g. the compositor drops the windows of a dead client
 }

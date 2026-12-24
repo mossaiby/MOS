@@ -9,6 +9,8 @@
 
 #define BS MOSFS_BLOCK_SIZE
 #define PPB MOSFS_PTRS_PER_BLOCK
+/* largest file: what the direct, single, double and triple indirect pointers reach */
+#define MAX_BYTES (((uint64_t)MOSFS_DIRECT + PPB + (uint64_t)PPB * PPB + (uint64_t)PPB * PPB * PPB) * BS)
 
 static void* balloc_buf(mosfs* fs) { return fs->dev.alloc(BS); }
 static void bfree_buf(mosfs* fs, void* p) { fs->dev.free(p); }
@@ -451,6 +453,8 @@ static int bitmap_set(mosfs* fs, uint32_t start, uint32_t n, int value) {
     return r;
 }
 
+static int free_block(mosfs* fs, uint32_t b);
+
 /* Allocation modes for bmap()/map_tree() and alloc_block() */
 enum { ALLOC_NONE = 0, ALLOC_DATA = 1, ALLOC_META = 2, ALLOC_DATA_NOZERO = 3 };
 
@@ -470,7 +474,10 @@ static int alloc_block(mosfs* fs, uint32_t* out, int mode) {
     fs->sb.free_blocks--;
     if (mode == ALLOC_DATA_NOZERO) return 0; /* the caller overwrites the whole block */
     uint8_t* z = (uint8_t*)balloc_buf(fs);
-    if (!z) return -MOS_ENOMEM;
+    if (!z) { /* give the block back rather than leak it */
+        free_block(fs, *out);
+        return -MOS_ENOMEM;
+    }
     memset(z, 0, BS);
     r = mode == ALLOC_META ? wr(fs, *out, z) : wr_data(fs, *out, z);
     bfree_buf(fs, z);
@@ -648,7 +655,7 @@ int64_t mosfs_read(mosfs* fs, uint32_t ino_n, uint64_t off, void* buf, size_t n)
     mosfs_inode ino;
     int r = mosfs_read_inode(fs, ino_n, &ino);
     if (r) return r;
-    if (off >= ino.size) return 0;
+    if (off >= ino.size || off >= MAX_BYTES) return 0;
     if (n > ino.size - off) n = (size_t)(ino.size - off);
     uint8_t* blk = (uint8_t*)balloc_buf(fs);
     if (!blk) return -MOS_ENOMEM;
@@ -684,6 +691,9 @@ int64_t mosfs_write(mosfs* fs, uint32_t ino_n, uint64_t off, const void* buf, si
 }
 
 static int64_t do_write(mosfs* fs, uint32_t ino_n, uint64_t off, const void* buf, size_t n) {
+    /* file block numbers are 32-bit: refuse offsets past the largest file, not wrap */
+    if (off >= MAX_BYTES) return n ? -MOS_EFBIG : 0;
+    if (n > MAX_BYTES - off) n = (size_t)(MAX_BYTES - off);
     mosfs_inode ino;
     int r = mosfs_read_inode(fs, ino_n, &ino);
     if (r) return r;
@@ -730,6 +740,7 @@ static int do_truncate(mosfs* fs, uint32_t ino_n, uint64_t size) {
     int r = mosfs_read_inode(fs, ino_n, &ino);
     if (r) return r;
     if ((ino.mode & MOSFS_TYPE_MASK) == MOSFS_TYPE_DIR) return -MOS_EISDIR;
+    if (size > MAX_BYTES) return -MOS_EFBIG;
     if (size < ino.size) r = truncate_inode(fs, &ino, size);
     else ino.size = size; /* growth creates a hole */
     ino.mtime = now(fs);
@@ -819,6 +830,29 @@ static int dir_remove_at(mosfs* fs, uint32_t dir, uint64_t pos) {
     r = rd(fs, pb, ents);
     if (!r) {
         memset(&ents[(pos % BS) / MOSFS_DIRENT_SIZE], 0, MOSFS_DIRENT_SIZE);
+        r = wr(fs, pb, ents);
+    }
+    bfree_buf(fs, ents);
+    d.mtime = now(fs);
+    if (!r) r = write_inode(fs, dir, &d);
+    return r;
+}
+
+/* Point the entry at pos (same name) at another inode. */
+static int dir_set_at(mosfs* fs, uint32_t dir, uint64_t pos, uint32_t ino, uint8_t type) {
+    mosfs_inode d;
+    int r = mosfs_read_inode(fs, dir, &d);
+    if (r) return r;
+    uint32_t pb;
+    if ((r = bmap(fs, &d, (uint32_t)(pos / BS), 0, &pb))) return r;
+    if (!pb) return -MOS_EIO;
+    mosfs_dirent* ents = (mosfs_dirent*)balloc_buf(fs);
+    if (!ents) return -MOS_ENOMEM;
+    r = rd(fs, pb, ents);
+    if (!r) {
+        mosfs_dirent* e = &ents[(pos % BS) / MOSFS_DIRENT_SIZE];
+        e->inode = ino;
+        e->type = type;
         r = wr(fs, pb, ents);
     }
     bfree_buf(fs, ents);
@@ -950,12 +984,34 @@ static int do_create(mosfs* fs, const char* path, uint16_t mode, uint32_t* out) 
     if (!r) r = write_inode(fs, ino, &in);
     uint8_t type = (mode & MOSFS_TYPE_MASK) == MOSFS_TYPE_DIR ? MOS_FT_DIR : MOS_FT_FILE;
     if (!r) r = dir_add(fs, parent, name, len, ino, type);
-    if (r) {
+    if (r) { /* leave no half-made inode behind (it would look like an orphan) */
+        memset(&in, 0, sizeof in);
+        write_inode(fs, ino, &in);
         free_inode(fs, ino);
     } else if (out) {
         *out = ino;
     }
     write_super(fs);
+    return r;
+}
+
+/* Drop one link of inode ino (its name is already gone). The last link frees it unless it
+ * is open: then it stays as an orphan for mosfs_release(). */
+static int drop_link(mosfs* fs, uint32_t ino, mosfs_inode* in) {
+    int is_dir = (in->mode & MOSFS_TYPE_MASK) == MOSFS_TYPE_DIR;
+    if (in->links > 1 && !is_dir) {
+        in->links--;
+        return write_inode(fs, ino, in);
+    }
+    if (!is_dir && fs->dev.in_use && fs->dev.in_use(fs->dev.ctx, ino)) {
+        in->links = 0;
+        in->ctime = now(fs);
+        return write_inode(fs, ino, in);
+    }
+    int r = truncate_inode(fs, in, 0);
+    memset(in, 0, sizeof *in);
+    if (!r) r = write_inode(fs, ino, in);
+    if (!r) r = free_inode(fs, ino);
     return r;
 }
 
@@ -978,17 +1034,46 @@ static int remove_common(mosfs* fs, const char* path, int want_dir) {
         if (!r) return -MOS_ENOTEMPTY;
     }
     if ((r = dir_remove_at(fs, parent, pos))) return r;
-    if (in.links > 1 && !is_dir) {
-        in.links--;
-        r = write_inode(fs, ino, &in);
-    } else {
-        r = truncate_inode(fs, &in, 0);
-        memset(&in, 0, sizeof in);
-        if (!r) r = write_inode(fs, ino, &in);
-        if (!r) r = free_inode(fs, ino);
-    }
+    r = drop_link(fs, ino, &in);
     write_super(fs);
     return r;
+}
+
+static int do_release(mosfs* fs, uint32_t ino) {
+    mosfs_inode in;
+    int r = mosfs_read_inode(fs, ino, &in);
+    if (r || in.mode == 0 || in.links != 0) return r; /* free, or still has a name */
+    r = truncate_inode(fs, &in, 0);
+    memset(&in, 0, sizeof in);
+    if (!r) r = write_inode(fs, ino, &in);
+    if (!r) r = free_inode(fs, ino);
+    write_super(fs);
+    return r;
+}
+
+int mosfs_release(mosfs* fs, uint32_t ino) {
+    tx_begin(fs);
+    return tx_end(fs, do_release(fs, ino));
+}
+
+int mosfs_reclaim_orphans(mosfs* fs) {
+    uint8_t* buf = (uint8_t*)balloc_buf(fs);
+    if (!buf) return -MOS_ENOMEM;
+    int freed = 0, r = 0;
+    uint32_t blocks = (fs->sb.inode_count + MOSFS_INODES_PER_BLOCK - 1) / MOSFS_INODES_PER_BLOCK;
+    for (uint32_t b = 0; b < blocks && !r; b++) {
+        if ((r = rd(fs, fs->sb.inode_table_start + b, buf))) break;
+        for (uint32_t i = 0; i < MOSFS_INODES_PER_BLOCK; i++) {
+            uint32_t ino = b * MOSFS_INODES_PER_BLOCK + i;
+            if (ino == 0 || ino >= fs->sb.inode_count) continue;
+            const mosfs_inode* in = (const mosfs_inode*)(buf + i * MOSFS_INODE_SIZE);
+            if (in->mode == 0 || in->links != 0) continue;
+            if ((r = mosfs_release(fs, ino))) break;
+            freed++;
+        }
+    }
+    bfree_buf(fs, buf);
+    return r ? r : freed;
 }
 
 int mosfs_unlink(mosfs* fs, const char* path) {
@@ -1022,16 +1107,26 @@ static int do_rename(mosfs* fs, const char* from, const char* to) {
         size_t fl = strlen(from);
         if (!strncmp(to, from, fl) && (to[fl] == '/' || to[fl] == 0)) return -MOS_EINVAL;
     }
-    if (dir_find(fs, dp, dn, dl, &dst, 0) == 0) {
+    uint64_t dpos;
+    if (dir_find(fs, dp, dn, dl, &dst, &dpos) == 0) {
         if (dst == ino) return 0;
         mosfs_inode di;
         if ((r = mosfs_read_inode(fs, dst, &di))) return r;
         int ddir = (di.mode & MOSFS_TYPE_MASK) == MOSFS_TYPE_DIR;
         if (ddir != is_dir) return ddir ? -MOS_EISDIR : -MOS_ENOTDIR;
-        r = remove_common(fs, to, ddir);
-        if (r) return r;
-        /* the source slot position may be unchanged; re-find to be safe */
+        if (ddir) {
+            r = dir_is_empty(fs, dst);
+            if (r < 0) return r;
+            if (!r) return -MOS_ENOTEMPTY;
+        }
+        /* Point the existing entry at the source: needs no space, so it cannot fail half-way
+         * and leave neither name (the old code removed the target before adding the entry). */
+        if ((r = dir_set_at(fs, dp, dpos, ino, is_dir ? MOS_FT_DIR : MOS_FT_FILE))) return r;
+        if ((r = drop_link(fs, dst, &di))) return r;
         if ((r = dir_find(fs, sp, sn, sl, &ino, &spos))) return r;
+        r = dir_remove_at(fs, sp, spos);
+        write_super(fs);
+        return r;
     }
     if ((r = dir_add(fs, dp, dn, dl, ino, is_dir ? MOS_FT_DIR : MOS_FT_FILE))) return r;
     if (sp == dp) { /* dir_add may have reused nothing before spos; re-find the old entry */

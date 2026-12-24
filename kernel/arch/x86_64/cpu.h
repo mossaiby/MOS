@@ -55,6 +55,14 @@ struct FaultFixup {
     volatile int hits;
 };
 extern FaultFixup g_fixup;
+// Copies to or from user memory that survive a page fault the fault handler cannot resolve
+// (e.g. another thread unmapped the buffer after it was checked). The caller brackets them
+// with user_access_begin/end. arch_copy_user returns the number of bytes not copied (0 = all);
+// arch_load_user_u32 returns 0, or nonzero on a fault.
+extern "C" uint64_t arch_copy_user(void* dst, const void* src, size_t n);
+extern "C" uint64_t arch_load_user_u32(const volatile uint32_t* p, uint32_t* out);
+// For the page-fault handler: if rip is one of the instructions above, the address to resume at.
+uint64_t user_copy_fixup(uint64_t rip);
 
 static inline uint64_t rdtsc() { uint32_t lo, hi; asm volatile("rdtsc" : "=a"(lo), "=d"(hi)); return ((uint64_t)hi << 32) | lo; }
 

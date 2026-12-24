@@ -8,6 +8,8 @@
 
 #define DEFAULT_STACK (256 * 1024)
 
+static void run_key_destructors(struct __mos_thread* t);
+
 static void thread_entry(void* arg) {
     struct __mos_thread* t = (struct __mos_thread*)arg;
     struct __mos_tcb* tcb = __mos_tls_init(t->tls_mem);
@@ -47,7 +49,10 @@ int pthread_create(pthread_t* out, const pthread_attr_t* attr, void* (*fn)(void*
 
 void pthread_exit(void* ret) {
     struct __mos_tcb* tcb = __mos_tcb_self();
-    if (tcb->thread) tcb->thread->ret = ret;
+    if (tcb->thread) {
+        run_key_destructors(tcb->thread);
+        tcb->thread->ret = ret;
+    }
     for (;;) {
         __asm__ volatile("syscall" ::"a"(SYS_THREAD_EXIT), "D"(0) : "rcx", "r11", "memory");
     }
@@ -178,24 +183,58 @@ int pthread_once(pthread_once_t* o, void (*fn)(void)) {
 }
 
 /* ---- thread-specific data (32 keys) */
-static volatile int g_keys_used;
+static volatile unsigned g_keys_used;          /* bit i: key i exists */
+static void (*volatile g_key_dtor[32])(void*);
+
 int pthread_key_create(pthread_key_t* k, void (*dtor)(void*)) {
-    (void)dtor;
-    int i = __sync_fetch_and_add(&g_keys_used, 1);
-    if (i >= 32) return EAGAIN;
-    *k = (pthread_key_t)i;
+    for (;;) {
+        unsigned used = g_keys_used;
+        if (used == 0xFFFFFFFFu) return EAGAIN;
+        int i = __builtin_ctz(~used);
+        g_key_dtor[i] = dtor; /* set before the key can be seen as live */
+        if (__sync_bool_compare_and_swap(&g_keys_used, used, used | (1u << i))) {
+            *k = (pthread_key_t)i;
+            return 0;
+        }
+    }
+}
+
+int pthread_key_delete(pthread_key_t k) {
+    if (k >= 32 || !(g_keys_used & (1u << k))) return EINVAL;
+    g_key_dtor[k] = 0;
+    __sync_fetch_and_and(&g_keys_used, ~(1u << k));
     return 0;
 }
-int pthread_key_delete(pthread_key_t k) { (void)k; return 0; }
+
 void* pthread_getspecific(pthread_key_t k) {
     struct __mos_thread* t = pthread_self();
     return t && k < 32 ? t->specific[k] : 0;
 }
+
 int pthread_setspecific(pthread_key_t k, const void* v) {
     struct __mos_thread* t = pthread_self();
-    if (!t || k >= 32) return EINVAL;
+    if (!t || k >= 32 || !(g_keys_used & (1u << k))) return EINVAL;
     t->specific[k] = (void*)v;
     return 0;
+}
+
+/* Run the key destructors of an exiting thread: a destructor may set values again, so
+ * repeat up to PTHREAD_DESTRUCTOR_ITERATIONS (4) rounds, as POSIX allows. */
+static void run_key_destructors(struct __mos_thread* t) {
+    for (int round = 0; round < 4; round++) {
+        int any = 0;
+        for (int k = 0; k < 32; k++) {
+            void* v = t->specific[k];
+            void (*d)(void*) = g_key_dtor[k];
+            if (!v) continue;
+            t->specific[k] = 0;
+            if (d && (g_keys_used & (1u << k))) {
+                d(v);
+                any = 1;
+            }
+        }
+        if (!any) return;
+    }
 }
 
 /* ---- semaphores */

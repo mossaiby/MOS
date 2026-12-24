@@ -104,13 +104,21 @@ void post_signal_locked(Process* p, int sig, const mos_siginfo* info) {
     }
     // Interrupt one thread that can take it (blocked threads return EINTR; running ones see
     // it on their next return to user mode, at the latest on the next timer tick).
+    // A thread in sigsuspend is preferred, then one that is asleep: a running thread could
+    // take the signal while a sleeper that waits for it is never woken.
+    sched::Thread* pick = nullptr;
+    int best = 0;
     list_for_each(n, p->threads) {
         sched::Thread* t = container_of(n, sched::Thread, proc_link);
-        if (!(t->sig_blocked & sigbit(sig))) {
-            sched::wake_thread_locked(t, 2);
-            break;
+        if (t->sig_blocked & sigbit(sig)) continue;
+        bool asleep = t->state == sched::State::Blocked || t->state == sched::State::Sleeping;
+        int score = t->sig_suspended ? 3 : asleep ? 2 : 1;
+        if (score > best) {
+            best = score;
+            pick = t;
         }
     }
+    if (pick) sched::wake_thread_locked(pick, 2);
 }
 
 void signal_group_locked(int pgid, int sig) {
@@ -394,8 +402,10 @@ int sys_sigsuspend(uint64_t mask) {
     t->sig_saved_mask = t->sig_blocked;
     t->sig_suspended = true;
     t->sig_blocked = mask & ~UNBLOCKABLE;
+    // checked and blocked under the lock: a signal posted in between cannot be missed
+    static sched::WaitQueue wq;
+    while (!interrupted()) sched::block_locked(&wq, 1000); // woken by signal generation
     sched::unlock(f);
-    while (!interrupted()) sched::sleep_ms(1000); // woken early by signal generation
     return -MOS_EINTR;                             // mask restored by deliver_signals
 }
 

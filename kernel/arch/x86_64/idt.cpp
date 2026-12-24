@@ -108,6 +108,13 @@ extern "C" void interrupt_dispatch(arch::InterruptFrame* f) {
     if (v < 32) {
         bool handled = (v == 14 && page_fault_hook && page_fault_hook(f, read_cr2())) ||
                        ((f->cs & 3) && user_fault_hook && user_fault_hook(f));
+        // a kernel copy from or to user memory that hit an unusable page fails with EFAULT
+        if (!handled && v == 14 && !(f->cs & 3) && read_cr2() < 0x800000000000ull) {
+            if (uint64_t resume = user_copy_fixup(f->rip)) {
+                f->rip = resume;
+                handled = true;
+            }
+        }
         if (!handled) {
             kern::kprintf("\n*** CPU exception: %s\n", k_exc_names[v]);
             dump_frame(f);

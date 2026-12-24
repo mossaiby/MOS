@@ -175,15 +175,26 @@ static int g_env_n, g_env_cap;
 
 void __mos_env_init(void) {}
 
-static void env_own(void) {
-    if (g_env) return;
+/* Make environ our own malloc'd array (once, or again if the program replaced environ). */
+static int env_own(void) {
+    if (g_env && environ == g_env) return 0;
     int n = 0;
     while (environ && environ[n]) n++;
-    g_env_cap = n + 16;
-    g_env = (char**)calloc((size_t)g_env_cap, sizeof(char*));
-    for (int i = 0; i < n; i++) g_env[i] = strdup(environ[i]);
+    int cap = n + 16;
+    char** e = (char**)calloc((size_t)cap, sizeof(char*));
+    if (!e) { errno = ENOMEM; return -1; }
+    for (int i = 0; i < n; i++) {
+        if (!(e[i] = strdup(environ[i]))) {
+            while (i--) free(e[i]);
+            free(e);
+            errno = ENOMEM;
+            return -1;
+        }
+    }
+    g_env = environ = e; /* an older array the program dropped is not ours to free */
     g_env_n = n;
-    environ = g_env;
+    g_env_cap = cap;
+    return 0;
 }
 
 static int env_find(const char* name, size_t len) {
@@ -200,10 +211,11 @@ char* getenv(const char* name) {
 
 int setenv(const char* name, const char* value, int overwrite) {
     if (!name || !*name || strchr(name, '=')) { errno = EINVAL; return -1; }
-    env_own();
+    if (env_own()) return -1;
     size_t len = strlen(name);
     int i = env_find(name, len);
     if (i >= 0 && !overwrite) return 0;
+    if (!value) value = "";
     char* kv = (char*)malloc(len + strlen(value) + 2);
     if (!kv) return -1;
     strcpy(kv, name);
@@ -215,9 +227,13 @@ int setenv(const char* name, const char* value, int overwrite) {
         return 0;
     }
     if (g_env_n + 1 >= g_env_cap) {
+        char** n = (char**)realloc(g_env, (size_t)g_env_cap * 2 * sizeof(char*));
+        if (!n) { /* keep the old array intact and don't leak the new string */
+            free(kv);
+            errno = ENOMEM;
+            return -1;
+        }
         g_env_cap *= 2;
-        char** n = (char**)realloc(g_env, (size_t)g_env_cap * sizeof(char*));
-        if (!n) return -1;
         g_env = environ = n;
     }
     g_env[g_env_n++] = kv;
@@ -226,7 +242,8 @@ int setenv(const char* name, const char* value, int overwrite) {
 }
 
 int unsetenv(const char* name) {
-    env_own();
+    if (!name || !*name || strchr(name, '=')) { errno = EINVAL; return -1; }
+    if (env_own()) return -1;
     int i = env_find(name, strlen(name));
     if (i < 0) return 0;
     free(g_env[i]);

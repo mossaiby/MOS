@@ -87,7 +87,15 @@ static bool grow(uint64_t need) {
     if (g_end + bytes > KERNEL_HEAP_BASE + KERNEL_HEAP_MAX) return false;
     for (uint64_t off = 0; off < bytes; off += PAGE_SIZE) {
         uint64_t f = alloc_page();
-        if (!f || !map_page(kernel_space(), g_end + off, f, PTE_WRITE | PTE_NX | PTE_GLOBAL)) return false;
+        if (f && map_page(kernel_space(), g_end + off, f, PTE_WRITE | PTE_NX | PTE_GLOBAL)) continue;
+        // out of memory part-way: give back what this attempt took, or it leaks and a
+        // later grow would try to map over it
+        if (f) free_page(f);
+        while (off) {
+            off -= PAGE_SIZE;
+            if (uint64_t pa = unmap_page(kernel_space(), g_end + off)) free_page(pa);
+        }
+        return false;
     }
     // old epilogue (16 bytes at g_end - 16) becomes the header of the new free block
     Header* h = (Header*)(g_end - sizeof(Header));
@@ -126,6 +134,7 @@ void heap_init() {
 
 void* kmalloc(size_t size) {
     if (size == 0) size = 1;
+    if (size > KERNEL_HEAP_MAX) return nullptr; // also keeps the size arithmetic from wrapping
     uint64_t need = align_up(size, 16) + sizeof(Header) + sizeof(Footer);
     if (need < MIN_BLOCK) need = MIN_BLOCK;
     kern::IrqLockGuard g(g_lock);
@@ -179,6 +188,7 @@ void kfree(void* p) {
 
 void* kmalloc_aligned(size_t size, size_t align) {
     if (align <= 16) return kmalloc(size);
+    if (size > KERNEL_HEAP_MAX || align > KERNEL_HEAP_MAX) return nullptr;
     uint8_t* raw = (uint8_t*)kmalloc(size + align + sizeof(Header));
     if (!raw) return nullptr;
     uint8_t* aligned = (uint8_t*)align_up((uint64_t)raw + sizeof(Header), align);
@@ -190,6 +200,7 @@ void* kmalloc_aligned(size_t size, size_t align) {
 }
 
 void* kcalloc(size_t n, size_t size) {
+    if (size && n > (size_t)-1 / size) return nullptr;
     void* p = kmalloc(n * size);
     if (p) memset(p, 0, n * size);
     return p;

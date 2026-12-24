@@ -19,46 +19,43 @@ bool user_range_ok(uint64_t addr, size_t n, bool write) {
             mm::translate(p->as, pg, &fl);
         }
         if (!(fl & mm::PTE_USER)) return false;
-        if (write && !(fl & mm::PTE_WRITE) && !((fl & mm::PTE_COW) && mm::cow_fault(p->as, pg))) return false;
+        if (write && !(fl & mm::PTE_WRITE) && !((fl & mm::PTE_COW) && proc::resolve_cow(p, pg))) return false;
     }
     return true;
 }
 
-void user_memcpy(void* dst, const void* src, size_t n) {
+int user_memcpy(void* dst, const void* src, size_t n) {
     arch::user_access_begin();
-    memcpy(dst, src, n);
+    uint64_t left = arch::arch_copy_user(dst, src, n);
     arch::user_access_end();
+    return left ? -MOS_EFAULT : 0;
 }
 
 int copy_from_user(void* dst, const void* usrc, size_t n) {
     if (!user_range_ok((uint64_t)usrc, n, false)) return -MOS_EFAULT;
-    user_memcpy(dst, usrc, n);
-    return 0;
+    return user_memcpy(dst, usrc, n);
 }
 
 int copy_to_user(void* udst, const void* src, size_t n) {
     if (!user_range_ok((uint64_t)udst, n, true)) return -MOS_EFAULT;
-    user_memcpy(udst, src, n);
-    return 0;
+    return user_memcpy(udst, src, n);
 }
 
 int64_t strncpy_from_user(char* dst, const char* usrc, size_t max) {
     uint64_t a = (uint64_t)usrc;
     for (size_t i = 0; i < max; i++) {
         if ((i == 0 || ((a + i) & (mm::PAGE_SIZE - 1)) == 0) && !user_range_ok(a + i, 1, false)) return -MOS_EFAULT;
-        arch::user_access_begin();
-        dst[i] = usrc[i];
-        arch::user_access_end();
+        if (user_memcpy(&dst[i], &usrc[i], 1) < 0) return -MOS_EFAULT;
         if (!dst[i]) return (int64_t)i;
     }
     return -MOS_ENAMETOOLONG;
 }
 
-uint32_t user_read_u32(const volatile uint32_t* p) {
+int user_read_u32(const volatile uint32_t* p, uint32_t* out) {
     arch::user_access_begin();
-    uint32_t v = *p;
+    uint64_t bad = arch::arch_load_user_u32(p, out);
     arch::user_access_end();
-    return v;
+    return bad ? -MOS_EFAULT : 0;
 }
 
 } // namespace sys

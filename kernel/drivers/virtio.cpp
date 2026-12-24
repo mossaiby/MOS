@@ -132,6 +132,11 @@ bool Device::setup_queue(uint16_t index, uint16_t max_size, Queue& q) {
 }
 
 void Device::driver_ok() { wr<uint8_t>(m_common, C_STATUS, rd<uint8_t>(m_common, C_STATUS) | ST_DRIVER_OK); }
+void Device::reset() {
+    wr<uint8_t>(m_common, C_STATUS, 0);
+    for (int i = 0; i < 1000000 && rd<uint8_t>(m_common, C_STATUS) != 0; i++) arch::pause();
+}
+
 void Device::fail() { wr<uint8_t>(m_common, C_STATUS, rd<uint8_t>(m_common, C_STATUS) | ST_FAILED); }
 uint8_t Device::read_isr() { return *m_isr; }
 

@@ -33,7 +33,10 @@ static int ram_write(void* c, uint32_t b, const void* buf) {
     return 0;
 }
 static uint64_t ram_now(void* c) { (void)c; return 1700000000; }
-static mosfs_dev g_dev = {0, ram_read, ram_write, ram_now, malloc, free, 0, 0};
+static mosfs_dev g_dev = {0, ram_read, ram_write, ram_now, malloc, free, 0, 0, 0};
+
+static uint32_t g_open_ino; /* the inode the fake in_use hook reports as open */
+static int fake_in_use(void* c, uint32_t ino) { (void)c; return ino == g_open_ino; }
 
 static void report(void* c, const char* m) { (void)c; printf("  fsck: %s\n", m); }
 
@@ -107,6 +110,41 @@ static void test_mosfs(void) {
     uint32_t x;
     TEST("mosfs", "rename", mosfs_rename(&fs, "/bin/hello", "/hello2") == 0 && mosfs_lookup(&fs, "/hello2", &x) == 0 &&
                                 x == f && mosfs_lookup(&fs, "/bin/hello", &x) == -MOS_ENOENT);
+    /* rename over an existing file replaces it in place and frees the old one */
+    uint32_t r1, r2;
+    mosfs_create(&fs, "/ra", MOSFS_TYPE_FILE | 0644, &r1);
+    mosfs_create(&fs, "/rb", MOSFS_TYPE_FILE | 0644, &r2);
+    mosfs_write(&fs, r1, 0, "AAAA", 4);
+    mosfs_write(&fs, r2, 0, "BBBB", 4);
+    mosfs_read_inode(&fs, r2, &in);
+    TEST("mosfs", "rename_replace", mosfs_rename(&fs, "/ra", "/rb") == 0 && mosfs_lookup(&fs, "/rb", &x) == 0 &&
+                                        x == r1 && mosfs_lookup(&fs, "/ra", &x) == -MOS_ENOENT);
+    mosfs_read_inode(&fs, r2, &in);
+    TEST("mosfs", "rename_replace_frees", in.mode == 0 && mosfs_check(&fs, report, 0) == 0);
+
+    /* an open file keeps its data after unlink, until released */
+    fs.dev.in_use = fake_in_use;
+    g_open_ino = r1;
+    uint32_t before = fs.sb.free_blocks;
+    TEST("mosfs", "unlink_open", mosfs_unlink(&fs, "/rb") == 0 && mosfs_lookup(&fs, "/rb", &x) == -MOS_ENOENT);
+    char ob[4];
+    mosfs_read_inode(&fs, r1, &in);
+    TEST("mosfs", "orphan_kept", in.mode != 0 && in.links == 0 && mosfs_read(&fs, r1, 0, ob, 4) == 4 &&
+                                     !memcmp(ob, "AAAA", 4) && fs.sb.free_blocks == before);
+    uint32_t r3;
+    mosfs_create(&fs, "/rc", MOSFS_TYPE_FILE | 0644, &r3);
+    TEST("mosfs", "orphan_not_reused", r3 != r1);
+    mosfs_unlink(&fs, "/rc");
+    fs.dev.in_use = 0;
+    TEST("mosfs", "orphan_release", mosfs_release(&fs, r1) == 0 && (mosfs_read_inode(&fs, r1, &in), in.mode == 0) &&
+                                        fs.sb.free_blocks == before + 1);
+    TEST("mosfs", "release_linked_noop", mosfs_release(&fs, f) == 0 && mosfs_lookup(&fs, "/hello2", &x) == 0);
+    TEST("mosfs", "check_after_orphan", mosfs_check(&fs, report, 0) == 0);
+
+    /* offsets past the largest file are refused, not wrapped to block 0 */
+    TEST("mosfs", "write_past_max", mosfs_write(&fs, f, (uint64_t)1 << 50, "x", 1) == -MOS_EFBIG);
+    TEST("mosfs", "truncate_past_max", mosfs_truncate(&fs, f, (uint64_t)1 << 50) == -MOS_EFBIG);
+
     TEST("mosfs", "rmdir_notempty", mosfs_rmdir(&fs, "/bin") == -MOS_ENOTEMPTY);
     TEST("mosfs", "rename_into_self", mosfs_rename(&fs, "/bin", "/bin/sub") == -MOS_EINVAL);
     for (int i = 0; i < 200; i++) {
@@ -187,8 +225,8 @@ static int c_sync(void* c) {
         c_dirty[best] = 0;
     }
 }
-static mosfs_dev c_dev_wt = {0, c_read, c_write, ram_now, malloc, free, 0, 0};
-static mosfs_dev c_dev_wb = {0, c_read, c_write, ram_now, malloc, free, c_write_data, c_sync};
+static mosfs_dev c_dev_wt = {0, c_read, c_write, ram_now, malloc, free, 0, 0, 0};
+static mosfs_dev c_dev_wb = {0, c_read, c_write, ram_now, malloc, free, c_write_data, c_sync, 0};
 static int r_read(void* c, uint32_t b, void* buf) {
     (void)c;
     memcpy(buf, c_disk + (size_t)b * MOSFS_BLOCK_SIZE, MOSFS_BLOCK_SIZE);
@@ -199,7 +237,7 @@ static int r_write(void* c, uint32_t b, const void* buf) {
     memcpy(c_disk + (size_t)b * MOSFS_BLOCK_SIZE, buf, MOSFS_BLOCK_SIZE);
     return 0;
 }
-static mosfs_dev r_dev = {0, r_read, r_write, ram_now, malloc, free, 0, 0};
+static mosfs_dev r_dev = {0, r_read, r_write, ram_now, malloc, free, 0, 0, 0};
 
 static uint8_t pat(int file, size_t i) { return (uint8_t)(file * 37 + i * 11 + (i >> 12)); }
 static size_t pat_len(int file) { return 3000 + (size_t)file * 2711; }

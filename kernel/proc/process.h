@@ -107,6 +107,8 @@ int count();
 
 // Demand paging for user stacks and copy-on-write; returns true if the fault was handled.
 bool handle_user_page_fault(uint64_t addr, uint64_t err);
+// Resolve a copy-on-write write fault at addr (flushes other CPUs when needed).
+bool resolve_cow(Process* p, uint64_t addr);
 
 // ---- signals (signal.cpp)
 void signals_init();

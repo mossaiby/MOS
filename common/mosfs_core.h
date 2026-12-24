@@ -29,6 +29,9 @@ typedef struct {
     /* optional: file contents (default: write); write all cached blocks to disk */
     int (*write_data)(void* ctx, uint32_t block, const void* buf);
     int (*sync)(void* ctx);
+    /* optional: is the inode open? Removing its last name then keeps it as an orphan
+     * (links 0, data kept) until mosfs_release() once it is closed. */
+    int (*in_use)(void* ctx, uint32_t ino);
 } mosfs_dev;
 
 typedef struct {
@@ -80,6 +83,10 @@ int mosfs_truncate(mosfs* fs, uint32_t ino, uint64_t size);
 int mosfs_unlink(mosfs* fs, const char* path);
 int mosfs_rmdir(mosfs* fs, const char* path);
 int mosfs_rename(mosfs* fs, const char* from, const char* to);
+/* Free an orphan (an inode without names, see mosfs_dev.in_use); no-op if it has links. */
+int mosfs_release(mosfs* fs, uint32_t ino);
+/* Free every orphan, e.g. left by a crash while files were open. Returns the count freed. */
+int mosfs_reclaim_orphans(mosfs* fs);
 /* Iterate a directory: *cookie starts at 0. Returns 1 with an entry, 0 at the end. */
 int mosfs_readdir(mosfs* fs, uint32_t dir_ino, uint32_t* cookie, mosfs_dirent* out);
 int mosfs_statfs_get(mosfs* fs, mosfs_statfs* out);

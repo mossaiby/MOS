@@ -44,6 +44,8 @@ struct Thread {
     uint64_t fs_base;             // user TLS pointer
     int wake_reason;              // 0 normal, 1 timeout, 2 interrupted
     WaitQueue* exit_wq;           // joiners (joinable threads only)
+    int owner_pid = 0;            // process that created a joinable thread (kept after exit)
+    bool join_claimed = false;    // a joiner is waiting for it (only one may)
     uint64_t futex_key;           // address being waited on (futex)
     // signals (proc/signal.cpp); bit (sig - 1)
     uint64_t sig_blocked = 0;
@@ -100,6 +102,7 @@ struct SchedStats {
 void get_stats(SchedStats* out);
 
 Thread* find_thread(int tid);
+Thread* find_thread_locked(int tid); // with the sched lock held
 void release_thread(Thread* t);    // free a joined, dead, non-detached thread
 int thread_count();
 // Debug: number of threads ready per priority

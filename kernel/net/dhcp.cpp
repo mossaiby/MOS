@@ -93,8 +93,26 @@ static void send_msg(NetIf* nif, DhcpState* s, uint8_t type) {
     udp_send_raw(0, BROADCAST, 68, 67, &m, (size_t)(o - (uint8_t*)&m));
 }
 
+// Wait while s->stage == stage, at most until deadline, resending msg every second (a lost
+// DISCOVER or REQUEST is retried instead of failing). Never passes 0 to wait_for (= forever).
+static void await_stage(NetIf* nif, DhcpState* s, int stage, int msg, uint64_t deadline) {
+    uint64_t resend = kern::uptime_ms() + 1000;
+    for (;;) {
+        uint64_t now = kern::uptime_ms();
+        if (s->stage != stage || now >= deadline) return;
+        if (now >= resend) {
+            send_msg(nif, s, msg);
+            resend = now + 1000;
+        }
+        uint64_t until = resend < deadline ? resend : deadline;
+        s->cv.wait_for(g_lock, until > now ? until - now : 1);
+    }
+}
+
 int dhcp_configure(NetIf* nif, uint32_t timeout_ms) {
     sched::MutexGuard g(g_lock);
+    if (g_dhcp) return -MOS_EBUSY; // one exchange at a time: the reply hook has one state
+    if (!timeout_ms) timeout_ms = 1;
     DhcpState s;
     s.xid = (uint32_t)arch::rdtsc();
     s.stage = 0;
@@ -105,10 +123,10 @@ int dhcp_configure(NetIf* nif, uint32_t timeout_ms) {
     nif->ip = 0;
     uint64_t deadline = kern::uptime_ms() + timeout_ms;
     send_msg(nif, &s, 1); // DISCOVER
-    while (s.stage == 0 && kern::uptime_ms() < deadline) s.cv.wait_for(g_lock, deadline - kern::uptime_ms());
+    await_stage(nif, &s, 0, 1, deadline);
     if (s.stage == 1) {
         send_msg(nif, &s, 3); // REQUEST
-        while (s.stage == 1 && kern::uptime_ms() < deadline) s.cv.wait_for(g_lock, deadline - kern::uptime_ms());
+        await_stage(nif, &s, 1, 3, deadline);
     }
     udp_set_hook(68, nullptr);
     g_dhcp = nullptr;

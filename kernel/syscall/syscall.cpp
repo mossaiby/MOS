@@ -328,8 +328,8 @@ static int64_t sys_mmap(uint64_t, uint64_t len, uint64_t prot, uint64_t, uint64_
 static int64_t sys_munmap(uint64_t addr, uint64_t len, uint64_t, uint64_t, uint64_t, uint64_t) {
     if ((addr & 0xFFF) || addr < proc::USER_MMAP_BASE || len > proc::USER_THREAD_STACKS - addr) return -MOS_EINVAL;
     proc::Process* p = proc::current();
-    mm::unmap_user_range(p->as, addr, len, true);
-    if (p->live_threads > 1) arch::tlb_shootdown(); // other CPUs may still cache the old entries
+    // other CPUs may still cache the old entries: flush them before the frames are freed
+    mm::unmap_user_range(p->as, addr, len, true, p->live_threads > 1);
     return 0;
 }
 
@@ -348,6 +348,7 @@ static int64_t sys_thread_create(uint64_t entry, uint64_t arg, uint64_t stack, u
     sched::Thread* t = sched::create_user_thread(p, p->name, entry, stack & ~15ull, arg);
     if (!t) return -MOS_ENOMEM;
     t->detached = false;
+    t->owner_pid = p->pid;
     t->exit_wq = (sched::WaitQueue*)mm::kcalloc(1, sizeof(sched::WaitQueue));
     uint64_t f = sched::lock();
     p->threads.push_back(&t->proc_link);
@@ -363,20 +364,31 @@ static int64_t sys_thread_exit(uint64_t code, uint64_t, uint64_t, uint64_t, uint
 }
 
 static int64_t sys_thread_join(uint64_t tid, uint64_t ucode, uint64_t, uint64_t, uint64_t, uint64_t) {
-    sched::Thread* t = sched::find_thread((int)tid);
     proc::Process* p = proc::current();
-    if (!t || t->detached || !t->exit_wq || t == sched::current()) return -MOS_ESRCH;
-    // t->process is cleared only for a process's last thread, so this identifies our threads.
     uint64_t f = sched::lock();
-    if (t->process != p && t->state != sched::State::Dead) { sched::unlock(f); return -MOS_ESRCH; }
+    // Look the thread up and claim it under the lock: another joiner may free it at any time.
+    sched::Thread* t = sched::find_thread_locked((int)tid);
+    if (!t || t->detached || !t->exit_wq || t == sched::current() || t->owner_pid != p->pid) {
+        sched::unlock(f);
+        return -MOS_ESRCH;
+    }
+    if (t->join_claimed) { // only one joiner: the winner frees the thread
+        sched::unlock(f);
+        return -MOS_EINVAL;
+    }
+    t->join_claimed = true;
     while (t->state != sched::State::Dead) {
         sched::block_locked(t->exit_wq);
-        if (proc::interrupted()) { sched::unlock(f); return -MOS_EINTR; }
+        if (t->state != sched::State::Dead && proc::interrupted()) {
+            t->join_claimed = false;
+            sched::unlock(f);
+            return -MOS_EINTR;
+        }
     }
     sched::unlock(f);
     int code = t->exit_code;
     // the reaper releases the kernel stack; wait for it before freeing the struct
-    while (t->kstack_base) sched::sleep_ms(1);
+    while (__atomic_load_n(&t->kstack_base, __ATOMIC_ACQUIRE)) sched::sleep_ms(1);
     sched::release_thread(t);
     if (ucode && copy_to_user((void*)ucode, &code, sizeof code) < 0) return -MOS_EFAULT;
     return 0;
@@ -393,7 +405,12 @@ static int64_t sys_futex_wait(uint64_t addr, uint64_t val, uint64_t timeout_ms, 
     uint64_t key = p->as->pml4_phys ^ addr;
     sched::WaitQueue* wq = &g_futex[(addr >> 2) % 64];
     uint64_t f = sched::lock();
-    if (user_read_u32((volatile uint32_t*)addr) != (uint32_t)val) { // page is present: checked above
+    uint32_t now_val;
+    if (user_read_u32((volatile uint32_t*)addr, &now_val) < 0) { // unmapped since the check
+        sched::unlock(f);
+        return -MOS_EFAULT;
+    }
+    if (now_val != (uint32_t)val) {
         sched::unlock(f);
         return -MOS_EAGAIN;
     }

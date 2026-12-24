@@ -119,7 +119,7 @@ int shm_map(proc::Process* p, int id, mos_map_info* out) {
 static void unmap_slot(proc::Process* p, Mapping& m, bool touch_tables) {
     Shm* s = m.shm;
     if (touch_tables && p->as && p->as != mm::kernel_space())
-        for (size_t i = 0; i < s->npages; i++) mm::unmap_page(p->as, m.va + i * mm::PAGE_SIZE);
+        mm::unmap_user_range(p->as, m.va, s->npages * mm::PAGE_SIZE, false, p->live_threads > 1);
     m = {nullptr, 0, 0};
     s->maps--;
     maybe_free(s);
@@ -129,8 +129,7 @@ int shm_unmap(proc::Process* p, uint64_t addr) {
     sched::MutexGuard g(g_lock);
     for (auto& m : g_maps) {
         if (m.shm && m.pid == p->pid && m.va == addr) {
-            unmap_slot(p, m, true);
-            if (p->live_threads > 1) arch::tlb_shootdown();
+            unmap_slot(p, m, true); // flushes other CPUs before the frames can be freed
             return 0;
         }
     }

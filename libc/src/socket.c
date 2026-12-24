@@ -89,12 +89,16 @@ const char* inet_ntop(int af, const void* src, char* dst, socklen_t size) {
 }
 
 /* ---- DNS */
+/* Encode name as DNS labels into p (room for MAX_QNAME bytes). -1 if it does not fit. */
+#define MAX_QNAME 255
 static int put_name(uint8_t* p, const char* name) {
     int o = 0;
     while (*name) {
         const char* dot = strchr(name, '.');
-        int l = dot ? (int)(dot - name) : (int)strlen(name);
-        if (l == 0 || l > 63) return -1;
+        size_t sl = dot ? (size_t)(dot - name) : strlen(name);
+        if (sl == 0 || sl > 63) return -1;
+        int l = (int)sl;
+        if (o + 1 + l + 1 > MAX_QNAME) return -1; /* label + final zero must fit */
         p[o++] = (uint8_t)l;
         memcpy(p + o, name, (size_t)l);
         o += l;

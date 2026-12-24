@@ -266,6 +266,7 @@ static int a_address(Hcd* hc, Device* d) {
     uint32_t id = 0;
     if (command(x, 0, TRB_ENABLE_SLOT << 10, &id) || !id || (int)id > x->max_slots) return -1;
     auto* s = (Slot*)mm::kcalloc(1, sizeof(Slot));
+    if (!s) return -1;
     s->id = (uint8_t)id;
     s->out = (uint8_t*)page(&s->out_phys);
     s->in = (uint8_t*)page(&s->in_phys);

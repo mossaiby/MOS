@@ -562,13 +562,17 @@ void init_ap(int cpu, uint64_t stack_top) { make_idle(cpu, stack_top); }
     }
 }
 
-Thread* find_thread(int tid) {
-    uint64_t f = lock();
-    Thread* r = nullptr;
+Thread* find_thread_locked(int tid) {
     list_for_each(n, g_all) {
         Thread* t = container_of(n, Thread, all_link);
-        if (t->tid == tid) { r = t; break; }
+        if (t->tid == tid) return t;
     }
+    return nullptr;
+}
+
+Thread* find_thread(int tid) {
+    uint64_t f = lock();
+    Thread* r = find_thread_locked(tid);
     unlock(f);
     return r;
 }

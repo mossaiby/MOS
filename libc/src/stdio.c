@@ -429,7 +429,7 @@ int vsscanf(const char* s, const char* fmt, va_list ap) {
         case 'd': case 'i': case 'u': case 'x': case 'X': case 'o': case 'p': {
             char tmp[64];
             int n = 0;
-            int maxw = width ? width : 63;
+            int maxw = width && width < 63 ? width : 63; /* tmp holds 63 characters */
             while (*s && n < maxw && (isxdigit((unsigned char)*s) || ((*s == '-' || *s == '+') && n == 0) ||
                                       ((*s == 'x' || *s == 'X') && n == 1 + (tmp[0] == '-' || tmp[0] == '+'))))
                 tmp[n++] = *s++;
@@ -451,9 +451,20 @@ int vsscanf(const char* s, const char* fmt, va_list ap) {
         }
         case 'f': case 'e': case 'g': case 'E': case 'G': {
             char* end;
-            double v = strtod(s, &end);
-            if (end == s) return count;
-            s = end;
+            double v;
+            if (width) { /* honour the field width: parse a bounded copy */
+                char tmp[64];
+                int n = 0;
+                while (s[n] && n < width && n < 63) { tmp[n] = s[n]; n++; }
+                tmp[n] = 0;
+                v = strtod(tmp, &end);
+                if (end == tmp) return count;
+                s += end - tmp;
+            } else {
+                v = strtod(s, &end);
+                if (end == s) return count;
+                s = end;
+            }
             if (!suppress) {
                 if (lng >= 1) *va_arg(ap, double*) = v;
                 else *va_arg(ap, float*) = (float)v;

@@ -608,6 +608,12 @@ static void req_list(int pid, const mos_cmsg* m) {
     } while (r.more);
 }
 
+static int client_has_panel(int pid) {
+    for (int i = 0; i < g_nwin; i++)
+        if (g_z[i]->pid == pid && (g_z[i]->flags & MOS_WIN_PANEL)) return 1;
+    return 0;
+}
+
 static void req_activate(const mos_cmsg* m) {
     window* w = find_window(m->wid);
     if (!w) return;
@@ -671,7 +677,11 @@ static void handle_client(int pid, const mos_cmsg* m) {
         break;
     case CMSG_ATTACH: req_attach(pid, m); break;
     case CMSG_LIST: req_list(pid, m); break;
-    case CMSG_ACTIVATE: req_activate(m); break;
+    case CMSG_ACTIVATE:
+        /* a client may raise or minimise its own windows; only a panel (the task bar) may
+         * switch to another client's window, so no app can steal focus or hide others */
+        if (own || client_has_panel(pid)) req_activate(m);
+        break;
     case CMSG_SCREEN: {
         mos_smsg r;
         memset(&r, 0, sizeof r);

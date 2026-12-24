@@ -239,6 +239,7 @@ static void probe(int chi, bool slave, int index) {
     uint16_t id[256];
     for (int i = 0; i < 256; i++) id[i] = arch::inw(c->io);
     auto* d = (AtaDrive*)mm::kcalloc(1, sizeof(AtaDrive));
+    if (!d) return;
     d->ch = c;
     d->slave = slave;
     d->lba48 = id[83] & (1 << 10);

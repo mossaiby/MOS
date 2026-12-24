@@ -2,6 +2,7 @@
 // and shared by every address space, so kernel mappings are always coherent.
 #include "mm/mm.h"
 #include "arch/x86_64/cpu.h"
+#include "arch/x86_64/percpu.h"
 #include "core/log.h"
 #include "core/kernel.h"
 #include "core/spinlock.h"
@@ -38,6 +39,18 @@ static uint64_t* walk(uint64_t pml4, uint64_t va, bool create, bool user) {
         t = table(e);
     }
     return &t[(va >> 12) & 0x1FF];
+}
+
+// Size of the hole at va when a whole page table above it is missing (0 if one covers va).
+static uint64_t hole_size(uint64_t pml4, uint64_t va) {
+    uint64_t* t = table(pml4);
+    for (int level = 3; level > 0; level--) {
+        uint64_t e = t[(va >> (12 + 9 * level)) & 0x1FF];
+        if (!(e & PTE_PRESENT)) return 1ull << (12 + 9 * level);
+        if (e & PTE_HUGE) return 0;
+        t = table(e);
+    }
+    return 0;
 }
 
 // Is [pa, pa + len) entirely RAM according to the firmware?
@@ -95,7 +108,7 @@ void vmm_init() {
 AddressSpace* kernel_space() { return &g_kernel_space; }
 
 AddressSpace* create_address_space() {
-    auto* as = static_cast<AddressSpace*>(kmalloc(sizeof(AddressSpace)));
+    auto* as = static_cast<AddressSpace*>(kcalloc(1, sizeof(AddressSpace)));
     if (!as) return nullptr;
     as->pml4_phys = alloc_page();
     if (!as->pml4_phys) {
@@ -132,24 +145,37 @@ void destroy_address_space(AddressSpace* as) {
     kfree(as);
 }
 
-bool map_page(AddressSpace* as, uint64_t va, uint64_t pa, uint64_t flags) {
-    bool user = va < 0x800000000000ull;
-    bool lock = !user;
-    if (lock) g_vmm_lock.lock();
-    uint64_t* pte = walk(as->pml4_phys, va, true, user);
-    if (pte) *pte = (pa & PTE_ADDR_MASK) | flags | PTE_PRESENT;
-    if (lock) g_vmm_lock.unlock();
-    if (pte) arch::invlpg(va);
-    return pte != nullptr;
+// User-half updates take the space's lock, kernel-half ones the global lock.
+static kern::IrqSpinlock& lock_for(AddressSpace* as, uint64_t va) {
+    return va < 0x800000000000ull ? as->lock : g_vmm_lock;
 }
 
-uint64_t unmap_page(AddressSpace* as, uint64_t va) {
+static bool map_locked(AddressSpace* as, uint64_t va, uint64_t pa, uint64_t flags) {
+    uint64_t* pte = walk(as->pml4_phys, va, true, va < 0x800000000000ull);
+    if (!pte) return false;
+    *pte = (pa & PTE_ADDR_MASK) | flags | PTE_PRESENT;
+    arch::invlpg(va);
+    return true;
+}
+
+bool map_page(AddressSpace* as, uint64_t va, uint64_t pa, uint64_t flags) {
+    kern::IrqLockGuard g(lock_for(as, va));
+    return map_locked(as, va, pa, flags);
+}
+
+static uint64_t unmap_locked(AddressSpace* as, uint64_t va, uint64_t* flags_out = nullptr) {
     uint64_t* pte = walk(as->pml4_phys, va, false, false);
     if (!pte || !(*pte & PTE_PRESENT)) return 0;
     uint64_t pa = *pte & PTE_ADDR_MASK;
+    if (flags_out) *flags_out = *pte & ~PTE_ADDR_MASK;
     *pte = 0;
     arch::invlpg(va);
     return pa;
+}
+
+uint64_t unmap_page(AddressSpace* as, uint64_t va) {
+    kern::IrqLockGuard g(lock_for(as, va));
+    return unmap_locked(as, va);
 }
 
 uint64_t translate(AddressSpace* as, uint64_t va, uint64_t* flags_out) {
@@ -182,22 +208,45 @@ int walk_entries(AddressSpace* as, uint64_t va, uint64_t out[4]) {
 bool map_user_range(AddressSpace* as, uint64_t va, uint64_t len, uint64_t flags) {
     uint64_t s = align_down(va, PAGE_SIZE), e = align_up(va + len, PAGE_SIZE);
     for (uint64_t p = s; p < e; p += PAGE_SIZE) {
+        kern::IrqLockGuard g(as->lock); // per page: a large range must not keep interrupts off
         if (translate(as, p)) continue; // already mapped (overlapping segments)
         uint64_t f = alloc_page();
-        if (!f || !map_page(as, p, f, flags | PTE_USER)) return false;
+        if (!f) return false;
+        if (!map_locked(as, p, f, flags | PTE_USER)) {
+            free_page(f);
+            return false;
+        }
     }
     return true;
 }
 
-void unmap_user_range(AddressSpace* as, uint64_t va, uint64_t len, bool free_frames) {
+void unmap_user_range(AddressSpace* as, uint64_t va, uint64_t len, bool free_frames, bool remote_flush) {
+    constexpr int BATCH = 64;
+    uint64_t frames[BATCH];
     uint64_t s = align_down(va, PAGE_SIZE), e = align_up(va + len, PAGE_SIZE);
-    for (uint64_t p = s; p < e; p += PAGE_SIZE) {
-        uint64_t fl = 0;
-        if (!translate(as, p, &fl)) continue;
-        uint64_t pa = unmap_page(as, p);
-        // PTE_SHARED frames (shm objects, the framebuffer) belong to their owner, not this space
-        if (pa && free_frames && !(fl & PTE_SHARED)) free_page(pa);
+    uint64_t p = s;
+    bool stale = false; // entries removed since the last remote flush
+    while (p < e) {
+        int n = 0;
+        {
+            kern::IrqLockGuard g(as->lock);
+            for (; p < e && n < BATCH; p += PAGE_SIZE) {
+                uint64_t fl = 0;
+                uint64_t pa = unmap_locked(as, p, &fl);
+                if (pa) stale = true;
+                else if (uint64_t h = hole_size(as->pml4_phys, p)) p = align_down(p, h) + h - PAGE_SIZE; // skip it
+                // PTE_SHARED frames (shm objects, the framebuffer) belong to their owner, not this space
+                if (pa && free_frames && !(fl & PTE_SHARED)) frames[n++] = pa;
+            }
+        }
+        // other CPUs must drop the old entries before the frames can be reused
+        if (remote_flush && n) {
+            arch::tlb_shootdown();
+            stale = false;
+        }
+        for (int i = 0; i < n; i++) free_page(frames[i]);
     }
+    if (remote_flush && stale) arch::tlb_shootdown();
 }
 
 void switch_space(AddressSpace* as) {
@@ -228,6 +277,7 @@ uint64_t framebuffer_cache_bits() { return arch::g_pat_wc ? PTE_WC : PTE_PCD | P
 AddressSpace* clone_address_space(AddressSpace* src) {
     AddressSpace* as = create_address_space();
     if (!as) return nullptr;
+    kern::IrqLockGuard g(src->lock); // other threads of the source may fault or map meanwhile
     uint64_t* p4 = table(src->pml4_phys);
     for (int i4 = 0; i4 < 256; i4++) {
         if (!(p4[i4] & PTE_PRESENT)) continue;
@@ -260,11 +310,10 @@ AddressSpace* clone_address_space(AddressSpace* src) {
     return as;
 }
 
-static kern::IrqSpinlock g_cow_lock;  // serialises COW resolution (threads of one space)
-
-bool cow_fault(AddressSpace* as, uint64_t va) {
+bool cow_fault(AddressSpace* as, uint64_t va, uint64_t* old_frame) {
     va = align_down(va, PAGE_SIZE);
-    kern::IrqLockGuard g(g_cow_lock);
+    if (old_frame) *old_frame = 0;
+    kern::IrqLockGuard g(as->lock);  // serialises COW resolution between threads of the space
     uint64_t* pte = walk(as->pml4_phys, va, false, false);
     if (!pte || !(*pte & PTE_PRESENT)) return false;
     uint64_t e = *pte;
@@ -279,7 +328,8 @@ bool cow_fault(AddressSpace* as, uint64_t va) {
         if (!np) return false;
         memcpy(phys_to_virt(np), phys_to_virt(pa), PAGE_SIZE);
         *pte = np | flags;
-        free_page(pa);                       // drop our share of the old frame
+        if (old_frame) *old_frame = pa;      // the caller drops our share after flushing
+        else free_page(pa);                  // drop our share of the old frame
     }
     arch::invlpg(va);
     return true;

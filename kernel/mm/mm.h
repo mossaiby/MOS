@@ -2,6 +2,7 @@
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
+#include "core/spinlock.h"
 
 namespace mm {
 
@@ -55,6 +56,7 @@ constexpr uint64_t PTE_ADDR_MASK = 0x000FFFFFFFFFF000ull;
 
 struct AddressSpace {
     uint64_t pml4_phys;
+    kern::IrqSpinlock lock;  // user-half page tables (the threads of a process share them)
 };
 
 void vmm_init();                       // build kernel page tables and switch to them
@@ -68,7 +70,9 @@ int walk_entries(AddressSpace* as, uint64_t va, uint64_t out[4]);
 uint64_t translate(AddressSpace* as, uint64_t va, uint64_t* flags_out = nullptr);
 // Allocate+map zeroed pages for [va, va+len) in a user space.
 bool map_user_range(AddressSpace* as, uint64_t va, uint64_t len, uint64_t flags);
-void unmap_user_range(AddressSpace* as, uint64_t va, uint64_t len, bool free_frames);
+// With remote_flush, the TLBs of all CPUs are flushed before any frame is freed (the space
+// may be live on other CPUs: a process with several threads). Needs interrupts enabled.
+void unmap_user_range(AddressSpace* as, uint64_t va, uint64_t len, bool free_frames, bool remote_flush = false);
 void switch_space(AddressSpace* as);
 // Map physical MMIO into kernel VA (uncached). Returns kernel virtual address.
 void* map_mmio(uint64_t phys, uint64_t len);
@@ -80,7 +84,9 @@ uint64_t framebuffer_cache_bits();  // PTE cache bits for framebuffer mappings (
 // The caller must flush the source's TLB entries (its CPU and any CPU running its threads).
 AddressSpace* clone_address_space(AddressSpace* src);
 // Resolve a write fault on a PTE_COW page. Returns false if va is not a COW page.
-bool cow_fault(AddressSpace* as, uint64_t va);
+// With old_frame, a frame the fault stopped using is not freed but returned there (0 if none):
+// other CPUs may still cache the old entry, so the caller flushes their TLBs and then frees it.
+bool cow_fault(AddressSpace* as, uint64_t va, uint64_t* old_frame = nullptr);
 
 // Kernel stacks with an unmapped guard page below.
 uint64_t alloc_kernel_stack(size_t pages, uint64_t* base_out = nullptr); // returns top

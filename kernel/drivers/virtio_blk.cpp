@@ -51,6 +51,7 @@ struct VirtioBlk {
     sched::Semaphore free_slots{0};
     uint32_t seg_max;      // data descriptors per request
     bool flush, readonly;
+    volatile bool dead;    // a request timed out: the device was reset, everything fails
     BlockDevice bd;
     uint64_t requests, irqs, zero_copy, bounced;
     int inflight, max_inflight; // under q.lock
@@ -82,6 +83,10 @@ static void blk_irq(void* ctx) {
 static Slot* try_get_slot(VirtioBlk* d) {
     if (!d->free_slots.try_down()) return nullptr;
     kern::LockGuard g(d->slot_lock);
+    if (!d->free_mask) { // only after the disk died (its wake-up has no slot behind it)
+        d->free_slots.up();
+        return nullptr;
+    }
     int i = __builtin_ctz(d->free_mask);
     d->free_mask &= ~(1u << i);
     return &d->slots[i];
@@ -149,9 +154,22 @@ static int finish(VirtioBlk* d, Slot* s) {
         }
         s->done.down_timeout(2); // interrupt, or look at the used ring every 2 ms
         reap(d);
+        if (d->dead) return -MOS_EIO; // another request timed out and reset the device
         if (!s->complete && (waited += 2) > 30000) {
-            LOG("virtio-blk", "%s: request timed out", d->bd.name);
-            return -MOS_EIO; // the slot stays reserved: the device still owns its buffers
+            // The device may still write into the caller's buffer, which is freed once we
+            // return: reset it so it stops all DMA, and fail the disk from now on.
+            {
+                kern::IrqLockGuard g(d->q.lock);
+                if (!d->dead && !s->complete) {
+                    LOG("virtio-blk", "%s: request timed out; disabling the disk", d->bd.name);
+                    d->dev.reset();
+                    d->dev.fail();
+                    d->dead = true;
+                }
+            }
+            d->free_slots.up(); // wake anyone waiting for a slot so they see the disk is dead
+            if (s->complete) break;
+            return -MOS_EIO; // slots stay reserved: the disk is not used again
         }
     }
     int r = s->hdr[sizeof(ReqHeader)] == 0 ? 0 : -MOS_EIO;
@@ -171,6 +189,10 @@ static int transfer(VirtioBlk* d, uint32_t type, uint64_t lba, uint32_t count, u
     unsigned head = 0, tail = 0; // ring of this caller's outstanding slots
     int r = 0;
     while (count && r == 0) {
+        if (d->dead) {
+            r = -MOS_EIO;
+            break;
+        }
         Slot* s = try_get_slot(d);
         if (!s) {
             if (head != tail) r = finish(d, mine[head++ % MAX_SLOTS]);
@@ -206,7 +228,10 @@ static int blk_write(BlockDevice* bd, uint64_t lba, uint32_t count, const void* 
     if (r || !d->flush) return r;
     // Writes are reported durable: flush the device's volatile cache.
     Slot* s;
-    while (!(s = try_get_slot(d))) wait_for_slot(d);
+    while (!(s = try_get_slot(d))) {
+        if (d->dead) return -MOS_EIO;
+        wait_for_slot(d);
+    }
     r = submit(d, s, T_FLUSH, 0, nullptr, 0);
     if (r) {
         put_slot(d, s);

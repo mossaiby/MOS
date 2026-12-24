@@ -17,6 +17,42 @@ bool g_rdrand;
 bool g_pat_wc;
 FaultFixup g_fixup;
 
+// rep movsb leaves the remaining count in rcx when it faults: the fixup returns it.
+asm(R"(
+    .text
+    .globl arch_copy_user, arch_copy_user_insn, arch_copy_user_fixup
+    .globl arch_load_user_u32, arch_load_user_u32_insn, arch_load_user_u32_fixup
+    .type arch_copy_user, @function
+arch_copy_user:
+    mov %rdx, %rcx
+arch_copy_user_insn:
+    rep movsb
+    xor %eax, %eax
+    ret
+arch_copy_user_fixup:
+    mov %rcx, %rax
+    ret
+    .type arch_load_user_u32, @function
+arch_load_user_u32:
+arch_load_user_u32_insn:
+    movl (%rdi), %eax
+    movl %eax, (%rsi)
+    xor %eax, %eax
+    ret
+arch_load_user_u32_fixup:
+    mov $1, %eax
+    ret
+)");
+
+extern "C" char arch_copy_user_insn[], arch_copy_user_fixup[];
+extern "C" char arch_load_user_u32_insn[], arch_load_user_u32_fixup[];
+
+uint64_t user_copy_fixup(uint64_t rip) {
+    if (rip == (uint64_t)arch_copy_user_insn) return (uint64_t)arch_copy_user_fixup;
+    if (rip == (uint64_t)arch_load_user_u32_insn) return (uint64_t)arch_load_user_u32_fixup;
+    return 0;
+}
+
 void cpu_setup(Cpu* c) {
     c->self = c;
     uint64_t df = mm::alloc_kernel_stack(4);

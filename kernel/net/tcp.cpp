@@ -70,6 +70,8 @@ static void send_rst(ip4 src, ip4 dst, uint16_t sport, uint16_t dport, uint32_t 
     send_segment(&tmp, seq, RST | (with_ack ? ACK : 0), nullptr, 0);
 }
 
+static constexpr uint64_t TCP_FINWAIT2_MS = 60000;
+
 static void arm_rtx(Tcb* t) { t->rtx_deadline = kern::uptime_ms() + t->rto; }
 
 Tcb* tcp_create() {
@@ -203,6 +205,9 @@ void tcp_timer(uint64_t now) {
         if (t->state == TcpState::TimeWait && now >= t->timewait_deadline) {
             become_closed(t, 0);
         }
+        if (t->state == TcpState::FinWait2 && t->user_closed && now >= t->timewait_deadline) {
+            become_closed(t, 0);
+        }
         if (t->state == TcpState::Closed) {
             // free when the user has closed it, or it died before ever being accepted
             if (t->user_closed || (t->parent && !t->qlink.linked())) destroy(t);
@@ -266,8 +271,11 @@ static void process_ack(Tcb* t, uint32_t ack, uint16_t wnd) {
         t->dupacks = 0;
         t->rtx_deadline = t->snd_una == t->snd_nxt ? 0 : kern::uptime_ms() + t->rto;
         if (fin_acked) {
-            if (t->state == TcpState::FinWait1) t->state = TcpState::FinWait2;
-            else if (t->state == TcpState::Closing) {
+            if (t->state == TcpState::FinWait1) {
+                t->state = TcpState::FinWait2;
+                // a peer that never sends its FIN must not pin a closed socket forever
+                t->timewait_deadline = kern::uptime_ms() + TCP_FINWAIT2_MS;
+            } else if (t->state == TcpState::Closing) {
                 t->state = TcpState::TimeWait;
                 t->timewait_deadline = kern::uptime_ms() + 2000;
             } else if (t->state == TcpState::LastAck) {
@@ -275,6 +283,10 @@ static void process_ack(Tcb* t, uint32_t ack, uint16_t wnd) {
             }
         }
         t->cv.broadcast(), fs::poll_notify();
+    } else if (ack == t->snd_una && t->snd_una == t->snd_nxt && t->slen && wnd == 0) {
+        // answer to a zero-window probe: the peer is alive, only its window is shut.
+        // Keep probing (backed off) but don't count it toward giving up on the connection.
+        t->retries = 0;
     } else if (ack == t->snd_una && t->snd_una != t->snd_nxt) {
         if (++t->dupacks == 3) { // fast retransmit
             t->ssthresh = (t->snd_nxt - t->snd_una) / 2 > 2 * t->mss ? (t->snd_nxt - t->snd_una) / 2 : 2 * t->mss;
