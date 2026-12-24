@@ -14,8 +14,7 @@
 //     (CC.SHN) at power-off
 #include "drivers/block.h"
 #include "drivers/pci.h"
-#include "arch/x86_64/cpu.h"
-#include "arch/x86_64/apic.h"
+#include "arch/arch.h"
 #include "sched/sync.h"
 #include "core/log.h"
 #include "mm/mm.h"
@@ -112,8 +111,8 @@ struct Controller {
 static Controller* g_ctrls[8];
 static int g_nctrls;
 
-static inline uint32_t rd32(Controller* c, uint32_t r) { return *(volatile uint32_t*)(c->regs + r); }
-static inline void wr32(Controller* c, uint32_t r, uint32_t v) { *(volatile uint32_t*)(c->regs + r) = v; }
+static inline uint32_t rd32(Controller* c, uint32_t r) { return arch::mmio_read32(c->regs + r); }
+static inline void wr32(Controller* c, uint32_t r, uint32_t v) { arch::mmio_write32(c->regs + r, v); }
 static inline uint64_t rd64(Controller* c, uint32_t r) {
     return rd32(c, r) | (uint64_t)rd32(c, r + 4) << 32;
 }
@@ -151,7 +150,7 @@ static void push(Controller* c, Queue& q, const Sqe& e) {
     q.sq[q.sq_tail] = e;
     q.sq_tail = (q.sq_tail + 1) % q.depth;
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
-    *q.sq_db = q.sq_tail;
+    arch::mmio_write32(q.sq_db, q.sq_tail);
     c->commands++;
 }
 
@@ -176,7 +175,7 @@ static int reap(Controller* c, Queue& q) {
         }
         n++;
     }
-    if (n) *q.cq_db = q.cq_head;
+    if (n) arch::mmio_write32(q.cq_db, q.cq_head);
     return n;
 }
 

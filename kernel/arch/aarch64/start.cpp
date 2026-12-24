@@ -190,6 +190,8 @@ extern "C" [[noreturn]] void arm_start(uint64_t dtb_phys) {
             g_bi.ramdisk_size = re - rs;
             add_resv(rs, re);
         }
+        // set by the MOS UEFI loader (and the Linux EFI stub): started from UEFI firmware
+        if (fdt::prop(chosen, "linux,uefi-system-table")) g_bi.firmware = MOS_FIRMWARE_UEFI;
         const char* args = (const char*)fdt::prop(chosen, "bootargs");
         if (args && has_word(args, "test")) g_bi.flags |= MOS_BOOT_FLAG_TEST;
     }

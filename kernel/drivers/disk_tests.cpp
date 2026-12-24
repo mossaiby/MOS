@@ -8,9 +8,7 @@
 #include "mos_common.h"
 #include "drivers/pci.h"
 #include "drivers/usb/core.h"
-#include "arch/x86_64/acpi.h"
-#include "arch/x86_64/apic.h"
-#include "arch/x86_64/cpu.h"
+#include "arch/arch.h"
 
 namespace usb {
 bool msc_stats(int i, uint64_t* commands, uint64_t* errors);
@@ -117,8 +115,9 @@ KTEST("late", usb_msc_io) {
     return true;
 }
 
-// Platform features a real ACPI machine needs (exercised by the "laptop" boot: AMD Zen 3 CPU
-// model, q35, OVMF): MSI for the AHCI controller, the ACPI PM timer, and x2APIC when present.
+// Platform interrupt features: MSI for the AHCI controller on every platform with PCI; on
+// x86 (exercised by the "laptop" boot: AMD Zen 3 CPU model, q35, OVMF) also the ACPI PM timer
+// and x2APIC when present.
 KTEST("late", platform_interrupts_and_timers) {
     const dev::pci::Device* ahci = nullptr;
     for (int i = 0; i < dev::pci::count() && !ahci; i++) {
@@ -126,13 +125,15 @@ KTEST("late", platform_interrupts_and_timers) {
         if (p->class_code == 0x01 && p->subclass == 0x06 && p->prog_if == 0x01) ahci = p;
     }
     bool msi_cap = ahci && dev::pci::find_capability(*ahci, 0x05);
+    kern::kprintf("  MSI vectors %d (AHCI MSI capability %d)\n", dev::pci::msi_count(), msi_cap);
+    if (msi_cap) KEXPECT(dev::pci::msi_count() > 0);
+#if defined(__x86_64__)
     uint32_t a, b, c, d;
     arch::cpuid(1, 0, a, b, c, d);
     bool x2 = c & (1u << 21);
-    kern::kprintf("  MSI vectors %d (AHCI MSI capability %d), PM timer %x, x2APIC %d/%d\n", dev::pci::msi_count(),
-                  msi_cap, arch::g_acpi.pm_timer_port, x2, arch::lapic_x2apic());
-    if (msi_cap) KEXPECT(dev::pci::msi_count() > 0);
+    kern::kprintf("  PM timer %x, x2APIC %d/%d\n", arch::g_acpi.pm_timer_port, x2, arch::lapic_x2apic());
     KEXPECT(x2 == arch::lapic_x2apic());     // x2APIC whenever the CPU has it
     if (arch::g_acpi.found) KEXPECT(arch::g_acpi.pm_timer_port != 0); // every QEMU machine has one
+#endif
     return true;
 }

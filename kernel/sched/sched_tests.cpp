@@ -187,7 +187,6 @@ static bool run_program(const char* path, const char* const* argv, int* status, 
     return false;
 }
 
-#if !defined(__aarch64__)   // the C++ runtime (libc++/libsupc++) is not built for AArch64 yet
 KTEST("late", user_cxx_runtime) {
     const char* argv[] = {"cxxtest", nullptr};
     int status = -1;
@@ -196,7 +195,6 @@ KTEST("late", user_cxx_runtime) {
     KEXPECT(status == 0);
     return true;
 }
-#endif
 
 KTEST("late", user_fork_exec_signals) {
     const char* argv[] = {"ptest", nullptr};

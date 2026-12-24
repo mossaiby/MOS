@@ -1,24 +1,18 @@
 #include "drivers/pci.h"
-#include "arch/x86_64/cpu.h"
+#include "drivers/pci_host.h"
+#include "arch/arch.h"
 #include "core/log.h"
 #include "core/spinlock.h"
-#include "arch/x86_64/apic.h"
-#include "arch/x86_64/idt.h"
-#include "arch/x86_64/percpu.h"
 
 namespace dev::pci {
 
 static Device g_devs[64];
 static int g_n;
 
-uint32_t read32(uint8_t bus, uint8_t slot, uint8_t func, uint8_t off) {
-    arch::outl(0xCF8, 0x80000000u | (bus << 16) | (slot << 11) | (func << 8) | (off & 0xFC));
-    return arch::inl(0xCFC);
-}
+uint32_t read32(uint8_t bus, uint8_t slot, uint8_t func, uint8_t off) { return arch::pci_cfg_read32(bus, slot, func, off); }
 
 void write32(uint8_t bus, uint8_t slot, uint8_t func, uint8_t off, uint32_t v) {
-    arch::outl(0xCF8, 0x80000000u | (bus << 16) | (slot << 11) | (func << 8) | (off & 0xFC));
-    arch::outl(0xCFC, v);
+    arch::pci_cfg_write32(bus, slot, func, off, v);
 }
 
 uint16_t read16(const Device& d, uint8_t off) {
@@ -35,6 +29,7 @@ void write16(const Device& d, uint8_t off, uint16_t v) {
 static void probe(uint8_t bus, uint8_t slot, uint8_t func) {
     uint32_t id = read32(bus, slot, func, 0);
     if ((id & 0xFFFF) == 0xFFFF || g_n >= 64) return;
+    arch::pci_host_setup(bus, slot, func);
     Device& d = g_devs[g_n++];
     d.bus = bus;
     d.slot = slot;
@@ -45,15 +40,21 @@ static void probe(uint8_t bus, uint8_t slot, uint8_t func) {
     d.class_code = cls >> 24;
     d.subclass = (cls >> 16) & 0xFF;
     d.prog_if = (cls >> 8) & 0xFF;
-    d.irq_line = read32(bus, slot, func, 0x3C) & 0xFF;
+    uint32_t intr = read32(bus, slot, func, 0x3C);
+    d.irq_line = intr & 0xFF;
+    d.irq_pin = (intr >> 8) & 0xFF;
+    d.irq = (int16_t)(d.irq_pin ? arch::pci_intx_irq(bus, slot, func, d.irq_line, d.irq_pin) : -1);
     for (int i = 0; i < 6; i++) d.bar[i] = read32(bus, slot, func, 0x10 + i * 4);
-    LOG("pci", "%02x:%02x.%u %04x:%04x class %02x.%02x.%02x irq %u", bus, slot, func, d.vendor, d.device,
-        d.class_code, d.subclass, d.prog_if, d.irq_line);
+    LOG("pci", "%02x:%02x.%u %04x:%04x class %02x.%02x.%02x irq %d", bus, slot, func, d.vendor, d.device,
+        d.class_code, d.subclass, d.prog_if, d.irq);
 }
 
 void enumerate() {
-    if (g_n) return;
-    for (int bus = 0; bus < 256; bus++)
+    static bool done;
+    if (done) return;
+    done = true;
+    int buses = arch::pci_host_init();
+    for (int bus = 0; bus < buses; bus++)
         for (int slot = 0; slot < 32; slot++) {
             uint32_t id = read32(bus, slot, 0, 0);
             if ((id & 0xFFFF) == 0xFFFF) continue;
@@ -115,66 +116,55 @@ void set_power_d0(const Device& d) {
     LOG("pci", "%02x:%02x.%u: woken from D%u", d.bus, d.slot, d.func, csr & 3);
 }
 
-// INTx lines 0..15 map to vectors VEC_PCI_BASE + line; each line has a small handler chain.
+// INTx: devices share interrupts; each interrupt has a small handler chain, and every handler
+// checks its own device's interrupt status.
 struct IrqSlot {
     IrqHandler h;
     void* ctx;
 };
-static constexpr int MAX_SHARED = 6;
-static IrqSlot g_irq[16][MAX_SHARED];
-static bool g_routed[16];
+static constexpr int MAX_SHARED = 6, MAX_LINES = 16;
+struct Line {
+    int irq;
+    IrqSlot slots[MAX_SHARED];
+};
+static Line g_lines[MAX_LINES];
+static int g_nlines;
 static kern::IrqSpinlock g_irq_lock;
 
-template <int LINE>
-static void irq_entry(arch::InterruptFrame*) {
+static void line_dispatch(void* p) {
+    Line* l = static_cast<Line*>(p);
     for (int i = 0; i < MAX_SHARED; i++) {
-        IrqSlot s = g_irq[LINE][i];
+        IrqSlot s = l->slots[i];
         if (s.h) s.h(s.ctx);
     }
 }
 
-template <int... L>
-struct IrqTable {
-    static constexpr arch::InterruptHandler entries[] = {irq_entry<L>...};
-};
-using Lines = IrqTable<0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15>;
-
 bool register_irq(const Device& d, IrqHandler h, void* ctx) {
-    uint8_t line = d.irq_line;
-    if (!line || line >= 16) return false;
-    kern::IrqLockGuard g(g_irq_lock);
-    int slot = -1;
-    for (int i = 0; i < MAX_SHARED; i++)
-        if (!g_irq[line][i].h) { slot = i; break; }
-    if (slot < 0) return false;
-    g_irq[line][slot].ctx = ctx;
-    __atomic_store_n(&g_irq[line][slot].h, h, __ATOMIC_RELEASE);
-    if (!g_routed[line]) {
-        g_routed[line] = true;
-        arch::set_handler(arch::VEC_PCI_BASE + line, Lines::entries[line]);
-        // ISA routing honours the ACPI interrupt source overrides (level/polarity of PCI links)
-        arch::ioapic_route_isa(line, arch::VEC_PCI_BASE + line, 0);
+    if (d.irq < 0) return false;
+    Line* l = nullptr;
+    bool fresh = false;
+    {
+        kern::IrqLockGuard g(g_irq_lock);
+        for (int i = 0; i < g_nlines && !l; i++)
+            if (g_lines[i].irq == d.irq) l = &g_lines[i];
+        if (!l) {
+            if (g_nlines >= MAX_LINES) return false;
+            l = &g_lines[g_nlines++];
+            l->irq = d.irq;
+            fresh = true;
+        }
+        int slot = -1;
+        for (int i = 0; i < MAX_SHARED; i++)
+            if (!l->slots[i].h) { slot = i; break; }
+        if (slot < 0) return false;
+        l->slots[slot].ctx = ctx;
+        __atomic_store_n(&l->slots[slot].h, h, __ATOMIC_RELEASE);
     }
-    return true;
+    return !fresh || arch::pci_intx_attach(d.irq, line_dispatch, l);
 }
 
-// ---- MSI: one message per device, edge-triggered, delivered to the boot CPU. Needs no
-// interrupt routing information (on ACPI machines PCI INTx pins reach the IOAPIC through
-// _PRT methods, which MOS does not evaluate), so drivers prefer it when the device offers it.
-static constexpr int MSI_VECTORS = 16;          // VEC_PCI_BASE + 16 .. + 31
-static IrqSlot g_msi[MSI_VECTORS];
+// ---- MSI: one message per device, edge-triggered, delivered to the boot CPU.
 static int g_msi_used;
-
-template <int N>
-static void msi_entry(arch::InterruptFrame*) {
-    IrqSlot s = g_msi[N];
-    if (s.h) s.h(s.ctx);
-}
-template <int... N>
-struct MsiTable {
-    static constexpr arch::InterruptHandler entries[] = {msi_entry<N>...};
-};
-using MsiVecs = MsiTable<0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15>;
 
 static void cfg_write32(const Device& d, uint8_t off, uint32_t v) { write32(d.bus, d.slot, d.func, off, v); }
 
@@ -184,21 +174,21 @@ bool register_msi(const Device& d, IrqHandler h, void* ctx) {
     int n;
     {
         kern::IrqLockGuard g(g_irq_lock);
-        if (g_msi_used >= MSI_VECTORS) return false;
+        if (g_msi_used >= arch::pci_msi_max()) return false;
         n = g_msi_used++;
-        g_msi[n] = {h, ctx};
     }
-    uint8_t vec = (uint8_t)(arch::VEC_PCI_BASE + 16 + n);
-    arch::set_handler(vec, MsiVecs::entries[n]);
+    uint64_t addr;
+    uint32_t data;
+    if (!arch::pci_msi_alloc(n, h, ctx, &addr, &data)) return false;
     uint16_t ctl = read16(d, cap + 2);
     bool is64 = ctl & 0x80;
-    uint32_t dest = arch::g_cpus[0].apic_id;
-    cfg_write32(d, cap + 4, 0xFEE00000u | (dest & 0xFF) << 12);
-    if (is64) cfg_write32(d, cap + 8, 0);
-    write16(d, (uint8_t)(cap + (is64 ? 0x0C : 0x08)), vec); // fixed delivery, edge
+    if (!is64 && (addr >> 32)) return false;
+    cfg_write32(d, cap + 4, (uint32_t)addr);
+    if (is64) cfg_write32(d, cap + 8, (uint32_t)(addr >> 32));
+    write16(d, (uint8_t)(cap + (is64 ? 0x0C : 0x08)), (uint16_t)data);
     write16(d, cap + 2, (uint16_t)((ctl & ~0x70) | 1));      // one message, enable
     write16(d, 0x04, read16(d, 0x04) | (1u << 10));          // INTx disable
-    LOG("pci", "%02x:%02x.%u: MSI vector %#x", d.bus, d.slot, d.func, vec);
+    LOG("pci", "%02x:%02x.%u: MSI %#x", d.bus, d.slot, d.func, data);
     return true;
 }
 

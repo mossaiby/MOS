@@ -58,6 +58,44 @@ static inline void udelay(uint64_t us) {
     while (cntvct() < end) pause();
 }
 
+// Device register access, ordered against normal-memory accesses (DMA descriptors) the way
+// Linux's readl/writel are: a write waits for earlier stores, later loads wait for a read.
+static inline uint32_t mmio_read32(const volatile void* p) {
+    uint32_t v = *(const volatile uint32_t*)p;
+    asm volatile("dmb oshld" ::: "memory");
+    return v;
+}
+static inline void mmio_write32(volatile void* p, uint32_t v) {
+    asm volatile("dmb oshst" ::: "memory");
+    *(volatile uint32_t*)p = v;
+}
+static inline void mb() { asm volatile("dsb sy" ::: "memory"); }
+
+// ---- port I/O: the PCI host's I/O space window (arch/aarch64/pci_host.cpp); ports outside it
+// read as all ones, like an empty bus.
+extern volatile uint8_t* g_pci_io;
+extern uint32_t g_pci_io_size;
+template <typename T>
+static inline T io_read(uint16_t port) {
+    if (!g_pci_io || port + sizeof(T) > g_pci_io_size) return (T)~T(0);
+    T v = *(volatile T*)(g_pci_io + port);
+    asm volatile("dmb oshld" ::: "memory");
+    return v;
+}
+template <typename T>
+static inline void io_write(uint16_t port, T v) {
+    if (!g_pci_io || port + sizeof(T) > g_pci_io_size) return;
+    asm volatile("dmb oshst" ::: "memory");
+    *(volatile T*)(g_pci_io + port) = v;
+}
+static inline uint8_t inb(uint16_t p) { return io_read<uint8_t>(p); }
+static inline uint16_t inw(uint16_t p) { return io_read<uint16_t>(p); }
+static inline void insw(uint16_t p, uint16_t* buf, uint64_t words) { while (words--) *buf++ = io_read<uint16_t>(p); }
+static inline uint32_t inl(uint16_t p) { return io_read<uint32_t>(p); }
+static inline void outb(uint16_t p, uint8_t v) { io_write(p, v); }
+static inline void outw(uint16_t p, uint16_t v) { io_write(p, v); }
+static inline void outl(uint16_t p, uint32_t v) { io_write(p, v); }
+
 // ---- interrupt frame: built by vectors.S on every exception
 struct InterruptFrame {
     uint64_t x[31];     // 0
@@ -182,7 +220,7 @@ void set_syscall_trap(InterruptHandler h);
 inline void syscall_cpu_init() {}
 
 // ---- devices (arch/aarch64/devices.cpp)
-void probe_storage();
+void probe_storage();      // platform hooks called from dev::probe_* (drivers/devices.h)
 void probe_late();
 void probe_network();
 void devices_shutdown();

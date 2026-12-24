@@ -3,7 +3,7 @@
 // of the MOS PCI, memory, time and network APIs.
 #include "drivers/linux/include/linux_bridge.h"
 #include "drivers/pci.h"
-#include "arch/x86_64/apic.h"
+#include "arch/arch.h"
 #include "core/log.h"
 #include "core/time.h"
 #include "mm/mm.h"

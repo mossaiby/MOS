@@ -1,11 +1,12 @@
-// ATA/IDE disk driver (LBA28/LBA48) for the legacy channels at 0x1F0/0x3F6 and 0x170/0x376.
+// ATA/IDE disk driver (LBA28/LBA48) for the legacy channels at 0x1F0/0x3F6 and 0x170/0x376, or
+// a PCI IDE controller's native-mode channels (BAR0/1 and BAR2/3: machines without ISA ports).
 // Transfers use bus-master DMA (SFF-8038i / PIIX BMIDE registers in BAR4 of the IDE
 // controller) when the controller and drive support it, otherwise PIO. Interrupts are
 // disabled at the device (nIEN): PIO polls BSY/DRQ, DMA polls the bus-master active bit.
 #include "drivers/block.h"
 #include "drivers/pci.h"
 #include "sched/sched.h"
-#include "arch/x86_64/cpu.h"
+#include "arch/arch.h"
 #include "sched/sync.h"
 #include "core/log.h"
 #include "mm/mm.h"
@@ -182,8 +183,8 @@ static int ata_read(BlockDevice* bd, uint64_t lba, uint32_t count, void* buf) {
         for (uint32_t s = 0; s < n; s++) {
             delay400(d->ch);
             if (wait_drq(d->ch)) return -MOS_EIO;
-            uint64_t words = 256;
-            asm volatile("rep insw" : "+D"(p), "+c"(words) : "d"(d->ch->io) : "memory");
+            arch::insw(d->ch->io, p, 256);
+            p += 256;
         }
         lba += n;
         count -= n;
@@ -292,14 +293,22 @@ static void setup_bus_master() {
 void ata_init() {
     // Only probe the legacy ports when there is an IDE controller: on machines without one
     // the ports may float to values that look like a busy drive.
-    bool ide = false;
+    const pci::Device* ide = nullptr;
     for (int i = 0; i < pci::count() && !ide; i++) {
         const pci::Device* p = pci::get(i);
-        ide = p->class_code == 0x01 && p->subclass == 0x01;
+        if (p->class_code == 0x01 && p->subclass == 0x01) ide = p;
     }
     if (!ide) {
         LOG("ata", "no IDE controller");
         return;
+    }
+    // prog-if bits 0 and 2: primary / secondary channel in native mode, decoded at its BARs
+    for (int ch = 0; ch < 2; ch++) {
+        uint32_t cmd = ide->bar[ch * 2], ctl = ide->bar[ch * 2 + 1];
+        if (!(ide->prog_if & (1u << (ch * 2))) || !(cmd & 1) || !(ctl & 1)) continue;
+        g_channels[ch].io = (uint16_t)(cmd & ~3u);
+        g_channels[ch].ctrl = (uint16_t)((ctl & ~3u) + 2);
+        LOG("ata", "channel %d in native mode at 0x%x/0x%x", ch, g_channels[ch].io, g_channels[ch].ctrl);
     }
     setup_bus_master();
     int idx = 0;

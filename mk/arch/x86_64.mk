@@ -58,7 +58,7 @@ $(OUT)/boot/%.bin: boot/x86_64/bios/%.asm
 EFI_ARCH   := x64
 EFI_APP    := BOOTX64.EFI
 EFI_CFLAGS := -target x86_64-unknown-windows -ffreestanding -fshort-wchar -mno-red-zone -mno-stack-arg-probe \
-              -fno-stack-protector -fno-builtin -O2 -Wall -Wextra -Iinclude -I$(UEFI_DIR)
+              -fno-stack-protector -fno-builtin -O2 -Wall -Wextra -Iinclude -Iboot/uefi -I$(UEFI_DIR)
 
 $(UEFI_DIR)/handoff.bin: boot/uefi/x86_64/handoff.asm
 	@mkdir -p $(dir $@)
@@ -67,7 +67,7 @@ $(UEFI_DIR)/handoff.bin: boot/uefi/x86_64/handoff.asm
 $(UEFI_DIR)/uefi_handoff.h: $(UEFI_DIR)/handoff.bin tools/bin2c.py
 	$(PY) tools/bin2c.py mos_handoff $< $@
 
-$(UEFI_DIR)/loader.obj: boot/uefi/loader.c boot/uefi/efi.h include/mos/bootinfo.h $(UEFI_DIR)/uefi_handoff.h $(UEFI_DIR)/uefi_font.h
+$(UEFI_DIR)/loader.obj: boot/uefi/x86_64/loader.c boot/uefi/efi.h boot/uefi/efilib.h include/mos/bootinfo.h $(UEFI_DIR)/uefi_handoff.h $(UEFI_DIR)/uefi_font.h
 	clang $(EFI_CFLAGS) -c -o $@ $<
 
 $(UEFI_DIR)/$(EFI_APP): $(UEFI_DIR)/loader.obj

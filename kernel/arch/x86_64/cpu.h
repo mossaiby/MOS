@@ -16,7 +16,21 @@ static inline void io_wait() { outb(0x80, 0); }
 static inline void cli() { asm volatile("cli" ::: "memory"); }
 static inline void sti() { asm volatile("sti" ::: "memory"); }
 static inline void hlt() { asm volatile("hlt" ::: "memory"); }
+static inline void insw(uint16_t port, uint16_t* buf, uint64_t words) {
+    asm volatile("rep insw" : "+D"(buf), "+c"(words) : "d"(port) : "memory");
+}
 static inline void pause() { asm volatile("pause"); }
+// Device register access (uncached MMIO is strongly ordered on x86: compiler barriers only).
+static inline uint32_t mmio_read32(const volatile void* p) {
+    uint32_t v = *(const volatile uint32_t*)p;
+    asm volatile("" ::: "memory");
+    return v;
+}
+static inline void mmio_write32(volatile void* p, uint32_t v) {
+    asm volatile("" ::: "memory");
+    *(volatile uint32_t*)p = v;
+}
+static inline void mb() { asm volatile("mfence" ::: "memory"); }
 
 static inline uint64_t read_flags() { uint64_t f; asm volatile("pushfq; popq %0" : "=r"(f)::"memory"); return f; }
 static inline bool irqs_enabled() { return read_flags() & (1u << 9); }

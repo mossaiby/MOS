@@ -345,3 +345,19 @@ The laptop's 14-inch 1080p panel made the 13 px UI text look thin and soft, and 
   `test` on every ARM machine (the Pi test card carries `CMDLINE.TXT`); `uname -m`.
 - **Tests:** `tests/run_tests.py --platform <p>|all`; each platform runs the same test boot, shell
   session, reboot, power button, power-cut recovery and (where there is a NIC) network tests.
+
+### Platforms as equals, part 2: PCI, UEFI and the same drivers everywhere
+
+- **PCI on AArch64:** generic `drivers/pci.cpp` over an arch host bridge (`drivers/pci_host.h`):
+  CF8/CFC on x86, ECAM from the device tree on `virt`, with BAR assignment, the PCIe I/O window for
+  port I/O, INTx through the `interrupt-map` and MSI through GICv2m. Driver MMIO goes through
+  `arch::mmio_read32/write32`. AHCI, NVMe, e1000, e1000e (Linux-derived), xHCI, UHCI and virtio-pci
+  now run on `aarch64-virt`; device probing moved to `drivers/devices.cpp`.
+- **AHCI:** clears stale `PxSERR`/`PxIS` before starting a port and acknowledges interrupts of ports
+  it does not drive (an MSI storm without firmware that had already cleared them).
+- **UEFI on AArch64:** `boot/uefi/<arch>/loader.c` for both architectures with shared `efilib.h`;
+  the `aarch64-virt` image is now an ESP (`BOOTAA64.EFI`, `KERNEL.BIN`, `BOOT.CFG`) plus the root
+  partition, bootable by AAVMF (`make ARCH=aarch64 run-uefi`) or with `-kernel`.
+- **Tests:** the `aarch64-virt` chain boots one image on virtio-mmio, on PCIe (AHCI + xHCI + e1000 +
+  a second NVMe disk, then NVMe + UHCI + e1000e), then through AAVMF; the boot counter must
+  advance through all of them. USB input injection runs on every test boot.

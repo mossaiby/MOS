@@ -3,6 +3,7 @@
 #include "core/kernel.h"
 #include "core/ktest.h"
 #include "arch/arch.h"
+#include "drivers/devices.h"
 #include "sched/sched.h"
 #include "proc/process.h"
 #include "syscall/syscall.h"
@@ -66,7 +67,7 @@ static void mount_root() {
 
 static void kinit(void*) {
     dev::rtc::init();
-    arch::probe_storage();     // disks must be known before the root mount
+    dev::probe_storage();       // disks must be known before the root mount
     mount_root();
     fs::devfs_init();
     fs::procfs_init();
@@ -77,7 +78,7 @@ static void kinit(void*) {
         int failed = ktest_run_all("late");
         fs::sync_all();
         fs::fsx_shutdown();
-        arch::devices_shutdown();
+        dev::devices_shutdown();
         if (failed) panic("%d late kernel test(s) failed", failed);
         kprintf("KTEST-DONE\n");
         qemu_exit(0);
@@ -99,7 +100,7 @@ static void kinit(void*) {
     kprintf("[init] init exited with status %d\n", status);
     fs::sync_all();
     fs::fsx_shutdown();
-    arch::devices_shutdown();
+    dev::devices_shutdown();
 }
 
 [[noreturn]] void kernel_main_late() {

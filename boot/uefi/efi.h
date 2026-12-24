@@ -1,6 +1,6 @@
 /* Minimal UEFI definitions for the MOS loader (UEFI Specification 2.x, the subset used).
- * Compiled for x86_64-unknown-windows, so function pointers use the Microsoft x64
- * calling convention required by UEFI. Unused members are declared as void*. */
+ * Compiled for <arch>-unknown-windows, so function pointers use the UEFI calling convention
+ * (Microsoft x64 on x86_64, AAPCS64 on AArch64). Unused members are declared as void*. */
 #ifndef MOS_EFI_H
 #define MOS_EFI_H
 #include <stdint.h>

@@ -36,6 +36,7 @@ void for_each_node(bool (*fn)(const Node& n, void* ctx), void* ctx);
 // reg entry i, translated to a CPU physical address through the parents' "ranges".
 bool reg(const Node& n, int i, uint64_t* addr, uint64_t* size);
 // Raw "interrupts" cells of entry i (cells per entry from the interrupt parent); returns the count.
+bool find_phandle(uint32_t ph, Node* out);
 // The controller that a node's "interrupts" refer to (interrupt-parent, inherited).
 bool interrupt_parent(const Node& n, Node* out);
 int irq_cells(const Node& n, int i, uint32_t* cells, int max);

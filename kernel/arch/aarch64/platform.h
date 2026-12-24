@@ -35,6 +35,8 @@ struct IrqChip {
 extern const IrqChip* g_irqchip;
 bool gic_probe();                       // GICv2 (QEMU virt, GIC-400)
 bool bcm_intc_probe();                  // BCM2836 local + BCM2835 ARM controller (Pi 2/3)
+void gic_set_edge(int irq, bool edge);  // SPI trigger (all are level-triggered after gic_probe)
+bool gicv2m_frame(uint64_t* setspi_phys, int* spi_base, int* count);   // GICv2m MSI frame
 
 // Interrupt i of a device-tree node -> interrupt number (-1 if none or unknown).
 int dt_irq(const fdt::Node& n, int i);

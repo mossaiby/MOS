@@ -27,16 +27,10 @@ bool virtio_mmio_window(int i, uint64_t* phys, int* irq) {
     }
 }
 
-void probe_storage() {
-    dev::virtio_blk_init();
-    sdhci_init();   // Raspberry Pi SD card (no-op elsewhere)
-    usb::init();    // Raspberry Pi DWC2: USB sticks may carry the root file system
-}
-void probe_late() {
-    dev::virtio_input_init();
-    usb::init();
-}
-void probe_network() { net::virtio_net_init(); }
+// Platform devices; the portable drivers probe in drivers/devices.cpp.
+void probe_storage() { sdhci_init(); }  // Raspberry Pi SD card (no-op elsewhere)
+void probe_late() {}
+void probe_network() {}
 void devices_shutdown() {}
 
 // ---------------------------------------------------------------- power button (GPIO key)

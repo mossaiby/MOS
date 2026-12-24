@@ -89,7 +89,7 @@ bool register_irq(const Handle* h, IrqHandler fn, void* ctx) {
 void describe(const Handle* h, char* buf, size_t len) {
 #if MOS_VIRTIO_PCI
     if (h->kind == Handle::PCI) {
-        kern::ksnprintf(buf, len, "%02x:%02x.%u irq %u", h->pci->bus, h->pci->slot, h->pci->func, h->pci->irq_line);
+        kern::ksnprintf(buf, len, "%02x:%02x.%u irq %d", h->pci->bus, h->pci->slot, h->pci->func, h->pci->irq);
         return;
     }
 #endif

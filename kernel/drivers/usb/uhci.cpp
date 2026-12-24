@@ -5,8 +5,7 @@
 // a TD makes the controller send the low-speed preamble.
 #include "drivers/usb/core.h"
 #include "drivers/pci.h"
-#include "arch/x86_64/cpu.h"
-#include "arch/x86_64/apic.h"
+#include "arch/arch.h"
 #include "core/log.h"
 #include "mm/mm.h"
 #include "mos_common.h"

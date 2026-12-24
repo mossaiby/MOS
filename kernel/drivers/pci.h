@@ -1,4 +1,4 @@
-// PCI configuration space access (mechanism #1, ports 0xCF8/0xCFC) and device enumeration.
+// PCI configuration space access and device enumeration (the host bridge: drivers/pci_host.h).
 #pragma once
 #include <stdint.h>
 
@@ -8,7 +8,8 @@ struct Device {
     uint8_t bus, slot, func;
     uint16_t vendor, device;
     uint8_t class_code, subclass, prog_if;
-    uint8_t irq_line;
+    uint8_t irq_line, irq_pin;   // Interrupt Line / Pin registers
+    int16_t irq;                 // INTx interrupt number (arch), -1 if none
     uint32_t bar[6];
 };
 

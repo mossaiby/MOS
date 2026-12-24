@@ -221,14 +221,7 @@ bool reg(const Node& n, int i, uint64_t* addr, uint64_t* size) {
     return true;
 }
 
-bool interrupt_parent(const Node& n, Node* out) {
-    uint32_t ph = 0;
-    for (int d = n.depth; d >= 0 && !ph; d--) {
-        Node a = n;
-        a.off = n.anc[d];
-        prop_u32(a, "interrupt-parent", &ph);
-    }
-    if (!ph) return false;
+bool find_phandle(uint32_t ph, Node* out) {
     struct Ctx { uint32_t ph; Node* out; bool found; } c{ph, out, false};
     for_each_node(
         [](const Node& m, void* p) {
@@ -243,6 +236,16 @@ bool interrupt_parent(const Node& n, Node* out) {
         },
         &c);
     return c.found;
+}
+
+bool interrupt_parent(const Node& n, Node* out) {
+    uint32_t ph = 0;
+    for (int d = n.depth; d >= 0 && !ph; d--) {
+        Node a = n;
+        a.off = n.anc[d];
+        prop_u32(a, "interrupt-parent", &ph);
+    }
+    return ph && find_phandle(ph, out);
 }
 
 // The interrupt parent's #interrupt-cells.

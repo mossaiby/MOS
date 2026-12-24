@@ -274,10 +274,9 @@ void init() {
     static bool done;
     if (done) return;
     done = true;
-#if defined(__x86_64__)
     uhci_init();
     xhci_init();
-#elif defined(__aarch64__)
+#if defined(__aarch64__)
     dwc2_init();   // Raspberry Pi
 #endif
     start_polling();

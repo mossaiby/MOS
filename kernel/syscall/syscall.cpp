@@ -1,4 +1,5 @@
 // System call entry, dispatch and process/thread/memory system calls.
+#include "drivers/devices.h"
 #include "drivers/block.h"
 #include "syscall/syscall.h"
 #include "syscall/uaccess.h"
@@ -571,7 +572,7 @@ static int64_t sys_umask(uint64_t mask, uint64_t, uint64_t, uint64_t, uint64_t, 
 void system_halt(bool reboot, uint32_t code) {
     fs::sync_all();                  // write-back cache and journal checkpoint
     fs::fsx_shutdown();
-    arch::devices_shutdown();
+    dev::devices_shutdown();
     if (reboot) arch::reboot();
     kern::qemu_exit(code);           // test harness
     arch::power_off();

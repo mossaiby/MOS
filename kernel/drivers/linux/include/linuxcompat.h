@@ -84,7 +84,7 @@ static inline int test_and_set_bit(int nr, volatile unsigned long* a) {
     return (__atomic_fetch_or(&a[nr / 64], 1UL << (nr % 64), __ATOMIC_SEQ_CST) >> (nr % 64)) & 1;
 }
 
-/* ---- byte order (x86-64 is little-endian) ---------------------------------- */
+/* ---- byte order (x86-64 and AArch64 MOS are little-endian) ------------------ */
 #define cpu_to_le16(x) ((u16)(x))
 #define cpu_to_le32(x) ((u32)(x))
 #define cpu_to_le64(x) ((u64)(x))
@@ -99,15 +99,27 @@ void* memset(void* d, int c, size_t n);
 void* memcpy(void* d, const void* s, size_t n);
 int memcmp(const void* a, const void* b, size_t n);
 
-static inline u32 readl(const volatile void __iomem* p) { return *(const volatile u32*)p; }
-static inline void writel(u32 v, volatile void __iomem* p) { *(volatile u32*)p = v; }
-static inline u16 readw(const volatile void __iomem* p) { return *(const volatile u16*)p; }
-static inline void writew(u16 v, volatile void __iomem* p) { *(volatile u16*)p = v; }
+#if defined(__aarch64__)
+#define mb() __asm__ volatile("dsb sy" ::: "memory")
+#define rmb() __asm__ volatile("dsb ld" ::: "memory")
+#define wmb() __asm__ volatile("dsb st" ::: "memory")
+#define dma_wmb() __asm__ volatile("dmb oshst" ::: "memory")
+#define dma_rmb() __asm__ volatile("dmb oshld" ::: "memory")
+#define mos_iormb() __asm__ volatile("dmb oshld" ::: "memory")
+#define mos_iowmb() __asm__ volatile("dmb oshst" ::: "memory")
+#else
 #define mb() __asm__ volatile("mfence" ::: "memory")
 #define rmb() __asm__ volatile("lfence" ::: "memory")
 #define wmb() __asm__ volatile("sfence" ::: "memory")
 #define dma_wmb() __asm__ volatile("" ::: "memory")
 #define dma_rmb() __asm__ volatile("" ::: "memory")
+#define mos_iormb() __asm__ volatile("" ::: "memory")
+#define mos_iowmb() __asm__ volatile("" ::: "memory")
+#endif
+static inline u32 readl(const volatile void __iomem* p) { u32 v = *(const volatile u32*)p; mos_iormb(); return v; }
+static inline void writel(u32 v, volatile void __iomem* p) { mos_iowmb(); *(volatile u32*)p = v; }
+static inline u16 readw(const volatile void __iomem* p) { u16 v = *(const volatile u16*)p; mos_iormb(); return v; }
+static inline void writew(u16 v, volatile void __iomem* p) { mos_iowmb(); *(volatile u16*)p = v; }
 
 /* ---- delays --------------------------------------------------------------- */
 #define HZ 100

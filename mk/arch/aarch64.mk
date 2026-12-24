@@ -18,13 +18,11 @@ CC_INC  := $(shell clang -print-resource-dir)/include
 
 KARCH_FLAGS   := -mgeneral-regs-only -mno-outline-atomics -mstrict-align
 LINUX_ARCH_FLAGS := -Wno-unknown-warning-option
-# generic sources this architecture cannot build yet
-KERNEL_EXCLUDE := kernel/drivers/usb/uhci.cpp kernel/drivers/usb/xhci.cpp kernel/drivers/linux/% \
-    $(addprefix kernel/drivers/,ahci.cpp ata.cpp disk_tests.cpp e1000.cpp linux_bridge.cpp \
-        linux_e1000e_tests.cpp nvme.cpp pci.cpp usb_tests.cpp)
+# generic sources this architecture cannot build (none: every driver is portable)
+KERNEL_EXCLUDE :=
 KERNEL_LD     := kernel/arch/aarch64/kernel.ld
 KERNEL_IMG    := $(OUT)/Image
-BOOT_FILES    :=
+BOOT_FILES     = $(UEFI_DIR)/$(EFI_APP)
 
 # user space
 UARCH_FLAGS   := -mno-outline-atomics -ffunction-sections -fdata-sections -Wno-unknown-warning-option
@@ -59,3 +57,19 @@ $(OUT)/kernel/arch/aarch64/platform.o: KCXXFLAGS += -I$(UEFI_DIR)
 KERNEL_LINK_ELF = $(LD) -nostdlib -static -T $(KERNEL_LD) -o $@ $(KERNEL_OBJ)
 KERNEL_IMG_DEPS = $(KERNEL_OBJ) $(KERNEL_LD)
 KERNEL_LINK_IMG = $(LD) -nostdlib -static -T $(KERNEL_LD) --oformat binary -o $@ $(KERNEL_OBJ)
+
+# ---------------------------------------------------------------- boot loader
+# UEFI: BOOTAA64.EFI. clang emits COFF objects for aarch64-unknown-windows (AAPCS64, as UEFI
+# uses on AArch64); lld-link links them into a PE32+ EFI application.
+LLD_LINK   := $(firstword $(wildcard $(TOOLS)/usr/lib/llvm-*/bin/lld-link) $(shell command -v lld-link) lld-link)
+EFI_ARCH   := aa64
+EFI_APP    := BOOTAA64.EFI
+EFI_CFLAGS := -target aarch64-unknown-windows -ffreestanding -fshort-wchar -mgeneral-regs-only -mstrict-align \
+              -fno-stack-protector -fno-builtin -O2 -Wall -Wextra -Iinclude -Iboot/uefi
+
+$(UEFI_DIR)/loader.obj: boot/uefi/aarch64/loader.c boot/uefi/efi.h boot/uefi/efilib.h
+	@mkdir -p $(dir $@)
+	clang $(EFI_CFLAGS) -c -o $@ $<
+
+$(UEFI_DIR)/$(EFI_APP): $(UEFI_DIR)/loader.obj
+	$(LLD_LINK) /subsystem:efi_application /entry:efi_main /nodefaultlib /machine:arm64 /out:$@ $<

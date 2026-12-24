@@ -1,4 +1,5 @@
 // Ethernet, ARP, IPv4 and ICMP; receive queue and the network thread.
+#include "drivers/devices.h"
 #include "net/net.h"
 #include "arch/arch.h"
 #include "core/log.h"
@@ -422,7 +423,7 @@ static void configure_thread(void*) {
 }
 
 void init() {
-    arch::probe_network();
+    dev::probe_network();
     if (!default_if()) {
         LOG("net", "no network interface");
         return;

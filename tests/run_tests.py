@@ -103,6 +103,12 @@ SECURE_CPU = "qemu64,+apic,+smep,+smap,+rdrand"
 LAPTOP_CPU = "EPYC-Milan,+x2apic"   # AMD Zen 3, like the Ryzen 7 5800U (x2APIC, SMEP/SMAP, RDRAND, PAT)
 OVMF_CODE = "/usr/share/OVMF/OVMF_CODE_4M.fd"   # UEFI firmware (Debian/Ubuntu package ovmf)
 OVMF_VARS = "/usr/share/OVMF/OVMF_VARS_4M.fd"   # SMEP/SMAP/RDRAND enabled (TCG supports them)
+# AArch64 UEFI firmware (Debian/Ubuntu package qemu-efi-aarch64, or scripts/toolchain.sh)
+AAVMF_DIR = next((d for d in (os.path.expanduser("~/mos-tools/root/usr/share/AAVMF"), "/usr/share/AAVMF")
+                  if os.path.exists(os.path.join(d, "AAVMF_VARS.fd"))), None)
+AAVMF_CODE = AAVMF_DIR and next((os.path.join(AAVMF_DIR, n) for n in ("AAVMF_CODE.no-secboot.fd", "AAVMF_CODE.fd")
+                                 if os.path.exists(os.path.join(AAVMF_DIR, n))), None)
+AAVMF_VARS = AAVMF_DIR and os.path.join(AAVMF_DIR, "AAVMF_VARS.fd")
 
 
 BIG_CPUS = 40
@@ -507,9 +513,32 @@ class Platform:
                                "BUILD=" + self.build_type, "image", "test-image"],
                               cwd=ROOT, capture_output=True, text=True)
 
-    def qemu_cmd(self, img, serial="stdio", smp=None, mem=None, net=True, fwd=False, qmp=None, test=False, extra=()):
+    # aarch64-virt variant boots: the disk, NIC and USB controller on PCIe instead of virtio-mmio
+    VIRT_VARIANTS = {
+        # AHCI disk (the root), ICH9 AHCI + Intel e1000 + xHCI with a hub, keyboard and tablet,
+        # and a blank NVMe disk next to it
+        "pcie-ahci": (["-device", "ahci,id=ahci", "-device", "ide-hd,drive=d0,bus=ahci.0",
+                       "-device", "qemu-xhci,id=xhci", "-device", "usb-hub,bus=xhci.0,port=1",
+                       "-device", "usb-kbd,bus=xhci.0,port=1.1,id=ukbd", "-device", "usb-tablet,bus=xhci.0,port=2,id=utab"],
+                      "e1000", ["root file system on sda", "USB-INPUT-READY", "nvme0n1: 16 MiB"]),
+        # NVMe disk (the root), the Linux-derived e1000e driver, and UHCI (port I/O through the
+        # PCIe I/O window) with a hub, keyboard and tablet
+        "pcie-nvme": (["-device", "nvme,drive=d0,serial=MOSNVME0",
+                       "-device", "piix3-usb-uhci,id=uhci", "-device", "usb-hub,bus=uhci.0,port=1",
+                       "-device", "usb-kbd,bus=uhci.0,port=1.1,id=ukbd", "-device", "usb-tablet,bus=uhci.0,port=2,id=utab"],
+                      "e1000e", ["root file system on nvme0n1", "USB-INPUT-READY", "nvme0: shut down"]),
+        # UEFI firmware (AAVMF) runs BOOTAA64.EFI from the image's ESP instead of QEMU loading
+        # the kernel; the default virtio-mmio devices
+        "uefi": (["-device", "virtio-blk-device,drive=d0",
+                  "-device", "virtio-keyboard-device", "-device", "virtio-tablet-device"],
+                 "virtio-net-device", ["MOS uefi: loader started (aarch64)", "] UEFI boot", "root file system on vda"]),
+    }
+
+    def qemu_cmd(self, img, serial="stdio", smp=None, mem=None, net=True, fwd=False, qmp=None, test=False, extra=(),
+                 variant=None):
         """Headless QEMU running `img`, console on `serial`; `test` asks the kernel for its self-tests
-        where the image cannot (QEMU loading the kernel directly)."""
+        where the image cannot (QEMU loading the kernel directly); `variant` picks one of the
+        platform's alternative device sets (VIRT_VARIANTS)."""
         smp = smp or self.smp
         if self.machine == "pc":
             cmd = [self.qemu, "-machine", "pc", "-cpu", SECURE_CPU, "-smp", str(smp), "-m", mem or "512M",
@@ -520,12 +549,24 @@ class Platform:
             # the test boot runs on an ARMv8.2 core (PAN, like SECURE_CPU's SMAP on x86), the rest
             # on the Cortex-A53 that the Raspberry Pi 3 has (ARMv8.0, no PAN: the fallback path)
             cpu = "cortex-a76" if test else "cortex-a53"
-            cmd = [self.qemu, "-M", "virt", "-cpu", cpu, "-smp", str(smp), "-m", mem or "512M",
-                   "-nodefaults", "-semihosting", "-serial", serial, "-global", "virtio-mmio.force-legacy=false",
-                   "-kernel", self.kernel, "-drive", "file=%s,format=raw,if=none,id=d0" % img,
-                   "-device", "virtio-blk-device,drive=d0", "-device", "ramfb",
-                   "-device", "virtio-keyboard-device", "-device", "virtio-tablet-device"]
-            nic = "virtio-net-device"
+            uefi = variant == "uefi"
+            cmd = [self.qemu, "-M", "virt,acpi=off" if uefi else "virt", "-cpu", cpu, "-smp", str(smp),
+                   "-m", mem or "512M", "-nodefaults", "-semihosting", "-serial", serial,
+                   "-global", "virtio-mmio.force-legacy=false",
+                   "-drive", "file=%s,format=raw,if=none,id=d0" % img, "-device", "ramfb"]
+            if uefi:   # the firmware and a private copy of its variable store
+                shutil.copyfile(AAVMF_VARS, img + ".vars.fd")
+                cmd += ["-drive", "if=pflash,format=raw,readonly=on,file=%s" % AAVMF_CODE,
+                        "-drive", "if=pflash,format=raw,file=%s" % (img + ".vars.fd")]
+            else:
+                cmd += ["-kernel", self.kernel]
+            if variant:
+                devices, nic, _ = self.VIRT_VARIANTS[variant]
+                cmd += devices
+            else:
+                cmd += ["-device", "virtio-blk-device,drive=d0",
+                        "-device", "virtio-keyboard-device", "-device", "virtio-tablet-device"]
+                nic = "virtio-net-device"
         elif self.machine == "rpi3":
             cmd = [self.qemu, "-M", "raspi3b", "-nodefaults", "-semihosting", "-kernel", self.kernel,
                    "-dtb", os.path.join(self.out, "rpi3.dtb"), "-serial", "null", "-serial", serial,
@@ -535,7 +576,7 @@ class Platform:
         else:
             raise ValueError(self.name)
         cmd += ["-display", "none", "-monitor", "none", "-no-reboot"]
-        if test and self.arch != "x86_64":
+        if test and self.arch != "x86_64" and variant != "uefi":   # UEFI: BOOT.CFG on the ESP says it
             cmd += ["-append", "test"]
         if nic and net:
             user = "user,id=n0" + (",hostfwd=tcp:127.0.0.1:%d-:7" % self.hostfwd if fwd else "")   # host port -> guest 7
@@ -561,33 +602,82 @@ def qmp_command(path, command):
     q.close()
 
 
-def run_test_boot(plat, results, smp=4, mem="1024M"):
-    """The test image's boot on platforms without variant boots: the kernel runs its self-test
-    suites, then the user-space ones, and ends QEMU through the test-harness exit."""
-    img = os.path.join(WORK, "%s-test.img" % plat.name)
-    shutil.copyfile(plat.test_image, img)
-    log_path = os.path.join(WORK, "serial-%s.log" % plat.name)
+def run_test_boot(plat, results, smp=4, mem="1024M", variant=None, img=None):
+    """The test image's boot on platforms without x86 variant boots: the kernel runs its
+    self-test suites, then the user-space ones, and ends QEMU through the test-harness exit.
+    A `variant` boot (VIRT_VARIANTS) reruns every test with other devices on `img` (shared with
+    the other boots of its chain) and reports its failures and its own boot checks."""
+    if img is None:
+        img = os.path.join(WORK, "%s-test.img" % plat.name)
+        shutil.copyfile(plat.test_image, img)
+    name = "serial-%s.log" % (variant or "test")
+    log_path = os.path.join(WORK, "%s-%s" % (plat.name, name))
+    if os.path.exists(log_path):
+        os.remove(log_path)
+    extra, injector = [], None
+    if variant:
+        blank = log_path + ".blank.img"   # a second, empty NVMe disk (the AHCI variant)
+        with open(blank, "wb") as f:
+            f.truncate(16 << 20)
+        if variant == "pcie-ahci":
+            extra += ["-drive", "file=%s,format=raw,if=none,id=d1" % blank, "-device", "nvme,drive=d1,serial=MOSNVME1"]
+    # every boot with a USB keyboard and tablet gets its usb_hid_reports input through QMP
+    qmp_path = "/tmp/mos-qmp-%d-%s-%s.sock" % (os.getpid(), plat.name, variant or "test")
+    if os.path.exists(qmp_path):
+        os.remove(qmp_path)
+    extra += ["-qmp", "unix:%s,server,nowait" % qmp_path]
+    injector = threading.Thread(target=usb_input_injector, args=(log_path, qmp_path, time.time() + HARD_LIMIT),
+                                daemon=True)
+    injector.start()
     t0 = time.time()
     with open(log_path, "wb") as log:
         try:
-            p = subprocess.run(plat.qemu_cmd(img, serial="stdio", smp=smp, mem=mem, test=True),
+            p = subprocess.run(plat.qemu_cmd(img, serial="stdio", smp=smp, mem=mem, test=True, extra=extra, variant=variant),
                                stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, timeout=HARD_LIMIT)
             code = p.returncode
         except subprocess.TimeoutExpired:
             code = "timeout"
     text = open(log_path, errors="replace").read()
-    shutil.copyfile(log_path, os.path.join(plat.pout, "serial-test.log"))
+    if os.path.exists(qmp_path):
+        os.remove(qmp_path)
+    shutil.copyfile(log_path, os.path.join(plat.pout, name))
+    where = "see %s/%s" % (os.path.relpath(plat.pout, ROOT), name)
     for m in re.finditer(r"^(KTEST|UTEST|PTEST|GTEST) (\S+) (PASS|FAIL)", text, re.M):
         sub = {"KTEST": "kernel", "PTEST": "process"}.get(m.group(1), "user")
-        results.append(Result(m.group(2), sub, m.group(3) == "PASS",
-                              "" if m.group(3) == "PASS" else "see %s/serial-test.log" % os.path.relpath(plat.pout, ROOT)))
+        if variant and m.group(3) == "PASS":
+            continue
+        results.append(Result(m.group(2) + ("@" + variant if variant else ""), sub, m.group(3) == "PASS",
+                              "" if m.group(3) == "PASS" else where))
     panic = re.search(r"KERNEL PANIC: (.*)", text)
     ok = code == plat.exit_status(0) and "KTEST-DONE" in text and not panic
+    missing = []
+    if variant:
+        missing = [w for w in plat.VIRT_VARIANTS[variant][2] if w not in text]
+        ok = ok and not missing
     stages = ", ".join(re.findall(r"KTEST-STAGE (\S+ pass=\d+ fail=\d+)", text))
     detail = "%.1fs, exit %s; %s" % (time.time() - t0, code, stages)
+    if missing:
+        detail += "; missing: " + ", ".join(missing)
     if panic:
         detail += ", panic: " + panic.group(1).strip()
-    results.append(Result("boot-test", "boot", ok, detail))
+    results.append(Result("boot-" + (variant or "test"), "boot", ok, detail))
+    return text
+
+
+def run_virt_chain(plat, results):
+    """aarch64-virt: the test image on virtio-mmio, on PCIe (AHCI, then NVMe), then through
+    UEFI firmware (when AAVMF is installed). The boots share the image: the boot counter must
+    advance through all of them."""
+    img = os.path.join(WORK, "%s-test.img" % plat.name)
+    shutil.copyfile(plat.test_image, img)
+    labels = [None] + [v for v in plat.VIRT_VARIANTS if v != "uefi" or AAVMF_CODE]
+    counts = []
+    for v in labels:
+        m = re.search(r"PERSIST-COUNT (\d+)", run_test_boot(plat, results, variant=v, img=img))
+        counts.append(int(m.group(1)) if m else None)
+    ok = None not in counts and all(counts[i + 1] == counts[i] + 1 for i in range(len(counts) - 1))
+    results.append(Result("disk_persistence_reboot_chain", "fs", ok,
+                          "virtio-mmio, %s: boot counts %s" % (", ".join(labels[1:]), counts)))
 
 
 def run_power_sessions(plat, results):
@@ -941,6 +1031,8 @@ def main():
                 parts.append(("ramdisk", plat, lambda r, p=plat: chain(p, "ramdisk", ["ramdisk"], r), 0))
                 parts.append(("nvme", plat, lambda r, p=plat: chain(p, "nvme", ["nvme", "nvme-reboot"], r), 0))
             parts.append(("big", plat, lambda r, p=plat: chain(p, "big", ["big"], r), 0))
+        elif plat.machine == "virt":   # the test image on virtio-mmio, then on PCIe devices
+            parts.append(("test", plat, lambda r, p=plat: run_virt_chain(p, r), 4))
         else:
             parts.append(("test", plat, lambda r, p=plat: run_test_boot(p, r), 4))
         parts.append(("shell", plat, lambda r, p=plat: run_shell_session(p, r), plat.smp))

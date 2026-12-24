@@ -9,13 +9,8 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "core/spinlock.h"
-#if defined(__x86_64__)
 #define MOS_VIRTIO_PCI 1
 #include "drivers/pci.h"
-#else
-#define MOS_VIRTIO_PCI 0
-namespace dev::pci { struct Device; }
-#endif
 
 namespace dev::virtio {
 

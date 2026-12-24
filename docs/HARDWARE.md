@@ -15,7 +15,7 @@ The first real-hardware target is the development laptop:
 | Memory | 16 GiB | direct map of all RAM; MMIO and framebuffer mapped separately (uncached / write-combining) |
 | Chipset | AMD FCH: IOAPICs, ACPI PM timer, i8042 emulation, CMOS RTC | IOAPIC (the one serving GSI 0), PM-timer calibration, PS/2, RTC, ACPI S5 power-off |
 | Display | AMD Radeon (1002:1638) iGPU + NVIDIA RTX 3050 Ti (10de:25a0) | UEFI GOP framebuffer in the panel's native mode; no GPU drivers |
-| Storage | 2 × NVMe (1987:5019, 1c5c:174a), AMD SATA AHCI (1022:7901) | **NVMe: no driver** (the Windows disks are never touched); AHCI driver with MSI; root file system on the USB stick |
+| Storage | 2 × NVMe (1987:5019, 1c5c:174a), AMD SATA AHCI (1022:7901) | NVMe driver (tested in QEMU, not yet on the machine; the Windows disks are never written); AHCI driver with MSI; root file system on the USB stick |
 | USB | AMD xHCI controllers (1022:1639) | xHCI (all controllers), hubs, HID keyboard/mouse, **mass storage (new)** |
 | Keyboard | internal, PS/2 (i8042 emulated by the EC) | PS/2 keyboard driver |
 | Touchpad | Synaptics on I2C HID, also presented by the EC to the i8042 | works as a PS/2 mouse (pointer, buttons; reported with or without a wheel); no I2C HID driver |
@@ -55,7 +55,7 @@ ways QEMU hides, so the bring-up added:
   - Runs on q35 with OVMF, an `EPYC-Milan` (Zen 3) CPU model with x2APIC, 8 CPUs and 3 GiB of memory (part of it above 4 GiB).
   - The machine has an NVMe disk, an empty AHCI controller, no network card, the i8042, and two xHCI controllers: one with a hub, keyboard and tablet, and one with a **USB stick holding the MOS image**.
   - MOS has to boot from the stick and mount its root file system through the new USB storage path.
-- **The `ramdisk` boot:** the same machine, but MOS is installed on the NVMe disk, which MOS cannot drive. Its root file system is the loader's RAM copy.
+- **The `ramdisk` boot:** the same machine, but MOS is installed on a virtio-scsi disk, which MOS cannot drive. Its root file system is the loader's RAM copy.
 
 ## Booting the laptop from a USB stick
 
@@ -90,5 +90,5 @@ walk of the faulting address.
 
 ## Not supported yet
 
-NVMe, the touchpad's I2C HID mode (gestures), Wi-Fi, the Realtek USB NIC, GPU acceleration, battery and thermal
+The touchpad's I2C HID mode (gestures), Wi-Fi, the Realtek USB NIC, GPU acceleration, battery and thermal
 status (ACPI EC/AML), suspend, USB hot-plug.

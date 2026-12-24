@@ -5,9 +5,7 @@
 //   - interrupts: RXT0 (receive timer), LSC (link status); the net thread also polls
 #include "net/net.h"
 #include "drivers/pci.h"
-#include "arch/x86_64/apic.h"
-#include "arch/x86_64/idt.h"
-#include "arch/x86_64/cpu.h"
+#include "arch/arch.h"
 #include "core/log.h"
 #include "core/spinlock.h"
 #include "mm/mm.h"
@@ -66,8 +64,8 @@ struct E1000 {
 
 static E1000 g_dev;
 
-static inline uint32_t rd(uint32_t r) { return g_dev.regs[r / 4]; }
-static inline void wr(uint32_t r, uint32_t v) { g_dev.regs[r / 4] = v; }
+static inline uint32_t rd(uint32_t r) { return arch::mmio_read32(&g_dev.regs[r / 4]); }
+static inline void wr(uint32_t r, uint32_t v) { arch::mmio_write32(&g_dev.regs[r / 4], v); }
 
 static int e1000_transmit(NetIf*, const void* frame, size_t len) {
     if (len > BUFSZ) return -MOS_EINVAL;
@@ -83,7 +81,6 @@ static int e1000_transmit(NetIf*, const void* frame, size_t len) {
     d.status = 0;
     d.cmd = (1 << 0) | (1 << 1) | (1 << 3); // EOP | IFCS | RS
     g_dev.tx_next = (i + 1) % NTX;
-    asm volatile("mfence" ::: "memory");
     wr(REG_TDT, (uint32_t)g_dev.tx_next);
     return 0;
 }

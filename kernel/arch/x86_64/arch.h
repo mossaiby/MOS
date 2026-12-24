@@ -109,7 +109,7 @@ inline void set_syscall_trap(InterruptHandler h) { set_handler(VEC_SYSCALL, h); 
 void syscall_cpu_init();
 
 // ---- devices (arch/<arch>/devices.cpp)
-void probe_storage();      // disks, before the root file system is mounted
+void probe_storage();      // platform hooks called from dev::probe_* (drivers/devices.h)      // disks, before the root file system is mounted
 void probe_late();         // input and hot-plug buses, after the root mount
 void probe_network();      // network adapters
 void devices_shutdown();   // flush and stop controllers before power-off

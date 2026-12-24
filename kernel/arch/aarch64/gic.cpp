@@ -64,6 +64,28 @@ const IrqChip k_gic = {"GICv2", gic_init_cpu, gic_ack, gic_irq_of, gic_eoi, gic_
 
 } // namespace
 
+void gic_set_edge(int irq, bool edge) {
+    if (!g_gicd || irq < 32 || irq >= g_lines) return;
+    uint32_t off = GICD_ICFGR + (irq / 16) * 4, bit = 2u << ((irq % 16) * 2);
+    uint32_t v = rd(g_gicd, off);
+    wr(g_gicd, off, edge ? v | bit : v & ~bit);
+}
+
+// GICv2m MSI frame ("arm,gic-v2m-frame", QEMU virt): a device's MSI write of an SPI number to
+// MSI_SETSPI_NS raises that SPI; MSI_TYPER gives the frame's block of SPIs.
+bool gicv2m_frame(uint64_t* setspi_phys, int* spi_base, int* count) {
+    fdt::Node n;
+    uint64_t base, size;
+    if (!g_gicd || !fdt::find_compatible("arm,gic-v2m-frame", 0, &n) || !fdt::reg(n, 0, &base, &size)) return false;
+    static volatile uint32_t* frame;
+    if (!frame) frame = (volatile uint32_t*)mm::map_mmio(base, 0x1000);
+    uint32_t typer = frame[0x008 / 4];
+    *spi_base = (int)((typer >> 16) & 0x3FF);
+    *count = (int)(typer & 0x3FF);
+    *setspi_phys = base + 0x040;
+    return *count > 0 && *spi_base >= 32;
+}
+
 bool gic_probe() {
     static const char* const compat[] = {"arm,gic-400", "arm,cortex-a15-gic", "arm,cortex-a9-gic", nullptr};
     fdt::Node n;

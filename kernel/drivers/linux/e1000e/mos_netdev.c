@@ -39,16 +39,29 @@ static struct mos_e1000e g_card;
 
 static inline unsigned long lock_irqsave(volatile int* l) {
     unsigned long flags;
+#if defined(__aarch64__)
+    __asm__ volatile("mrs %0, daif; msr daifset, #2" : "=r"(flags)::"memory");
+#else
     __asm__ volatile("pushfq; popq %0; cli" : "=r"(flags)::"memory");
+#endif
     while (__atomic_exchange_n(l, 1, __ATOMIC_ACQUIRE))
+#if defined(__aarch64__)
+        __asm__ volatile("yield");
+#else
         __asm__ volatile("pause");
+#endif
     return flags;
 }
 
 static inline void unlock_irqrestore(volatile int* l, unsigned long flags) {
     __atomic_store_n(l, 0, __ATOMIC_RELEASE);
-    if (flags & 0x200)
+#if defined(__aarch64__)
+    if (!(flags & 0x80))   /* DAIF.I was clear */
+        __asm__ volatile("msr daifclr, #2" ::: "memory");
+#else
+    if (flags & 0x200)     /* RFLAGS.IF */
         __asm__ volatile("sti" ::: "memory");
+#endif
 }
 
 /* PCI Express capability helpers used by e1000e_get_bus_info_pcie() (mac.c). */

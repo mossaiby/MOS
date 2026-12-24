@@ -11,8 +11,7 @@
 // when the controller asks for them.
 #include "drivers/usb/core.h"
 #include "drivers/pci.h"
-#include "arch/x86_64/cpu.h"
-#include "arch/x86_64/apic.h"
+#include "arch/arch.h"
 #include "sched/sync.h"
 #include "sched/sched.h"
 #include "core/log.h"
@@ -107,8 +106,8 @@ static Xhci* g_xhci[MAX_CONTROLLERS];
 static int g_nxhci;
 
 static inline Xhci* X(Hcd* hc) { return (Xhci*)hc->priv; }
-static inline uint32_t rd32(volatile uint8_t* b, uint32_t off) { return *(volatile uint32_t*)(b + off); }
-static inline void wr32(volatile uint8_t* b, uint32_t off, uint32_t v) { *(volatile uint32_t*)(b + off) = v; }
+static inline uint32_t rd32(volatile uint8_t* b, uint32_t off) { return arch::mmio_read32(b + off); }
+static inline void wr32(volatile uint8_t* b, uint32_t off, uint32_t v) { arch::mmio_write32(b + off, v); }
 static inline void wr64(volatile uint8_t* b, uint32_t off, uint64_t v) {
     *(volatile uint32_t*)(b + off) = (uint32_t)v;
     *(volatile uint32_t*)(b + off + 4) = (uint32_t)(v >> 32);
@@ -225,7 +224,7 @@ static bool wait_for(Xhci* x, volatile bool* flag, uint32_t ms) {
 static int command(Xhci* x, uint64_t param, uint32_t control, uint32_t* slot_out = nullptr) {
     x->wait_done = false;
     x->wait_trb = ring_push(x->cmd, param, 0, control);
-    x->db[0] = 0;
+    arch::mmio_write32(&x->db[0], 0);
     if (!wait_for(x, &x->wait_done, 1000)) return -1;
     if (slot_out) *slot_out = x->wait_slot;
     return x->wait_cc == CC_SUCCESS ? 0 : -(int)x->wait_cc;
@@ -321,7 +320,7 @@ static int a_control(Hcd* hc, Device* d, const uint8_t setup[8], void* data, uin
     if (len) x->data_trb = ring_push(s->ep0, x->dma_phys, len, TRB_DATA << 10 | (in ? 1u << 16 : 0) | C_IOC | C_ISP);
     x->wait_done = false;
     x->wait_trb = ring_push(s->ep0, 0, 0, TRB_STATUS << 10 | ((in && len) ? 0 : 1u << 16) | C_IOC);
-    x->db[s->id] = 1; // EP0
+    arch::mmio_write32(&x->db[s->id], 1); // EP0
     bool ok = wait_for(x, &x->wait_done, 2000);
     if (!ok || (x->wait_cc != CC_SUCCESS && x->wait_cc != CC_SHORT_PACKET)) {
         // a stalled control endpoint recovers by itself with the next SETUP, but the xHC
@@ -379,7 +378,7 @@ static Pipe* a_open_interrupt(Hcd* hc, Device* d, uint8_t ep, uint16_t maxp, uin
     if (!configure_endpoint(x, d, p, 7, iv, 0, p->maxp, p->maxp)) return nullptr; // interrupt IN
     x->pipes[x->npipes++] = p;
     p->trb_phys = ring_push(p->ring, p->buf_phys, p->maxp, TRB_NORMAL << 10 | C_IOC | C_ISP);
-    x->db[((Slot*)d->hc_data)->id] = p->dci;
+    arch::mmio_write32(&x->db[((Slot*)d->hc_data)->id], p->dci);
     return p;
 }
 
@@ -396,7 +395,7 @@ static int a_poll_interrupt(Hcd* hc, Pipe* p, uint8_t* buf, int cap) {
         if (n > 0) memcpy(buf, p->buf, (size_t)n);
     }
     p->trb_phys = ring_push(p->ring, p->buf_phys, p->maxp, TRB_NORMAL << 10 | C_IOC | C_ISP);
-    x->db[((Slot*)p->dev->hc_data)->id] = p->dci;
+    arch::mmio_write32(&x->db[((Slot*)p->dev->hc_data)->id], p->dci);
     return n;
 }
 
@@ -458,7 +457,7 @@ static int a_bulk(Hcd* hc, Pipe* p, void* data, uint32_t len, uint32_t timeout_m
                               TRB_NORMAL << 10 | C_ISP | (last ? C_IOC : C_CH));
     }
     p->ntrb = (int)n;
-    x->db[s->id] = p->dci;
+    arch::mmio_write32(&x->db[s->id], p->dci);
     if (!wait_for(x, &p->done, timeout_ms)) {
         bulk_recover(x, p);
         return -1;

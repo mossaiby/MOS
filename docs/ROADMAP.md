@@ -17,7 +17,7 @@ documented limitations; **planned** = not implemented.
 | 7 Networking | e1000, ARP/IPv4/ICMP/UDP/TCP, DHCP, DNS, sockets | done |
 | 8 Driver expansion | VirtIO, DMA, Linux driver adaptation, optimisation | plan items done: virtio-blk, virtio-net, ATA DMA, AHCI, xHCI + hubs, UEFI loader, copy-on-write fork, exec, POSIX signals, MOSFS journal + write-back cache, per-CPU scheduling, SMEP/SMAP, ASLR, user-space compositor + TrueType, users/login/permissions, Linux e1000e (82574L) adapted through a small compatibility layer; q35 machine supported. Phase complete; open: more real-hardware NICs |
 | 9 System interfaces | `/proc`, file-backed `mmap`, OOM killer, Unix domain sockets, `epoll`, ACPI reboot and power button, IPv6 basics | done (limitations below); next: IPv6 sockets, descriptor passing over Unix sockets, demand-paged file mappings |
-| 10 ARM64 port | arch split, AArch64 kernel and libc, QEMU `virt`, Raspberry Pi 3 (interrupts, framebuffer, SD card, DWC2 USB) | done on QEMU; next: Pi Ethernet (LAN9514), a run on a real board, PCIe on `virt` |
+| 10 ARM64 port | arch split, AArch64 kernel and libc, QEMU `virt`, Raspberry Pi 3 (interrupts, framebuffer, SD card, DWC2 USB); platforms as equals (`<arch>-<machine>` build, layout, SDK, tests); PCIe on `virt` with every PCI driver (AHCI, NVMe, e1000, e1000e, xHCI, UHCI, virtio-pci); UEFI boot on AArch64 | done on QEMU; next: Pi Ethernet (LAN9514), a run on a real board, GICv3 |
 
 ## Definition-of-success checklist
 
@@ -53,12 +53,12 @@ documented limitations; **planned** = not implemented.
 - USB: UHCI and xHCI (several controllers) with hubs; HID and mass storage (bulk-only, xHCI only); no hot-plug, polling, no EHCI.
 - Network: no loopback, e1000e without offloads/jumbo frames, no IP fragmentation, in-order TCP reception only; IPv6 without sockets (ICMPv6, NDP and SLAAC only); Unix sockets without descriptor passing; `EPOLLET` approximate.
 - Memory: file mappings are read eagerly and `MAP_SHARED` pages reach the file only at `msync`/`munmap`/exit; the OOM killer acts on page faults (system calls get `ENOMEM`).
-- Boot: BIOS and UEFI (hybrid image); kernel image limited to ~1 MiB by the disk layout (LBA 64–2047); no Secure Boot.
-- Real hardware (see HARDWARE.md): no NVMe, I2C HID touchpads, Wi-Fi, USB NICs, GPU drivers or ACPI AML (battery, thermal, sleep, lid; the power button works only as a fixed-feature button); root file system from a USB stick or the loader's RAM copy.
+- Boot: BIOS and UEFI on x86 (hybrid image), UEFI or a Linux-style `Image` load on AArch64; x86 kernel image limited to ~1 MiB by the disk layout (LBA 64–2047); no Secure Boot.
+- Real hardware (see HARDWARE.md): NVMe untested on the laptop; no I2C HID touchpads, Wi-Fi, USB NICs, GPU drivers or ACPI AML (battery, thermal, sleep, lid; the power button works only as a fixed-feature button); root file system from a USB stick or the loader's RAM copy.
 
 ## Phase 8 plan (next steps)
 
-0. ~~Real-hardware bring-up on the development laptop (Ryzen 7 5800U, UEFI)~~ done: hardware audit (HARDWARE.md), UEFI loader robustness (staged kernel, relocatable boot structures, native GOP mode, RAM-disk root), x2APIC, ACPI PM timer, PCI MSI, uncached MMIO / write-combining framebuffer, multiple xHCI controllers, USB mass storage, ACPI S5 from the DSDT, a USB-stick writer, and a QEMU model of the laptop in the test suite; next: NVMe, I2C HID touchpad, a NIC for the machine (Realtek USB / MT7921), confirmation on the machine itself.
+0. ~~Real-hardware bring-up on the development laptop (Ryzen 7 5800U, UEFI)~~ done: hardware audit (HARDWARE.md), UEFI loader robustness (staged kernel, relocatable boot structures, native GOP mode, RAM-disk root), x2APIC, ACPI PM timer, PCI MSI, uncached MMIO / write-combining framebuffer, multiple xHCI controllers, USB mass storage, ACPI S5 from the DSDT, a USB-stick writer, and a QEMU model of the laptop in the test suite; next: I2C HID touchpad, a NIC for the machine (Realtek USB / MT7921), confirmation on the machine itself (NVMe is done in QEMU).
 
 1. ~~VirtIO-blk and VirtIO-net drivers, ATA bus-master DMA, AHCI~~ done; ~~multiple outstanding requests (AHCI NCQ, virtqueue depth) and zero-copy DMA~~ done; next: read-ahead and concurrent I/O from the MOSFS cache, MSI-X.
 2. ~~Copy-on-write, `fork`/`exec`, POSIX signals~~ done; ~~process groups and job control, `alarm`/timers, close-on-exec, `poll`~~ done; next: `sigaltstack`, terminal window size (SIGWINCH), exec from multi-threaded processes.

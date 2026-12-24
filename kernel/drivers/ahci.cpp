@@ -11,8 +11,7 @@
 //     a task-file error aborts every outstanding command and restarts the port
 #include "drivers/block.h"
 #include "drivers/pci.h"
-#include "arch/x86_64/cpu.h"
-#include "arch/x86_64/apic.h"
+#include "arch/arch.h"
 #include "sched/sync.h"
 #include "core/spinlock.h"
 #include "core/log.h"
@@ -82,6 +81,7 @@ struct Slot {
 struct AhciPort {
     volatile uint8_t* regs;
     int index;
+    bool not_sata;          // probe: the port holds no SATA disk (ATAPI, port multiplier)
     uint64_t mem_phys;      // page 0: command list (1 KiB) + received FIS (256 B); page 1: tables
     uint8_t* mem;
     Slot slots[MAX_SLOTS];
@@ -100,10 +100,10 @@ static uint32_t g_cap;
 static AhciPort* g_ports[32];
 static int g_nports, g_ndisks;
 
-static inline uint32_t hrd(uint32_t r) { return *(volatile uint32_t*)(g_hba + r); }
-static inline void hwr(uint32_t r, uint32_t v) { *(volatile uint32_t*)(g_hba + r) = v; }
-static inline uint32_t prd(AhciPort* p, uint32_t r) { return *(volatile uint32_t*)(p->regs + r); }
-static inline void pwr(AhciPort* p, uint32_t r, uint32_t v) { *(volatile uint32_t*)(p->regs + r) = v; }
+static inline uint32_t hrd(uint32_t r) { return arch::mmio_read32(g_hba + r); }
+static inline void hwr(uint32_t r, uint32_t v) { arch::mmio_write32(g_hba + r, v); }
+static inline uint32_t prd(AhciPort* p, uint32_t r) { return arch::mmio_read32(p->regs + r); }
+static inline void pwr(AhciPort* p, uint32_t r, uint32_t v) { arch::mmio_write32(p->regs + r, v); }
 
 static bool wait_clear(AhciPort* p, uint32_t reg, uint32_t bits, uint32_t ms) {
     for (uint32_t i = 0; i < ms * 100; i++) {
@@ -170,9 +170,17 @@ static void ahci_irq(void*) {
     if (!g_hba) return;
     uint32_t is = hrd(HBA_IS);
     if (!is) return;
+    uint32_t mine = 0;
     for (int i = 0; i < g_nports; i++) {
         AhciPort* p = g_ports[i];
         if (is & (1u << p->index)) reap(p);
+        mine |= 1u << p->index;
+    }
+    // A port's HBA bit stays set while its PxIS has enabled bits: acknowledge ports no disk
+    // owns (yet), or the interrupt repeats forever (an MSI storm on machines without firmware)
+    for (uint32_t other = is & ~mine; other; other &= other - 1) {
+        volatile uint8_t* regs = g_hba + 0x100 + 0x80 * __builtin_ctz(other);
+        arch::mmio_write32(regs + P_IS, arch::mmio_read32(regs + P_IS));
     }
     hwr(HBA_IS, is);
 }
@@ -390,6 +398,17 @@ static bool port_start(AhciPort* p) {
     pwr(p, P_IS, 0xFFFFFFFF);
     pwr(p, P_CMD, prd(p, P_CMD) | CMD_FRE | CMD_SUD | CMD_POD);
     if (!wait_clear(p, P_TFD, TFD_BSY | TFD_DRQ, 1000)) return false;
+    // Without firmware that already started the port (no BIOS on device-tree machines) the
+    // signature arrives with the device's first D2H register FIS, once FIS receive is on.
+    for (int i = 0; i < 1000 && prd(p, P_SIG) == 0xFFFFFFFF; i++) arch::udelay(1000);
+    if (prd(p, P_SIG) != SIG_SATA) {
+        LOG("ahci", "port %d: signature %08x (not a SATA disk), ignored", p->index, prd(p, P_SIG));
+        pwr(p, P_CMD, prd(p, P_CMD) & ~CMD_FRE);
+        p->not_sata = true;
+        return false;
+    }
+    pwr(p, P_SERR, 0xFFFFFFFF);   // the D2H FIS above set DHRS: start with no stale status
+    pwr(p, P_IS, 0xFFFFFFFF);
     pwr(p, P_CMD, prd(p, P_CMD) | CMD_ST);
     pwr(p, P_IE, IS_DHRS | IS_TFES | (1u << 1) /*PSS*/ | (1u << 2) /*DSS*/ | (1u << 3) /*SDBS*/ | (1u << 5));
     return true;
@@ -397,10 +416,10 @@ static bool port_start(AhciPort* p) {
 
 static void probe_port(int i) {
     volatile uint8_t* regs = g_hba + 0x100 + 0x80 * i;
-    uint32_t ssts = *(volatile uint32_t*)(regs + P_SSTS);
+    uint32_t ssts = arch::mmio_read32(regs + P_SSTS);
     if ((ssts & 0xF) != 3 || ((ssts >> 8) & 0xF) != 1) return; // device present + PHY active
-    uint32_t sig = *(volatile uint32_t*)(regs + P_SIG);
-    if (sig != SIG_SATA) {
+    uint32_t sig = arch::mmio_read32(regs + P_SIG);
+    if (sig != SIG_SATA && sig != 0xFFFFFFFF) {   // all ones: not latched yet, see port_start
         LOG("ahci", "port %d: signature %08x (not a SATA disk), ignored", i, sig);
         return;
     }
@@ -408,7 +427,7 @@ static void probe_port(int i) {
     p->regs = regs;
     p->index = i;
     if (!port_start(p)) {
-        LOG("ahci", "port %d: failed to start", i);
+        if (!p->not_sata) LOG("ahci", "port %d: failed to start", i);
         return;
     }
     g_ports[g_nports++] = p;
