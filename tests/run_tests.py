@@ -152,20 +152,22 @@ def run_qemu(image, smp, mem, timeout, log_path, extra, results, label, variant=
                    "-drive", "if=pflash,format=raw,file=%s" % vars_copy,
                    "-drive", "file=%s,format=raw,if=ide" % image,
                    "-netdev", "user,id=n0", "-device", "e1000,netdev=n0"]
-    elif variant in ("laptop", "ramdisk"):
+    elif variant in ("laptop", "ramdisk", "nvme"):
         # Modelled on the development laptop (Acer Swift X: Ryzen 7 5800U, UEFI, NVMe disks, two
         # AMD xHCI controllers, PS/2-emulated keyboard, no supported NIC): OVMF on q35 with an
-        # AMD Zen 3 CPU model, 8 CPUs, memory above 4 GiB, an NVMe disk MOS has no driver for, and
-        # USB devices split over two xHCI controllers.
-        #   laptop:  MOS boots from a USB stick (usb-storage) and mounts its root fs through it
-        #   ramdisk: MOS boots from the NVMe disk, which it cannot drive: the root fs is the
-        #            loader's RAM copy (BOOT.CFG ramdisk=1)
+        # AMD Zen 3 CPU model, 8 CPUs, memory above 4 GiB, an NVMe disk, and USB devices split
+        # over two xHCI controllers.
+        #   laptop:  MOS boots from a USB stick (usb-storage) and mounts its root fs through it;
+        #            the NVMe disk is blank
+        #   nvme:    MOS boots from the NVMe disk and mounts its root fs through it
+        #   ramdisk: MOS boots from a virtio-scsi disk, which the firmware can read but MOS cannot
+        #            drive: the root fs is the loader's RAM copy (BOOT.CFG ramdisk=1)
         vars_copy = log_path + ".vars.fd"
         shutil.copyfile(OVMF_VARS, vars_copy)
         blank = log_path + ".nvme.img"
         with open(blank, "wb") as f:
             f.truncate(16 << 20)
-        disk = image if variant == "ramdisk" else blank
+        disk = image if variant == "nvme" else blank
         devices = ["-drive", "if=pflash,format=raw,readonly=on,file=%s" % OVMF_CODE,
                    "-drive", "if=pflash,format=raw,file=%s" % vars_copy,
                    "-drive", "file=%s,format=raw,if=none,id=nv0" % disk, "-device", "nvme,drive=nv0,serial=MOSNVME0",
@@ -173,6 +175,9 @@ def run_qemu(image, smp, mem, timeout, log_path, extra, results, label, variant=
                    "-device", "qemu-xhci,id=xhci0", "-device", "usb-hub,bus=xhci0.0,port=1",
                    "-device", "usb-kbd,bus=xhci0.0,port=1.1,id=ukbd", "-device", "usb-tablet,bus=xhci0.0,port=2,id=utab",
                    "-device", "qemu-xhci,id=xhci1"]
+        if variant == "ramdisk":
+            devices += ["-device", "virtio-scsi-pci,id=scsi0", "-drive", "file=%s,format=raw,if=none,id=sd0" % image,
+                        "-device", "scsi-hd,bus=scsi0.0,drive=sd0,bootindex=0"]
         if variant == "laptop":
             devices += ["-drive", "file=%s,format=raw,if=none,id=stick" % image,
                         "-device", "usb-storage,bus=xhci1.0,port=1,drive=stick,bootindex=0"]
@@ -199,7 +204,7 @@ def run_qemu(image, smp, mem, timeout, log_path, extra, results, label, variant=
             fsx_disk = None
         else:
             devices += ["-drive", "file=%s,format=raw,if=none,id=d1" % fsx_disk, "-device", "ide-hd,drive=d1,bus=ide.1"]
-    q35 = variant in ("q35", "laptop", "ramdisk")
+    q35 = variant in ("q35", "laptop", "ramdisk", "nvme")
     cmd = ["qemu-system-x86_64", "-machine", "q35" if q35 else "pc,max-ram-below-4g=3584M" if variant == "big" else "pc", "-cpu", cpu, "-smp", str(smp), "-m", mem,
            "-serial", "file:" + log_path, "-display", "none", "-no-reboot",
            "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"] + devices + extra
@@ -247,10 +252,12 @@ def run_qemu(image, smp, mem, timeout, log_path, extra, results, label, variant=
                               "" if m.group(2) == "PASS" else "see build log %s" % os.path.basename(log_path)))
     panic = re.search(r"KERNEL PANIC: (.*)", log)
     ok = (code == 1) and "KTEST-DONE" in log and not panic
-    if variant in ("uefi", "laptop", "ramdisk"):   # really started by the UEFI loader, not by the BIOS path
+    if variant in ("uefi", "laptop", "ramdisk", "nvme"):   # really started by the UEFI loader, not by the BIOS path
         ok = ok and "MOS uefi: loader started" in log and "] UEFI boot" in log
     if variant == "laptop":
-        ok = ok and "root file system on usb0p1" in log
+        ok = ok and "root file system on usb0p1" in log and "nvme0n1: 16 MiB" in log
+    if variant == "nvme":
+        ok = ok and "root file system on nvme0n1p1" in log and "nvme0: shut down" in log
     if variant == "big":
         ok = ok and "[smp] %d CPU(s) online" % BIG_CPUS in log
     if variant == "ramdisk":
@@ -616,7 +623,7 @@ def main():
     ap.add_argument("--build", default="build/debug")
     ap.add_argument("--timeout", type=int, default=90, help="seconds without log output before a boot counts as hung")
     ap.add_argument("--no-host", action="store_true")
-    ap.add_argument("--only", help="comma-separated parts to run (host, fsx, pc, q35, uefi, ramdisk, big, shell, crash)")
+    ap.add_argument("--only", help="comma-separated parts to run (host, fsx, pc, q35, uefi, ramdisk, nvme, big, shell, crash)")
     a = ap.parse_args()
     build = os.path.join(ROOT, a.build)
     image = os.path.join(build, "mos-test.img")
@@ -630,8 +637,9 @@ def main():
         if label.startswith("smp"):   # 1 CPU without SMEP/SMAP/RDRAND (fallback paths), 4 CPUs with them
             smp, variant = int(label[3:]), None
             cpu = "qemu64,+apic" if smp == 1 else SECURE_CPU
-        elif label in ("laptop", "ramdisk"):
+        elif label in ("laptop", "ramdisk") or label.startswith("nvme"):
             smp, mem, cpu = 8, "3G", LAPTOP_CPU
+            variant = "nvme" if label.startswith("nvme") else label
         elif label == "big":   # RAM in 3..3.5 GiB and above 4 GiB, more than 32 CPUs, 32-bit DMA devices
             smp, mem, cpu = BIG_CPUS, "6G", SECURE_CPU
         elif label in ("q35", "uefi"):
@@ -674,6 +682,7 @@ def main():
     if uefi:
         parts.append(("uefi", lambda r: chain("uefi", ["uefi", "laptop"], r)))
         parts.append(("ramdisk", lambda r: chain("ramdisk", ["ramdisk"], r)))
+        parts.append(("nvme", lambda r: chain("nvme", ["nvme", "nvme-reboot"], r)))
     parts.append(("big", lambda r: chain("big", ["big"], r)))
     parts.append(("shell", lambda r: run_shell_session(build, r)))
     parts.append(("crash", lambda r: run_crash_recovery(build, r)))

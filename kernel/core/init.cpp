@@ -70,6 +70,7 @@ static void kinit(void*) {
     dev::pci::enumerate();     // PCI disks must be known before the root mount
     dev::ata_init();
     dev::ahci_init();
+    dev::nvme_init();
     dev::virtio_blk_init();
     usb::init();               // USB sticks may carry the root file system
     mount_root();
@@ -80,6 +81,7 @@ static void kinit(void*) {
         int failed = ktest_run_all("late");
         fs::sync_all();
         fs::fsx_shutdown();
+        dev::nvme_shutdown();
         if (failed) panic("%d late kernel test(s) failed", failed);
         kprintf("KTEST-DONE\n");
         qemu_exit(0);
@@ -101,6 +103,7 @@ static void kinit(void*) {
     kprintf("[init] init exited with status %d\n", status);
     fs::sync_all();
     fs::fsx_shutdown();
+    dev::nvme_shutdown();
 }
 
 [[noreturn]] void kernel_main_late() {

@@ -36,5 +36,7 @@ int dma_map(const void* buf, size_t len, DmaSeg* segs, int max);
 
 void ata_init();   // probe the legacy IDE channels (bus-master DMA when available); needs PCI
 void ahci_init();  // probe AHCI SATA controllers (sda, sdb, ...)
+void nvme_init();  // probe NVMe controllers (nvme0n1, ...)
+void nvme_shutdown(); // normal controller shutdown before power-off
 
 } // namespace dev

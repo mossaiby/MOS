@@ -1,4 +1,5 @@
 // System call entry, dispatch and process/thread/memory system calls.
+#include "drivers/block.h"
 #include "syscall/syscall.h"
 #include "syscall/uaccess.h"
 #include "proc/process.h"
@@ -531,6 +532,7 @@ static int64_t sys_poweroff(uint64_t code, uint64_t, uint64_t, uint64_t, uint64_
     kern::kprintf("MOS: power off requested by pid %d (code %lu)\n", proc::current()->pid, code);
     fs::sync_all();                  // write-back cache and journal checkpoint
     fs::fsx_shutdown();
+    dev::nvme_shutdown();
     kern::qemu_exit((uint32_t)code); // test harness
     arch::acpi_poweroff();
     return -MOS_EIO;
