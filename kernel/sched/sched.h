@@ -14,7 +14,7 @@ enum class State : uint8_t { Ready, Running, Blocked, Sleeping, Dead };
 constexpr int PRIO_LEVELS = 4;    // 0 = highest
 constexpr int PRIO_HIGH = 0, PRIO_NORMAL = 1, PRIO_LOW = 2, PRIO_IDLE = 3;
 constexpr int TIME_SLICE_TICKS = 10;
-constexpr size_t KSTACK_PAGES = 4;
+constexpr size_t KSTACK_PAGES = 8;   // 32 KiB: the foreign file system drivers nest deep frames
 
 struct WaitQueue {
     List waiters;

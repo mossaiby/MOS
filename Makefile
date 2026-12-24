@@ -38,7 +38,8 @@ LIBGCC     := $(shell $(CC) -print-libgcc-file-name)
 KERNEL_CXX := $(shell find kernel -name '*.cpp' | sort)
 KERNEL_ASM := $(shell find kernel -name '*.asm' | sort)
 COMMON_C   := common/format.c common/string.c
-KCOMMON_C  := $(COMMON_C) common/mosfs_core.c
+FSX_C      := common/fsx.c common/fsx_fat.c common/fsx_ext.c common/fsx_ntfs.c
+KCOMMON_C  := $(COMMON_C) common/mosfs_core.c $(FSX_C)
 # Linux-derived drivers (GPL-2.0, see docs/DRIVERS.md): C sources under kernel/drivers/linux,
 # built against the MOS compatibility layer (linuxcompat.h, force-included).
 LINUX_C    := $(shell find kernel/drivers/linux -name '*.c' | sort)
@@ -48,7 +49,7 @@ LINUX_CFLAGS := -std=gnu11 $(KFLAGS_COMMON) -fno-strict-aliasing -Wno-sign-compa
 KERNEL_OBJ := $(KERNEL_ASM:%.asm=$(OUT)/%.asm.o) $(KERNEL_CXX:%.cpp=$(OUT)/%.o) \
               $(KCOMMON_C:common/%.c=$(OUT)/kernel/common/%.o) $(LINUX_C:%.c=$(OUT)/%.o)
 
-.PHONY: all kernel boot image run run-virtio run-ahci run-uefi run-headless test clean debug libc sdk
+.PHONY: all kernel boot image run run-virtio run-ahci run-uefi run-headless test clean debug libc sdk fsx-test
 .SECONDARY:
 
 all: image
@@ -66,16 +67,16 @@ CRT0     := $(OUT)/sdk/lib/crt0.o
 
 $(OUT)/user/%.o: %.c
 	@mkdir -p $(dir $@)
-	$(CC) $(UCFLAGS) -MMD -MP -c -o $@ $<
+	$(CC) $(UCFLAGS) -MD -MP -c -o $@ $<
 
 # libc itself must not let the compiler rewrite its own functions into calls to themselves
 $(OUT)/user/libc/%.o: libc/%.c
 	@mkdir -p $(dir $@)
-	$(CC) $(UCFLAGS) -fno-builtin -fno-tree-loop-distribute-patterns -MMD -MP -c -o $@ $<
+	$(CC) $(UCFLAGS) -fno-builtin -fno-tree-loop-distribute-patterns -MD -MP -c -o $@ $<
 
 $(OUT)/user/common/%.o: common/%.c
 	@mkdir -p $(dir $@)
-	$(CC) $(UCFLAGS) -fno-builtin -fno-tree-loop-distribute-patterns -MMD -MP -c -o $@ $<
+	$(CC) $(UCFLAGS) -fno-builtin -fno-tree-loop-distribute-patterns -MD -MP -c -o $@ $<
 
 $(OUT)/user/%.asm.o: %.asm
 	@mkdir -p $(dir $@)
@@ -107,7 +108,7 @@ LIBCPP_A   := $(OUT)/sdk/lib/libc++.a
 
 $(OUT)/user/%.o: %.cpp
 	@mkdir -p $(dir $@)
-	$(CXX) $(UCXXFLAGS) -MMD -MP -c -o $@ $<
+	$(CXX) $(UCXXFLAGS) -MD -MP -c -o $@ $<
 
 $(LIBCPP_A): $(LIBCPP_OBJ)
 	@mkdir -p $(dir $@)
@@ -137,6 +138,13 @@ HOST_COMMON := common/mosfs_core.c common/format.c
 $(OUT)/host/mosfs: tools/mosfs/mosfs.c $(HOST_COMMON) common/mosfs_core.h include/mos/mosfs.h
 	@mkdir -p $(dir $@)
 	$(HOSTCC) $(HOSTCFLAGS) -o $@ tools/mosfs/mosfs.c $(HOST_COMMON)
+
+$(OUT)/host/fsxtool: tools/fsx/fsxtool.c $(FSX_C) common/fsx.h common/mos_common.h
+	@mkdir -p $(dir $@)
+	$(HOSTCC) $(HOSTCFLAGS) -o $@ tools/fsx/fsxtool.c $(FSX_C)
+
+fsx-test: $(OUT)/host/fsxtool
+	bash tests/fsx_test.sh $(OUT)/host/fsxtool all
 
 $(OUT)/host-tests: tests/host/host_tests.c $(HOST_COMMON) common/mosfs_core.h include/mos/mosfs.h libgui/ttf.c libc/src/crypt.c
 	@mkdir -p $(dir $@)

@@ -629,6 +629,9 @@ static void req_activate(const mos_cmsg* m) {
     }
 }
 
+static void req_clip_set(int pid, const mos_cmsg* m);
+static void req_clip_get(int pid, const mos_cmsg* m);
+
 static void handle_client(int pid, const mos_cmsg* m) {
     window* w = find_window(m->wid);
     int own = w && w->pid == pid;
@@ -676,6 +679,8 @@ static void handle_client(int pid, const mos_cmsg* m) {
         }
         break;
     case CMSG_ATTACH: req_attach(pid, m); break;
+    case CMSG_CLIP_SET: req_clip_set(pid, m); break;
+    case CMSG_CLIP_GET: req_clip_get(pid, m); break;
     case CMSG_LIST: req_list(pid, m); break;
     case CMSG_ACTIVATE:
         /* a client may raise or minimise its own windows; only a panel (the task bar) may
@@ -695,6 +700,65 @@ static void handle_client(int pid, const mos_cmsg* m) {
         break;
     }
     }
+}
+
+/* ---------------------------------------------------------------- clipboard
+ * The text lives here; a reader gets a fresh shared-memory copy granted to it. The last few
+ * copies stay alive (a reader maps its copy as soon as the reply arrives) and are released
+ * in turn. */
+static char* g_clip;
+static uint32_t g_clip_len;
+static int g_clip_kind;
+static int g_clip_out[4], g_clip_next;
+
+static void clip_reply(int pid, uint32_t seq, int result, uint32_t len, int kind) {
+    mos_smsg r;
+    memset(&r, 0, sizeof r);
+    r.type = SMSG_CLIP;
+    r.seq = seq;
+    r.result = result;
+    r.w = len;
+    r.x = kind;
+    reply(pid, &r);
+}
+
+static void req_clip_set(int pid, const mos_cmsg* m) {
+    if (m->w > MOS_CLIP_MAX) { clip_reply(pid, m->seq, -MOS_E2BIG, 0, 0); return; }
+    char* copy = malloc(m->w + 1);
+    mos_map_info info;
+    const char* src = m->w ? (const char*)mos_shm_map(m->shm, &info) : 0;
+    if (!copy || (m->w && (!src || info.size < m->w))) {
+        if (src) mos_shm_unmap((void*)src);
+        free(copy);
+        clip_reply(pid, m->seq, -MOS_EINVAL, 0, 0);
+        return;
+    }
+    if (m->w) memcpy(copy, src, m->w);
+    copy[m->w] = 0;
+    if (src) mos_shm_unmap((void*)src);
+    free(g_clip);
+    g_clip = copy;
+    g_clip_len = m->w;
+    g_clip_kind = m->action;
+    clip_reply(pid, m->seq, 0, m->w, m->action);
+}
+
+static void req_clip_get(int pid, const mos_cmsg* m) {
+    if (!g_clip_len) { clip_reply(pid, m->seq, 0, 0, g_clip_kind); return; }
+    int shm = mos_shm_create(g_clip_len);
+    char* dst = shm < 0 ? 0 : (char*)mos_shm_map(shm, 0);
+    if (!dst || mos_shm_grant(shm, pid)) {
+        if (dst) mos_shm_unmap(dst);
+        if (shm >= 0) mos_shm_release(shm);
+        clip_reply(pid, m->seq, -MOS_ENOMEM, 0, 0);
+        return;
+    }
+    memcpy(dst, g_clip, g_clip_len);
+    mos_shm_unmap(dst);
+    if (g_clip_out[g_clip_next] > 0) mos_shm_release(g_clip_out[g_clip_next]);
+    g_clip_out[g_clip_next] = shm;
+    g_clip_next = (g_clip_next + 1) % 4;
+    clip_reply(pid, m->seq, shm, g_clip_len, g_clip_kind);
 }
 
 static void client_exited(int pid) {

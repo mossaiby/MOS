@@ -6,11 +6,11 @@
 
 namespace fs {
 
-static Mount g_mounts[8];
+static Mount g_mounts[24];
 static int g_nmounts;
 
 int mount(const char* prefix, const FsOps* ops, void* priv) {
-    if (g_nmounts >= 8) return -MOS_ENOMEM;
+    if (g_nmounts >= 24) return -MOS_ENOMEM;
     Mount& m = g_mounts[g_nmounts++];
     strlcpy(m.prefix, prefix, sizeof m.prefix);
     m.ops = ops;

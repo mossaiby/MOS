@@ -12,6 +12,7 @@ struct dirent {
 #define DT_REG 8
 #define DT_DIR 4
 #define DT_CHR 2
+#define DT_LNK 10
 typedef struct DIR DIR;
 DIR* opendir(const char* path);
 struct dirent* readdir(DIR* d);

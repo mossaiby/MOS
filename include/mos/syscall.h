@@ -323,6 +323,7 @@ typedef struct {
 #define MOS_FT_DIR  2
 #define MOS_FT_DEV  3
 #define MOS_FT_PIPE 4
+#define MOS_FT_LINK 5   /* symbolic link (foreign file systems) */
 
 /* mode bits (mos_stat.mode) */
 #define MOS_S_ISUID 04000    /* run with the owner's user id */
@@ -354,7 +355,7 @@ typedef struct {
     uint32_t groups[MOS_NGROUPS];
 } mos_cred;
 
-#define MOS_NAME_MAX 59
+#define MOS_NAME_MAX 255  /* bytes of UTF-8 in one path component */
 typedef struct {
     uint32_t inode;
     uint32_t type;

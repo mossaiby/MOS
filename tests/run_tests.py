@@ -62,6 +62,23 @@ def run_host_tests(build, results):
         results.append(Result("host-tests", "host", False, "exit %d" % r.returncode))
 
 
+FSXTOOL = None   # host build of the foreign file system drivers (set by main)
+
+
+def run_fsx_tests(results):
+    if not FSXTOOL:
+        results.append(Result("fsx-build", "fsx", False, "fsxtool did not build"))
+        return
+    r = subprocess.run(["bash", os.path.join(ROOT, "tests", "fsx_test.sh"), FSXTOOL, "all"], cwd=ROOT,
+                       capture_output=True, text=True, timeout=1200)
+    n = 0
+    for m in re.finditer(r"^FSX (\S+) (PASS|FAIL)(.*)", r.stdout, re.M):
+        results.append(Result(m.group(1), "fsx", m.group(2) == "PASS", m.group(3).strip(": ")))
+        n += 1
+    if not n or r.returncode:
+        results.append(Result("fsx-tests", "fsx", False, "exit %d %s" % (r.returncode, (r.stdout + r.stderr)[-400:])))
+
+
 SECURE_CPU = "qemu64,+apic,+smep,+smap,+rdrand"
 LAPTOP_CPU = "EPYC-Milan,+x2apic"   # AMD Zen 3, like the Ryzen 7 5800U (x2APIC, SMEP/SMAP, RDRAND, PAT)
 OVMF_CODE = "/usr/share/OVMF/OVMF_CODE_4M.fd"   # UEFI firmware (Debian/Ubuntu package ovmf)
@@ -172,6 +189,16 @@ def run_qemu(image, smp, mem, timeout, log_path, extra, results, label, variant=
                    "-netdev", "user,id=n0", "-device", "e1000,netdev=n0",
                    "-device", "piix3-usb-uhci,id=uhci", "-device", "usb-hub,bus=uhci.0,port=1",
                    "-device", "usb-kbd,bus=uhci.0,port=1.1,id=ukbd", "-device", "usb-tablet,bus=uhci.0,port=2,id=utab"]
+    fsx_disk = None
+    if variant == "q35" and FSXTOOL:   # a second disk with FAT32, ext4 and NTFS partitions (GPT)
+        fsx_disk = log_path + ".fsx.img"
+        r = subprocess.run([sys.executable, os.path.join(ROOT, "tests", "mkfsxdisk.py"), "make", fsx_disk, FSXTOOL],
+                           capture_output=True, text=True)
+        if r.returncode:
+            results.append(Result("fsx-disk", "fsx", False, (r.stdout + r.stderr)[-400:]))
+            fsx_disk = None
+        else:
+            devices += ["-drive", "file=%s,format=raw,if=none,id=d1" % fsx_disk, "-device", "ide-hd,drive=d1,bus=ide.1"]
     q35 = variant in ("q35", "laptop", "ramdisk")
     cmd = ["qemu-system-x86_64", "-machine", "q35" if q35 else "pc,max-ram-below-4g=3584M" if variant == "big" else "pc", "-cpu", cpu, "-smp", str(smp), "-m", mem,
            "-serial", "file:" + log_path, "-display", "none", "-no-reboot",
@@ -239,6 +266,17 @@ def run_qemu(image, smp, mem, timeout, log_path, extra, results, label, variant=
         if err:
             detail += " (" + err[-1][:160] + ")"
     results.append(Result("boot-" + label, "boot", ok, detail))
+    if fsx_disk:   # what MOS wrote must pass the host's checkers and read back there
+        mounted = len(re.findall(r"^FSX-KTEST \S+ \S+ ok", log, re.M))
+        results.append(Result("fsx_kernel_volumes", "fsx", mounted == 3, "%d of 3 volumes tested in MOS" % mounted))
+        r = subprocess.run([sys.executable, os.path.join(ROOT, "tests", "mkfsxdisk.py"), "check", fsx_disk, FSXTOOL],
+                           capture_output=True, text=True)
+        for m in re.finditer(r"^FSXDISK (\S+) (PASS|FAIL)(.*)", r.stdout, re.M):
+            results.append(Result("fsx_written_by_mos_" + m.group(1), "fsx", m.group(2) == "PASS", m.group(3).strip()))
+        if r.returncode == 0 and mounted == 3:
+            os.remove(fsx_disk)
+        else:   # keep it for a look
+            shutil.move(fsx_disk, os.path.join(ROOT, "build", "fsx-disk-failed.img"))
 
 
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -578,6 +616,7 @@ def main():
     ap.add_argument("--build", default="build/debug")
     ap.add_argument("--timeout", type=int, default=90, help="seconds without log output before a boot counts as hung")
     ap.add_argument("--no-host", action="store_true")
+    ap.add_argument("--only", help="comma-separated parts to run (host, fsx, pc, q35, uefi, ramdisk, big, shell, crash)")
     a = ap.parse_args()
     build = os.path.join(ROOT, a.build)
     image = os.path.join(build, "mos-test.img")
@@ -620,10 +659,16 @@ def main():
         ok = None not in counts and all(counts[i + 1] == counts[i] + 1 for i in range(len(counts) - 1))
         results.append(Result("disk_persistence_reboot_%s" % name, "fs", ok, "%s: boot counts %s" % (", ".join(labels), counts)))
 
+    global FSXTOOL
+    tool = os.path.join(a.build, "host", "fsxtool")
+    if subprocess.run(["make", "-s", tool], cwd=ROOT, capture_output=True).returncode == 0:
+        FSXTOOL = os.path.join(ROOT, tool)
     cpus = CpuBudget(min(12, max(2, (os.cpu_count() or 2) * 3 // 4)))
     parts = []
     if not a.no_host and os.path.exists(os.path.join(ROOT, "tests", "host")):
         parts.append(("host", lambda r: run_host_tests(a.build, r)))
+    if not a.no_host:
+        parts.append(("fsx", run_fsx_tests))
     parts.append(("pc", lambda r: chain("pc", ["smp1", "smp4", "virtio", "ahci"], r)))
     parts.append(("q35", lambda r: chain("q35", ["e1000e", "q35"], r)))
     if uefi:
@@ -632,6 +677,8 @@ def main():
     parts.append(("big", lambda r: chain("big", ["big"], r)))
     parts.append(("shell", lambda r: run_shell_session(build, r)))
     parts.append(("crash", lambda r: run_crash_recovery(build, r)))
+    if a.only:
+        parts = [p for p in parts if p[0] in a.only.split(",")]
     outcome = [[] for _ in parts]
 
     def run_part(i):

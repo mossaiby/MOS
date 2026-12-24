@@ -74,10 +74,12 @@ static void kinit(void*) {
     usb::init();               // USB sticks may carry the root file system
     mount_root();
     fs::devfs_init();
+    fs::fsx_automount();       // FAT, ext and NTFS partitions at /mnt/<device>
     subsystems_late_init();
     if (test_mode()) {
         int failed = ktest_run_all("late");
         fs::sync_all();
+        fs::fsx_shutdown();
         if (failed) panic("%d late kernel test(s) failed", failed);
         kprintf("KTEST-DONE\n");
         qemu_exit(0);
@@ -98,6 +100,7 @@ static void kinit(void*) {
     proc::wait(pid, &status, 0);
     kprintf("[init] init exited with status %d\n", status);
     fs::sync_all();
+    fs::fsx_shutdown();
 }
 
 [[noreturn]] void kernel_main_late() {

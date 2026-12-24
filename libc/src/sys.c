@@ -58,7 +58,8 @@ static void conv_stat(const mos_stat* m, struct stat* st) {
     st->st_mtime = (time_t)m->mtime;
     st->st_ctime = (time_t)m->ctime;
     st->st_atime = (time_t)m->mtime;
-    mode_t t = m->type == MOS_FT_DIR ? S_IFDIR : m->type == MOS_FT_DEV ? S_IFCHR : m->type == MOS_FT_PIPE ? S_IFIFO : S_IFREG;
+    mode_t t = m->type == MOS_FT_DIR ? S_IFDIR : m->type == MOS_FT_DEV ? S_IFCHR : m->type == MOS_FT_PIPE ? S_IFIFO
+             : m->type == MOS_FT_LINK ? S_IFLNK : S_IFREG;
     st->st_mode = t | (m->mode & 07777);
     st->st_uid = m->uid;
     st->st_gid = m->gid;
@@ -122,7 +123,7 @@ struct dirent* readdir(DIR* d) {
     }
     mos_dirent* e = &d->buf[d->pos++];
     d->cur.d_ino = e->inode;
-    d->cur.d_type = e->type == MOS_FT_DIR ? DT_DIR : e->type == MOS_FT_DEV ? DT_CHR : DT_REG;
+    d->cur.d_type = e->type == MOS_FT_DIR ? DT_DIR : e->type == MOS_FT_DEV ? DT_CHR : e->type == MOS_FT_LINK ? DT_LNK : DT_REG;
     strlcpy(d->cur.d_name, e->name, sizeof d->cur.d_name);
     return &d->cur;
 }

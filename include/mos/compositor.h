@@ -26,6 +26,9 @@ enum {
     CMSG_LIST,          /* seq. Reply: SMSG_LIST (possibly several, last has more == 0) */
     CMSG_ACTIVATE,      /* wid, action (MOS_ACT_*) */
     CMSG_SCREEN,        /* seq. Reply SMSG_SCREEN */
+    CMSG_CLIP_SET,      /* seq, shm (granted to the compositor), w = length, action = kind. Reply SMSG_CLIP */
+    CMSG_CLIP_GET,      /* seq. Reply SMSG_CLIP: result = shm granted to the client (or -errno / 0 when
+                           empty), w = length, x = kind; map it at once (the compositor drops it later) */
     /* compositor -> client */
     SMSG_WELCOME = 100, /* width, height */
     SMSG_CREATED,       /* seq, result (wid or -errno), x, y, w, h */
@@ -33,6 +36,7 @@ enum {
     SMSG_LIST,          /* seq, count, more, entries */
     SMSG_SCREEN,        /* seq, info */
     SMSG_EVENT,         /* event */
+    SMSG_CLIP,          /* seq, result, w, x */
 };
 
 typedef struct {
@@ -49,6 +53,9 @@ typedef struct {
 } mos_cmsg;
 
 #define MOS_SMSG_LIST_MAX 10
+#define MOS_CLIP_MAX (4u << 20)   /* bytes */
+#define MOS_CLIP_TEXT  0          /* UTF-8 text */
+#define MOS_CLIP_FILES 1          /* absolute paths, one per line (copy and paste of files) */
 
 typedef struct {
     uint32_t type;

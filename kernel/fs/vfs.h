@@ -67,4 +67,16 @@ struct mosfs_cache_stats {
 int mosfs_cache_info(int volume, mosfs_cache_stats* out); // volume 0 = root
 int pipe_create(File** read_end, File** write_end);
 
+// Foreign file systems (FAT, ext2/3/4, NTFS; fsx_vfs.cpp)
+}
+namespace dev { struct BlockDevice; }
+namespace fs {
+int fsx_mount_device(const char* prefix, dev::BlockDevice* bd, bool readonly);
+int fsx_automount();                  // every recognised partition at /mnt/<device>; returns the count
+void fsx_shutdown(); // unmount the foreign volumes cleanly (power off)
+int fsx_volume_count();
+const char* fsx_volume_prefix(int i);
+const char* fsx_volume_type(int i);
+bool fsx_volume_readonly(int i);
+
 } // namespace fs

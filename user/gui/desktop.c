@@ -14,8 +14,9 @@
 
 typedef struct {
     char name[32];
-    char path[96];
+    char path[96];   /* program and arguments */
     int x, y;
+    int icon;        /* MGUI_ICON_*, or -1: a letter tile */
 } launcher;
 
 static struct {
@@ -87,13 +88,27 @@ static void load_config(void) {
         else if (!strcmp(key, "icon.text")) cfg.icon_text = parse_color(val);
         else if (!strcmp(key, "wallpaper.text")) strncpy(cfg.wallpaper_text, val, sizeof cfg.wallpaper_text - 1);
         else if (!strcmp(key, "launcher") && cfg.nl < MAX_LAUNCHERS) {
-            /* launcher = NAME PATH X Y */
+            /* launcher = NAME PATH [X Y] [icon:NAME] [arg:ARGUMENT]... */
             launcher* l = &cfg.l[cfg.nl];
             l->x = l->y = -1;
-            if (sscanf(val, "%31s %95s %d %d", l->name, l->path, &l->x, &l->y) >= 2) {
-                for (char* c = l->name; *c; c++) if (*c == '_') *c = ' ';
-                cfg.nl++;
+            l->icon = -2;
+            char* save;
+            char* t = strtok_r(val, " \t", &save);
+            if (!t) continue;
+            strncpy(l->name, t, sizeof l->name - 1);
+            if (!(t = strtok_r(0, " \t", &save))) continue;
+            strncpy(l->path, t, sizeof l->path - 1);
+            int nums = 0;
+            while ((t = strtok_r(0, " \t", &save))) {
+                if (!strncmp(t, "icon:", 5)) l->icon = mgui_icon_by_name(t + 5);
+                else if (!strncmp(t, "arg:", 4) && strlen(l->path) + strlen(t) < sizeof l->path - 1) {
+                    strcat(l->path, " ");
+                    strcat(l->path, t + 4);
+                } else if (nums < 2) (nums++ ? (l->y = atoi(t)) : (l->x = atoi(t)));
             }
+            if (l->icon == -2) l->icon = mgui_icon_by_name(l->path);
+            for (char* c = l->name; *c; c++) if (*c == '_') *c = ' ';
+            cfg.nl++;
         } else if (!strcmp(key, "autostart") && cfg.nauto < 8) {
             strncpy(cfg.autostart[cfg.nauto++], val, 95);
         }
@@ -137,13 +152,22 @@ static void logout(void) {
 }
 
 /* ---------------------------------------------------------------- desktop window */
-static void draw_icon_glyph(mgui_canvas* c, int x, int y, int s, const char* name) {
-    /* a stylised glyph per application type, derived from the first letter */
-    mgui_fill_rect(c, x + 4, y + 4, s - 8, s - 8, cfg.icon_color);
-    mgui_bevel(c, x + 4, y + 4, s - 8, s - 8, 0);
-    char letter[2] = {name[0], 0};
-    mgui_fill_rect(c, x + 10, y + 10, s - 20, 6, 0xFFFFFF);
-    mgui_draw_text(c, UIB, x + (s - mgui_text_width(UIB, letter)) / 2, y + s / 2 - mgui_font_height(UIB) / 2 + 2, letter, 0xFFFFFF);
+static void draw_icon_glyph(mgui_canvas* c, int x, int y, int s, const launcher* l) {
+    if (l->icon >= 0) mgui_icon(c, x, y, s, l->icon);
+    else mgui_icon_letter(c, x, y, s, l->name, cfg.icon_color);
+}
+
+/* the program a window belongs to, guessed from its title ("notes.txt - Editor" -> editor) */
+static int icon_for_title(const char* title) {
+    const char* dash = strstr(title, " - ");
+    const char* w = dash ? dash + 3 : title;
+    char low[32];
+    int n = 0;
+    for (; *w && *w != ' ' && n < 31; w++) low[n++] = (char)(*w >= 'A' && *w <= 'Z' ? *w + 32 : *w);
+    low[n] = 0;
+    if (!strcmp(low, "system")) return MGUI_ICON_INFO;
+    int i = mgui_icon_by_name(low);
+    return i >= 0 ? i : MGUI_ICON_EXEC;
 }
 
 static void draw_desktop(void) {
@@ -164,8 +188,15 @@ static void draw_desktop(void) {
     for (int i = 0; i < cfg.nl; i++) {
         launcher* l = &cfg.l[i];
         int s = cfg.icon_size;
-        if (i == g_selected) mgui_fill_rect(&c, l->x - 6, l->y - 4, s + 12, s + 28, 0x5080C0);
-        draw_icon_glyph(&c, l->x, l->y, s, l->name);
+        if (i == g_selected) {
+            mgui_canvas sel = mgui_canvas_sub(&c, l->x - 10, l->y - 6, s + 20, s + 32);
+            for (int yy = sel.cy0; yy < sel.cy1; yy++)   /* translucent highlight */
+                for (int xx = sel.cx0; xx < sel.cx1; xx++) {
+                    uint32_t p = c.px[yy * c.stride + xx];
+                    c.px[yy * c.stride + xx] = ((p >> 1) & 0x7F7F7F) + 0x304060;
+                }
+        }
+        draw_icon_glyph(&c, l->x, l->y, s, l);
         int tw2 = mgui_text_width(UI, l->name);
         mgui_draw_text(&c, UI, l->x + s / 2 - tw2 / 2 + 1, l->y + s + 5, l->name, 0x000000);
         mgui_draw_text(&c, UI, l->x + s / 2 - tw2 / 2, l->y + s + 4, l->name, cfg.icon_text);
@@ -192,7 +223,10 @@ static void draw_panel(void) {
     mgui_clear(&c, cfg.panel_color);
     mgui_fill_rect(&c, 0, cfg.panel_top ? c.h - 1 : 0, c.w, 1, 0x505868);
     mgui_fill_rect(&c, 4, 4, START_W, c.h - 8, g_menu ? 0x2F5F9F : 0x3A72C0);
-    mgui_draw_text(&c, UIB, 4 + (START_W - mgui_text_width(UIB, "MOS")) / 2, (c.h - mgui_font_height(UIB)) / 2, "MOS", 0xFFFFFF);
+    int is = c.h - 12;
+    int sx = 4 + (START_W - is - 6 - mgui_text_width(UIB, "MOS")) / 2;
+    mgui_icon(&c, sx, 6, is, MGUI_ICON_MOS);
+    mgui_draw_text(&c, UIB, sx + is + 6, (c.h - mgui_font_height(UIB)) / 2, "MOS", 0xFFFFFF);
     /* window buttons */
     int n = mgui_window_list(g_wins, 32);
     g_nwins = 0;
@@ -209,7 +243,9 @@ static void draw_panel(void) {
         strncpy(t, g_wins[i].title, 18);
         t[18] = 0;
         mgui_canvas clip = mgui_canvas_sub(&c, x, 4, g_btn_w - 8, c.h - 8);
-        mgui_draw_text(&clip, UI, x + 8, (c.h - mgui_font_height(UI)) / 2, t, mini ? 0x909090 : cfg.panel_text);
+        int ws = c.h - 14;
+        mgui_icon(&clip, x + 6, 7, ws, icon_for_title(g_wins[i].title));
+        mgui_draw_text(&clip, UI, x + 10 + ws, (c.h - mgui_font_height(UI)) / 2, t, mini ? 0x909090 : cfg.panel_text);
         x += g_btn_w;
         g_nwins++;
     }
@@ -221,7 +257,7 @@ static void draw_panel(void) {
 }
 
 /* ---------------------------------------------------------------- start menu */
-#define MENU_ITEM_H 26
+#define MENU_ITEM_H 30
 static void close_menu(void) {
     if (g_menu) {
         mgui_destroy(g_menu);
@@ -235,7 +271,9 @@ static void draw_menu(int hover) {
     mgui_rect(&c, 0, 0, c.w, c.h, 0x5A6478);
     for (int i = 0; i < cfg.nl; i++) {
         if (i == hover) mgui_fill_rect(&c, 2, 2 + i * MENU_ITEM_H, c.w - 4, MENU_ITEM_H, 0x3A72C0);
-        mgui_draw_text(&c, UI, 14, 2 + i * MENU_ITEM_H + (MENU_ITEM_H - mgui_font_height(UI)) / 2, cfg.l[i].name, 0xFFFFFF);
+        if (cfg.l[i].icon >= 0) mgui_icon(&c, 8, 2 + i * MENU_ITEM_H + 3, MENU_ITEM_H - 6, cfg.l[i].icon);
+        else mgui_icon_letter(&c, 8, 2 + i * MENU_ITEM_H + 3, MENU_ITEM_H - 6, cfg.l[i].name, cfg.icon_color);
+        mgui_draw_text(&c, UI, 14 + MENU_ITEM_H, 2 + i * MENU_ITEM_H + (MENU_ITEM_H - mgui_font_height(UI)) / 2, cfg.l[i].name, 0xFFFFFF);
     }
     int y = 2 + cfg.nl * MENU_ITEM_H;
     mgui_fill_rect(&c, 8, y + 3, c.w - 16, 1, 0x5A6478);
@@ -243,13 +281,14 @@ static void draw_menu(int hover) {
     for (int k = 0; k < 2; k++) {
         int iy = y + 6 + k * MENU_ITEM_H;
         if (hover == cfg.nl + k) mgui_fill_rect(&c, 2, iy, c.w - 4, MENU_ITEM_H, 0x3A72C0);
-        mgui_draw_text(&c, UI, 14, iy + (MENU_ITEM_H - mgui_font_height(UI)) / 2, extra[k], k ? 0xFFB0B0 : 0xFFFFFF);
+        mgui_icon(&c, 8, iy + 3, MENU_ITEM_H - 6, k ? MGUI_ICON_POWER : MGUI_ICON_LOGOUT);
+        mgui_draw_text(&c, UI, 14 + MENU_ITEM_H, iy + (MENU_ITEM_H - mgui_font_height(UI)) / 2, extra[k], k ? 0xFFB0B0 : 0xFFFFFF);
     }
     mgui_present(g_menu);
 }
 
 static void open_menu(void) {
-    int h = cfg.nl * MENU_ITEM_H + 2 * MENU_ITEM_H + 12, w = 200;
+    int h = cfg.nl * MENU_ITEM_H + 2 * MENU_ITEM_H + 12, w = 220;
     int y = cfg.panel_top ? cfg.panel_h : g_sh - cfg.panel_h - h;
     g_menu = mgui_create("menu", 4, y, w, h, MOS_WIN_PANEL);
     if (g_menu) draw_menu(-1);

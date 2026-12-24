@@ -183,6 +183,7 @@ static int64_t sys_readdir(uint64_t fd, uint64_t ubuf, uint64_t max, uint64_t, u
     if (max > 64) max = 64;
     mos_dirent* tmp = (mos_dirent*)mm::kmalloc(max * sizeof(mos_dirent) + 1);
     if (!tmp) return -MOS_ENOMEM;
+    memset(tmp, 0, max * sizeof(mos_dirent)); // the bytes after each name reach user space too
     int n = r.f->ops->readdir(r.f, tmp, (int)max);
     int e = n > 0 ? copy_to_user((void*)ubuf, tmp, n * sizeof(mos_dirent)) : 0;
     mm::kfree(tmp);

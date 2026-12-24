@@ -6,7 +6,9 @@
 #ifndef MOS_MOSGUI_H
 #define MOS_MOSGUI_H
 #include <stdint.h>
+#include <stddef.h>
 #include <mos/gui.h>
+#include <mos/compositor.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -40,6 +42,12 @@ int mgui_next_event(mgui_window* win, mos_event* ev, unsigned timeout_ms);
 int mgui_screen(mos_screen_info* out);
 int mgui_window_list(mos_win_entry* out, int max);
 int mgui_activate(int wid, int action);
+
+/* clipboard (held by the compositor): kind is MOS_CLIP_TEXT or MOS_CLIP_FILES (mos/compositor.h).
+ * get returns a malloc'd, NUL-terminated copy (an empty string when the clipboard is empty)
+ * or NULL on error. */
+int mgui_clipboard_set(const char* data, size_t len, int kind);
+char* mgui_clipboard_get(size_t* len, int* kind);
 
 /* drawing */
 mgui_canvas mgui_canvas_of(mgui_window* win);
@@ -75,6 +83,20 @@ int mgui_text_width(mgui_font* f, const char* utf8);
 int mgui_draw_text(mgui_canvas* c, mgui_font* f, int x, int y, const char* utf8, uint32_t color); /* advance */
 /* the same, blended at opacity 0..255 (for example a watermark) */
 int mgui_draw_text_alpha(mgui_canvas* c, mgui_font* f, int x, int y, const char* utf8, uint32_t color, unsigned opacity);
+/* icons: vector drawings scaled to `size` pixels (square), anti-aliased */
+enum {
+    MGUI_ICON_FOLDER, MGUI_ICON_FOLDER_OPEN, MGUI_ICON_HOME, MGUI_ICON_FILE, MGUI_ICON_TEXT, MGUI_ICON_CODE,
+    MGUI_ICON_IMAGE, MGUI_ICON_ARCHIVE, MGUI_ICON_LINK, MGUI_ICON_EXEC, MGUI_ICON_TERMINAL, MGUI_ICON_EDITOR,
+    MGUI_ICON_FILES, MGUI_ICON_INFO, MGUI_ICON_DEMO, MGUI_ICON_DISK, MGUI_ICON_COMPUTER, MGUI_ICON_SETTINGS,
+    MGUI_ICON_TRASH, MGUI_ICON_UP, MGUI_ICON_BACK, MGUI_ICON_FORWARD, MGUI_ICON_LOGOUT, MGUI_ICON_POWER,
+    MGUI_ICON_MOS, MGUI_ICON_COUNT
+};
+void mgui_icon(mgui_canvas* c, int x, int y, int size, int icon);
+/* a rounded tile with the first letter of `name` (for programs without an icon) */
+void mgui_icon_letter(mgui_canvas* c, int x, int y, int size, const char* name, uint32_t color);
+int mgui_icon_by_name(const char* name);   /* "folder", "terminal", ... or a program path; -1 if none */
+int mgui_icon_for_file(const char* name, int is_dir, int is_exec, int is_link);
+
 /* widgets */
 void mgui_button(mgui_canvas* c, int x, int y, int w, int h, const char* label, int pressed);
 void mgui_bevel(mgui_canvas* c, int x, int y, int w, int h, int sunken);

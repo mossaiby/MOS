@@ -175,8 +175,30 @@ static void* reader(void* arg) {
 
 static void send_str(const char* s) { write(g_master, s, strlen(s)); }
 
+/* Ctrl+Shift+V (or Shift+Insert): type the clipboard text into the shell */
+static void paste(void) {
+    size_t n;
+    int kind;
+    char* t = mgui_clipboard_get(&n, &kind);
+    if (!t) return;
+    for (size_t i = 0; i < n; i++)
+        if (t[i] == '\n') t[i] = '\r';
+    for (size_t o = 0; o < n;) {
+        ssize_t w = write(g_master, t + o, n - o);
+        if (w <= 0) break;
+        o += (size_t)w;
+    }
+    free(t);
+    if (g_scroll) { g_scroll = 0; g_dirty = 1; }
+}
+
 static void key(const mos_event* e) {
     char ch = (char)e->ch;
+    if (((e->mods & (MOS_MOD_CTRL | MOS_MOD_SHIFT)) == (MOS_MOD_CTRL | MOS_MOD_SHIFT) && (e->key | 32) == 'v') ||
+        ((e->mods & MOS_MOD_SHIFT) && e->key == MOS_KEY_INSERT)) {
+        paste();
+        return;
+    }
     switch (e->key) {
     case MOS_KEY_UP: send_str("\033[A"); return;
     case MOS_KEY_DOWN: send_str("\033[B"); return;

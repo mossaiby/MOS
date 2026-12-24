@@ -31,6 +31,8 @@ double cos(double x);
 double tan(double x);
 float sinf(float x);
 float cosf(float x);
+void sincos(double x, double* s, double* c);
+void sincosf(float x, float* s, float* c);
 double atan(double x);
 double atan2(double y, double x);
 float atan2f(float y, float x);

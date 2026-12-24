@@ -530,6 +530,7 @@ static int64_t sys_poweroff(uint64_t code, uint64_t, uint64_t, uint64_t, uint64_
     if (!proc::is_root(c) && !proc::in_group(c, 10)) return -MOS_EPERM;
     kern::kprintf("MOS: power off requested by pid %d (code %lu)\n", proc::current()->pid, code);
     fs::sync_all();                  // write-back cache and journal checkpoint
+    fs::fsx_shutdown();
     kern::qemu_exit((uint32_t)code); // test harness
     arch::acpi_poweroff();
     return -MOS_EIO;

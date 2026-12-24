@@ -36,6 +36,9 @@ double cos(double x) { double r; __asm__("fcos" : "=t"(r) : "0"(x)); return r; }
 double tan(double x) { double r, one; __asm__("fptan" : "=t"(one), "=u"(r) : "0"(x)); return r; }
 float sinf(float x) { return (float)sin(x); }
 float cosf(float x) { return (float)cos(x); }
+/* the compiler turns sin(x) and cos(x) of the same x into one of these */
+void sincos(double x, double* s, double* c) { *s = sin(x); *c = cos(x); }
+void sincosf(float x, float* s, float* c) { *s = sinf(x); *c = cosf(x); }
 
 double atan2(double y, double x) {
     double r;

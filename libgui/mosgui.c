@@ -96,6 +96,64 @@ static int connect_server(void) {
     return 0;
 }
 
+/* ---------------------------------------------------------------- clipboard */
+int mgui_clipboard_set(const char* data, size_t len, int kind) {
+    if (connect_server()) return -1;
+    if (len > MOS_CLIP_MAX) { errno = E2BIG; return -1; }
+    int shm = -1;
+    char* p = 0;
+    if (len) {
+        shm = mos_shm_create(len);
+        p = shm < 0 ? 0 : (char*)mos_shm_map(shm, 0);
+        if (!p || mos_shm_grant(shm, g_server_pid)) {
+            if (p) mos_shm_unmap(p);
+            if (shm >= 0) mos_shm_release(shm);
+            return -1;
+        }
+        memcpy(p, data, len);
+    }
+    mos_cmsg m;
+    memset(&m, 0, sizeof m);
+    m.type = CMSG_CLIP_SET;
+    m.seq = ++g_seq;
+    m.shm = shm;
+    m.w = (uint32_t)len;
+    m.action = kind;
+    mos_smsg r;
+    int rc = send_msg(&m) || wait_reply(SMSG_CLIP, m.seq, &r, 5000) || r.result < 0 ? -1 : 0;
+    if (p) mos_shm_unmap(p);
+    if (shm >= 0) mos_shm_release(shm);
+    return rc;
+}
+
+char* mgui_clipboard_get(size_t* len, int* kind) {
+    if (len) *len = 0;
+    if (connect_server()) return 0;
+    mos_cmsg m;
+    memset(&m, 0, sizeof m);
+    m.type = CMSG_CLIP_GET;
+    m.seq = ++g_seq;
+    mos_smsg r;
+    if (send_msg(&m) || wait_reply(SMSG_CLIP, m.seq, &r, 5000) || r.result < 0) return 0;
+    if (kind) *kind = r.x;
+    char* out = malloc(r.w + 1);
+    if (!out) return 0;
+    if (r.w) {
+        mos_map_info info;
+        const char* src = (const char*)mos_shm_map(r.result, &info);
+        if (!src || info.size < r.w) {
+            if (src) mos_shm_unmap((void*)src);
+            free(out);
+            return 0;
+        }
+        memcpy(out, src, r.w);
+        mos_shm_unmap((void*)src);
+    }
+    out[r.w] = 0;
+    if (len) *len = r.w;
+    return out;
+}
+
 /* A surface: shared memory granted to the compositor. */
 static uint32_t* new_surface(int w, int h, int* shm_out) {
     int shm = mos_shm_create((unsigned long)w * h * 4);
