@@ -115,7 +115,12 @@
 #define SYS_FCNTL         104  /* (fd, MOS_F_*, arg) */
 #define SYS_PIPE2         105  /* (int fds[2], MOS_O_CLOEXEC | MOS_O_NONBLOCK) */
 #define SYS_MSYNC         106  /* (addr, len, flags): write back MAP_SHARED file pages */
-#define SYS_COUNT         112
+#define SYS_SOCKETPAIR    107  /* (domain, type, int sv[2]) */
+#define SYS_SOCKNAME      108  /* (fd, addr, socklen_t* len, peer): getsockname / getpeername */
+#define SYS_EPOLL_CREATE  109  /* (MOS_O_CLOEXEC or 0) */
+#define SYS_EPOLL_CTL     110  /* (epfd, op, fd, mos_epoll_event*) */
+#define SYS_EPOLL_WAIT    111  /* (epfd, mos_epoll_event*, max, timeout_ms; -1 forever) */
+#define SYS_COUNT         128
 
 /* error codes (returned negated) */
 #define MOS_EPERM    1
@@ -151,9 +156,14 @@
 #define MOS_ENOSYS   38
 #define MOS_ENOTEMPTY 39
 #define MOS_ENOTSOCK 88
+#define MOS_EMSGSIZE 90
+#define MOS_EPROTOTYPE 91
+#define MOS_EOPNOTSUPP 95
+#define MOS_EAFNOSUPPORT 97
 #define MOS_EADDRINUSE 98
 #define MOS_ENETUNREACH 101
 #define MOS_ECONNRESET 104
+#define MOS_EISCONN 106
 #define MOS_ENOTCONN 107
 #define MOS_ETIMEDOUT 110
 #define MOS_ECONNREFUSED 111
@@ -189,6 +199,23 @@
 #define MOS_POLLHUP  0x010
 #define MOS_POLLNVAL 0x020
 #define MOS_POLL_MAX 256         /* descriptors per call */
+
+/* epoll */
+#define MOS_EPOLLIN      0x001
+#define MOS_EPOLLPRI     0x002
+#define MOS_EPOLLOUT     0x004
+#define MOS_EPOLLERR     0x008
+#define MOS_EPOLLHUP     0x010
+#define MOS_EPOLLRDHUP   0x2000
+#define MOS_EPOLLONESHOT (1u << 30)
+#define MOS_EPOLLET      (1u << 31)
+#define MOS_EPOLL_CTL_ADD 1
+#define MOS_EPOLL_CTL_DEL 2
+#define MOS_EPOLL_CTL_MOD 3
+typedef struct __attribute__((packed)) {
+    uint32_t events;
+    uint64_t data;
+} mos_epoll_event;
 typedef struct {
     int32_t fd;                  /* negative: entry ignored */
     int16_t events;

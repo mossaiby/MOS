@@ -22,6 +22,7 @@ void register_process_syscalls();
 void register_fs_syscalls();
 void register_gui_syscalls();
 void register_net_syscalls();
+void register_epoll_syscalls();
 
 // Helpers for syscall implementations: copy a NULL-terminated user string vector
 // (argv/envp) into one kmalloc'd block. Returns nullptr-terminated array or error.

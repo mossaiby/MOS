@@ -1,5 +1,6 @@
 // Sockets as file descriptors, UDP socket queues, and the networking system calls.
 #include "net/socket.h"
+#include "net/unix.h"
 #include "fs/file.h"
 #include "proc/process.h"
 #include "syscall/syscall.h"
@@ -165,6 +166,16 @@ struct SockRef {
     ~SockRef() { if (f) fs::file_unref(f); }
 };
 
+// A Unix domain socket descriptor, if fd is one (holds a reference).
+struct UnixRef {
+    fs::File* f = nullptr;
+    explicit UnixRef(int fd) {
+        f = proc::fd_get(proc::current(), fd);
+        if (f && !unix_is(f)) { fs::file_unref(f); f = nullptr; }
+    }
+    ~UnixRef() { if (f) fs::file_unref(f); }
+};
+
 static int make_udp(Socket* s, uint16_t port) {
     if (s->udp) return 0;
     void* mem = mm::kcalloc(1, sizeof(UdpSocket));
@@ -182,7 +193,8 @@ using sys::copy_from_user;
 using sys::copy_to_user;
 
 static int64_t sys_socket(uint64_t domain, uint64_t type, uint64_t, uint64_t, uint64_t, uint64_t) {
-    if (domain != MOS_AF_INET) return -MOS_EINVAL;
+    if (domain == MOS_AF_UNIX) return unix_socket(type);
+    if (domain != MOS_AF_INET) return -MOS_EAFNOSUPPORT;
     int t = (int)(type & 0xFF);
     if (t != MOS_SOCK_STREAM && t != MOS_SOCK_DGRAM) return -MOS_EINVAL;
     Socket* s = (Socket*)mm::kcalloc(1, sizeof(Socket));
@@ -204,17 +216,24 @@ static int read_addr(uint64_t uaddr, ip4* ip, uint16_t* port) {
     return 0;
 }
 
-static int write_addr(uint64_t uaddr, ip4 ip, uint16_t port) {
+// ulen: user socklen_t* (in: capacity, out: full length), or 0 for a full sockaddr_in.
+static int write_addr(uint64_t uaddr, ip4 ip, uint16_t port, uint64_t ulen = 0) {
     if (!uaddr) return 0;
     mos_sockaddr_in a;
     memset(&a, 0, sizeof a);
     a.sin_family = MOS_AF_INET;
     a.sin_addr = htonl(ip);
     a.sin_port = htons(port);
-    return copy_to_user((void*)uaddr, &a, sizeof a);
+    uint32_t cap = sizeof a, full = sizeof a;
+    if (ulen && copy_from_user(&cap, (void*)ulen, sizeof cap) < 0) return -MOS_EFAULT;
+    if (cap > full) cap = full;
+    if (copy_to_user((void*)uaddr, &a, cap) < 0) return -MOS_EFAULT;
+    if (ulen && copy_to_user((void*)ulen, &full, sizeof full) < 0) return -MOS_EFAULT;
+    return 0;
 }
 
-static int64_t sys_bind(uint64_t fd, uint64_t uaddr, uint64_t, uint64_t, uint64_t, uint64_t) {
+static int64_t sys_bind(uint64_t fd, uint64_t uaddr, uint64_t alen, uint64_t, uint64_t, uint64_t) {
+    { UnixRef u((int)fd); if (u.f) return unix_bind(u.f, uaddr, alen); }
     SockRef r((int)fd);
     if (!r.s) return -MOS_ENOTSOCK;
     ip4 ip;
@@ -235,7 +254,8 @@ static int64_t sys_bind(uint64_t fd, uint64_t uaddr, uint64_t, uint64_t, uint64_
     return 0;
 }
 
-static int64_t sys_connect(uint64_t fd, uint64_t uaddr, uint64_t, uint64_t, uint64_t, uint64_t) {
+static int64_t sys_connect(uint64_t fd, uint64_t uaddr, uint64_t alen, uint64_t, uint64_t, uint64_t) {
+    { UnixRef u((int)fd); if (u.f) return unix_connect(u.f, uaddr, alen); }
     SockRef r((int)fd);
     if (!r.s) return -MOS_ENOTSOCK;
     ip4 ip;
@@ -260,6 +280,7 @@ static int64_t sys_connect(uint64_t fd, uint64_t uaddr, uint64_t, uint64_t, uint
 }
 
 static int64_t sys_listen(uint64_t fd, uint64_t backlog, uint64_t, uint64_t, uint64_t, uint64_t) {
+    { UnixRef u((int)fd); if (u.f) return unix_listen(u.f, backlog); }
     SockRef r((int)fd);
     if (!r.s || r.s->type != MOS_SOCK_STREAM) return -MOS_ENOTSOCK;
     sched::MutexGuard g(g_lock);
@@ -269,7 +290,8 @@ static int64_t sys_listen(uint64_t fd, uint64_t backlog, uint64_t, uint64_t, uin
     return tcp_listen(r.s->tcb, r.s->bound_port, (int)backlog);
 }
 
-static int64_t sys_accept(uint64_t fd, uint64_t uaddr, uint64_t, uint64_t, uint64_t, uint64_t) {
+static int64_t sys_accept(uint64_t fd, uint64_t uaddr, uint64_t ulen, uint64_t, uint64_t, uint64_t) {
+    { UnixRef u((int)fd); if (u.f) return unix_accept(u.f, uaddr, ulen, 0); }
     SockRef r((int)fd);
     if (!r.s || !r.s->tcb) return -MOS_EINVAL;
     Tcb* c;
@@ -304,19 +326,26 @@ static int64_t sys_accept(uint64_t fd, uint64_t uaddr, uint64_t, uint64_t, uint6
         fs::file_unref(f);
         return nfd;
     }
-    write_addr(uaddr, rip, rport);
+    write_addr(uaddr, rip, rport, ulen);
     return nfd;
 }
 
-static int64_t sys_sendto(uint64_t fd, uint64_t ubuf, uint64_t len, uint64_t flags, uint64_t uaddr, uint64_t) {
-    SockRef r((int)fd);
-    if (!r.s) return -MOS_ENOTSOCK;
-    if (len > 65536) len = 65536;
+static int64_t sys_sendto(uint64_t fd, uint64_t ubuf, uint64_t len, uint64_t flags, uint64_t uaddr, uint64_t alen) {
+    UnixRef u((int)fd);
+    SockRef r(u.f ? -1 : (int)fd);
+    if (!r.s && !u.f) return -MOS_ENOTSOCK;
+    if (u.f) {
+        if (len > 65536 + 1) len = 65536 + 1; // a larger datagram fails with EMSGSIZE
+    } else if (len > 65536) {
+        len = 65536;
+    }
     uint8_t* tmp = (uint8_t*)mm::kmalloc(len ? len : 1);
     if (!tmp) return -MOS_ENOMEM;
     int64_t res;
     if (copy_from_user(tmp, (void*)ubuf, len) < 0) {
         res = -MOS_EFAULT;
+    } else if (u.f) {
+        res = unix_sendto(u.f, tmp, len, flags, uaddr, alen);
     } else {
         bool nb = (r.f->flags & MOS_O_NONBLOCK) || (flags & MOS_MSG_DONTWAIT);
         sched::MutexGuard g(g_lock);
@@ -344,13 +373,22 @@ static int64_t sys_sendto(uint64_t fd, uint64_t ubuf, uint64_t len, uint64_t fla
     return res;
 }
 
-static int64_t sys_recvfrom(uint64_t fd, uint64_t ubuf, uint64_t len, uint64_t flags, uint64_t uaddr, uint64_t timeout) {
-    SockRef r((int)fd);
-    if (!r.s) return -MOS_ENOTSOCK;
+static int64_t sys_recvfrom(uint64_t fd, uint64_t ubuf, uint64_t len, uint64_t flags, uint64_t uaddr, uint64_t a6) {
+    uint64_t ulen = flags & MOS_MSG_ADDRLEN ? a6 : 0;
+    uint64_t timeout = flags & MOS_MSG_ADDRLEN ? 0 : a6;
+    UnixRef u((int)fd);
+    SockRef r(u.f ? -1 : (int)fd);
+    if (!r.s && !u.f) return -MOS_ENOTSOCK;
     if (!sys::user_range_ok(ubuf, len, true)) return -MOS_EFAULT;
     if (len > 65536) len = 65536;
     uint8_t* tmp = (uint8_t*)mm::kmalloc(len ? len : 1);
     if (!tmp) return -MOS_ENOMEM;
+    if (u.f) {
+        int64_t n = unix_recvfrom(u.f, tmp, len, flags, uaddr, ulen);
+        if (n > 0 && copy_to_user((void*)ubuf, tmp, (size_t)n) < 0) n = -MOS_EFAULT;
+        mm::kfree(tmp);
+        return n;
+    }
     bool nb = (r.f->flags & MOS_O_NONBLOCK) || (flags & MOS_MSG_DONTWAIT);
     bool peek = flags & MOS_MSG_PEEK;
     int64_t n;
@@ -368,18 +406,53 @@ static int64_t sys_recvfrom(uint64_t fd, uint64_t ubuf, uint64_t len, uint64_t f
     }
     if (n > 0) {
         if (copy_to_user((void*)ubuf, tmp, (size_t)n) < 0) n = -MOS_EFAULT;
-        else write_addr(uaddr, src, sport);
+        else write_addr(uaddr, src, sport, ulen);
     }
     mm::kfree(tmp);
     return n;
 }
 
 static int64_t sys_shutdown(uint64_t fd, uint64_t how, uint64_t, uint64_t, uint64_t, uint64_t) {
+    { UnixRef u((int)fd); if (u.f) return unix_shutdown(u.f, how); }
     SockRef r((int)fd);
     if (!r.s) return -MOS_ENOTSOCK;
     sched::MutexGuard g(g_lock);
     if (r.s->tcb && how != MOS_SHUT_RD) tcp_shutdown_write(r.s->tcb);
     return 0;
+}
+
+static int64_t sys_socketpair(uint64_t domain, uint64_t type, uint64_t usv, uint64_t, uint64_t, uint64_t) {
+    if (domain != MOS_AF_UNIX) return -MOS_EOPNOTSUPP;
+    return unix_socketpair(type, usv);
+}
+
+static int64_t sys_sockname(uint64_t fd, uint64_t uaddr, uint64_t ulen, uint64_t peer, uint64_t, uint64_t) {
+    { UnixRef u((int)fd); if (u.f) return unix_getname(u.f, peer != 0, uaddr, ulen); }
+    SockRef r((int)fd);
+    if (!r.s) return -MOS_ENOTSOCK;
+    ip4 ip = 0;
+    uint16_t port = 0;
+    {
+        sched::MutexGuard g(g_lock);
+        if (r.s->tcb) {
+            if (peer) { ip = r.s->tcb->rip; port = r.s->tcb->rport; }
+            else { ip = r.s->tcb->lip; port = r.s->tcb->lport; }
+            if (peer && r.s->tcb->state == TcpState::Listen) return -MOS_ENOTCONN;
+        } else if (r.s->udp) {
+            if (peer) {
+                if (!r.s->udp->connected) return -MOS_ENOTCONN;
+                ip = r.s->udp->rip;
+                port = r.s->udp->rport;
+            } else {
+                port = r.s->udp->lport;
+            }
+        } else if (peer) {
+            return -MOS_ENOTCONN;
+        } else {
+            port = r.s->bound_port;
+        }
+    }
+    return write_addr(uaddr, ip, port, ulen);
 }
 
 static int64_t sys_net_info(uint64_t uinfo, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
@@ -446,5 +519,7 @@ void register_net_syscalls() {
     register_syscall(SYS_NET_INFO, net::sys_net_info);
     register_syscall(SYS_NET_CONFIG, net::sys_net_config);
     register_syscall(SYS_PING, net::sys_ping);
+    register_syscall(SYS_SOCKETPAIR, net::sys_socketpair);
+    register_syscall(SYS_SOCKNAME, net::sys_sockname);
 }
 } // namespace sys

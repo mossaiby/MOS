@@ -41,7 +41,7 @@ bool restarts_after_handler(int64_t nr) {
 
 // Interrupted, but no handler ran (stopped and continued): invisible to the program.
 static bool restarts_silently(int64_t nr) {
-    return restarts_after_handler(nr) || nr == SYS_SLEEP_MS || nr == SYS_POLL || nr == SYS_SIGSUSPEND || nr == SYS_PORT_RECV;
+    return restarts_after_handler(nr) || nr == SYS_SLEEP_MS || nr == SYS_POLL || nr == SYS_EPOLL_WAIT || nr == SYS_SIGSUSPEND || nr == SYS_PORT_RECV;
 }
 
 void rewind_syscall(arch::InterruptFrame* f, int64_t nr) {
@@ -664,6 +664,7 @@ void init() {
         register_fs_syscalls();
         register_gui_syscalls();
         register_net_syscalls();
+        register_epoll_syscalls();
     }
     arch::wrmsr(arch::MSR_EFER, arch::rdmsr(arch::MSR_EFER) | 1); // SCE
     arch::wrmsr(arch::MSR_STAR, (0x10ull << 48) | ((uint64_t)arch::KERNEL_CS << 32));

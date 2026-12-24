@@ -11,6 +11,11 @@ struct sockaddr {
     sa_family_t sa_family;
     char sa_data[14];
 };
+#define AF_UNSPEC 0
+#define AF_UNIX MOS_AF_UNIX
+#define AF_LOCAL AF_UNIX
+#define PF_UNIX AF_UNIX
+#define PF_LOCAL AF_UNIX
 #define AF_INET MOS_AF_INET
 #define PF_INET AF_INET
 #define SOCK_STREAM MOS_SOCK_STREAM
@@ -22,6 +27,12 @@ struct sockaddr {
 #define SHUT_RDWR MOS_SHUT_RDWR
 #define MSG_DONTWAIT MOS_MSG_DONTWAIT
 #define MSG_PEEK MOS_MSG_PEEK
+#define MSG_NOSIGNAL MOS_MSG_NOSIGNAL
+/* large enough for any address family MOS supports */
+struct sockaddr_storage {
+    sa_family_t ss_family;
+    char __ss_data[126];
+};
 #define SOL_SOCKET 1
 #define SO_REUSEADDR 2
 #define SO_RCVTIMEO 20
@@ -29,6 +40,9 @@ int socket(int domain, int type, int protocol);
 int bind(int fd, const struct sockaddr* addr, socklen_t len);
 int connect(int fd, const struct sockaddr* addr, socklen_t len);
 int listen(int fd, int backlog);
+int socketpair(int domain, int type, int protocol, int sv[2]);
+int getsockname(int fd, struct sockaddr* addr, socklen_t* len);
+int getpeername(int fd, struct sockaddr* addr, socklen_t* len);
 int accept(int fd, struct sockaddr* addr, socklen_t* len);
 ssize_t send(int fd, const void* buf, size_t len, int flags);
 ssize_t recv(int fd, void* buf, size_t len, int flags);

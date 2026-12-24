@@ -15,19 +15,24 @@
 #define R(x) __mos_ret(x)
 
 int socket(int domain, int type, int protocol) { (void)protocol; return (int)R(mos_syscall2(SYS_SOCKET, domain, type)); }
-int bind(int fd, const struct sockaddr* a, socklen_t l) { (void)l; return (int)R(mos_syscall2(SYS_BIND, fd, a)); }
-int connect(int fd, const struct sockaddr* a, socklen_t l) { (void)l; return (int)R(mos_syscall2(SYS_CONNECT, fd, a)); }
+int socketpair(int domain, int type, int protocol, int sv[2]) {
+    (void)protocol;
+    return (int)R(mos_syscall3(SYS_SOCKETPAIR, domain, type, sv));
+}
+int bind(int fd, const struct sockaddr* a, socklen_t l) { return (int)R(mos_syscall3(SYS_BIND, fd, a, l)); }
+int connect(int fd, const struct sockaddr* a, socklen_t l) { return (int)R(mos_syscall3(SYS_CONNECT, fd, a, l)); }
+int getsockname(int fd, struct sockaddr* a, socklen_t* l) { return (int)R(mos_syscall4(SYS_SOCKNAME, fd, a, l, 0)); }
+int getpeername(int fd, struct sockaddr* a, socklen_t* l) { return (int)R(mos_syscall4(SYS_SOCKNAME, fd, a, l, 1)); }
 int listen(int fd, int backlog) { return (int)R(mos_syscall2(SYS_LISTEN, fd, backlog)); }
+/* With no length the kernel writes at most a sockaddr_in (16 bytes). */
 int accept(int fd, struct sockaddr* a, socklen_t* l) {
-    if (l) *l = sizeof(struct sockaddr_in);
-    return (int)R(mos_syscall2(SYS_ACCEPT, fd, a));
+    return (int)R(mos_syscall3(SYS_ACCEPT, fd, a, a ? l : 0));
 }
 ssize_t sendto(int fd, const void* b, size_t n, int fl, const struct sockaddr* a, socklen_t al) {
-    (void)al;
-    return R(mos_syscall5(SYS_SENDTO, fd, b, n, fl, a));
+    return R(mos_syscall6(SYS_SENDTO, fd, b, n, fl, a, a ? al : 0));
 }
 ssize_t recvfrom(int fd, void* b, size_t n, int fl, struct sockaddr* a, socklen_t* al) {
-    if (al) *al = sizeof(struct sockaddr_in);
+    if (a && al) return R(mos_syscall6(SYS_RECVFROM, fd, b, n, (unsigned)fl | MOS_MSG_ADDRLEN, a, al));
     return R(mos_syscall6(SYS_RECVFROM, fd, b, n, fl, a, 0));
 }
 ssize_t mos_recvfrom_timeout(int fd, void* b, size_t n, struct sockaddr* a, unsigned timeout_ms) {
@@ -234,3 +239,17 @@ int getaddrinfo(const char* node, const char* service, const struct addrinfo* hi
 
 void freeaddrinfo(struct addrinfo* ai) { free(ai); }
 const char* gai_strerror(int err) { return err == EAI_NONAME ? "name not found" : "resolver error"; }
+
+/* ---- epoll */
+#include <sys/epoll.h>
+int epoll_create1(int flags) { return (int)R(mos_syscall1(SYS_EPOLL_CREATE, flags)); }
+int epoll_create(int size) {
+    if (size <= 0) { errno = EINVAL; return -1; }
+    return epoll_create1(0);
+}
+int epoll_ctl(int epfd, int op, int fd, struct epoll_event* ev) {
+    return (int)R(mos_syscall4(SYS_EPOLL_CTL, epfd, op, fd, ev));
+}
+int epoll_wait(int epfd, struct epoll_event* events, int max, int timeout_ms) {
+    return (int)R(mos_syscall4(SYS_EPOLL_WAIT, epfd, events, max, (long)timeout_ms));
+}

@@ -17,6 +17,9 @@
 #include <grp.h>
 #include <sched.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <sys/epoll.h>
 #include <mos/mos.h>
 
 static int g_fail;
@@ -924,6 +927,211 @@ static void test_procfs(void) {
 }
 
 /* mmap of files: private copies and shared write-back */
+/* ---- Unix domain sockets */
+static socklen_t un_addr(struct sockaddr_un* a, const char* name, int abstract) {
+    memset(a, 0, sizeof *a);
+    a->sun_family = AF_UNIX;
+    size_t l = strlen(name);
+    if (abstract) {
+        memcpy(a->sun_path + 1, name, l);
+        return (socklen_t)(2 + 1 + l);
+    }
+    memcpy(a->sun_path, name, l);
+    return (socklen_t)(2 + l + 1);
+}
+
+static int read_full(int fd, char* buf, size_t n) {
+    size_t got = 0;
+    while (got < n) {
+        ssize_t r = read(fd, buf + got, n - got);
+        if (r <= 0) return -1;
+        got += (size_t)r;
+    }
+    return 0;
+}
+
+static void test_unix_sockets(void) {
+    int sv[2];
+    int ok = socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0;
+    char buf[64];
+    if (ok) {
+        ok = write(sv[0], "hello", 5) == 5 && read(sv[1], buf, sizeof buf) == 5 && !memcmp(buf, "hello", 5) &&
+             write(sv[1], "back", 4) == 4 && read(sv[0], buf, sizeof buf) == 4 && !memcmp(buf, "back", 4);
+    }
+    CHECK("unix_socketpair_stream", ok);
+    if (ok) {
+        struct pollfd pf = {sv[1], POLLIN, 0};
+        int idle = poll(&pf, 1, 0) == 0;
+        write(sv[0], "x", 1);
+        CHECK("unix_poll", idle && poll(&pf, 1, 0) == 1 && (pf.revents & POLLIN));
+        read(sv[1], buf, 1);
+        int fl = fcntl(sv[1], F_GETFL);
+        fcntl(sv[1], F_SETFL, fl | O_NONBLOCK);
+        CHECK("unix_nonblock", read(sv[1], buf, 1) == -1 && errno == EAGAIN);
+        fcntl(sv[1], F_SETFL, fl);
+        shutdown(sv[0], SHUT_WR);
+        CHECK("unix_shutdown_eof", read(sv[1], buf, 1) == 0 && write(sv[1], "y", 1) == 1 && read(sv[0], buf, 1) == 1);
+        close(sv[0]);
+        CHECK("unix_epipe", send(sv[1], "z", 1, MSG_NOSIGNAL) == -1 && errno == EPIPE);
+        close(sv[1]);
+    }
+
+    /* a large transfer through the 64 KiB ring, from a child */
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0) {
+        enum { BIG = 300000 };
+        pid_t pid = fork();
+        if (pid == 0) {
+            close(sv[0]);
+            static char out[BIG];
+            for (int i = 0; i < BIG; i++) out[i] = (char)(i * 7);
+            _exit(write(sv[1], out, BIG) == BIG ? 0 : 1);
+        }
+        close(sv[1]);
+        static char in[BIG];
+        ok = read_full(sv[0], in, BIG) == 0;
+        for (int i = 0; ok && i < BIG; i++) ok = in[i] == (char)(i * 7);
+        int st = 0;
+        waitpid(pid, &st, 0);
+        CHECK("unix_large_transfer", ok && WIFEXITED(st) && WEXITSTATUS(st) == 0 && read(sv[0], buf, 1) == 0);
+        close(sv[0]);
+    }
+
+    /* named stream socket: listen, connect from a child, accept */
+    const char* path = "/tmp/ptest.sock";
+    struct sockaddr_un a;
+    socklen_t al = un_addr(&a, path, 0);
+    int l = socket(AF_UNIX, SOCK_STREAM, 0);
+    ok = l >= 0 && bind(l, (struct sockaddr*)&a, al) == 0 && listen(l, 4) == 0;
+    CHECK("unix_bind_listen", ok);
+    if (ok) {
+        int l2 = socket(AF_UNIX, SOCK_STREAM, 0);
+        CHECK("unix_addr_in_use", bind(l2, (struct sockaddr*)&a, al) == -1 && errno == EADDRINUSE);
+        close(l2);
+        struct sockaddr_un got;
+        socklen_t gl = sizeof got;
+        CHECK("unix_getsockname", getsockname(l, (struct sockaddr*)&got, &gl) == 0 && got.sun_family == AF_UNIX &&
+                                      !strcmp(got.sun_path, path));
+        pid_t pid = fork();
+        if (pid == 0) {
+            int c = socket(AF_UNIX, SOCK_STREAM, 0);
+            if (connect(c, (struct sockaddr*)&a, al) < 0) _exit(2);
+            if (write(c, "ping", 4) != 4) _exit(3);
+            char r[8];
+            if (read_full(c, r, 4) < 0 || memcmp(r, "pong", 4)) _exit(4);
+            _exit(0);
+        }
+        struct sockaddr_un peer;
+        socklen_t pl = sizeof peer;
+        int c = accept(l, (struct sockaddr*)&peer, &pl);
+        ok = c >= 0 && pl == 2 && read_full(c, buf, 4) == 0 && !memcmp(buf, "ping", 4) && write(c, "pong", 4) == 4;
+        int st = 0;
+        waitpid(pid, &st, 0);
+        CHECK("unix_accept_exchange", ok && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+        CHECK("unix_peer_closed_eof", c >= 0 && read(c, buf, 1) == 0);
+        if (c >= 0) close(c);
+        close(l);
+        /* the name goes away with the socket */
+        int c2 = socket(AF_UNIX, SOCK_STREAM, 0);
+        CHECK("unix_connect_refused", connect(c2, (struct sockaddr*)&a, al) == -1 && errno == ECONNREFUSED);
+        l = socket(AF_UNIX, SOCK_STREAM, 0);
+        CHECK("unix_rebind_after_close", bind(l, (struct sockaddr*)&a, al) == 0);
+        close(l);
+        close(c2);
+    }
+
+    /* datagrams between abstract names keep message boundaries */
+    struct sockaddr_un da, db;
+    socklen_t dal = un_addr(&da, "ptest-a", 1), dbl = un_addr(&db, "ptest-b", 1);
+    int x = socket(AF_UNIX, SOCK_DGRAM, 0), y = socket(AF_UNIX, SOCK_DGRAM, 0);
+    ok = x >= 0 && y >= 0 && bind(x, (struct sockaddr*)&da, dal) == 0 && bind(y, (struct sockaddr*)&db, dbl) == 0 &&
+         sendto(x, "abc", 3, 0, (struct sockaddr*)&db, dbl) == 3 && sendto(x, "defgh", 5, 0, (struct sockaddr*)&db, dbl) == 5;
+    if (ok) {
+        struct sockaddr_un from;
+        socklen_t fl = sizeof from;
+        ok = recvfrom(y, buf, sizeof buf, 0, (struct sockaddr*)&from, &fl) == 3 && !memcmp(buf, "abc", 3) &&
+             fl == dal && from.sun_path[0] == 0 && !memcmp(from.sun_path + 1, "ptest-a", 7) &&
+             recv(y, buf, sizeof buf, 0) == 5 && !memcmp(buf, "defgh", 5);
+    }
+    CHECK("unix_dgram", ok);
+    CHECK("unix_dgram_no_dest", send(x, "q", 1, MSG_DONTWAIT) == -1 && errno == ENOTCONN);
+    close(x);
+    close(y);
+    CHECK("unix_bad_family", socket(77, SOCK_STREAM, 0) == -1 && errno == EAFNOSUPPORT);
+}
+
+static void test_epoll(void) {
+    int ep = epoll_create1(EPOLL_CLOEXEC);
+    int sv[2], pf[2];
+    CHECK("epoll_create", ep >= 0 && (fcntl(ep, F_GETFD) & FD_CLOEXEC));
+    if (ep < 0 || socketpair(AF_UNIX, SOCK_STREAM, 0, sv) < 0 || pipe(pf) < 0) return;
+    struct epoll_event ev = {0}, out[8];
+    ev.events = EPOLLIN;
+    ev.data.u64 = 0x1122334455667788ull;
+    int ok = epoll_ctl(ep, EPOLL_CTL_ADD, sv[1], &ev) == 0;
+    ev.data.fd = pf[0];
+    ok = ok && epoll_ctl(ep, EPOLL_CTL_ADD, pf[0], &ev) == 0;
+    CHECK("epoll_ctl_add", ok);
+    CHECK("epoll_ctl_exists", epoll_ctl(ep, EPOLL_CTL_ADD, pf[0], &ev) == -1 && errno == EEXIST);
+    CHECK("epoll_ctl_self", epoll_ctl(ep, EPOLL_CTL_ADD, ep, &ev) == -1 && errno == EINVAL);
+    CHECK("epoll_idle", epoll_wait(ep, out, 8, 0) == 0);
+    write(sv[0], "a", 1);
+    int n = epoll_wait(ep, out, 8, 1000);
+    CHECK("epoll_ready", n == 1 && out[0].events == EPOLLIN && out[0].data.u64 == 0x1122334455667788ull);
+    CHECK("epoll_level_triggered", epoll_wait(ep, out, 8, 0) == 1);
+    char c;
+    read(sv[1], &c, 1);
+    /* a child makes the pipe readable while we block */
+    pid_t pid = fork();
+    if (pid == 0) {
+        usleep(100000);
+        write(pf[1], "b", 1);
+        _exit(0);
+    }
+    n = epoll_wait(ep, out, 8, 5000);
+    CHECK("epoll_wakes", n == 1 && out[0].data.fd == pf[0]);
+    waitpid(pid, 0, 0);
+    read(pf[0], &c, 1);
+    /* one-shot: fires once until re-armed */
+    ev.events = EPOLLIN | EPOLLONESHOT;
+    ev.data.fd = pf[0];
+    epoll_ctl(ep, EPOLL_CTL_MOD, pf[0], &ev);
+    write(pf[1], "cc", 2);
+    ok = epoll_wait(ep, out, 8, 0) == 1 && epoll_wait(ep, out, 8, 0) == 0;
+    ok = ok && epoll_ctl(ep, EPOLL_CTL_MOD, pf[0], &ev) == 0 && epoll_wait(ep, out, 8, 0) == 1;
+    CHECK("epoll_oneshot", ok);
+    /* edge-triggered: reported once while the state stays readable */
+    ev.events = EPOLLIN | EPOLLET;
+    epoll_ctl(ep, EPOLL_CTL_MOD, pf[0], &ev);
+    ok = epoll_wait(ep, out, 8, 0) == 1 && epoll_wait(ep, out, 8, 0) == 0;
+    char two[2];
+    read(pf[0], two, 2);
+    epoll_wait(ep, out, 8, 0);
+    write(pf[1], "d", 1);
+    ok = ok && epoll_wait(ep, out, 8, 0) == 1;
+    CHECK("epoll_edge_triggered", ok);
+    read(pf[0], &c, 1);
+    /* hang-up and removal */
+    close(sv[0]);
+    n = epoll_wait(ep, out, 8, 0);
+    CHECK("epoll_hup", n == 1 && (out[0].events & EPOLLHUP));
+    CHECK("epoll_ctl_del", epoll_ctl(ep, EPOLL_CTL_DEL, sv[1], 0) == 0 && epoll_wait(ep, out, 8, 0) == 0 &&
+                               epoll_ctl(ep, EPOLL_CTL_DEL, sv[1], 0) == -1 && errno == ENOENT);
+    /* closing a watched descriptor removes it */
+    epoll_ctl(ep, EPOLL_CTL_DEL, pf[0], 0);
+    ev.events = EPOLLOUT;
+    epoll_ctl(ep, EPOLL_CTL_ADD, pf[1], &ev);
+    ok = epoll_wait(ep, out, 8, 0) == 1;
+    close(pf[1]);
+    CHECK("epoll_close_removes", ok && epoll_wait(ep, out, 8, 0) == 0);
+    /* an epoll descriptor works with poll() */
+    struct pollfd p1 = {ep, POLLIN, 0};
+    CHECK("epoll_pollable", poll(&p1, 1, 0) == 0);
+    close(pf[0]);
+    close(sv[1]);
+    close(ep);
+    CHECK("epoll_bad_fd", epoll_wait(0, out, 8, 0) == -1 && errno == EINVAL);
+}
+
 static void test_mmap_file(void) {
     const char* path = "/tmp/ptest-mmap.dat";
     unlink(path);
@@ -1069,6 +1277,8 @@ int main(int argc, char** argv) {
     test_permissions();
     test_procfs();
     test_mmap_file();
+    test_unix_sockets();
+    test_epoll();
     test_oom();
     printf("PTEST-DONE fail=%d\n", g_fail);
     return g_fail;

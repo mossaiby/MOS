@@ -3,6 +3,7 @@
 #define MOS_NET_H
 #include <stdint.h>
 
+#define MOS_AF_UNIX 1
 #define MOS_AF_INET 2
 #define MOS_SOCK_STREAM 1
 #define MOS_SOCK_DGRAM 2
@@ -17,6 +18,12 @@ typedef struct {
     uint8_t sin_zero[8];
 } mos_sockaddr_in;
 
+/* sockaddr_un: abstract names start with a zero byte */
+typedef struct {
+    uint16_t sun_family;
+    char sun_path[108];
+} mos_sockaddr_un;
+
 /* SYS_SOCK_SHUTDOWN how */
 #define MOS_SHUT_RD 0
 #define MOS_SHUT_WR 1
@@ -25,6 +32,9 @@ typedef struct {
 /* recv/send flags */
 #define MOS_MSG_DONTWAIT 0x40
 #define MOS_MSG_PEEK 0x2
+#define MOS_MSG_NOSIGNAL 0x4000
+/* SYS_RECVFROM: argument 6 is a socklen_t* (address capacity in, length out), not a timeout */
+#define MOS_MSG_ADDRLEN 0x80000000u
 
 typedef struct {
     char name[8];

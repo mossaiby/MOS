@@ -109,6 +109,11 @@ char* strerror(int e) {
     case ENOSYS: return "Function not implemented";
     case ENOTEMPTY: return "Directory not empty";
     case ENOTSOCK: return "Not a socket";
+    case EMSGSIZE: return "Message too long";
+    case EPROTOTYPE: return "Wrong protocol type for socket";
+    case EOPNOTSUPP: return "Operation not supported";
+    case EAFNOSUPPORT: return "Address family not supported";
+    case EISCONN: return "Already connected";
     case EADDRINUSE: return "Address in use";
     case ENETUNREACH: return "Network unreachable";
     case ECONNRESET: return "Connection reset";
