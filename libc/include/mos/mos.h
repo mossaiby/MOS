@@ -53,6 +53,7 @@ int mos_ioctl(int fd, unsigned long req, unsigned long arg);
 int mos_readdir(int fd, mos_dirent* out, int max);
 void mos_debug_log(const char* s);
 int mos_poweroff(int code);
+int mos_reboot(void);
 /* Kernel log ring from absolute position from; *next receives the position after the bytes. */
 long mos_klog(unsigned long from, char* buf, unsigned long len, unsigned long* next);
 int mos_set_tls(void* tp);

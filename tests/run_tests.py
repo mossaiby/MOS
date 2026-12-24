@@ -401,6 +401,95 @@ def console_login(send, wait_for, user="root", password=None):
     return wait_for("# " if user == "root" else "$ ", 20)
 
 
+def run_power_sessions(build, results):
+    """ACPI: `reboot` must reset the machine (with -no-reboot QEMU then exits with status 0),
+    and the virtual power button (QMP system_powerdown) must shut MOS down in an orderly way
+    (sync, then the debug-exit device: status 1)."""
+    import json
+    import socket
+    src = os.path.join(build, "mos.img")
+    if not os.path.exists(src):
+        return
+    for case in ("reboot", "button"):
+        img = os.path.join(WORK, "mos-power.img")
+        shutil.copyfile(src, img)
+        qmp_path = "/tmp/mos-qmp-%d-power.sock" % os.getpid()
+        if os.path.exists(qmp_path):
+            os.remove(qmp_path)
+        cmd = ["qemu-system-x86_64", "-machine", "pc", "-cpu", SECURE_CPU, "-smp", "2", "-m", "512M",
+               "-drive", "file=%s,format=raw,if=ide" % img, "-serial", "stdio", "-display", "none",
+               "-no-reboot", "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04", "-nic", "none",
+               "-qmp", "unix:%s,server,nowait" % qmp_path]
+        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        buf = bytearray()
+        lock = threading.Lock()
+
+        def reader():
+            while True:
+                b = p.stdout.read1(4096)
+                if not b:
+                    break
+                with lock:
+                    buf.extend(b)
+
+        threading.Thread(target=reader, daemon=True).start()
+
+        def text():
+            with lock:
+                return ANSI.sub("", buf.decode("utf-8", "replace")).replace("\r", "")
+
+        def wait_for(s, timeout=30):
+            t0 = time.time()
+            while time.time() - t0 < timeout:
+                if s in text():
+                    return True
+                time.sleep(0.1)
+            return False
+
+        def send_line(s):
+            p.stdin.write((s + "\r").encode())
+            p.stdin.flush()
+
+        booted = console_login(send_line, wait_for)
+        detail = ""
+        if case == "reboot":
+            if booted:
+                send_line("reboot")
+            want, name = 0, "acpi_reboot"
+        else:
+            want, name = 1, "acpi_power_button"
+            if booted:
+                try:
+                    q = socket.socket(socket.AF_UNIX)
+                    q.connect(qmp_path)
+                    f = q.makefile("rw")
+                    f.readline()
+                    for c in ({"execute": "qmp_capabilities"}, {"execute": "system_powerdown"}):
+                        f.write(json.dumps(c) + "\n")
+                        f.flush()
+                        f.readline()
+                    q.close()
+                except (OSError, ValueError) as e:
+                    detail = "QMP: %s" % e
+        try:
+            code = p.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+            code = None
+        out = text()
+        ok = booted and code == want
+        if case == "reboot":
+            ok = ok and "reboot requested" in out
+        else:
+            ok = ok and "power button enabled" in out and "power button: shutting down" in out
+        if not ok:
+            detail = (detail + " qemu exit %s; " % code + repr(out[-300:])).strip()
+        results.append(Result(name, "shell", ok, detail))
+        if os.path.exists(qmp_path):
+            os.remove(qmp_path)
+
+
 def run_crash_recovery(build, results):
     """Power-cut test: QEMU is killed while the shell copies, renames and deletes files.
     After every cut, (1) the host tool recovers a copy of the disk (journal replay with the
@@ -709,6 +798,7 @@ def main():
         parts.append(("nvme", lambda r: chain("nvme", ["nvme", "nvme-reboot"], r)))
     parts.append(("big", lambda r: chain("big", ["big"], r)))
     parts.append(("shell", lambda r: run_shell_session(build, r)))
+    parts.append(("shell", lambda r: run_power_sessions(build, r)))
     parts.append(("crash", lambda r: run_crash_recovery(build, r)))
     if a.only:
         parts = [p for p in parts if p[0] in a.only.split(",")]

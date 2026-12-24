@@ -233,7 +233,7 @@ $(EXAMPLES_STAMP): $(SDK_STAMP) $(EXAMPLE_SRC)
 USER_BIN_SRC := $(wildcard user/bin/*.c)
 USER_BINS    := $(patsubst user/bin/%.c,$(OUT)/user/bin/%.elf,$(USER_BIN_SRC))
 FILEUTILS    := cat cp mv rm mkdir rmdir touch echo wc head grep hexdump sleep cmp chmod chown
-SYSUTILS     := ps kill free meminfo cpuinfo uname poweroff env dmesg
+SYSUTILS     := ps kill free meminfo cpuinfo uname poweroff reboot env dmesg
 NETUTILS     := ifconfig ping nslookup nc udpsend
 ACCOUNTUTILS := login su passwd id whoami
 # Default passwords of the built-in accounts (change them in MOS with passwd).

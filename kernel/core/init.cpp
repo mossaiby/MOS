@@ -4,6 +4,7 @@
 #include "core/ktest.h"
 #include "arch/x86_64/cpu.h"
 #include "arch/x86_64/percpu.h"
+#include "arch/x86_64/acpi.h"
 #include "sched/sched.h"
 #include "proc/process.h"
 #include "syscall/syscall.h"
@@ -76,6 +77,7 @@ static void kinit(void*) {
     mount_root();
     fs::devfs_init();
     fs::procfs_init();
+    arch::acpi_power_button_init(sys::power_button_pressed);
     fs::fsx_automount();       // FAT, ext and NTFS partitions at /mnt/<device>
     subsystems_late_init();
     if (test_mode()) {

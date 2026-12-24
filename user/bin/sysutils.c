@@ -1,4 +1,4 @@
-/* Multi-call system utilities (argv[0] selects): ps kill free meminfo cpuinfo uname poweroff env dmesg */
+/* Multi-call system utilities (argv[0] selects): ps kill free meminfo cpuinfo uname poweroff reboot env dmesg */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -102,6 +102,12 @@ int main(int argc, char** argv) {
     if (!strcmp(n, "dmesg")) return dmesg();
     if (!strcmp(n, "env")) { for (char** e = environ; *e; e++) puts(*e); return 0; }
     if (!strcmp(n, "poweroff")) { fflush(stdout); return mos_poweroff(argc > 1 ? atoi(argv[1]) : 0); }
+    if (!strcmp(n, "reboot")) {
+        fflush(stdout);
+        mos_reboot();
+        perror("reboot");
+        return 1;
+    }
     fprintf(stderr, "sysutils: unknown tool '%s'\n", n);
     return 2;
 }

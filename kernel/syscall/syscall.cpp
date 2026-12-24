@@ -581,17 +581,40 @@ static int64_t sys_umask(uint64_t mask, uint64_t, uint64_t, uint64_t, uint64_t, 
     return proc::sys_umask((uint32_t)mask);
 }
 
-static int64_t sys_poweroff(uint64_t code, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
-    // root, or a member of group "wheel" (gid 10): the desktop user may shut down
-    const proc::Cred* c = proc::current_cred();
-    if (!proc::is_root(c) && !proc::in_group(c, 10)) return -MOS_EPERM;
-    kern::kprintf("MOS: power off requested by pid %d (code %lu)\n", proc::current()->pid, code);
+void system_halt(bool reboot, uint32_t code) {
     fs::sync_all();                  // write-back cache and journal checkpoint
     fs::fsx_shutdown();
     dev::nvme_shutdown();
-    kern::qemu_exit((uint32_t)code); // test harness
+    if (reboot) arch::acpi_reboot();
+    kern::qemu_exit(code);           // test harness
     arch::acpi_poweroff();
-    return -MOS_EIO;
+    kern::kprintf("MOS: power off failed; it is now safe to switch the machine off\n");
+    arch::halt_forever();
+}
+
+void power_button_pressed() {
+    kern::kprintf("MOS: power button: shutting down\n");
+    proc::send_signal(-1, MOS_SIGTERM, 0);   // everyone but init
+    for (int i = 0; i < 20 && proc::count() > 1; i++) sched::sleep_ms(100);
+    system_halt(false, 0);
+}
+
+// root, or a member of group "wheel" (gid 10): the desktop user may shut down
+static bool may_halt() {
+    const proc::Cred* c = proc::current_cred();
+    return proc::is_root(c) || proc::in_group(c, 10);
+}
+
+static int64_t sys_poweroff(uint64_t code, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+    if (!may_halt()) return -MOS_EPERM;
+    kern::kprintf("MOS: power off requested by pid %d (code %lu)\n", proc::current()->pid, code);
+    system_halt(false, (uint32_t)code);
+}
+
+static int64_t sys_reboot(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+    if (!may_halt()) return -MOS_EPERM;
+    kern::kprintf("MOS: reboot requested by pid %d\n", proc::current()->pid);
+    system_halt(true, 0);
 }
 
 static int64_t sys_set_tls(uint64_t base, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
@@ -609,6 +632,7 @@ void register_process_syscalls() {
     register_syscall(SYS_CLOCK_REALTIME, sys_clock_realtime);
     register_syscall(SYS_SET_TLS, sys_set_tls);
     register_syscall(SYS_EXIT, sys_exit);
+    register_syscall(SYS_REBOOT, sys_reboot);
     register_syscall(SYS_GETPID, sys_getpid);
     register_syscall(SYS_GETPPID, sys_getppid);
     register_syscall(SYS_GETTID, sys_gettid);

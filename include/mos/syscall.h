@@ -120,6 +120,7 @@
 #define SYS_EPOLL_CREATE  109  /* (MOS_O_CLOEXEC or 0) */
 #define SYS_EPOLL_CTL     110  /* (epfd, op, fd, mos_epoll_event*) */
 #define SYS_EPOLL_WAIT    111  /* (epfd, mos_epoll_event*, max, timeout_ms; -1 forever) */
+#define SYS_REBOOT        112  /* () root or wheel: sync, then reset the machine */
 #define SYS_COUNT         128
 
 /* error codes (returned negated) */

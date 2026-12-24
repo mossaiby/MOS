@@ -34,5 +34,11 @@ void acpi_init();
 void* acpi_find_table(const char sig[4]);
 // ACPI power-off via the PM1a control register (S5). Best effort; QEMU supports it.
 void acpi_poweroff();
+// Reset the machine: FADT reset register, then the 8042, then port 0xCF9, then a triple fault.
+[[noreturn]] void acpi_reboot();
+// Enable the power button (an SCI): switches to ACPI mode where the firmware has not (only
+// under a hypervisor: on real hardware MOS leaves legacy mode alone) and calls `on_press`
+// from a kernel thread when the button is pressed. Returns false if unavailable.
+bool acpi_power_button_init(void (*on_press)());
 
 } // namespace arch

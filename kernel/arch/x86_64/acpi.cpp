@@ -2,6 +2,10 @@
 #include "arch/x86_64/cpu.h"
 #include "mm/mm.h"
 #include "core/log.h"
+#include "arch/x86_64/apic.h"
+#include "arch/x86_64/idt.h"
+#include "sched/sched.h"
+#include "sched/sync.h"
 #include "core/kernel.h"
 #include "mos_common.h"
 
@@ -190,6 +194,145 @@ void acpi_poweroff() {
         if (pm1a) outw((uint16_t)pm1a, (uint16_t)(ta << 10 | 1 << 13));
     }
     outw(0x604, 0x2000); // QEMU q35/pc fallback
+}
+
+// ---------------------------------------------------------------- reset
+static void pci_cfg_write8(uint32_t dev, uint32_t fn, uint32_t off, uint8_t v) {
+    outl(0xCF8, 0x80000000u | dev << 11 | fn << 8 | (off & 0xFC));
+    outb((uint16_t)(0xCFC + (off & 3)), v);
+}
+
+void acpi_reboot() {
+    cli();
+    if (g_acpi.fadt_phys) {
+        uint8_t* f = mm::phys_to_virt<uint8_t>(g_acpi.fadt_phys);
+        uint32_t len = ((SdtHeader*)f)->length;
+        uint32_t flags = len >= 116 ? *(uint32_t*)(f + 112) : 0;
+        if (len >= 129 && (flags & (1u << 10))) { // RESET_REG_SUP: generic address at 116, value at 128
+            uint8_t space = f[116];
+            uint64_t addr = *(uint64_t*)(f + 120);
+            uint8_t val = f[128];
+            if (space == 1 && addr && addr < 0x10000) {
+                outb((uint16_t)addr, val);
+            } else if (space == 2) { // PCI configuration space of bus 0
+                pci_cfg_write8((uint32_t)(addr >> 32) & 0x1F, (uint32_t)(addr >> 16) & 7, (uint32_t)addr & 0xFF, val);
+            } else if (space == 0 && addr) {
+                if (auto* p = (volatile uint8_t*)mm::map_mmio(addr, 1)) *p = val;
+            }
+            udelay(50000);
+        }
+    }
+    // 8042 keyboard controller: pulse the reset line
+    for (int i = 0; i < 100000 && (inb(0x64) & 2); i++) io_wait();
+    outb(0x64, 0xFE);
+    udelay(50000);
+    // PCI reset control register (hard reset)
+    outb(0xCF9, 0x02);
+    udelay(10);
+    outb(0xCF9, 0x06);
+    udelay(50000);
+    // triple fault: an empty IDT and an exception
+    struct __attribute__((packed)) { uint16_t limit; uint64_t base; } idtr = {0, 0};
+    asm volatile("lidt %0; int3" ::"m"(idtr));
+    for (;;) asm volatile("hlt");
+}
+
+// ---------------------------------------------------------------- power button (SCI)
+static uint16_t g_pm1a_evt, g_pm1b_evt, g_pm1_evt_len; // status at base, enable at base + len/2
+static sched::Semaphore g_button_sem;
+static void (*g_on_press)();
+static volatile bool g_pressed;
+
+static constexpr uint16_t PWRBTN = 1u << 8;
+
+struct Pm1Blocks {
+    uint16_t b[2];
+    const uint16_t* begin() const { return b; }
+    const uint16_t* end() const { return b + 2; }
+};
+static Pm1Blocks pm1_evt_blocks() { return {{g_pm1a_evt, g_pm1b_evt}}; }
+
+static void sci_irq(InterruptFrame*) {
+    uint16_t hit = 0;
+    for (uint16_t blk : pm1_evt_blocks()) {
+        if (!blk) continue;
+        uint16_t st = inw(blk);
+        uint16_t en = inw((uint16_t)(blk + g_pm1_evt_len / 2));
+        if (st & en) outw(blk, st & en); // write 1 to clear what is enabled
+        hit |= st & en;
+    }
+    if ((hit & PWRBTN) && !g_pressed) {
+        g_pressed = true;
+        g_button_sem.up();
+    }
+}
+
+static void button_thread(void*) {
+    g_button_sem.down();
+    LOG("acpi", "power button pressed");
+    if (g_on_press) g_on_press();
+    for (;;) sched::sleep_ms(1000);
+}
+
+bool acpi_power_button_init(void (*on_press)()) {
+    if (!g_acpi.fadt_phys) return false;
+    uint8_t* f = mm::phys_to_virt<uint8_t>(g_acpi.fadt_phys);
+    uint32_t len = ((SdtHeader*)f)->length;
+    if (len < 116) return false;
+    uint32_t flags = *(uint32_t*)(f + 112);
+    if (flags & (1u << 4)) return false;          // PWR_BUTTON: a control-method button (needs AML)
+    uint16_t sci = *(uint16_t*)(f + 46);
+    uint32_t smi_cmd = *(uint32_t*)(f + 48);
+    uint8_t acpi_enable = f[52];
+    uint32_t evt_a = *(uint32_t*)(f + 56), evt_b = *(uint32_t*)(f + 60);
+    uint32_t cnt_a = *(uint32_t*)(f + 64);
+    uint8_t evt_len = f[88];
+    uint32_t gpe0 = *(uint32_t*)(f + 80);
+    uint8_t gpe0_len = f[92];
+    if (sci >= 16 || sci == 1 || sci == 4 || sci == 12) return false; // vectors 0x20+n are ISA IRQs
+    if (!evt_a || evt_a >= 0x10000 || evt_len < 4 || !cnt_a || cnt_a >= 0x10000) return false;
+    // ACPI mode: SCI_EN (PM1 control bit 0)
+    if (!(inw((uint16_t)cnt_a) & 1)) {
+        uint32_t a, b, c, d;
+        cpuid(1, 0, a, b, c, d);
+        bool hypervisor = c & (1u << 31);
+        if (!hypervisor || !smi_cmd || !acpi_enable) {
+            LOG("acpi", "firmware left the machine in legacy mode: power button not handled");
+            return false;
+        }
+        outb((uint16_t)smi_cmd, acpi_enable);
+        for (int i = 0; i < 300 && !(inw((uint16_t)cnt_a) & 1); i++) udelay(1000);
+        if (!(inw((uint16_t)cnt_a) & 1)) {
+            LOG("acpi", "could not switch to ACPI mode");
+            return false;
+        }
+    }
+    g_pm1a_evt = (uint16_t)evt_a;
+    g_pm1b_evt = evt_b < 0x10000 ? (uint16_t)evt_b : 0;
+    g_pm1_evt_len = evt_len;
+    g_on_press = on_press;
+    // Nothing but the power button may raise the SCI: without an AML interpreter no one would
+    // answer general-purpose events, and a level-triggered SCI left asserted would storm.
+    if (gpe0 && gpe0 < 0x10000 && gpe0_len >= 2) {
+        for (int i = 0; i < gpe0_len / 2; i++) {
+            outb((uint16_t)(gpe0 + gpe0_len / 2 + i), 0); // enables
+            outb((uint16_t)(gpe0 + i), 0xFF);             // clear status
+        }
+    }
+    for (uint16_t blk : pm1_evt_blocks()) {
+        if (!blk) continue;
+        outw((uint16_t)(blk + evt_len / 2), PWRBTN);      // enable only the power button
+        outw(blk, 0xFFFF);                                // clear stale status
+    }
+    sched::start(sched::create_kernel_thread("acpi-button", button_thread, nullptr));
+    uint8_t vec = (uint8_t)(VEC_IRQ_BASE + sci);
+    set_handler(vec, sci_irq);
+    bool iso = false;
+    for (int i = 0; i < g_acpi.iso_count; i++) iso |= g_acpi.iso[i].source == sci;
+    if (iso) ioapic_route_isa((uint8_t)sci, vec, 0);
+    else ioapic_route_gsi(sci, vec, 0, true, true); // the SCI's default: level-triggered, active low
+    LOG("acpi", "power button enabled (SCI %u)", sci);
+    return true;
 }
 
 } // namespace arch
