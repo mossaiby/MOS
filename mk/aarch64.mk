@@ -153,9 +153,10 @@ $(A64_OUT)/disk.img: $(A64_OUT)/rootfs.img tools/mkdisk.py
 run-arm64: arm64 $(A64_OUT)/disk.img
 	$(A64_QEMU) $(A64_QEMU_ARGS)
 # The same machine in a window (WSLg or an X/Wayland desktop): screen, keyboard and mouse.
+# GTK goes through X11 (XWayland), the most dependable path under WSLg.
 .PHONY: run-arm64-gui
 run-arm64-gui: arm64 $(A64_OUT)/disk.img
-	$(A64_QEMU) $(filter-out none,$(A64_QEMU_ARGS:-display=)) -display gtk
+	GDK_BACKEND=x11 $(A64_QEMU) $(filter-out none,$(A64_QEMU_ARGS:-display=)) -display gtk
 
 # Raspberry Pi 3 on QEMU raspi3b: the SD card image needs a power-of-two size. The mini UART
 # (the console the Pi's serial0 alias names) is QEMU's second serial port.

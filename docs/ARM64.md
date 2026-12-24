@@ -10,9 +10,13 @@ code with it: the scheduler, memory manager, file systems, network stack, GUI, l
 bash scripts/arm64-tools.sh     # once: ld.lld and qemu-system-aarch64 into ~/mos-tools/root
 make arm64                      # build/aarch64-debug/Image + rootfs.img
 make run-arm64                  # QEMU virt: serial console, ramfb screen, virtio disk/net/input
+make run-arm64-gui              # the same in a window (GTK; WSLg or a Linux desktop)
 make run-rpi3                   # QEMU raspi3b: mini UART console, SD card root
 python3 tests/run_tests.py --no-host --only arm64
 ```
+
+Under WSLg, if the QEMU window has a taskbar icon but never appears (its title then often starts
+with `[WARN:COPY MODE]`), the WSLg display link is stuck: run `wsl --shutdown` from Windows and start it again.
 
 ## Targets
 
