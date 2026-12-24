@@ -13,6 +13,7 @@ struct Tcb {
     uint16_t lport, rport;
     // send sequence space
     uint32_t iss, snd_una, snd_nxt, snd_wnd;
+    uint32_t snd_max;        // highest sequence sent so far (snd_nxt rewinds on a timeout)
     uint8_t* sbuf;           // bytes from snd_una onwards (sent-unacked + unsent)
     size_t slen;
     bool fin_queued, fin_sent;

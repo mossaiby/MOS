@@ -94,12 +94,15 @@ Tcb* tcp_create() {
 }
 
 static void destroy(Tcb* t) {
-    // abort children still waiting in the accept queue
-    while (ListNode* n = t->accept_q.pop_front()) {
-        Tcb* c = container_of(n, Tcb, qlink);
+    // abort every child: those waiting in the accept queue and those still in the handshake
+    list_for_each(n, g_tcbs) {
+        Tcb* c = container_of(n, Tcb, link);
+        if (c == t || c->parent != t) continue;
+        if (c->qlink.linked()) t->accept_q.remove(&c->qlink);
         c->parent = nullptr;
         send_rst(c->rip, c->lip, c->rport, c->lport, c->snd_nxt, 0, false);
         c->state = TcpState::Closed;
+        c->rtx_deadline = 0;
         c->user_closed = true;
     }
     if (t->parent) {
@@ -148,12 +151,14 @@ static void output(Tcb* t) {
                 t->timed_at = kern::uptime_ms();
             }
             t->snd_nxt += (uint32_t)n;
+            if (seq_lt(t->snd_max, t->snd_nxt)) t->snd_max = t->snd_nxt;
             if (!t->rtx_deadline) arm_rtx(t);
             continue;
         }
         if (unsent == 0 && t->fin_queued && !t->fin_sent) {
             send_segment(t, t->snd_nxt, FIN | ACK, nullptr, 0);
             t->snd_nxt++;
+            if (seq_lt(t->snd_max, t->snd_nxt)) t->snd_max = t->snd_nxt;
             t->fin_sent = true;
             if (t->state == TcpState::Established) t->state = TcpState::FinWait1;
             else if (t->state == TcpState::CloseWait) t->state = TcpState::LastAck;
@@ -232,6 +237,16 @@ static void update_rtt(Tcb* t, uint64_t sample) {
 }
 
 static void process_ack(Tcb* t, uint32_t ack, uint16_t wnd) {
+    if (seq_lt(t->snd_nxt, ack) && seq_le(ack, t->snd_max)) {
+        // The peer received data sent before a retransmit timeout rewound snd_nxt: move forward.
+        bool fin_out = t->fin_queued && t->snd_max - t->snd_una == t->slen + 1; // FIN was at snd_max - 1
+        if (fin_out && ack == t->snd_max) {
+            t->fin_sent = true;
+            if (t->state == TcpState::Established) t->state = TcpState::FinWait1;
+            else if (t->state == TcpState::CloseWait) t->state = TcpState::LastAck;
+        }
+        t->snd_nxt = ack;
+    }
     if (seq_lt(t->snd_una, ack) && seq_le(ack, t->snd_nxt)) {
         uint32_t acked = ack - t->snd_una;
         bool fin_acked = t->fin_sent && ack == t->snd_nxt;
@@ -324,6 +339,7 @@ void tcp_input(NetIf*, ip4 src, ip4 dst, const uint8_t* data, size_t len) {
         c->iss = new_iss();
         c->snd_una = c->iss;
         c->snd_nxt = c->iss + 1;
+        c->snd_max = c->snd_nxt;
         c->snd_wnd = wnd;
         c->mss = parse_mss(h, hlen);
         if (c->mss > 1460) c->mss = 1460;
@@ -404,6 +420,7 @@ void tcp_input(NetIf*, ip4 src, ip4 dst, const uint8_t* data, size_t len) {
     process_ack(t, ack, wnd);
 
     bool need_ack = false;
+    bool truncated = false; // payload did not fit: a FIN behind it is not in sequence yet
     if (plen) {
         if (seq == t->rcv_nxt && (t->state == TcpState::Established || t->state == TcpState::FinWait1 ||
                                   t->state == TcpState::FinWait2)) {
@@ -412,11 +429,11 @@ void tcp_input(NetIf*, ip4 src, ip4 dst, const uint8_t* data, size_t len) {
             t->rlen += n;
             t->rcv_nxt += (uint32_t)n;
             if (n) t->cv.broadcast(), fs::poll_notify();
-            if (n < plen) plen = n; // rest will be retransmitted; FIN (if any) is not yet in sequence
+            if (n < plen) truncated = true; // rest will be retransmitted
         }
         need_ack = true;
     }
-    if ((flags & FIN) && seq + plen == t->rcv_nxt && !t->fin_rcvd) {
+    if ((flags & FIN) && !truncated && seq + plen == t->rcv_nxt && !t->fin_rcvd) {
         t->rcv_nxt++;
         t->fin_rcvd = true;
         need_ack = true;
@@ -449,6 +466,7 @@ int tcp_connect(Tcb* t, ip4 dst, uint16_t port, uint16_t lport, bool nonblock) {
     t->iss = new_iss();
     t->snd_una = t->iss;
     t->snd_nxt = t->iss + 1;
+    t->snd_max = t->snd_nxt;
     t->state = TcpState::SynSent;
     t->rto = 1000;
     t->error = 0;

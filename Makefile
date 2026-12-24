@@ -191,6 +191,8 @@ $(MOSGUI_A): $(MOSGUI_OBJ)
 	rm -f $@
 	ar rcs $@ $^
 
+# Defined before its first use: make expands prerequisite lists as it reads each rule.
+MOSFS_TOOL := $(OUT)/host/mosfs
 SDK_STAMP := sdk/lib/.stamp
 $(SDK_STAMP): $(LIBC_A) $(CRT0) $(LIBCPP_A) $(MOSGUI_A) libc/mos.ld $(MOSFS_TOOL) \
               $(shell find libc/include libcpp/include include/mos libgui/mos -type f)
@@ -229,7 +231,6 @@ GUI_SRC      := $(wildcard user/gui/*.c)
 GUI_BINS     := $(patsubst user/gui/%.c,$(OUT)/user/gui/%.elf,$(GUI_SRC))
 USER_PROGS   := $(OUT)/user/utest.elf $(OUT)/user/ptest.elf $(OUT)/user/cxxtest.elf $(OUT)/user/gtest.elf $(USER_BINS) $(GUI_BINS)
 FS_MB      := $(shell echo $$(( $(IMG_MB) - 8 )))
-MOSFS_TOOL := $(OUT)/host/mosfs
 
 $(OUT)/user/bin/%.elf: $(OUT)/user/user/bin/%.o $(LIBC_A) $(CRT0)
 	@mkdir -p $(dir $@)

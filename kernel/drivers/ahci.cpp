@@ -122,6 +122,27 @@ static void complete_slot(AhciPort* p, int i, int status) {
     s.done.up_from_irq();
 }
 
+// Stop and restart the command engine, failing every outstanding command. Once CR is clear
+// the HBA owns no buffers, so the slots can be reused; if it never clears, they stay reserved.
+// Called with p->lock held. Returns whether the engine stopped.
+static bool restart_engine(AhciPort* p) {
+    pwr(p, P_CMD, prd(p, P_CMD) & ~CMD_ST); // clears CI and SACT
+    bool stopped = wait_clear(p, P_CMD, CMD_CR, 500);
+    pwr(p, P_SERR, 0xFFFFFFFF);
+    pwr(p, P_IS, 0xFFFFFFFF);
+    pwr(p, P_CMD, prd(p, P_CMD) | CMD_ST);
+    if (stopped)
+        for (uint32_t m = p->issued; m; m &= m - 1) complete_slot(p, __builtin_ctz(m), -MOS_EIO);
+    return stopped;
+}
+
+// A command that never completed: abort everything outstanding so the port stays usable.
+static void recover_timeout(AhciPort* p) {
+    kern::IrqLockGuard g(p->lock);
+    p->errors++;
+    if (!restart_engine(p)) LOG("ahci", "port %d: engine did not stop; slots stay reserved", p->index);
+}
+
 // Collect finished commands: a slot is done once its CI and SACT bits are both clear.
 // A task-file error aborts all outstanding commands (NCQ error semantics): restart the
 // command engine and fail them. Any context; takes p->lock.
@@ -138,12 +159,7 @@ static void reap(AhciPort* p) {
         LOG("ahci", "port %d: task-file error, tfd %08x serr %08x, %d command(s) aborted", p->index, prd(p, P_TFD),
             prd(p, P_SERR), aborted);
         p->errors++;
-        pwr(p, P_CMD, prd(p, P_CMD) & ~CMD_ST); // clears CI and SACT
-        wait_clear(p, P_CMD, CMD_CR, 500);
-        pwr(p, P_SERR, 0xFFFFFFFF);
-        pwr(p, P_IS, 0xFFFFFFFF);
-        pwr(p, P_CMD, prd(p, P_CMD) | CMD_ST);
-        for (uint32_t m = p->issued; m; m &= m - 1) complete_slot(p, __builtin_ctz(m), -MOS_EIO);
+        restart_engine(p);
         return;
     }
     uint32_t busy = prd(p, P_CI) | prd(p, P_SACT);
@@ -266,7 +282,8 @@ static int finish(AhciPort* p, Slot* s) {
         reap(p);
         if (!s->complete && (waited += 2) > 30000) {
             LOG("ahci", "%s: command timed out", p->bd.name);
-            return -MOS_EIO; // the slot stays reserved: the HBA may still own its buffers
+            recover_timeout(p); // fails it (and the rest) with EIO once the engine stops
+            if (!s->complete) return -MOS_EIO; // the HBA may still own its buffers: keep the slot
         }
     }
     int r = s->status;
@@ -291,7 +308,8 @@ static int exclusive(AhciPort* p, uint8_t cmd, void* buf, uint32_t bytes) {
         reap(p);
         if (!s->complete && (waited += 2) > 30000) {
             LOG("ahci", "%s: command %02x timed out", p->bd.name, cmd);
-            return -MOS_EIO;
+            recover_timeout(p);
+            if (!s->complete) return -MOS_EIO; // the HBA may still own the buffer: keep the slots
         }
     }
     int r = s->status;

@@ -106,9 +106,11 @@ int copy_string_vector(uint64_t uvec, char*** out, int max_count, size_t max_byt
     char** v = (char**)mm::kmalloc((count + 1) * sizeof(char*) + total);
     if (!v) return -MOS_ENOMEM;
     char* s = (char*)(v + count + 1);
+    size_t left = total; // the strings may have changed since the first pass: never write past the block
     for (int i = 0; i < count; i++) {
-        int64_t len = strncpy_from_user(s, (const char*)ptrs[i], 1024);
-        if (len < 0) { mm::kfree(v); return -MOS_EFAULT; }
+        int64_t len = strncpy_from_user(s, (const char*)ptrs[i], left < sizeof tmp ? left : sizeof tmp);
+        if (len < 0) { mm::kfree(v); return len == -MOS_ENAMETOOLONG ? -MOS_E2BIG : -MOS_EFAULT; }
+        left -= len + 1;
         v[i] = s;
         s += len + 1;
     }
@@ -324,8 +326,10 @@ static int64_t sys_mmap(uint64_t, uint64_t len, uint64_t prot, uint64_t, uint64_
 }
 
 static int64_t sys_munmap(uint64_t addr, uint64_t len, uint64_t, uint64_t, uint64_t, uint64_t) {
-    if ((addr & 0xFFF) || addr < proc::USER_MMAP_BASE || addr + len > proc::USER_THREAD_STACKS) return -MOS_EINVAL;
-    mm::unmap_user_range(proc::current()->as, addr, len, true);
+    if ((addr & 0xFFF) || addr < proc::USER_MMAP_BASE || len > proc::USER_THREAD_STACKS - addr) return -MOS_EINVAL;
+    proc::Process* p = proc::current();
+    mm::unmap_user_range(p->as, addr, len, true);
+    if (p->live_threads > 1) arch::tlb_shootdown(); // other CPUs may still cache the old entries
     return 0;
 }
 
@@ -587,7 +591,7 @@ void init() {
     arch::wrmsr(arch::MSR_EFER, arch::rdmsr(arch::MSR_EFER) | 1); // SCE
     arch::wrmsr(arch::MSR_STAR, (0x10ull << 48) | ((uint64_t)arch::KERNEL_CS << 32));
     arch::wrmsr(arch::MSR_LSTAR, (uint64_t)syscall_entry);
-    arch::wrmsr(arch::MSR_FMASK, 0x40700); // clear TF, IF, DF and AC on entry
+    arch::wrmsr(arch::MSR_FMASK, 0x44700); // clear TF, IF, DF, NT and AC on entry
 }
 
 } // namespace sys

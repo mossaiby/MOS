@@ -12,7 +12,7 @@ namespace mm {
 void pmm_relocate_bitmap();
 
 static AddressSpace g_kernel_space;
-static kern::Spinlock g_vmm_lock;   // protects kernel-half page-table updates
+static kern::IrqSpinlock g_vmm_lock;  // protects kernel-half page-table updates
 static uint64_t g_mmio_next = 0xFFFFD00000000000ull;
 static uint64_t g_stack_next = KERNEL_STACKS_BASE;
 
@@ -192,8 +192,11 @@ bool map_user_range(AddressSpace* as, uint64_t va, uint64_t len, uint64_t flags)
 void unmap_user_range(AddressSpace* as, uint64_t va, uint64_t len, bool free_frames) {
     uint64_t s = align_down(va, PAGE_SIZE), e = align_up(va + len, PAGE_SIZE);
     for (uint64_t p = s; p < e; p += PAGE_SIZE) {
+        uint64_t fl = 0;
+        if (!translate(as, p, &fl)) continue;
         uint64_t pa = unmap_page(as, p);
-        if (pa && free_frames) free_page(pa);
+        // PTE_SHARED frames (shm objects, the framebuffer) belong to their owner, not this space
+        if (pa && free_frames && !(fl & PTE_SHARED)) free_page(pa);
     }
 }
 
@@ -204,7 +207,7 @@ void switch_space(AddressSpace* as) {
 // Device memory gets its own uncached (or write-combining) mapping: MMIO can sit anywhere,
 // also inside the cached direct map (holes below the top of RAM, 64-bit BARs above 4 GiB).
 static void* map_device(uint64_t phys, uint64_t len, uint64_t cache) {
-    kern::LockGuard g(g_vmm_lock);
+    kern::IrqLockGuard g(g_vmm_lock);
     uint64_t base = g_mmio_next;
     uint64_t off = phys & (PAGE_SIZE - 1);
     uint64_t pages = align_up(len + off, PAGE_SIZE) / PAGE_SIZE;
@@ -257,11 +260,11 @@ AddressSpace* clone_address_space(AddressSpace* src) {
     return as;
 }
 
-static kern::Spinlock g_cow_lock;   // serialises COW resolution (threads of one space)
+static kern::IrqSpinlock g_cow_lock;  // serialises COW resolution (threads of one space)
 
 bool cow_fault(AddressSpace* as, uint64_t va) {
     va = align_down(va, PAGE_SIZE);
-    kern::LockGuard g(g_cow_lock);
+    kern::IrqLockGuard g(g_cow_lock);
     uint64_t* pte = walk(as->pml4_phys, va, false, false);
     if (!pte || !(*pte & PTE_PRESENT)) return false;
     uint64_t e = *pte;
@@ -285,7 +288,7 @@ bool cow_fault(AddressSpace* as, uint64_t va) {
 uint64_t alloc_kernel_stack(size_t pages, uint64_t* base_out) {
     uint64_t base;
     {
-        kern::LockGuard g(g_vmm_lock);
+        kern::IrqLockGuard g(g_vmm_lock);
         base = g_stack_next + PAGE_SIZE; // guard page below
         g_stack_next += (pages + 1) * PAGE_SIZE;
     }

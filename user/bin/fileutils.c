@@ -48,7 +48,20 @@ static const char* base(const char* p) {
     return s ? s + 1 : p;
 }
 
+/* Same file? Opening dst with O_TRUNC would empty src before it is read. There is no
+ * st_dev, so the inode number is checked together with size and times. */
+static int same_file(const char* a, const char* b) {
+    struct stat sa, sb;
+    if (stat(a, &sa) || stat(b, &sb)) return 0;
+    return sa.st_ino == sb.st_ino && sa.st_size == sb.st_size && sa.st_mtime == sb.st_mtime &&
+           sa.st_ctime == sb.st_ctime && sa.st_mode == sb.st_mode;
+}
+
 static int copy_file(const char* src, const char* dst) {
+    if (same_file(src, dst)) {
+        fprintf(stderr, "%s: %s and %s are the same file\n", g_prog, src, dst);
+        return 1;
+    }
     int in = open(src, O_RDONLY);
     if (in < 0) return err(src);
     int out = open(dst, O_WRONLY | O_CREAT | O_TRUNC, 0644);

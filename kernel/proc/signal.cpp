@@ -399,6 +399,19 @@ int sys_sigsuspend(uint64_t mask) {
     return -MOS_EINTR;                             // mask restored by deliver_signals
 }
 
+// MXCSR bits FXRSTOR accepts on this CPU (FXSAVE offset 28; 0 there means 0xFFBF)
+static uint32_t cpu_mxcsr_mask() {
+    static uint32_t mask;
+    if (!mask) {
+        alignas(16) uint8_t probe[512];
+        memset(probe, 0, sizeof probe);
+        fx_save(probe);
+        uint32_t m = *(uint32_t*)(probe + 28);
+        mask = m ? m : 0xFFBF;
+    }
+    return mask;
+}
+
 int64_t sys_sigreturn(arch::InterruptFrame* fr) {
     auto* uc = (mos_ucontext*)mm::kmalloc_aligned(sizeof(mos_ucontext), 16);
     if (!uc) terminate_by(MOS_SIGSEGV);
@@ -413,10 +426,10 @@ int64_t sys_sigreturn(arch::InterruptFrame* fr) {
     fr->rflags = (uc->rflags & 0x40DD5) | 0x202;
     fr->cs = arch::USER_CS;
     fr->ss = arch::USER_DS;
-    // FXSAVE image: only MXCSR can make FXRSTOR fault; clear its reserved bits
+    // FXSAVE image: only MXCSR can make FXRSTOR fault; clear the bits this CPU reserves.
+    // The mask comes from the CPU, never from the user-supplied image.
     uint32_t* mxcsr = (uint32_t*)(uc->fxstate + 24);
-    uint32_t mxcsr_mask = *(uint32_t*)(uc->fxstate + 28);
-    *mxcsr &= mxcsr_mask ? mxcsr_mask : 0xFFBF;
+    *mxcsr &= cpu_mxcsr_mask();
     fx_restore(uc->fxstate);
     sched::Thread* t = sched::current();
     uint64_t f = sched::lock();

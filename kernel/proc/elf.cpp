@@ -44,7 +44,8 @@ int elf_load(mm::AddressSpace* as, const uint8_t* data, size_t len, ElfInfo* out
     if (memcmp(eh->ident, "\x7f" "ELF", 4) || eh->ident[4] != 2 /*64-bit*/ || eh->ident[5] != 1 /*LE*/)
         return -MOS_ENOEXEC;
     if (eh->machine != 62 /*x86-64*/ || (eh->type != 2 && eh->type != 3)) return -MOS_ENOEXEC;
-    if (eh->phentsize != sizeof(Elf64Phdr) || eh->phoff + (uint64_t)eh->phnum * sizeof(Elf64Phdr) > len)
+    if (eh->phentsize != sizeof(Elf64Phdr) || eh->phoff > len ||
+        (uint64_t)eh->phnum * sizeof(Elf64Phdr) > len - eh->phoff) // no wrap-around
         return -MOS_ENOEXEC;
     uint64_t base = eh->type == 3 ? DYN_BASE : 0;
     uint64_t end = 0;
@@ -52,7 +53,7 @@ int elf_load(mm::AddressSpace* as, const uint8_t* data, size_t len, ElfInfo* out
     for (int i = 0; i < eh->phnum; i++) {
         if (ph[i].type != PT_LOAD || ph[i].memsz == 0) continue;
         uint64_t va = ph[i].vaddr + base;
-        if (ph[i].filesz > ph[i].memsz || ph[i].offset + ph[i].filesz > len) return -MOS_ENOEXEC;
+        if (ph[i].filesz > ph[i].memsz || ph[i].offset > len || ph[i].filesz > len - ph[i].offset) return -MOS_ENOEXEC;
         if (va < 0x1000 || va + ph[i].memsz > 0x00007F0000000000ull || va + ph[i].memsz < va) return -MOS_ENOEXEC;
         uint64_t fl = mm::PTE_USER;
         if (ph[i].flags & PF_W) fl |= mm::PTE_WRITE;
