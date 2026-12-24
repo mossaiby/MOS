@@ -1,6 +1,7 @@
 # AArch64 build (included by the top-level Makefile). Run inside WSL:
 #   make arm64            kernel Image + root file system for QEMU virt
 #   make run-arm64        boot it in qemu-system-aarch64 -M virt (serial console)
+#   make run-arm64-gui    the same in a window (screen, keyboard, mouse)
 #   make run-rpi3         boot it in qemu-system-aarch64 -M raspi3b (SD card root)
 # Toolchain: host clang (--target=aarch64-none-elf) and ld.lld; see scripts/arm64-tools.sh.
 
@@ -9,6 +10,10 @@ A64_TOOLS   ?= $(HOME)/mos-tools/root
 A64_CLANG   := clang --target=aarch64-none-elf
 A64_LD      := $(firstword $(wildcard $(A64_TOOLS)/usr/lib/llvm-22/bin/ld.lld) $(shell command -v ld.lld))
 A64_QEMU    := $(firstword $(wildcard $(A64_TOOLS)/usr/bin/qemu-system-aarch64) $(shell command -v qemu-system-aarch64))
+# Display modules (GTK, SDL) unpacked next to that QEMU must come from the same build.
+ifneq ($(wildcard $(A64_TOOLS)/usr/lib/x86_64-linux-gnu/qemu/ui-gtk.so),)
+A64_QEMU    := QEMU_MODULE_DIR=$(A64_TOOLS)/usr/lib/x86_64-linux-gnu/qemu $(A64_QEMU)
+endif
 A64_RES_INC := $(shell clang -print-resource-dir)/include
 
 A64_KFLAGS_COMMON := -ffreestanding -fno-stack-protector -fno-pic -fno-pie -mgeneral-regs-only \
@@ -147,6 +152,10 @@ $(A64_OUT)/disk.img: $(A64_OUT)/rootfs.img tools/mkdisk.py
 	$(PY) tools/mkdisk.py --out $@ --part 4d:$<
 run-arm64: arm64 $(A64_OUT)/disk.img
 	$(A64_QEMU) $(A64_QEMU_ARGS)
+# The same machine in a window (WSLg or an X/Wayland desktop): screen, keyboard and mouse.
+.PHONY: run-arm64-gui
+run-arm64-gui: arm64 $(A64_OUT)/disk.img
+	$(A64_QEMU) $(filter-out none,$(A64_QEMU_ARGS:-display=)) -display gtk
 
 # Raspberry Pi 3 on QEMU raspi3b: the SD card image needs a power-of-two size. The mini UART
 # (the console the Pi's serial0 alias names) is QEMU's second serial port.
