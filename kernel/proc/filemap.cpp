@@ -1,0 +1,130 @@
+// MAP_SHARED, writable file mappings: remember which file each range came from, and write the
+// pages the process changed (the CPU's dirty bit) back to it.
+#include "proc/process.h"
+#include "fs/file.h"
+#include "arch/x86_64/cpu.h"
+#include "arch/x86_64/percpu.h"
+#include "mm/mm.h"
+#include "mos_common.h"
+
+namespace proc {
+
+struct FileMap {
+    uint64_t va, len;
+    fs::File* file;
+    uint64_t off;        // file offset of va
+    FileMap* next;
+};
+
+static uint64_t file_size(fs::File* f) {
+    mos_stat st;
+    if (!f->ops->stat || f->ops->stat(f, &st) < 0) return 0;
+    return st.size;
+}
+
+int filemap_add(Process* p, uint64_t va, uint64_t len, fs::File* f, uint64_t off) {
+    FileMap* m = (FileMap*)mm::kcalloc(1, sizeof(FileMap));
+    if (!m) return -MOS_ENOMEM;
+    fs::file_ref(f);
+    m->va = va;
+    m->len = len;
+    m->file = f;
+    m->off = off;
+    sched::MutexGuard g(p->filemap_lock);
+    m->next = p->filemaps;
+    p->filemaps = m;
+    return 0;
+}
+
+// Write back the dirty pages of m inside [s, e). Pages past the end of the file are not
+// written (the file does not grow). Returns 0 or the first error.
+static int sync_one(Process* p, FileMap* m, uint64_t s, uint64_t e) {
+    if (s < m->va) s = m->va;
+    if (e > m->va + m->len) e = m->va + m->len;
+    if (s >= e) return 0;
+    uint64_t size = file_size(m->file);
+    int err = 0;
+    constexpr int BATCH = 32;
+    uint64_t vas[BATCH];
+    for (uint64_t va = s; va < e;) {
+        int n = 0;
+        for (; va < e && n < BATCH; va += mm::PAGE_SIZE)
+            if (mm::test_and_clear_dirty(p->as, va, nullptr)) vas[n++] = va;
+        if (!n) continue;
+        // other threads' CPUs must see the clean bit before the copy, so a write that races
+        // with it marks the page dirty again
+        if (p->live_threads > 1) arch::tlb_shootdown();
+        for (int i = 0; i < n; i++) {
+            uint64_t fo = m->off + (vas[i] - m->va);
+            if (fo >= size) continue;
+            uint64_t pa = mm::translate(p->as, vas[i]);
+            if (!pa) continue;
+            size_t k = size - fo < mm::PAGE_SIZE ? (size_t)(size - fo) : mm::PAGE_SIZE;
+            int64_t w = fs::file_pwrite(m->file, mm::phys_to_virt<uint8_t>(pa & mm::PTE_ADDR_MASK), k, fo);
+            if (w < 0 && !err) err = (int)w;
+        }
+    }
+    return err;
+}
+
+int filemap_sync(Process* p, uint64_t va, uint64_t len) {
+    sched::MutexGuard g(p->filemap_lock);
+    int err = 0;
+    for (FileMap* m = p->filemaps; m; m = m->next) {
+        int r = sync_one(p, m, va, va + len);
+        if (r && !err) err = r;
+    }
+    return err;
+}
+
+void filemap_remove(Process* p, uint64_t va, uint64_t len) {
+    uint64_t s = va, e = va + len;
+    sched::MutexGuard g(p->filemap_lock);
+    FileMap** link = &p->filemaps;
+    while (FileMap* m = *link) {
+        uint64_t ms = m->va, me = m->va + m->len;
+        if (e <= ms || s >= me) {
+            link = &m->next;
+            continue;
+        }
+        sync_one(p, m, s, e);
+        if (s <= ms && e >= me) { // all of it
+            *link = m->next;
+            fs::file_unref(m->file);
+            mm::kfree(m);
+            continue;
+        }
+        if (s > ms && e < me) { // a hole in the middle: split
+            FileMap* t = (FileMap*)mm::kcalloc(1, sizeof(FileMap));
+            if (t) {
+                fs::file_ref(m->file);
+                t->file = m->file;
+                t->va = e;
+                t->len = me - e;
+                t->off = m->off + (e - ms);
+                t->next = m->next;
+                m->next = t;
+            } // out of memory: the tail is no longer written back
+            m->len = s - ms;
+        } else if (s <= ms) { // the head
+            m->off += e - ms;
+            m->va = e;
+            m->len = me - e;
+        } else { // the tail
+            m->len = s - ms;
+        }
+        link = &m->next;
+    }
+}
+
+void filemap_release_all(Process* p) {
+    sched::MutexGuard g(p->filemap_lock);
+    while (FileMap* m = p->filemaps) {
+        p->filemaps = m->next;
+        sync_one(p, m, m->va, m->va + m->len);
+        fs::file_unref(m->file);
+        mm::kfree(m);
+    }
+}
+
+} // namespace proc

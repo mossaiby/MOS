@@ -87,9 +87,62 @@ void init() {
     signals_init();
 }
 
+// Out of memory: kill the process with the most pages (never init) and wait for its memory.
+// Returns true when the fault may be retried; false when nothing could be freed or the
+// faulting process itself was chosen.
+uint64_t g_oom_kills;
+static bool oom_recover(Process* me) {
+    static sched::Mutex lock; // one killer at a time: concurrent faults wait for its result
+    sched::MutexGuard g(lock);
+    for (int round = 0; round < 4; round++) {
+        if (mm::free_page_count() > mm::user_reserve_pages() + 16) return true; // freed meanwhile
+        Process* victim = nullptr;
+        uint64_t most = 0;
+        uint64_t f = sched::lock();
+        list_for_each(n, g_procs) {
+            Process* p = container_of(n, Process, all_link);
+            if (p->pid <= 1 || p->zombie || p->killed || p->as == mm::kernel_space()) continue;
+            uint64_t pages = mm::count_user_pages(p->as);
+            if (pages > most || (pages == most && victim && p->pid > victim->pid)) {
+                most = pages;
+                victim = p;
+            }
+        }
+        if (!victim) {
+            sched::unlock(f);
+            return false;
+        }
+        int vpid = victim->pid;
+        char name[32];
+        strlcpy(name, victim->name, sizeof name);
+        victim->term_signal = MOS_SIGKILL;
+        kill_locked(victim, 128 + MOS_SIGKILL);
+        sched::unlock(f);
+        g_oom_kills++;
+        kern::kprintf("[oom] out of memory: killed pid %d (%s), %lu KiB\n", vpid, name, most * 4);
+        if (victim == me) return false;
+        // its memory is freed when its last thread has left (the process becomes a zombie)
+        for (int t = 0; t < 300; t++) {
+            f = sched::lock();
+            Process* v = find_locked(vpid);
+            bool gone = !v || v->zombie;
+            sched::unlock(f);
+            if (gone) break;
+            sched::sleep_ms(10);
+        }
+    }
+    return mm::free_page_count() > mm::user_reserve_pages();
+}
+
+static bool may_sleep() { return arch::irqs_enabled(); }
+
 bool resolve_cow(Process* p, uint64_t addr) {
     uint64_t old = 0;
-    if (!mm::cow_fault(p->as, addr, &old)) return false;
+    while (!mm::cow_fault(p->as, addr, &old)) {
+        uint64_t fl = 0;
+        // still a copy-on-write page: the copy found no memory
+        if (!mm::translate(p->as, addr, &fl) || !(fl & mm::PTE_COW) || !may_sleep() || !oom_recover(p)) return false;
+    }
     if (old) {
         // Other threads' CPUs may still read the old frame through stale read-only entries:
         // flush them before our share of it is dropped (another owner may free it next).
@@ -106,8 +159,10 @@ bool handle_user_page_fault(uint64_t addr, uint64_t err) {
     if (addr >= p->stack_top - USER_STACK_SIZE && addr < p->stack_top) {
         // map_user_range checks and maps under the page-table lock: two threads faulting on
         // the same page get one frame
-        return mm::map_user_range(p->as, mm::align_down(addr, mm::PAGE_SIZE), mm::PAGE_SIZE,
-                                  mm::PTE_WRITE | mm::PTE_NX);
+        while (!mm::map_user_range(p->as, mm::align_down(addr, mm::PAGE_SIZE), mm::PAGE_SIZE,
+                                   mm::PTE_WRITE | mm::PTE_NX))
+            if (!may_sleep() || !oom_recover(p)) return false;
+        return true;
     }
     return false;
 }
@@ -256,6 +311,7 @@ void on_thread_exit(sched::Thread* t) {
         session_ended_locked(p->sid);
     }
     sched::unlock(f);
+    filemap_release_all(p); // shared file pages go back to their files while the space lives
     for (int i = 0; i < MAX_FDS; i++) {
         if (p->fds[i]) {
             fs::file_unref(p->fds[i]);
@@ -374,6 +430,9 @@ int fork(arch::InterruptFrame* frame) {
     uint64_t f = sched::lock();
     memcpy(c->sigact, p->sigact, sizeof c->sigact); // dispositions inherited, pending signals not
     sched::unlock(f);
+    // the copy-on-write split below loses dirty bits: write shared file pages back first
+    // (the child gets a private copy of them)
+    filemap_sync(p, 0, USER_THREAD_STACKS);
     c->as = mm::clone_address_space(p->as);
     sched::Thread* ct = nullptr;
     if (c->as) {
@@ -432,6 +491,7 @@ int exec(const char* path, const char* const* argv, const char* const* envp, arc
         return r;
     }
     // point of no return
+    filemap_release_all(p);
     for (int i = 0; i < MAX_FDS; i++)
         if (p->fd_cloexec >> i & 1) fd_close(p, i);
     ipc::on_process_exit(p, false); // shared mappings belong to the old image
@@ -550,21 +610,104 @@ int fd_close(Process* p, int fd) {
     return 0;
 }
 
+static void fill_info_locked(Process* p, mos_procinfo& i) {
+    memset(&i, 0, sizeof i);
+    i.pid = p->pid;
+    i.ppid = p->ppid;
+    i.threads = p->live_threads;
+    i.state = p->zombie ? 1 : p->stopped ? 2 : 0;
+    i.cpu_ticks = p->cpu_ticks;
+    list_for_each(tn, p->threads) i.cpu_ticks += container_of(tn, sched::Thread, proc_link)->cpu_ticks;
+    strlcpy(i.name, p->name, sizeof i.name);
+    // the space cannot be torn down while the scheduler lock is held (exit and exec swap
+    // p->as under it first); its own lock nests inside the scheduler lock
+    i.mem_pages = p->zombie ? 0 : mm::count_user_pages(p->as);
+}
+
+bool snapshot(int pid, Snapshot* out) {
+    memset(out, 0, sizeof *out);
+    uint64_t f = sched::lock();
+    Process* p = find_locked(pid);
+    if (!p) {
+        sched::unlock(f);
+        return false;
+    }
+    fill_info_locked(p, out->info);
+    out->pgid = p->pgid;
+    out->sid = p->sid;
+    out->cred = p->cred;
+    strlcpy(out->cwd, p->cwd, sizeof out->cwd);
+    for (int i = 0; i < MAX_FDS; i++)
+        if (p->fds[i]) out->fds++;
+    out->sig_pending = p->sig_pending;
+    if (!p->threads.empty()) out->sig_blocked = container_of(p->threads.head.next, sched::Thread, proc_link)->sig_blocked;
+    out->exit_code = p->exit_code;
+    sched::unlock(f);
+    return true;
+}
+
+namespace {
+struct MapsCtx {
+    char* buf;
+    size_t len, cap;
+    uint64_t start, end, flags; // the run being built (end 0: none)
+    uint64_t stack_lo, image_end;
+};
+void maps_flush(MapsCtx* c) {
+    if (!c->end || c->len + 96 > c->cap) return;
+    const char* what = "";
+    if (c->start >= c->stack_lo && c->start < USER_STACK_TOP) what = "[stack]";
+    else if (c->start >= USER_THREAD_STACKS && c->start < USER_THREAD_STACKS + (1ull << 40)) what = "[thread stack]";
+    else if (c->end <= c->image_end) what = "[image]";
+    else if (c->start >= USER_MMAP_BASE) what = "[mmap]";
+    c->len += kern::ksnprintf(c->buf + c->len, c->cap - c->len, "%012lx-%012lx %c%c%c%c %6lu %s\n", c->start, c->end,
+                        'r', c->flags & mm::PTE_WRITE ? 'w' : '-', c->flags & mm::PTE_NX ? '-' : 'x',
+                        c->flags & mm::PTE_SHARED ? 's' : c->flags & mm::PTE_COW ? 'c' : 'p',
+                        (c->end - c->start) / mm::PAGE_SIZE, what);
+}
+} // namespace
+
+int64_t maps_text(int pid, char** out) {
+    MapsCtx c{};
+    c.cap = 16384;
+    c.buf = (char*)mm::kmalloc(c.cap);
+    if (!c.buf) return -MOS_ENOMEM;
+    uint64_t f = sched::lock();
+    Process* p = find_locked(pid);
+    if (!p) {
+        sched::unlock(f);
+        mm::kfree(c.buf);
+        return -MOS_ENOENT;
+    }
+    c.stack_lo = p->stack_top - USER_STACK_SIZE;
+    c.image_end = p->image_end;
+    if (!p->zombie) {
+        mm::walk_user_pages(p->as, [](void* ctx, uint64_t va, uint64_t pte) {
+            MapsCtx* c = (MapsCtx*)ctx;
+            uint64_t fl = pte & (mm::PTE_WRITE | mm::PTE_NX | mm::PTE_SHARED | mm::PTE_COW);
+            if (c->end == va && c->flags == fl) {
+                c->end += mm::PAGE_SIZE;
+                return;
+            }
+            maps_flush(c);
+            c->start = va;
+            c->end = va + mm::PAGE_SIZE;
+            c->flags = fl;
+        }, &c);
+        maps_flush(&c);
+    }
+    sched::unlock(f);
+    *out = c.buf;
+    return (int64_t)c.len;
+}
+
 int list(mos_procinfo* out, int max) {
     uint64_t f = sched::lock();
     int n = 0;
     list_for_each(node, g_procs) {
         if (n >= max) break;
         Process* p = container_of(node, Process, all_link);
-        mos_procinfo& i = out[n++];
-        memset(&i, 0, sizeof i);
-        i.pid = p->pid;
-        i.ppid = p->ppid;
-        i.threads = p->live_threads;
-        i.state = p->zombie ? 1 : p->stopped ? 2 : 0;
-        i.cpu_ticks = p->cpu_ticks;
-        list_for_each(tn, p->threads) i.cpu_ticks += container_of(tn, sched::Thread, proc_link)->cpu_ticks;
-        strlcpy(i.name, p->name, sizeof i.name);
+        fill_info_locked(p, out[n++]);
     }
     sched::unlock(f);
     return n;

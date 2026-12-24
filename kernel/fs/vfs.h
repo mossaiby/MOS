@@ -31,9 +31,13 @@ struct Mount {
     char prefix[64];      // "/" or "/dev" ...
     const FsOps* ops;
     void* priv;
+    char type[16];        // "mosfs", "ext4", "proc" ... (/proc/mounts)
+    bool readonly;
 };
 
-int mount(const char* prefix, const FsOps* ops, void* priv);
+int mount(const char* prefix, const FsOps* ops, void* priv, const char* type = "unknown", bool readonly = false);
+int mount_count();
+const Mount* mount_at(int i);
 // Normalise `path` (absolute, or relative to `cwd`) into `out`, resolving "." and "..".
 int path_resolve(const char* cwd, const char* path, char* out, size_t n);
 
@@ -57,6 +61,7 @@ int read_whole_file(const char* path, uint8_t** data, size_t* len);
 int write_whole_file(const char* path, const void* data, size_t len);
 
 void devfs_init();                                  // mounts /dev
+void procfs_init();                                 // mounts /proc
 int mosfs_mount_device(const char* prefix, const char* blockdev); // mounts a MOSFS volume
 struct mosfs_cache_stats {
     uint32_t dirty;          // dirty blocks in the write-back cache

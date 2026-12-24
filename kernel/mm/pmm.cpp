@@ -163,6 +163,22 @@ void pmm_add_region(uint64_t phys, uint64_t len) {
 
 uint64_t alloc_page() { return alloc_pages(1); }
 
+// User memory (process pages, page faults) may not take the last frames: the kernel keeps
+// working (heap growth, stacks, buffers) while the OOM killer frees memory.
+static uint64_t g_user_reserve = 0;
+uint64_t user_reserve_pages() {
+    if (!g_user_reserve) {
+        uint64_t r = g_total_usable / 64;
+        g_user_reserve = r < 256 ? 256 : r > 4096 ? 4096 : r;
+    }
+    return g_user_reserve;
+}
+void set_user_reserve_pages(uint64_t n) { g_user_reserve = n; }
+uint64_t alloc_user_page() {
+    if (g_free <= user_reserve_pages()) return 0;
+    return alloc_pages(1);
+}
+
 void free_pages(uint64_t phys, size_t n) {
     kern::IrqLockGuard g(g_lock);
     uint64_t f = phys / PAGE_SIZE;

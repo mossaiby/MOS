@@ -643,7 +643,7 @@ int mosfs_mount_device(const char* prefix, const char* blockdev) {
         v->fs.journal ? "journaled, write-back cache" : "no journal, write-back cache");
     if (g_nvolumes < 8) g_volumes[g_nvolumes++] = v;
     if (g_nvolumes == 1) sched::start(sched::create_kernel_thread("fsflush", flush_thread, nullptr, sched::PRIO_LOW));
-    return mount(prefix, &g_ops, v);
+    return mount(prefix, &g_ops, v, "mosfs");
 }
 
 } // namespace fs

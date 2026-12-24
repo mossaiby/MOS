@@ -9,15 +9,21 @@ namespace fs {
 static Mount g_mounts[24];
 static int g_nmounts;
 
-int mount(const char* prefix, const FsOps* ops, void* priv) {
+int mount(const char* prefix, const FsOps* ops, void* priv, const char* type, bool readonly) {
     if (g_nmounts >= 24) return -MOS_ENOMEM;
-    Mount& m = g_mounts[g_nmounts++];
+    Mount& m = g_mounts[g_nmounts];
     strlcpy(m.prefix, prefix, sizeof m.prefix);
     m.ops = ops;
     m.priv = priv;
+    strlcpy(m.type, type ? type : "unknown", sizeof m.type);
+    m.readonly = readonly;
+    __atomic_store_n(&g_nmounts, g_nmounts + 1, __ATOMIC_RELEASE); // readers see a complete entry
     LOG("vfs", "mounted %s", prefix);
     return 0;
 }
+
+int mount_count() { return __atomic_load_n(&g_nmounts, __ATOMIC_ACQUIRE); }
+const Mount* mount_at(int i) { return i >= 0 && i < mount_count() ? &g_mounts[i] : nullptr; }
 
 // Longest-prefix match; *rel receives the path inside the mount (always starts with '/').
 static Mount* resolve(const char* path, const char** rel) {

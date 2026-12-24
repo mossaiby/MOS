@@ -587,7 +587,7 @@ int fsx_mount_device(const char* prefix, dev::BlockDevice* bd, bool readonly) {
     LOG("fsx", "%s: %s '%s' at %s, %lu/%lu MiB free%s", bd->name, sf.type[0] ? sf.type : ops->name, sf.label,
         prefix, sf.free_blocks * sf.block_size >> 20, sf.blocks * sf.block_size >> 20,
         v->fv.readonly ? ", read-only" : "");
-    r = mount(prefix, &g_ops, v);
+    r = mount(prefix, &g_ops, v, ops->name, v->fv.readonly);
     if (r) {
         fsx_unmount(&v->fv);
         mm::kfree(mem);

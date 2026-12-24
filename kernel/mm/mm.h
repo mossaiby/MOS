@@ -25,6 +25,9 @@ inline uint64_t kernel_virt_to_phys(const void* v) { return (uint64_t)v - KERNEL
 // ---- physical memory manager (pmm.cpp)
 void pmm_init();
 uint64_t alloc_page();            // zeroed 4 KiB page, 0 if out of memory
+uint64_t alloc_user_page();       // the same for user memory: fails while free frames <= the reserve
+uint64_t user_reserve_pages();    // frames user memory leaves to the kernel
+void set_user_reserve_pages(uint64_t n); // tests: simulate a small machine
 uint64_t alloc_pages(size_t n);   // physically contiguous, zeroed
 uint64_t alloc_pages_low(size_t n); // the same below 4 GiB (32-bit DMA, AP start-up)
 void pmm_add_region(uint64_t phys, uint64_t len); // hand reserved RAM that is no longer needed to the allocator
@@ -87,6 +90,16 @@ AddressSpace* clone_address_space(AddressSpace* src);
 // With old_frame, a frame the fault stopped using is not freed but returned there (0 if none):
 // other CPUs may still cache the old entry, so the caller flushes their TLBs and then frees it.
 bool cow_fault(AddressSpace* as, uint64_t va, uint64_t* old_frame = nullptr);
+
+// Present user pages that this space owns (PTE_SHARED excluded; copy-on-write frames count
+// in every space that maps them, like Linux's RSS).
+uint64_t count_user_pages(AddressSpace* as);
+// Visit each present user page in address order (under the space's lock: the callback must not
+// sleep or allocate).
+void walk_user_pages(AddressSpace* as, void (*fn)(void* ctx, uint64_t va, uint64_t pte), void* ctx);
+// Clear the dirty bit of the page at va; returns whether it was set (*pa = its frame).
+// The caller flushes other CPUs' TLBs when the space may be live there.
+bool test_and_clear_dirty(AddressSpace* as, uint64_t va, uint64_t* pa);
 
 // Kernel stacks with an unmapped guard page below.
 uint64_t alloc_kernel_stack(size_t pages, uint64_t* base_out = nullptr); // returns top

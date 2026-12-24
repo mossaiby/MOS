@@ -308,20 +308,69 @@ static int64_t sys_setitimer(uint64_t which, uint64_t unew, uint64_t uold, uint6
     return r;
 }
 
-static int64_t sys_mmap(uint64_t, uint64_t len, uint64_t prot, uint64_t, uint64_t, uint64_t) {
+// mmap(addr, len, prot, flags, fd, offset). Memory is allocated (and file pages read) at once.
+// flags 0 or MOS_MAP_ANONYMOUS: zeroed memory; otherwise fd's pages from offset, either a
+// private copy or MOS_MAP_SHARED (writes go back to the file: filemap.cpp).
+static int64_t sys_mmap(uint64_t addr, uint64_t len, uint64_t prot, uint64_t flags, uint64_t fd, uint64_t off) {
     proc::Process* p = proc::current();
     if (len == 0 || len > (1ull << 36)) return -MOS_EINVAL;
+    if (flags & ~(uint64_t)(MOS_MAP_SHARED | MOS_MAP_PRIVATE | MOS_MAP_FIXED | MOS_MAP_ANONYMOUS)) return -MOS_EINVAL;
+    bool anon = flags == 0 || (flags & MOS_MAP_ANONYMOUS);
+    bool shared = flags & MOS_MAP_SHARED;
+    if (!anon && ((shared && (flags & MOS_MAP_PRIVATE)) || (!shared && !(flags & MOS_MAP_PRIVATE)))) return -MOS_EINVAL;
     len = mm::align_up(len, mm::PAGE_SIZE);
-    uint64_t f = sched::lock();
-    uint64_t va = p->mmap_next;
-    p->mmap_next += len + mm::PAGE_SIZE; // guard gap
-    sched::unlock(f);
+    fs::File* file = nullptr;
+    if (!anon) {
+        if (off & (mm::PAGE_SIZE - 1)) return -MOS_EINVAL;
+        file = proc::fd_get(p, (int)fd);
+        if (!file) return -MOS_EBADF;
+        uint32_t acc = file->flags & MOS_O_ACCMODE;
+        int err = 0;
+        if (file->type != MOS_FT_FILE || !file->ops->read) err = -MOS_ENODEV;
+        else if (acc == MOS_O_WRONLY) err = -MOS_EACCES;
+        else if (shared && (prot & MOS_PROT_WRITE) && (acc != MOS_O_RDWR || !file->ops->write)) err = -MOS_EACCES;
+        if (err) {
+            fs::file_unref(file);
+            return err;
+        }
+    }
+    uint64_t va;
+    if (flags & MOS_MAP_FIXED) {
+        if ((addr & (mm::PAGE_SIZE - 1)) || addr < proc::USER_MMAP_BASE || addr + len > proc::USER_THREAD_STACKS ||
+            addr + len < addr) {
+            if (file) fs::file_unref(file);
+            return -MOS_EINVAL;
+        }
+        va = addr;
+        proc::filemap_remove(p, va, len);
+        mm::unmap_user_range(p->as, va, len, true, p->live_threads > 1);
+    } else {
+        uint64_t f = sched::lock();
+        va = p->mmap_next;
+        p->mmap_next += len + mm::PAGE_SIZE; // guard gap
+        sched::unlock(f);
+    }
     uint64_t fl = mm::PTE_USER;
     if (prot & MOS_PROT_WRITE) fl |= mm::PTE_WRITE;
     if (!(prot & MOS_PROT_EXEC)) fl |= mm::PTE_NX;
-    if (!mm::map_user_range(p->as, va, len, fl)) {
-        mm::unmap_user_range(p->as, va, len, true);
-        return -MOS_ENOMEM;
+    int64_t err = 0;
+    if (!mm::map_user_range(p->as, va, len, fl)) err = -MOS_ENOMEM;
+    // fill from the file through the kernel's view of each frame (no dirty bits are set)
+    for (uint64_t o = 0; !err && file && o < len; o += mm::PAGE_SIZE) {
+        uint64_t pa = mm::translate(p->as, va + o);
+        if (!pa) {
+            err = -MOS_ENOMEM;
+            break;
+        }
+        int64_t r = fs::file_pread(file, mm::phys_to_virt<uint8_t>(pa & mm::PTE_ADDR_MASK), mm::PAGE_SIZE, off + o);
+        if (r < 0) err = r;
+        if (r < (int64_t)mm::PAGE_SIZE) break; // end of file: the rest stays zero
+    }
+    if (!err && file && shared && (prot & MOS_PROT_WRITE)) err = proc::filemap_add(p, va, len, file, off);
+    if (file) fs::file_unref(file);
+    if (err) {
+        mm::unmap_user_range(p->as, va, len, true, p->live_threads > 1);
+        return err;
     }
     return (int64_t)va;
 }
@@ -329,9 +378,16 @@ static int64_t sys_mmap(uint64_t, uint64_t len, uint64_t prot, uint64_t, uint64_
 static int64_t sys_munmap(uint64_t addr, uint64_t len, uint64_t, uint64_t, uint64_t, uint64_t) {
     if ((addr & 0xFFF) || addr < proc::USER_MMAP_BASE || len > proc::USER_THREAD_STACKS - addr) return -MOS_EINVAL;
     proc::Process* p = proc::current();
+    proc::filemap_remove(p, addr, len); // shared file pages go back to their file first
     // other CPUs may still cache the old entries: flush them before the frames are freed
     mm::unmap_user_range(p->as, addr, len, true, p->live_threads > 1);
     return 0;
+}
+
+static int64_t sys_msync(uint64_t addr, uint64_t len, uint64_t flags, uint64_t, uint64_t, uint64_t) {
+    if ((addr & 0xFFF) || len > (1ull << 47) || addr + len < addr) return -MOS_EINVAL;
+    if ((flags & MOS_MS_ASYNC) && (flags & MOS_MS_SYNC)) return -MOS_EINVAL;
+    return proc::filemap_sync(proc::current(), addr, len); // always synchronous
 }
 
 static int64_t sys_thread_create(uint64_t entry, uint64_t arg, uint64_t stack, uint64_t, uint64_t, uint64_t) {
@@ -591,6 +647,7 @@ void register_process_syscalls() {
     register_syscall(SYS_THREAD_JOIN, sys_thread_join);
     register_syscall(SYS_FUTEX_WAIT, sys_futex_wait);
     register_syscall(SYS_FUTEX_WAKE, sys_futex_wake);
+    register_syscall(SYS_MSYNC, sys_msync);
     register_syscall(SYS_SYSINFO, sys_sysinfo);
     register_syscall(SYS_PROC_LIST, sys_proc_list);
     register_syscall(SYS_UNAME, sys_uname);

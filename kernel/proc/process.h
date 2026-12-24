@@ -62,7 +62,16 @@ struct Process {
     sched::WaitQueue stop_wq;
     // ITIMER_REAL in ticks (0: disarmed)
     uint64_t alarm_at, alarm_interval;
+    struct FileMap* filemaps;    // MAP_SHARED writable file mappings (filemap_lock)
+    sched::Mutex filemap_lock;
 };
+
+// MAP_SHARED file mappings (filemap.cpp). Pages are filled when mapped; dirty pages go back to
+// the file on msync, munmap, fork, exec and exit (not while another process reads the file).
+int filemap_add(Process* p, uint64_t va, uint64_t len, fs::File* f, uint64_t off); // takes a file ref
+int filemap_sync(Process* p, uint64_t va, uint64_t len);   // write back dirty pages in the range
+void filemap_remove(Process* p, uint64_t va, uint64_t len); // write back, then forget the range
+void filemap_release_all(Process* p);                       // exit / exec
 
 void init();
 Process* current();          // process of the running thread (null for kernel threads)
@@ -104,6 +113,21 @@ int fd_close(Process* p, int fd);
 
 int list(mos_procinfo* out, int max);
 int count();
+
+// /proc: a consistent copy of one process (false: no such pid).
+struct Snapshot {
+    mos_procinfo info;
+    int pgid, sid;
+    Cred cred;
+    char cwd[256];
+    int fds;                  // open descriptors
+    uint64_t sig_pending, sig_blocked; // blocked: of the first thread
+    int exit_code;
+};
+bool snapshot(int pid, Snapshot* out);
+// Text like Linux's /proc/<pid>/maps (runs of present pages with the same rights) into a
+// kmalloc'd buffer; returns its length or -errno.
+int64_t maps_text(int pid, char** out);
 
 // Demand paging for user stacks and copy-on-write; returns true if the fault was handled.
 bool handle_user_page_fault(uint64_t addr, uint64_t err);

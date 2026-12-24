@@ -30,6 +30,10 @@ struct File {
 };
 
 File* file_new(const FileOps* ops, void* priv, uint32_t flags, uint32_t type);
+// Read or write at a position without moving the file offset (mmap). Serialised against each
+// other; a concurrent read() or write() on the same open file may still move its offset.
+int64_t file_pread(File* f, void* buf, size_t n, uint64_t off);
+int64_t file_pwrite(File* f, const void* buf, size_t n, uint64_t off);
 void file_ref(File* f);
 void file_unref(File* f);
 

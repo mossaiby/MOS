@@ -16,6 +16,7 @@
 #include <fcntl.h>
 #include <grp.h>
 #include <sched.h>
+#include <sys/mman.h>
 #include <mos/mos.h>
 
 static int g_fail;
@@ -871,6 +872,178 @@ static void test_affinity(void) {
     CHECK("getrandom", getrandom(r1, sizeof r1, 0) == 32 && getrandom(r2, sizeof r2, 0) == 32 && memcmp(r1, r2, 32));
 }
 
+/* /proc: generated text files */
+static int read_text(const char* path, char* buf, int n) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return -1;
+    int k = 0, r;
+    while (k < n - 1 && (r = (int)read(fd, buf + k, n - 1 - k)) > 0) k += r;
+    buf[k] = 0;
+    close(fd);
+    return k;
+}
+
+static void test_procfs(void) {
+    char buf[4096], path[64];
+    CHECK("proc_meminfo", read_text("/proc/meminfo", buf, sizeof buf) > 0 && strstr(buf, "MemTotal:"));
+    snprintf(path, sizeof path, "/proc/%d/status", (int)getpid());
+    int ok = read_text(path, buf, sizeof buf) > 0;
+    char want[32];
+    snprintf(want, sizeof want, "Pid:\t%d\n", (int)getpid());
+    CHECK("proc_pid_status", ok && strstr(buf, "Name:\tptest") && strstr(buf, want));
+    long rss = -1;
+    char* v = strstr(buf, "VmRSS:");
+    if (v) rss = strtol(v + 6, 0, 10);
+    CHECK("proc_rss_counted", rss > 0);
+    read_text("/proc/self/status", buf, sizeof buf);
+    CHECK("proc_self", strstr(buf, want) != 0);
+    char* big = mos_mmap(1 << 20, MOS_PROT_READ | MOS_PROT_WRITE);
+    read_text("/proc/self/maps", buf, sizeof buf);
+    char addr[32];
+    snprintf(addr, sizeof addr, "%012lx-%012lx rw-p", (unsigned long)big, (unsigned long)big + (1 << 20));
+    CHECK("proc_maps", big && strstr(buf, addr) && strstr(buf, "[stack]"));
+    mos_munmap(big, 1 << 20);
+    int fd = open("/proc/meminfo", O_RDWR);
+    CHECK("proc_read_only", fd < 0);
+    CHECK("proc_missing_pid", open("/proc/999999/status", O_RDONLY) < 0 && errno == ENOENT);
+    fd = open("/proc", O_RDONLY | O_DIRECTORY);
+    int self = 0, mine = 0;
+    char me[16];
+    snprintf(me, sizeof me, "%d", (int)getpid());
+    if (fd >= 0) {
+        mos_dirent d[16];
+        int n;
+        while ((n = mos_readdir(fd, d, 16)) > 0)
+            for (int i = 0; i < n; i++) {
+                if (!strcmp(d[i].name, "self")) self = 1;
+                if (!strcmp(d[i].name, me)) mine = 1;
+            }
+        close(fd);
+    }
+    CHECK("proc_readdir", self && mine);
+}
+
+/* mmap of files: private copies and shared write-back */
+static void test_mmap_file(void) {
+    const char* path = "/tmp/ptest-mmap.dat";
+    unlink(path);
+    int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    char block[6000];
+    for (int i = 0; i < (int)sizeof block; i++) block[i] = (char)('a' + i % 26);
+    int ok = fd >= 0 && write(fd, block, sizeof block) == (ssize_t)sizeof block;
+    CHECK("mmap_file_setup", ok);
+    if (!ok) return;
+    char* p = mmap(0, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+    ok = p != MAP_FAILED && !memcmp(p, block, sizeof block) && p[6000] == 0 && p[8191] == 0;
+    CHECK("mmap_private_contents", ok);
+    if (p != MAP_FAILED) {
+        p[0] = 'X';
+        munmap(p, 8192);
+    }
+    char back[8];
+    lseek(fd, 0, SEEK_SET);
+    CHECK("mmap_private_not_written", read(fd, back, 1) == 1 && back[0] == 'a');
+    p = mmap(0, 4096, PROT_READ, MAP_PRIVATE, fd, 4096);
+    CHECK("mmap_offset", p != MAP_FAILED && !memcmp(p, block + 4096, 6000 - 4096));
+    if (p != MAP_FAILED) munmap(p, 4096);
+    CHECK("mmap_bad_offset", mmap(0, 4096, PROT_READ, MAP_PRIVATE, fd, 100) == MAP_FAILED && errno == EINVAL);
+    /* shared: msync and munmap write back; the file does not grow */
+    off_t pos = lseek(fd, 17, SEEK_SET);
+    p = mmap(0, 8192, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    ok = p != MAP_FAILED;
+    if (ok) {
+        memcpy(p + 10, "SHARED", 6);
+        p[7000] = 'Z';   /* past the end of the file */
+        ok = msync(p, 8192, MS_SYNC) == 0;
+    }
+    char rd[16] = {0};
+    ok = ok && lseek(fd, 0, SEEK_CUR) == pos;   /* the descriptor's offset did not move */
+    lseek(fd, 10, SEEK_SET);
+    ok = ok && read(fd, rd, 6) == 6 && !memcmp(rd, "SHARED", 6);
+    CHECK("mmap_shared_msync", ok);
+    if (p != MAP_FAILED) {
+        memcpy(p + 5000, "UNMAP", 5);
+        munmap(p, 8192);
+    }
+    lseek(fd, 5000, SEEK_SET);
+    memset(rd, 0, sizeof rd);
+    struct stat st;
+    ok = read(fd, rd, 5) == 5 && !memcmp(rd, "UNMAP", 5) && fstat(fd, &st) == 0 && st.st_size == 6000;
+    CHECK("mmap_shared_munmap_writeback", ok);
+    /* written back when the process exits */
+    pid_t pid = fork();
+    if (pid == 0) {
+        char* q = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        if (q == MAP_FAILED) _exit(1);
+        memcpy(q + 100, "EXIT", 4);
+        _exit(0);
+    }
+    int stc = wait_status(pid);
+    lseek(fd, 100, SEEK_SET);
+    memset(rd, 0, sizeof rd);
+    CHECK("mmap_shared_exit_writeback", WIFEXITED(stc) && WEXITSTATUS(stc) == 0 && read(fd, rd, 4) == 4 && !memcmp(rd, "EXIT", 4));
+    close(fd);
+    int ro = open(path, O_RDONLY);
+    CHECK("mmap_shared_needs_rdwr", mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, ro, 0) == MAP_FAILED && errno == EACCES);
+    void* q = mmap(0, 4096, PROT_READ, MAP_SHARED, ro, 0);
+    CHECK("mmap_shared_read_only", q != MAP_FAILED && !memcmp((char*)q + 100, "EXIT", 4));
+    if (q != MAP_FAILED) munmap(q, 4096);
+    close(ro);
+    q = mmap(0, 4096, PROT_READ, MAP_PRIVATE, 0x7fff, 0);
+    CHECK("mmap_bad_fd", q == MAP_FAILED && errno == EBADF);
+    q = mmap(0, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    ok = q != MAP_FAILED && ((char*)q)[4096] == 0;
+    void* r = ok ? mmap((char*)q + 4096, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) : MAP_FAILED;
+    CHECK("mmap_anonymous_fixed", ok && r == (char*)q + 4096);
+    if (q != MAP_FAILED) munmap(q, 8192);
+    unlink(path);
+}
+
+/* Out of memory: a process that copies a parent holding nearly all memory is killed (it is
+ * the largest); the parent survives. Only on small machines (the memory is allocated eagerly). */
+static void test_oom(void) {
+    mos_sysinfo si;
+    mos_get_sysinfo(&si);
+    if (si.total_mem > (1ull << 30)) {
+        printf("  oom: skipped (%lu MiB)\n", (unsigned long)(si.total_mem >> 20));
+        return;
+    }
+    pid_t c = fork();
+    if (c == 0) {
+        enum { CHUNK = 4 << 20, MAXC = 512 };
+        static char* chunks[MAXC];
+        int n = 0;
+        while (n < MAXC) {
+            char* m = mmap(0, CHUNK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (m == MAP_FAILED) break;
+            m[0] = 1;
+            chunks[n++] = m;
+        }
+        int enomem = errno == ENOMEM;
+        if (n < 4 || !enomem) _exit(10);
+        munmap(chunks[--n], CHUNK); /* room for the fork and our own needs */
+        pid_t g = fork();
+        if (g == 0) {
+            for (int i = 0; i < n; i++)
+                for (int o = 0; o < CHUNK; o += 4096) chunks[i][o] = 2; /* copy every page */
+            _exit(0);  /* not reached: there is not enough memory */
+        }
+        if (g < 0) _exit(11);
+        int st = wait_status(g);
+        if (!WIFSIGNALED(st) || WTERMSIG(st) != SIGKILL) _exit(12);
+        for (int i = 0; i < n; i++)
+            if (chunks[i][0] != 1) _exit(13); /* our memory is intact */
+        _exit(0);
+    }
+    int st = wait_status(c);
+    printf("  oom: child status %x\n", st);
+    CHECK("oom_kills_largest", WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    mos_sleep_ms(50);
+    mos_sysinfo after;
+    mos_get_sysinfo(&after);
+    CHECK("oom_memory_returned", after.free_mem + (16 << 20) >= si.free_mem);
+}
+
 int main(int argc, char** argv) {
     if (argc > 1 && !strcmp(argv[1], "--addr")) return print_addresses();
     if (argc > 1 && !strcmp(argv[1], "--fds")) return check_fds(argc, argv);
@@ -894,6 +1067,9 @@ int main(int argc, char** argv) {
     test_affinity();
     test_ipc();
     test_permissions();
+    test_procfs();
+    test_mmap_file();
+    test_oom();
     printf("PTEST-DONE fail=%d\n", g_fail);
     return g_fail;
 }

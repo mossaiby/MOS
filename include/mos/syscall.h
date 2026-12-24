@@ -114,6 +114,7 @@
 #define SYS_POLL          103  /* (mos_pollfd*, n, int timeout_ms; negative = forever) -> ready count */
 #define SYS_FCNTL         104  /* (fd, MOS_F_*, arg) */
 #define SYS_PIPE2         105  /* (int fds[2], MOS_O_CLOEXEC | MOS_O_NONBLOCK) */
+#define SYS_MSYNC         106  /* (addr, len, flags): write back MAP_SHARED file pages */
 #define SYS_COUNT         112
 
 /* error codes (returned negated) */
@@ -205,6 +206,13 @@ typedef struct {
 #define MOS_PROT_READ  1
 #define MOS_PROT_WRITE 2
 #define MOS_PROT_EXEC  4
+#define MOS_MAP_SHARED    0x01  /* file pages: changes are written back to the file */
+#define MOS_MAP_PRIVATE   0x02  /* file pages: a private copy */
+#define MOS_MAP_FIXED     0x10  /* exactly at addr (inside the mmap area), replacing what is there */
+#define MOS_MAP_ANONYMOUS 0x20  /* zeroed memory, no file (also when flags are 0) */
+#define MOS_MS_ASYNC      1
+#define MOS_MS_INVALIDATE 2
+#define MOS_MS_SYNC       4
 
 /* auxiliary vector entries passed on the initial stack */
 #define MOS_AT_NULL  0

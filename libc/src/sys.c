@@ -10,6 +10,7 @@
 #include <time.h>
 #include <stdio.h>
 #include <sys/stat.h>
+#include <sys/mman.h>
 #include <mos/mos.h>
 #include <mos/usys.h>
 #include "libc_internal.h"
@@ -269,10 +270,16 @@ ssize_t getrandom(void* buf, size_t len, unsigned flags) {
 int mos_futex_wait(volatile int* a, int v, unsigned t) { return (int)mos_syscall3(SYS_FUTEX_WAIT, a, v, t); }
 int mos_futex_wake(volatile int* a, int n) { return (int)mos_syscall2(SYS_FUTEX_WAKE, a, n); }
 void* mos_mmap(size_t len, int prot) {
-    long r = R(mos_syscall3(SYS_MMAP, 0, len, prot));
+    long r = R(mos_syscall6(SYS_MMAP, 0, len, prot, 0, 0, 0));
     return r < 0 ? 0 : (void*)r;
 }
 int mos_munmap(void* p, size_t len) { return (int)R(mos_syscall2(SYS_MUNMAP, p, len)); }
+void* mmap(void* addr, size_t len, int prot, int flags, int fd, off_t off) {
+    long r = R(mos_syscall6(SYS_MMAP, addr, len, prot, flags, fd, off));
+    return r < 0 ? MAP_FAILED : (void*)r;
+}
+int munmap(void* addr, size_t len) { return (int)R(mos_syscall2(SYS_MUNMAP, addr, len)); }
+int msync(void* addr, size_t len, int flags) { return (int)R(mos_syscall3(SYS_MSYNC, addr, len, flags)); }
 int mos_ioctl(int fd, unsigned long req, unsigned long arg) { return (int)R(mos_syscall3(SYS_IOCTL, fd, req, arg)); }
 int mos_readdir(int fd, mos_dirent* out, int max) { return (int)R(mos_syscall3(SYS_READDIR, fd, out, max)); }
 void mos_debug_log(const char* s) { mos_syscall1(SYS_DEBUG_LOG, s); }

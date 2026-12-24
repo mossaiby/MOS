@@ -540,6 +540,15 @@ def run_shell_session(build, results):
         ("free", "Mem:"),
         ("dmesg | head -n 2", "kernel starting"),
         ("ps", "sh"),
+        # /proc
+        ("cat /proc/version", "MOS version"),
+        ("grep MemTotal /proc/meminfo", "MemTotal:"),
+        ("grep proc /proc/mounts", "proc /proc proc ro"),
+        ("grep -c processor /proc/cpuinfo", "\n2\n"),
+        ("head -n 1 /proc/self/status", "Name:\thead"),
+        ("grep stack /proc/self/maps", "[stack]"),
+        ("ls /proc", "self"),
+        ("grep PPid /proc/1/status", "PPid:\t0"),
         ("export MOS_TEST=1; utest hello > /tmp/u.log; grep -c FAIL /tmp/u.log", "\n0\n"),
         # process model: fork/exec/signals run as a child of the shell; ^C sends SIGINT
         ("ptest > /tmp/p.log; grep -c FAIL /tmp/p.log", "\n0\n"),

@@ -75,6 +75,7 @@ static void kinit(void*) {
     usb::init();               // USB sticks may carry the root file system
     mount_root();
     fs::devfs_init();
+    fs::procfs_init();
     fs::fsx_automount();       // FAT, ext and NTFS partitions at /mnt/<device>
     subsystems_late_init();
     if (test_mode()) {

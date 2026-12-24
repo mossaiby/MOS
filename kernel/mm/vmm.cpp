@@ -210,7 +210,7 @@ bool map_user_range(AddressSpace* as, uint64_t va, uint64_t len, uint64_t flags)
     for (uint64_t p = s; p < e; p += PAGE_SIZE) {
         kern::IrqLockGuard g(as->lock); // per page: a large range must not keep interrupts off
         if (translate(as, p)) continue; // already mapped (overlapping segments)
-        uint64_t f = alloc_page();
+        uint64_t f = alloc_user_page();
         if (!f) return false;
         if (!map_locked(as, p, f, flags | PTE_USER)) {
             free_page(f);
@@ -324,13 +324,55 @@ bool cow_fault(AddressSpace* as, uint64_t va, uint64_t* old_frame) {
     if (page_owners(pa) == 1) {               // last owner: take the frame over
         *pte = pa | flags;
     } else {
-        uint64_t np = alloc_page();
+        uint64_t np = alloc_user_page();
         if (!np) return false;
         memcpy(phys_to_virt(np), phys_to_virt(pa), PAGE_SIZE);
         *pte = np | flags;
         if (old_frame) *old_frame = pa;      // the caller drops our share after flushing
         else free_page(pa);                  // drop our share of the old frame
     }
+    arch::invlpg(va);
+    return true;
+}
+
+void walk_user_pages(AddressSpace* as, void (*fn)(void* ctx, uint64_t va, uint64_t pte), void* ctx) {
+    kern::IrqLockGuard g(as->lock);
+    uint64_t* p4 = table(as->pml4_phys);
+    for (int i4 = 0; i4 < 256; i4++) {
+        if (!(p4[i4] & PTE_PRESENT)) continue;
+        uint64_t* p3 = table(p4[i4]);
+        for (int i3 = 0; i3 < 512; i3++) {
+            if (!(p3[i3] & PTE_PRESENT) || (p3[i3] & PTE_HUGE)) continue;
+            uint64_t* p2 = table(p3[i3]);
+            for (int i2 = 0; i2 < 512; i2++) {
+                if (!(p2[i2] & PTE_PRESENT) || (p2[i2] & PTE_HUGE)) continue;
+                uint64_t* p1 = table(p2[i2]);
+                for (int i1 = 0; i1 < 512; i1++) {
+                    if (!(p1[i1] & PTE_PRESENT)) continue;
+                    fn(ctx, ((uint64_t)i4 << 39) | ((uint64_t)i3 << 30) | ((uint64_t)i2 << 21) | ((uint64_t)i1 << 12),
+                       p1[i1]);
+                }
+            }
+        }
+    }
+}
+
+uint64_t count_user_pages(AddressSpace* as) {
+    if (!as || as == &g_kernel_space) return 0;
+    uint64_t n = 0;
+    walk_user_pages(as, [](void* c, uint64_t, uint64_t pte) {
+        if (!(pte & PTE_SHARED)) ++*(uint64_t*)c;
+    }, &n);
+    return n;
+}
+
+bool test_and_clear_dirty(AddressSpace* as, uint64_t va, uint64_t* pa) {
+    kern::IrqLockGuard g(as->lock);
+    uint64_t* pte = walk(as->pml4_phys, va, false, false);
+    if (!pte || !(*pte & PTE_PRESENT)) return false;
+    if (pa) *pa = *pte & PTE_ADDR_MASK;
+    if (!(*pte & PTE_DIRTY)) return false;
+    *pte &= ~PTE_DIRTY;
     arch::invlpg(va);
     return true;
 }

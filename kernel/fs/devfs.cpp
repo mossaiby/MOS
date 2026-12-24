@@ -73,6 +73,6 @@ static int d_stat(Mount*, const char* rel, mos_stat* st) {
 static const FsOps g_devfs = {d_open, d_stat, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
                                nullptr, nullptr, nullptr}; // devices are open to every user
 
-void devfs_init() { mount("/dev", &g_devfs, nullptr); }
+void devfs_init() { mount("/dev", &g_devfs, nullptr, "devfs"); }
 
 } // namespace fs

@@ -16,6 +16,43 @@ File* file_new(const FileOps* ops, void* priv, uint32_t flags, uint32_t type) {
     return f;
 }
 
+static sched::Mutex g_pio_lock;
+
+int64_t file_pread(File* f, void* buf, size_t n, uint64_t off) {
+    if (!f->ops->read) return -MOS_EINVAL;
+    sched::MutexGuard g(g_pio_lock);
+    uint64_t saved = f->offset;
+    f->offset = off;
+    size_t done = 0;
+    int64_t r = 0;
+    while (done < n) {
+        r = f->ops->read(f, (uint8_t*)buf + done, n - done);
+        if (r <= 0) break;
+        done += (size_t)r;
+    }
+    f->offset = saved;
+    return done ? (int64_t)done : r;
+}
+
+int64_t file_pwrite(File* f, const void* buf, size_t n, uint64_t off) {
+    if (!f->ops->write) return -MOS_EINVAL;
+    sched::MutexGuard g(g_pio_lock);
+    uint64_t saved = f->offset;
+    uint32_t flags = f->flags;
+    f->offset = off;
+    f->flags &= ~MOS_O_APPEND;
+    size_t done = 0;
+    int64_t r = 0;
+    while (done < n) {
+        r = f->ops->write(f, (const uint8_t*)buf + done, n - done);
+        if (r <= 0) break;
+        done += (size_t)r;
+    }
+    f->offset = saved;
+    f->flags = flags;
+    return done ? (int64_t)done : r;
+}
+
 void file_ref(File* f) { __atomic_add_fetch(&f->refs, 1, __ATOMIC_ACQ_REL); }
 
 void file_unref(File* f) {
