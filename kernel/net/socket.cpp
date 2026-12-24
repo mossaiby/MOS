@@ -504,6 +504,22 @@ static int64_t sys_ping(uint64_t ip_be, uint64_t seq, uint64_t timeout, uint64_t
     return r;
 }
 
+static int64_t sys_ping6(uint64_t uaddr, uint64_t seq, uint64_t timeout, uint64_t urtt, uint64_t, uint64_t) {
+    uint8_t a[16];
+    if (copy_from_user(a, (const void*)uaddr, 16) < 0) return -MOS_EFAULT;
+    uint32_t rtt = 0;
+    int r = ping6(a, (uint16_t)seq, (uint32_t)(timeout ? timeout : 1000), &rtt);
+    if (r == 0 && urtt && copy_to_user((void*)urtt, &rtt, sizeof rtt) < 0) return -MOS_EFAULT;
+    return r;
+}
+
+static int64_t sys_net_info6(uint64_t uinfo, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+    if (!default_if()) return -MOS_ENODEV;
+    mos_netinfo6 i;
+    ipv6_info(&i);
+    return copy_to_user((void*)uinfo, &i, sizeof i);
+}
+
 } // namespace net
 
 namespace sys {
@@ -517,6 +533,8 @@ void register_net_syscalls() {
     register_syscall(SYS_RECVFROM, net::sys_recvfrom);
     register_syscall(SYS_SOCK_SHUTDOWN, net::sys_shutdown);
     register_syscall(SYS_NET_INFO, net::sys_net_info);
+    register_syscall(SYS_NET_INFO6, net::sys_net_info6);
+    register_syscall(SYS_PING6, net::sys_ping6);
     register_syscall(SYS_NET_CONFIG, net::sys_net_config);
     register_syscall(SYS_PING, net::sys_ping);
     register_syscall(SYS_SOCKETPAIR, net::sys_socketpair);

@@ -1,6 +1,7 @@
 /* Multi-call network utilities (argv[0] selects):
  *   ifconfig [dhcp | IP NETMASK GATEWAY [DNS]]   show or configure eth0
  *   ping [-c N] HOST                             ICMP echo
+ *   ping6 [-c N] IPV6-ADDRESS                    ICMPv6 echo
  *   nslookup NAME [SERVER[:PORT]]                DNS lookup
  *   nc HOST PORT        TCP client: stdin -> socket, socket -> stdout
  *   nc -l PORT          TCP server: accept one connection, echo it back (-e) or print it
@@ -64,7 +65,55 @@ static int ifconfig(int argc, char** argv) {
            (unsigned long)i.rx_dropped);
     printf("    TX packets %lu bytes %lu\n", (unsigned long)i.tx_packets, (unsigned long)i.tx_bytes);
     printf("    TCP connections %u\n", i.tcp_connections);
+    mos_netinfo6 v6;
+    if (mos_net_info6(&v6) == 0) {
+        char a[INET6_ADDRSTRLEN];
+        inet_ntop(AF_INET6, v6.link_local, a, sizeof a);
+        printf("    inet6 %s/64  scope link%s%s\n", a, (v6.flags & MOS_IN6_TENTATIVE) ? "  tentative" : "",
+               (v6.flags & MOS_IN6_DUPLICATE) ? "  duplicate" : "");
+        if (v6.flags & MOS_IN6_GLOBAL_OK) {
+            inet_ntop(AF_INET6, v6.global, a, sizeof a);
+            printf("    inet6 %s/%u  scope global (autoconf)\n", a, v6.prefix_len);
+        }
+        if (v6.flags & MOS_IN6_ROUTER) {
+            inet_ntop(AF_INET6, v6.router, a, sizeof a);
+            printf("    inet6 router %s", a);
+            if (v6.flags & MOS_IN6_DNS) {
+                inet_ntop(AF_INET6, v6.dns, a, sizeof a);
+                printf("  dns %s", a);
+            }
+            printf("  mtu %u\n", v6.mtu);
+        }
+    }
     return 0;
+}
+
+static int ping6(int argc, char** argv) {
+    int count = 4, i = 1;
+    if (i + 1 < argc && !strcmp(argv[i], "-c")) { count = atoi(argv[i + 1]); i += 2; }
+    if (i >= argc) { fputs("usage: ping6 [-c N] IPV6-ADDRESS\n", stderr); return 2; }
+    uint8_t a[16];
+    if (inet_pton(AF_INET6, argv[i], a) != 1) {
+        fprintf(stderr, "ping6: %s: not an IPv6 address\n", argv[i]);
+        return 2;
+    }
+    char s[INET6_ADDRSTRLEN];
+    inet_ntop(AF_INET6, a, s, sizeof s);
+    printf("PING6 %s\n", s);
+    int ok = 0;
+    for (int n = 1; n <= count; n++) {
+        unsigned rtt;
+        /* the first echo may wait for neighbour discovery */
+        if (mos_ping6(a, n, n == 1 ? 3000 : 1000, &rtt) == 0) {
+            printf("reply from %s: seq=%d time=%u ms\n", s, n, rtt);
+            ok++;
+        } else {
+            printf("seq=%d: %s\n", n, strerror(errno));
+        }
+        if (n < count) mos_sleep_ms(200);
+    }
+    printf("%d packets transmitted, %d received\n", count, ok);
+    return ok ? 0 : 1;
 }
 
 static int ping(int argc, char** argv) {
@@ -207,6 +256,7 @@ int main(int argc, char** argv) {
     if (!strcmp(n, "netutils") && argc > 1) { argv++; argc--; n = argv[0]; }
     if (!strcmp(n, "ifconfig")) return ifconfig(argc, argv);
     if (!strcmp(n, "ping")) return ping(argc, argv);
+    if (!strcmp(n, "ping6")) return ping6(argc, argv);
     if (!strcmp(n, "nslookup")) return nslookup(argc, argv);
     if (!strcmp(n, "nc")) return nc(argc, argv);
     if (!strcmp(n, "udpsend")) return udpsend(argc, argv);

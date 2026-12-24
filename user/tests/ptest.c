@@ -20,6 +20,8 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/epoll.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 #include <mos/mos.h>
 
 static int g_fail;
@@ -1059,6 +1061,56 @@ static void test_unix_sockets(void) {
     CHECK("unix_bad_family", socket(77, SOCK_STREAM, 0) == -1 && errno == EAFNOSUPPORT);
 }
 
+/* ---- IPv6: address text forms; on boots with a NIC on QEMU's user network, the link-local
+ * address (from the MAC), SLAAC from the router's advertisement (prefix fec0::/64), and
+ * ICMPv6 echo to the router's host address fec0::2. */
+static int pton6_is(const char* s, const char* canon) {
+    uint8_t a[16];
+    char out[INET6_ADDRSTRLEN];
+    if (inet_pton(AF_INET6, s, a) != 1 || !inet_ntop(AF_INET6, a, out, sizeof out)) return 0;
+    return !strcmp(out, canon);
+}
+
+static void test_ipv6(void) {
+    uint8_t a[16];
+    CHECK("ipv6_text_forms",
+          pton6_is("fe80::1", "fe80::1") && pton6_is("::", "::") && pton6_is("::1", "::1") &&
+          pton6_is("2001:DB8:0:0:1:0:0:1", "2001:db8::1:0:0:1") && pton6_is("1:0:0:0:0:0:0:0", "1::") &&
+          pton6_is("::ffff:10.0.2.15", "::ffff:a00:20f") && pton6_is("1:2:3:4:5:6:7:8", "1:2:3:4:5:6:7:8") &&
+          pton6_is("fec0:0:0:0:0:0:0:2", "fec0::2") && pton6_is("1:0:2:0:0:3:0:0", "1:0:2::3:0:0"));
+    CHECK("ipv6_text_rejects",
+          inet_pton(AF_INET6, "1::2::3", a) == 0 && inet_pton(AF_INET6, "12345::", a) == 0 &&
+          inet_pton(AF_INET6, "1:2:3:4:5:6:7:8:9", a) == 0 && inet_pton(AF_INET6, ":1", a) == 0 &&
+          inet_pton(AF_INET6, "1:2:3:4:5:6:7", a) == 0 && inet_pton(AF_INET6, "g::", a) == 0 &&
+          inet_pton(AF_INET6, "1:", a) == 0);
+    mos_netinfo n4;
+    mos_netinfo6 n6;
+    if (mos_net_info(&n4) < 0) return;   /* no network interface on this boot */
+    int ok = 0;
+    for (int i = 0; i < 50 && !ok; i++) {
+        ok = mos_net_info6(&n6) == 0 && (n6.flags & MOS_IN6_LL_OK);
+        if (!ok) mos_sleep_ms(100);
+    }
+    uint8_t want[16] = {0xFE, 0x80, 0, 0, 0, 0, 0, 0, (uint8_t)(n4.mac[0] ^ 2), n4.mac[1], n4.mac[2], 0xFF, 0xFE,
+                        n4.mac[3], n4.mac[4], n4.mac[5]};
+    CHECK("ipv6_link_local", ok && !memcmp(n6.link_local, want, 16) && !(n6.flags & MOS_IN6_DUPLICATE));
+    ok = 0;
+    for (int i = 0; i < 150 && !ok; i++) {
+        ok = mos_net_info6(&n6) == 0 && (n6.flags & MOS_IN6_GLOBAL_OK) && (n6.flags & MOS_IN6_ROUTER);
+        if (!ok) mos_sleep_ms(100);
+    }
+    uint8_t prefix[8] = {0xFE, 0xC0};
+    CHECK("ipv6_slaac", ok && !memcmp(n6.global, prefix, 8) && !memcmp(n6.global + 8, want + 8, 8) &&
+                        n6.prefix_len == 64 && n6.router[0] == 0xFE && n6.router[1] == 0x80);
+    uint8_t host[16];
+    unsigned rtt;
+    inet_pton(AF_INET6, "fec0::2", host);
+    int r = mos_ping6(host, 1, 3000, &rtt);
+    CHECK("ipv6_ping6", r == 0);
+    inet_pton(AF_INET6, "2001:db8::1", host);   /* off-link, via the router: no answer */
+    CHECK("ipv6_ping6_timeout", mos_ping6(host, 1, 300, &rtt) < 0);
+}
+
 static void test_epoll(void) {
     int ep = epoll_create1(EPOLL_CLOEXEC);
     int sv[2], pf[2];
@@ -1279,6 +1331,7 @@ int main(int argc, char** argv) {
     test_mmap_file();
     test_unix_sockets();
     test_epoll();
+    test_ipv6();
     test_oom();
     printf("PTEST-DONE fail=%d\n", g_fail);
     return g_fail;

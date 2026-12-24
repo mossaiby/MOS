@@ -121,6 +121,8 @@
 #define SYS_EPOLL_CTL     110  /* (epfd, op, fd, mos_epoll_event*) */
 #define SYS_EPOLL_WAIT    111  /* (epfd, mos_epoll_event*, max, timeout_ms; -1 forever) */
 #define SYS_REBOOT        112  /* () root or wheel: sync, then reset the machine */
+#define SYS_PING6         113  /* (const uint8_t addr[16], seq, timeout_ms, uint32_t* rtt_ms) */
+#define SYS_NET_INFO6     114  /* (mos_netinfo6*) IPv6 state of the default interface */
 #define SYS_COUNT         128
 
 /* error codes (returned negated) */
@@ -162,6 +164,7 @@
 #define MOS_EOPNOTSUPP 95
 #define MOS_EAFNOSUPPORT 97
 #define MOS_EADDRINUSE 98
+#define MOS_EADDRNOTAVAIL 99
 #define MOS_ENETUNREACH 101
 #define MOS_ECONNRESET 104
 #define MOS_EISCONN 106

@@ -25,7 +25,7 @@ enum : uint32_t {
 };
 enum : uint32_t {
     CTRL_SLU = 1u << 6, CTRL_RST = 1u << 26,
-    RCTL_EN = 1u << 1, RCTL_BAM = 1u << 15, RCTL_SECRC = 1u << 26, // 2048-byte buffers: BSIZE=00
+    RCTL_EN = 1u << 1, RCTL_MPE = 1u << 4, RCTL_BAM = 1u << 15, RCTL_SECRC = 1u << 26, // 2048-byte buffers: BSIZE=00
     TCTL_EN = 1u << 1, TCTL_PSP = 1u << 3,
     ICR_TXDW = 1u << 0, ICR_LSC = 1u << 2, ICR_RXDMT0 = 1u << 4, ICR_RXO = 1u << 6, ICR_RXT0 = 1u << 7,
 };
@@ -152,7 +152,7 @@ void e1000_init() {
     wr(REG_RDLEN, NRX * sizeof(RxDesc));
     wr(REG_RDH, 0);
     wr(REG_RDT, NRX - 1);
-    wr(REG_RCTL, RCTL_EN | RCTL_BAM | RCTL_SECRC);
+    wr(REG_RCTL, RCTL_EN | RCTL_MPE | RCTL_BAM | RCTL_SECRC); // all multicast: IPv6 ND
     wr(REG_TDBAL, (uint32_t)txr);
     wr(REG_TDBAH, (uint32_t)(txr >> 32));
     wr(REG_TDLEN, NTX * sizeof(TxDesc));

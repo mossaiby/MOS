@@ -47,6 +47,22 @@ typedef struct {
     uint32_t tcp_connections;
 } mos_netinfo;
 
+/* SYS_NET_INFO6 */
+#define MOS_AF_INET6 10
+#define MOS_IN6_LL_OK      0x01   /* link-local address usable (DAD done) */
+#define MOS_IN6_GLOBAL_OK  0x02   /* SLAAC address usable */
+#define MOS_IN6_ROUTER     0x04   /* a default router advertised itself */
+#define MOS_IN6_DNS        0x08   /* a router advertised a DNS server */
+#define MOS_IN6_DUPLICATE  0x10   /* DAD found an address in use by another host */
+#define MOS_IN6_TENTATIVE  0x20   /* link-local address still being checked */
+typedef struct {
+    uint8_t link_local[16], global[16], router[16], dns[16];
+    uint8_t prefix_len;
+    uint8_t reserved[3];
+    uint32_t flags;          /* MOS_IN6_* */
+    uint32_t mtu;
+} mos_netinfo6;
+
 #define MOS_NETCFG_STATIC 0
 #define MOS_NETCFG_DHCP 1
 typedef struct {

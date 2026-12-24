@@ -52,6 +52,13 @@ uint32_t pseudo_header_sum(ip4 src, ip4 dst, uint8_t proto, uint16_t len);
 // Send an IPv4 packet (g_lock held). Resolves the next hop with ARP, queueing if needed.
 int ip_send(ip4 dst, uint8_t proto, const void* payload, size_t len, ip4 src = 0);
 int ping(ip4 dst, uint16_t seq, uint32_t timeout_ms, uint32_t* rtt_ms);
+int eth_send(NetIf* nif, const uint8_t dst[6], uint16_t type, const void* payload, size_t len);
+
+// IPv6 (ipv6.cpp): link-local + SLAAC address, neighbour discovery, ICMPv6 echo
+void ipv6_input(NetIf* nif, const uint8_t* data, size_t len);
+void ipv6_timer(uint64_t now_ms);              // also starts IPv6 once the link is up
+int ping6(const uint8_t dst[16], uint16_t seq, uint32_t timeout_ms, uint32_t* rtt_ms);
+void ipv6_info(mos_netinfo6* out);
 void wake_net_thread();
 
 // UDP (udp.cpp)

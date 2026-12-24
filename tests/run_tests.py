@@ -679,6 +679,8 @@ def run_shell_session(build, results):
         # networking (QEMU user network: host is 10.0.2.2; peers started by start_host_servers)
         ("ifconfig", "inet 10.0.2.15"),
         ("ping -c 2 10.0.2.2", "2 received"),
+        ("ifconfig", "scope global (autoconf)"),
+        ("ping6 -c 2 fec0::2", "2 received"),
         ("nslookup mos.test 10.0.2.2:%d" % DNS_PORT, "Address: 10.1.2.3"),
         ("echo hello-tcp | nc 10.0.2.2 %d" % TCP_ECHO_PORT, "hello-tcp"),
         ("udpsend 10.0.2.2 %d hi-udp" % UDP_ECHO_PORT, "hi-udp"),

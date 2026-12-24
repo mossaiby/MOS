@@ -115,6 +115,7 @@ char* strerror(int e) {
     case EAFNOSUPPORT: return "Address family not supported";
     case EISCONN: return "Already connected";
     case EADDRINUSE: return "Address in use";
+    case EADDRNOTAVAIL: return "Address not available";
     case ENETUNREACH: return "Network unreachable";
     case ECONNRESET: return "Connection reset";
     case ENOTCONN: return "Not connected";

@@ -71,7 +71,7 @@ NetIf* default_if() { return g_nifs ? g_ifs[0] : nullptr; }
 int netif_count() { return g_nifs; }
 NetIf* netif_get(int i) { return i >= 0 && i < g_nifs ? g_ifs[i] : nullptr; }
 
-static int eth_send(NetIf* nif, const uint8_t dst[6], uint16_t type, const void* payload, size_t len) {
+int eth_send(NetIf* nif, const uint8_t dst[6], uint16_t type, const void* payload, size_t len) {
     uint8_t frame[MTU + sizeof(EthHdr)];
     if (len > MTU) return -MOS_EINVAL;
     EthHdr* e = (EthHdr*)frame;
@@ -339,6 +339,7 @@ static void eth_input(NetIf* nif, const uint8_t* frame, size_t len) {
     switch (ntohs(e->type)) {
     case ETH_ARP: arp_input(nif, frame + sizeof(EthHdr), len - sizeof(EthHdr)); break;
     case ETH_IP: ip_input(nif, frame + sizeof(EthHdr), len - sizeof(EthHdr)); break;
+    case 0x86DD: ipv6_input(nif, frame + sizeof(EthHdr), len - sizeof(EthHdr)); break;
     }
 }
 
@@ -400,6 +401,7 @@ static void net_thread(void*) {
             sched::MutexGuard g(g_lock);
             arp_timer(now);
             tcp_timer(now);
+            ipv6_timer(now);
         }
     }
 }

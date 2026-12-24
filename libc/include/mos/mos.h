@@ -62,6 +62,8 @@ int mos_net_info(mos_netinfo* out);
 int mos_net_config(const mos_netcfg* cfg);
 /* ICMP echo: ip in network byte order; returns 0 and the round-trip time, or -1 (errno) */
 int mos_ping(uint32_t ip_be, int seq, unsigned timeout_ms, unsigned* rtt_ms);
+int mos_ping6(const void* addr16, int seq, unsigned timeout_ms, unsigned* rtt_ms);
+int mos_net_info6(mos_netinfo6* out);
 
 #define MOS_TTY_SET_RAW 0x5401
 #define MOS_TTY_GET_RAW 0x5402

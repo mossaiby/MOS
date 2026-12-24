@@ -51,6 +51,10 @@ int mos_net_config(const mos_netcfg* cfg) { return (int)R(mos_syscall1(SYS_NET_C
 int mos_ping(uint32_t ip_be, int seq, unsigned timeout_ms, unsigned* rtt_ms) {
     return (int)R(mos_syscall4(SYS_PING, ip_be, seq, timeout_ms, rtt_ms));
 }
+int mos_ping6(const void* addr16, int seq, unsigned timeout_ms, unsigned* rtt_ms) {
+    return (int)R(mos_syscall4(SYS_PING6, addr16, seq, timeout_ms, rtt_ms));
+}
+int mos_net_info6(mos_netinfo6* out) { return (int)R(mos_syscall1(SYS_NET_INFO6, out)); }
 
 /* ---- address conversion */
 int inet_aton(const char* s, struct in_addr* out) {
@@ -82,12 +86,104 @@ char* inet_ntoa(struct in_addr a) {
     snprintf(buf, sizeof buf, "%u.%u.%u.%u", v >> 24, (v >> 16) & 255, (v >> 8) & 255, v & 255);
     return buf;
 }
+static int hexval(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+/* RFC 4291 text form: eight hex groups, one "::" for a run of zero groups, and an optional
+ * dotted IPv4 tail ("::ffff:1.2.3.4"). Returns 1, or 0 when the text is not an address. */
+static int pton6(const char* s, uint8_t out[16]) {
+    uint16_t g[8];
+    int n = 0, gap = -1;
+    if (s[0] == ':') {
+        if (s[1] != ':') return 0;
+        gap = 0;
+        s += 2;
+        if (!*s) goto done;
+    }
+    for (;;) {
+        if (n == 8) return 0;
+        const char* start = s;
+        unsigned v = 0;
+        int digits = 0, h;
+        while ((h = hexval(*s)) >= 0 && digits < 5) { v = v * 16 + (unsigned)h; s++; digits++; }
+        if (*s == '.') {                                  /* IPv4 tail: last 32 bits */
+            struct in_addr a;
+            if (n > 6 || !inet_aton(start, &a)) return 0;
+            uint32_t ip = ntohl(a.s_addr);
+            g[n++] = (uint16_t)(ip >> 16);
+            g[n++] = (uint16_t)ip;
+            break;
+        }
+        if (!digits || digits > 4) return 0;
+        g[n++] = (uint16_t)v;
+        if (!*s) break;
+        if (*s != ':') return 0;
+        s++;
+        if (*s == ':') {
+            if (gap >= 0) return 0;
+            gap = n;
+            s++;
+            if (!*s) break;
+        }
+    }
+done:
+    if (gap < 0 ? n != 8 : n > 7) return 0;
+    memset(out, 0, 16);
+    {
+        int z = gap < 0 ? 0 : 8 - n;   /* zero groups that "::" stands for */
+        for (int i = 0, o = 0; i < n; i++, o++) {
+            if (i == gap) o += z;
+            out[2 * o] = (uint8_t)(g[i] >> 8);
+            out[2 * o + 1] = (uint8_t)g[i];
+        }
+    }
+    return 1;
+}
+
+/* Shortest form (RFC 5952): lower case, the longest run of two or more zero groups as "::". */
+static void ntop6(const uint8_t* a, char* out, size_t size) {
+    uint16_t g[8];
+    for (int i = 0; i < 8; i++) g[i] = (uint16_t)(a[2 * i] << 8 | a[2 * i + 1]);
+    int best = -1, blen = 0;
+    for (int i = 0; i < 8;) {
+        if (g[i]) { i++; continue; }
+        int j = i;
+        while (j < 8 && !g[j]) j++;
+        if (j - i > blen && j - i >= 2) { best = i; blen = j - i; }
+        i = j;
+    }
+    char buf[48];
+    size_t o = 0;
+    for (int i = 0; i < 8; i++) {
+        if (i == best) {
+            buf[o++] = ':';
+            if (i == 0) buf[o++] = ':';
+            i += blen - 1;
+            continue;
+        }
+        o += (size_t)snprintf(buf + o, sizeof buf - o, "%x", g[i]);
+        if (i < 7) buf[o++] = ':';
+    }
+    buf[o] = 0;
+    snprintf(out, size, "%s", buf);
+}
+
 int inet_pton(int af, const char* src, void* dst) {
-    if (af != AF_INET) { errno = EINVAL; return -1; }
+    if (af == AF_INET6) return pton6(src, (uint8_t*)dst);
+    if (af != AF_INET) { errno = EAFNOSUPPORT; return -1; }
     return inet_aton(src, (struct in_addr*)dst);
 }
 const char* inet_ntop(int af, const void* src, char* dst, socklen_t size) {
-    if (af != AF_INET) { errno = EINVAL; return 0; }
+    if (af == AF_INET6) {
+        if (size < INET6_ADDRSTRLEN) { errno = ENOSPC; return 0; }
+        ntop6((const uint8_t*)src, dst, size);
+        return dst;
+    }
+    if (af != AF_INET) { errno = EAFNOSUPPORT; return 0; }
     uint32_t v = ntohl(*(const uint32_t*)src);
     snprintf(dst, size, "%u.%u.%u.%u", v >> 24, (v >> 16) & 255, (v >> 8) & 255, v & 255);
     return dst;
