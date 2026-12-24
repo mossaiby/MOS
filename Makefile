@@ -146,6 +146,10 @@ $(OUT)/host/fsxtool: tools/fsx/fsxtool.c $(FSX_C) common/fsx.h common/mos_common
 fsx-test: $(OUT)/host/fsxtool
 	bash tests/fsx_test.sh $(OUT)/host/fsxtool all
 
+$(OUT)/image-test: tests/image_test.c libgui/image.c
+	@mkdir -p $(dir $@)
+	$(HOSTCC) $(HOSTCFLAGS) -o $@ tests/image_test.c libgui/image.c -lm
+
 $(OUT)/host-tests: tests/host/host_tests.c $(HOST_COMMON) common/mosfs_core.h include/mos/mosfs.h libgui/ttf.c libc/src/crypt.c
 	@mkdir -p $(dir $@)
 	$(HOSTCC) $(HOSTCFLAGS) -Ilibgui -o $@ tests/host/host_tests.c $(HOST_COMMON) libgui/ttf.c libc/src/crypt.c -lm

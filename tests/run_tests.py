@@ -60,6 +60,21 @@ def run_host_tests(build, results):
             results.append(Result(m.group(2), m.group(1), m.group(3) == "PASS", m.group(4).strip()))
     if r.returncode != 0 and not any(not x.ok for x in results):
         results.append(Result("host-tests", "host", False, "exit %d" % r.returncode))
+    # image decoders (libgui/image.c) against references Pillow made (tests/mkimages.py)
+    exe = os.path.join(build, "image-test")
+    r = subprocess.run(["make", "-s", exe], cwd=ROOT, capture_output=True, text=True)
+    if r.returncode != 0:
+        results.append(Result("image-test-build", "image", False, r.stderr[-2000:]))
+        return
+    r = subprocess.run([exe, os.path.join(ROOT, "tests", "images")], cwd=ROOT, capture_output=True, text=True, timeout=120)
+    n = 0
+    for line in r.stdout.splitlines():
+        m = re.match(r"HTEST (\S+) (\S+) (PASS|FAIL)(.*)", line)
+        if m:
+            n += 1
+            results.append(Result(m.group(2), m.group(1), m.group(3) == "PASS", m.group(4).strip()))
+    if not n:
+        results.append(Result("image-test", "image", False, "exit %d" % r.returncode))
 
 
 FSXTOOL = None   # host build of the foreign file system drivers (set by main)

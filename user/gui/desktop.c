@@ -1,10 +1,13 @@
 /* MOS desktop: background, launcher icons, task bar with start menu, window buttons and clock.
- * The layout is read from /etc/desktop.conf (see that file for the syntax). */
+ * The layout is read from /etc/desktop.conf (see that file for the syntax), then from the user's
+ * ~/.desktop.conf, which overrides it and is re-read when it changes (the image viewer's
+ * "Set as background" writes it). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <signal.h>
+#include <sys/stat.h>
 #include <mos/mos.h>
 #include <mos/mosgui.h>
 #define UI mgui_font_ui()
@@ -28,6 +31,8 @@ static struct {
     int icon_size;
     uint32_t icon_color, icon_text;
     char wallpaper_text[64];
+    char wallpaper[160];   /* background image, or "" */
+    int wp_mode;
     launcher l[MAX_LAUNCHERS];
     int nl;
     char autostart[8][96];
@@ -51,18 +56,11 @@ static char* trim(char* s) {
     return s;
 }
 
-static void load_config(void) {
-    cfg.gradient = 1;
-    cfg.bg1 = 0x1E3C72;
-    cfg.bg2 = 0x2A5298;
-    cfg.panel_h = 32;
-    cfg.panel_color = 0x20242C;
-    cfg.panel_text = 0xE8E8E8;
-    cfg.icon_size = 56;
-    cfg.icon_color = 0x3A72C0;
-    cfg.icon_text = 0xFFFFFF;
-    strcpy(cfg.wallpaper_text, "MOS");
-    FILE* f = fopen("/etc/desktop.conf", "r");
+enum { WP_FILL, WP_FIT, WP_STRETCH, WP_CENTER, WP_TILE };
+static const char* const k_wp_modes[] = {"fill", "fit", "stretch", "center", "tile"};
+
+static void parse_config(const char* path) {
+    FILE* f = fopen(path, "r");
     if (!f) return;
     char line[256];
     while (fgets(line, sizeof line, f)) {
@@ -79,6 +77,21 @@ static void load_config(void) {
             cfg.gradient = !strcmp(kind, "gradient");
             cfg.bg1 = parse_color(cfg.gradient ? a : kind[0] == '#' ? kind : a);
             cfg.bg2 = cfg.gradient ? parse_color(b) : cfg.bg1;
+        } else if (!strcmp(key, "wallpaper")) {
+            /* wallpaper = FILE [fill|fit|stretch|center|tile]; the file name may contain spaces */
+            cfg.wp_mode = WP_FILL;
+            char* sp = strrchr(val, ' ');
+            if (sp)
+                for (int m = 0; m < 5; m++)
+                    if (!strcmp(sp + 1, k_wp_modes[m])) {
+                        cfg.wp_mode = m;
+                        *sp = 0;
+                        val = trim(val);
+                        break;
+                    }
+            if (!strcmp(val, "none")) val = "";
+            strncpy(cfg.wallpaper, val, sizeof cfg.wallpaper - 1);
+            cfg.wallpaper[sizeof cfg.wallpaper - 1] = 0;
         } else if (!strcmp(key, "panel.position")) cfg.panel_top = !strcmp(val, "top");
         else if (!strcmp(key, "panel.height")) cfg.panel_h = atoi(val);
         else if (!strcmp(key, "panel.color")) cfg.panel_color = parse_color(val);
@@ -86,8 +99,10 @@ static void load_config(void) {
         else if (!strcmp(key, "icon.size")) cfg.icon_size = atoi(val);
         else if (!strcmp(key, "icon.color")) cfg.icon_color = parse_color(val);
         else if (!strcmp(key, "icon.text")) cfg.icon_text = parse_color(val);
-        else if (!strcmp(key, "wallpaper.text")) strncpy(cfg.wallpaper_text, val, sizeof cfg.wallpaper_text - 1);
-        else if (!strcmp(key, "launcher") && cfg.nl < MAX_LAUNCHERS) {
+        else if (!strcmp(key, "wallpaper.text")) {
+            strncpy(cfg.wallpaper_text, val, sizeof cfg.wallpaper_text - 1);
+            cfg.wallpaper_text[sizeof cfg.wallpaper_text - 1] = 0;
+        } else if (!strcmp(key, "launcher") && cfg.nl < MAX_LAUNCHERS) {
             /* launcher = NAME PATH [X Y] [icon:NAME] [arg:ARGUMENT]... */
             launcher* l = &cfg.l[cfg.nl];
             l->x = l->y = -1;
@@ -114,6 +129,28 @@ static void load_config(void) {
         }
     }
     fclose(f);
+}
+
+static char g_user_conf[160];
+
+static void load_config(void) {
+    memset(&cfg, 0, sizeof cfg);
+    cfg.gradient = 1;
+    cfg.bg1 = 0x1E3C72;
+    cfg.bg2 = 0x2A5298;
+    cfg.panel_h = 32;
+    cfg.panel_color = 0x20242C;
+    cfg.panel_text = 0xE8E8E8;
+    cfg.icon_size = 56;
+    cfg.icon_color = 0x3A72C0;
+    cfg.icon_text = 0xFFFFFF;
+    strcpy(cfg.wallpaper_text, "MOS");
+    parse_config("/etc/desktop.conf");
+    const char* home = getenv("HOME");
+    if (home && *home) {
+        snprintf(g_user_conf, sizeof g_user_conf, "%s/.desktop.conf", home);
+        parse_config(g_user_conf);
+    }
     /* auto-place icons without coordinates in a column */
     int col_y = 24;
     for (int i = 0; i < cfg.nl; i++) {
@@ -170,15 +207,92 @@ static int icon_for_title(const char* title) {
     return i >= 0 ? i : MGUI_ICON_EXEC;
 }
 
+/* ---------------------------------------------------------------- background image */
+static uint32_t* g_wp;          /* the image, already scaled for its mode */
+static int g_wp_w, g_wp_h;
+static char g_wp_loaded[160];   /* file and mode g_wp was made from */
+static int g_wp_loaded_mode = -1;
+
+static void load_wallpaper(void) {
+    if (!strcmp(g_wp_loaded, cfg.wallpaper) && g_wp_loaded_mode == cfg.wp_mode) return;
+    free(g_wp);
+    g_wp = 0;
+    strcpy(g_wp_loaded, cfg.wallpaper);
+    g_wp_loaded_mode = cfg.wp_mode;
+    if (!*cfg.wallpaper) return;
+    long t0 = mos_uptime_ms();
+    int iw, ih;
+    uint32_t* img = mgui_image_load(cfg.wallpaper, &iw, &ih);
+    if (!img) {
+        fprintf(stderr, "desktop: wallpaper %s: %s\n", cfg.wallpaper, mgui_image_error());
+        return;
+    }
+    int dw = iw, dh = ih;
+    if (cfg.wp_mode == WP_STRETCH) {
+        dw = g_sw;
+        dh = g_sh;
+    } else if (cfg.wp_mode == WP_FILL || cfg.wp_mode == WP_FIT) {
+        /* scale = sw/iw or sh/ih, whichever covers the screen (fill) or fits inside it (fit) */
+        int by_w = (long)g_sw * ih <= (long)g_sh * iw;   /* sw/iw <= sh/ih: the width ratio is smaller */
+        if (by_w == (cfg.wp_mode == WP_FIT)) {
+            dw = g_sw;
+            dh = (int)(((long)ih * g_sw + iw / 2) / iw);
+        } else {
+            dh = g_sh;
+            dw = (int)(((long)iw * g_sh + ih / 2) / ih);
+        }
+        if (dw < 1) dw = 1;
+        if (dh < 1) dh = 1;
+    }
+    if (dw != iw || dh != ih) {
+        uint32_t* s = mgui_image_scale(img, iw, ih, dw, dh);
+        free(img);
+        img = s;
+        if (!img) {
+            fprintf(stderr, "desktop: wallpaper %s: out of memory\n", cfg.wallpaper);
+            return;
+        }
+    }
+    g_wp = img;
+    g_wp_w = dw;
+    g_wp_h = dh;
+    fprintf(stderr, "desktop: wallpaper %s (%dx%d -> %dx%d %s) in %ld ms\n", cfg.wallpaper, iw, ih, dw, dh,
+            k_wp_modes[cfg.wp_mode], mos_uptime_ms() - t0);
+}
+
+/* draw the image at (x0, y0), blending its alpha over what is there */
+static void blit_wallpaper(mgui_canvas* c, int x0, int y0) {
+    for (int y = y0 < 0 ? -y0 : 0; y < g_wp_h && y0 + y < c->h; y++) {
+        const uint32_t* s = g_wp + (size_t)y * g_wp_w;
+        uint32_t* d = c->px + (size_t)(y0 + y) * c->stride;
+        for (int x = x0 < 0 ? -x0 : 0; x < g_wp_w && x0 + x < c->w; x++) {
+            uint32_t p = s[x], a = p >> 24;
+            if (a == 255) d[x0 + x] = p & 0xFFFFFF;
+            else if (a) {
+                uint32_t q = d[x0 + x], na = 255 - a;
+                uint32_t rb = ((p & 0xFF00FF) * a + (q & 0xFF00FF) * na + 0x800080) >> 8 & 0xFF00FF;
+                uint32_t g = ((p & 0xFF00) * a + (q & 0xFF00) * na + 0x8000) >> 8 & 0xFF00;
+                d[x0 + x] = rb | g;
+            }
+        }
+    }
+}
+
 static void draw_desktop(void) {
     mgui_canvas c = mgui_canvas_of(g_desk);
     if (cfg.gradient) mgui_gradient(&c, 0, 0, c.w, c.h, cfg.bg1, cfg.bg2);
     else mgui_clear(&c, cfg.bg1);
-    /* wallpaper text: a large, smooth watermark in the lower right corner */
+    if (g_wp) {
+        if (cfg.wp_mode == WP_TILE)
+            for (int y = 0; y < c.h; y += g_wp_h)
+                for (int x = 0; x < c.w; x += g_wp_w) blit_wallpaper(&c, x, y);
+        else blit_wallpaper(&c, (c.w - g_wp_w) / 2, (c.h - g_wp_h) / 2);   /* fill crops evenly */
+    }
+    /* wallpaper text: a large, smooth watermark in the lower right corner (not over an image) */
     static mgui_font* big;
     if (!big) big = mgui_font_open(MGUI_FONT_SANS_BOLD, c.h >= 900 ? 140 : 96);
     const char* wt = cfg.wallpaper_text;
-    if (*wt) {
+    if (*wt && !g_wp) {
         int tw = mgui_text_width(big, wt), th = mgui_font_ascent(big);
         int ox = c.w - tw - 64, oy = c.h - th - 72 - (cfg.panel_top ? 0 : cfg.panel_h);
         mgui_draw_text_alpha(&c, big, ox + 2, oy + 3, wt, 0x000000, 40);   /* soft shadow */
@@ -315,15 +429,33 @@ int main(void) {
     g_desk = mgui_create("desktop", 0, 0, g_sw, g_sh, MOS_WIN_DESKTOP);
     g_panel = mgui_create("panel", 0, cfg.panel_top ? 0 : g_sh - cfg.panel_h, g_sw, cfg.panel_h, MOS_WIN_PANEL);
     if (!g_desk || !g_panel) return 1;
+    load_wallpaper();
     draw_desktop();
     draw_panel();
     for (int i = 0; i < cfg.nauto; i++) launch(cfg.autostart[i]);
 
-    long last_clock = 0;
+    long last_clock = 0, last_conf_check = 0;
+    struct stat ust;
+    int have_ust = g_user_conf[0] && stat(g_user_conf, &ust) == 0;
     for (;;) {
         mos_event ev;
         int r = mgui_next_event(0, &ev, 1000);
         long now = mos_uptime_ms();
+        if (g_user_conf[0] && now - last_conf_check >= 1000) {
+            /* ~/.desktop.conf changed (or appeared, or went away): apply it */
+            last_conf_check = now;
+            struct stat st;
+            int have = stat(g_user_conf, &st) == 0;
+            if (have != have_ust || (have && (st.st_mtime != ust.st_mtime || st.st_size != ust.st_size || st.st_ino != ust.st_ino))) {
+                have_ust = have;
+                ust = st;
+                load_config();
+                load_wallpaper();
+                g_selected = -1;
+                draw_desktop();
+                draw_panel();
+            }
+        }
         if (now - last_clock > 15000 || r == 0) {
             draw_panel();
             last_clock = now;

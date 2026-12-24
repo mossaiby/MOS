@@ -571,6 +571,9 @@ static void open_entry(int i) {
     } else if (g_ent[i].exec) {
         spawn(p, 0);
         snprintf(g_status, sizeof g_status, "started %s", g_ent[i].name);
+    } else if (mgui_icon_for_file(g_ent[i].name, 0, 0, 0) == MGUI_ICON_IMAGE) {
+        spawn("/bin/viewer", p);
+        snprintf(g_status, sizeof g_status, "opened %s in the viewer", g_ent[i].name);
     } else {
         spawn("/bin/editor", p);
         snprintf(g_status, sizeof g_status, "opened %s in the editor", g_ent[i].name);

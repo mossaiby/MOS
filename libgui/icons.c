@@ -352,7 +352,7 @@ void mgui_icon_letter(mgui_canvas* c, int x, int y, int size, const char* name, 
 
 static const struct { const char* name; int icon; } k_names[] = {
     {"folder", MGUI_ICON_FOLDER}, {"folder-open", MGUI_ICON_FOLDER_OPEN}, {"home", MGUI_ICON_HOME},
-    {"file", MGUI_ICON_FILE}, {"text", MGUI_ICON_TEXT}, {"code", MGUI_ICON_CODE}, {"image", MGUI_ICON_IMAGE},
+    {"file", MGUI_ICON_FILE}, {"text", MGUI_ICON_TEXT}, {"code", MGUI_ICON_CODE}, {"image", MGUI_ICON_IMAGE}, {"viewer", MGUI_ICON_IMAGE},
     {"archive", MGUI_ICON_ARCHIVE}, {"link", MGUI_ICON_LINK}, {"exec", MGUI_ICON_EXEC},
     {"terminal", MGUI_ICON_TERMINAL}, {"editor", MGUI_ICON_EDITOR}, {"files", MGUI_ICON_FILES},
     {"info", MGUI_ICON_INFO}, {"sysinfo", MGUI_ICON_INFO}, {"demo", MGUI_ICON_DEMO}, {"disk", MGUI_ICON_DISK},

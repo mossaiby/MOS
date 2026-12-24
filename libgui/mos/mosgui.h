@@ -97,6 +97,16 @@ void mgui_icon_letter(mgui_canvas* c, int x, int y, int size, const char* name, 
 int mgui_icon_by_name(const char* name);   /* "folder", "terminal", ... or a program path; -1 if none */
 int mgui_icon_for_file(const char* name, int is_dir, int is_exec, int is_link);
 
+/* image files (PNG, JPEG, BMP, PPM): pixels are 0xAARRGGBB, rows top to bottom; free() them.
+ * On failure these return NULL and mgui_image_error() says why. */
+uint32_t* mgui_image_load(const char* path, int* w, int* h);
+uint32_t* mgui_image_decode(const void* data, size_t len, int* w, int* h);
+uint32_t* mgui_image_scale(const uint32_t* src, int sw, int sh, int dw, int dh);
+const char* mgui_image_error(void);
+/* make `path` the user's desktop background: rewrites ~/.desktop.conf, which the desktop
+ * watches. mode: fill, fit, stretch, center or tile (NULL = fill). Returns 0 or -1. */
+int mgui_set_wallpaper(const char* path, const char* mode);
+
 /* widgets */
 void mgui_button(mgui_canvas* c, int x, int y, int w, int h, const char* label, int pressed);
 void mgui_bevel(mgui_canvas* c, int x, int y, int w, int h, int sunken);
