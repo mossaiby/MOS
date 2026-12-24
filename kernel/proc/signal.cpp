@@ -14,14 +14,11 @@
 #include "proc/process.h"
 #include "syscall/uaccess.h"
 #include "syscall/syscall.h"
-#include "arch/x86_64/idt.h"
-#include "arch/x86_64/gdt.h"
-#include "arch/x86_64/cpu.h"
+#include "arch/arch.h"
+#include "arch/sigframe.h"
 #include "core/log.h"
 #include "mos_common.h"
 
-extern "C" void fx_save(void*);
-extern "C" void fx_restore(const void*);
 
 namespace proc {
 
@@ -196,33 +193,15 @@ static bool setup_frame(arch::InterruptFrame* fr, int sig, const mos_sigaction& 
         t->restart_nr = -1;
     }
     t->restart_deadline = 0;
-    static_assert(sizeof(mos_ucontext) % 16 == 0, "ucontext keeps the stack aligned");
-    static_assert(__builtin_offsetof(mos_ucontext, fxstate) % 16 == 0, "FXSAVE area alignment");
     auto* uc = (mos_ucontext*)mm::kmalloc_aligned(sizeof(mos_ucontext), 16);
     if (!uc) return false;
     memset(uc, 0, sizeof *uc);
-    memcpy(uc, fr, 15 * sizeof(uint64_t)); // r15 .. rax, same order as the interrupt frame
-    uc->rip = fr->rip;
-    uc->rflags = fr->rflags;
-    uc->rsp = fr->rsp;
     uc->mask = t->sig_suspended ? t->sig_saved_mask : t->sig_blocked;
     t->sig_suspended = false;
-    fx_save(uc->fxstate);
     uc->info = info;
-    uint64_t sp = (fr->rsp - 128) & ~15ull;        // skip the red zone
-    uint64_t uc_addr = (sp - sizeof(mos_ucontext)) & ~15ull;
-    sp = uc_addr - 8;                              // return address slot
-    bool ok = sys::copy_to_user((void*)uc_addr, uc, sizeof *uc) == 0 &&
-              sys::copy_to_user((void*)sp, &act.restorer, 8) == 0;
+    bool ok = arch::sigframe_push(fr, uc, act.handler, act.restorer, sig);
     mm::kfree(uc);
     if (!ok) return false;
-    fr->rip = act.handler;
-    fr->rsp = sp;
-    fr->rdi = (uint64_t)sig;
-    fr->rsi = uc_addr + __builtin_offsetof(mos_ucontext, info);
-    fr->rdx = uc_addr;
-    fr->rax = 0;
-    fr->rflags &= ~0x500ull;                       // DF, TF
     sched::fpu_reset();
     uint64_t f = sched::lock();
     t->sig_blocked |= act.mask;
@@ -236,7 +215,7 @@ static bool setup_frame(arch::InterruptFrame* fr, int sig, const mos_sigaction& 
 void deliver_signals(arch::InterruptFrame* fr) {
     sched::Thread* t = sched::current();
     Process* p = t ? t->process : nullptr;
-    if (!p || !(fr->cs & 3)) return;
+    if (!p || !arch::frame_from_user(fr)) return;
     for (int guard = 0; guard < MOS_NSIG; guard++) {
         uint64_t f = sched::lock();
         while (p->stopped && !p->killed) sched::block_locked(&p->stop_wq);
@@ -283,12 +262,12 @@ static void user_return_hook(arch::InterruptFrame* fr) {
     arch::cli();
 }
 
-static int fault_signal(uint64_t vector) {
-    switch (vector) {
-    case 0: case 16: case 19: return MOS_SIGFPE;
-    case 1: case 3: return MOS_SIGTRAP;
-    case 6: return MOS_SIGILL;
-    case 17: return MOS_SIGBUS;
+static int fault_signal(const arch::InterruptFrame* fr) {
+    switch (arch::frame_fault_kind(fr)) {
+    case arch::FaultKind::Fpe: return MOS_SIGFPE;
+    case arch::FaultKind::Trap: return MOS_SIGTRAP;
+    case arch::FaultKind::Ill: return MOS_SIGILL;
+    case arch::FaultKind::Bus: return MOS_SIGBUS;
     default: return MOS_SIGSEGV;
     }
 }
@@ -297,8 +276,8 @@ static int fault_signal(uint64_t vector) {
 static bool user_fault(arch::InterruptFrame* fr) {
     Process* p = current();
     if (!p) return false;
-    int sig = fault_signal(fr->vector);
-    uint64_t addr = fr->vector == 14 ? arch::read_cr2() : fr->rip;
+    int sig = fault_signal(fr);
+    uint64_t addr = arch::frame_fault_addr(fr);
     arch::sti();
     mos_sigaction act = p->sigact[sig];
     sched::Thread* t = sched::current();
@@ -314,16 +293,13 @@ static bool user_fault(arch::InterruptFrame* fr) {
         }
     }
     // ignored, blocked or default: a synchronous fault cannot be skipped -> terminate
-    kern::kprintf("[proc] %s (pid %d): %s at rip %lx, addr %lx, error %lx -> signal %d\n", p->name, p->pid,
-                  fr->vector == 14 ? "page fault" : fr->vector == 13 ? "general protection fault" : "exception",
-                  fr->rip, addr, fr->error, sig);
-    // Where it came from: the word at rsp (the return address when a leaf function such as
+    kern::kprintf("[proc] %s (pid %d): %s at pc %lx, addr %lx, error %lx -> signal %d\n", p->name, p->pid,
+                  arch::frame_fault_name(fr), arch::frame_pc(fr), addr, arch::frame_fault_code(fr), sig);
+    // Where it came from: the registers (the return address when a leaf function such as
     // memcpy faults) and the frame-pointer chain, so the caller can be found with addr2line.
-    kern::kprintf("[proc]   rsp %lx rbp %lx rdi %lx rsi %lx rcx %lx; callers:", fr->rsp, fr->rbp, fr->rdi,
-                  fr->rsi, fr->rcx);
-    uint64_t w = 0;
-    if (sys::copy_from_user(&w, (const void*)fr->rsp, sizeof w) == 0) kern::kprintf(" [rsp] %lx", w);
-    uint64_t fp = fr->rbp;
+    arch::dump_user_regs(fr);
+    kern::kprintf("; callers:");
+    uint64_t fp = arch::frame_fp(fr);
     for (int i = 0; i < 8 && fp && !(fp & 7); i++) {
         uint64_t frame[2];
         if (sys::copy_from_user(frame, (const void*)fp, sizeof frame) < 0) break;
@@ -332,7 +308,7 @@ static bool user_fault(arch::InterruptFrame* fr) {
         fp = frame[0];
     }
     kern::kprintf("\n");
-    if (fr->vector == 14 && addr < mm::USER_TOP) {
+    if (arch::frame_is_page_fault(fr) && addr < mm::USER_TOP) {
         uint64_t e[4];
         int n = mm::walk_entries(p->as, addr, e);
         kern::kprintf("[proc]   page walk:");
@@ -409,45 +385,20 @@ int sys_sigsuspend(uint64_t mask) {
     return -MOS_EINTR;                             // mask restored by deliver_signals
 }
 
-// MXCSR bits FXRSTOR accepts on this CPU (FXSAVE offset 28; 0 there means 0xFFBF)
-static uint32_t cpu_mxcsr_mask() {
-    static uint32_t mask;
-    if (!mask) {
-        alignas(16) uint8_t probe[512];
-        memset(probe, 0, sizeof probe);
-        fx_save(probe);
-        uint32_t m = *(uint32_t*)(probe + 28);
-        mask = m ? m : 0xFFBF;
-    }
-    return mask;
-}
-
 int64_t sys_sigreturn(arch::InterruptFrame* fr) {
     auto* uc = (mos_ucontext*)mm::kmalloc_aligned(sizeof(mos_ucontext), 16);
     if (!uc) terminate_by(MOS_SIGSEGV);
-    if (sys::copy_from_user(uc, (const void*)fr->rsp, sizeof *uc) < 0 || uc->rip >= 0x800000000000ull ||
-        uc->rsp >= 0x800000000000ull) {
+    int64_t ret;
+    if (!arch::sigframe_pop(fr, uc, &ret)) {
         mm::kfree(uc);
         terminate_by(MOS_SIGSEGV);
     }
-    memcpy(fr, uc, 15 * sizeof(uint64_t));
-    fr->rip = uc->rip;
-    fr->rsp = uc->rsp;
-    fr->rflags = (uc->rflags & 0x40DD5) | 0x202;
-    fr->cs = arch::USER_CS;
-    fr->ss = arch::USER_DS;
-    // FXSAVE image: only MXCSR can make FXRSTOR fault; clear the bits this CPU reserves.
-    // The mask comes from the CPU, never from the user-supplied image.
-    uint32_t* mxcsr = (uint32_t*)(uc->fxstate + 24);
-    *mxcsr &= cpu_mxcsr_mask();
-    fx_restore(uc->fxstate);
     sched::Thread* t = sched::current();
     uint64_t f = sched::lock();
     t->sig_blocked = uc->mask & ~UNBLOCKABLE;
     sched::unlock(f);
-    int64_t rax = (int64_t)uc->rax;
     mm::kfree(uc);
-    return rax; // the dispatcher stores this in rax: the interrupted context's value
+    return ret; // the dispatcher stores this in the return register: the interrupted context's value
 }
 
 } // namespace proc

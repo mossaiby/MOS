@@ -1,7 +1,7 @@
 // Spinlocks. IrqSpinlock also disables interrupts on the local CPU while held.
 #pragma once
 #include <stdint.h>
-#include "arch/x86_64/cpu.h"
+#include "arch/arch.h"
 
 namespace kern {
 

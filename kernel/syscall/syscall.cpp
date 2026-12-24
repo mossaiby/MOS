@@ -6,11 +6,7 @@
 #include "sched/sched.h"
 #include "fs/file.h"
 #include "fs/vfs.h"
-#include "arch/x86_64/idt.h"
-#include "arch/x86_64/gdt.h"
-#include "arch/x86_64/cpu.h"
-#include "arch/x86_64/acpi.h"
-#include "arch/x86_64/percpu.h"
+#include "arch/arch.h"
 #include "core/log.h"
 #include "core/time.h"
 #include "core/random.h"
@@ -19,7 +15,6 @@
 #include "mm/mm.h"
 #include "mos_common.h"
 
-extern "C" void syscall_entry();
 
 namespace sys {
 
@@ -45,8 +40,7 @@ static bool restarts_silently(int64_t nr) {
 }
 
 void rewind_syscall(arch::InterruptFrame* f, int64_t nr) {
-    f->rax = (uint64_t)nr;
-    f->rip -= 2; // both `syscall` (0F 05) and `int 0x80` (CD 80) are two bytes
+    arch::frame_rewind_syscall(f, nr);
 }
 
 uint64_t restart_deadline(uint64_t timeout_ms) {
@@ -56,12 +50,14 @@ uint64_t restart_deadline(uint64_t timeout_ms) {
 }
 
 extern "C" void syscall_dispatch(arch::InterruptFrame* f) {
-    uint64_t n = f->rax;
+    uint64_t n = arch::frame_syscall_nr(f);
     int64_t r = -MOS_ENOSYS;
     sched::Thread* t = sched::current();
     t->uframe = f;
-    if (n < SYS_COUNT && g_table[n]) r = g_table[n](f->rdi, f->rsi, f->rdx, f->r10, f->r8, f->r9);
-    f->rax = (uint64_t)r;
+    uint64_t a[6];
+    arch::frame_syscall_args(f, a);
+    if (n < SYS_COUNT && g_table[n]) r = g_table[n](a[0], a[1], a[2], a[3], a[4], a[5]);
+    arch::frame_set_ret(f, (uint64_t)r);
     t->uframe = nullptr;
     proc::Process* p = proc::current();
     if (p && p->killed) sched::exit_current(-1);
@@ -510,19 +506,9 @@ static int64_t sys_sysinfo(uint64_t uinfo, uint64_t, uint64_t, uint64_t, uint64_
     si.uptime_ms = kern::uptime_ms();
     si.cpus = arch::g_cpu_count;
     si.procs = proc::count();
-    uint32_t a, b, c, d;
-    arch::cpuid(0, 0, a, b, c, d);
-    memcpy(si.cpu_vendor, &b, 4);
-    memcpy(si.cpu_vendor + 4, &d, 4);
-    memcpy(si.cpu_vendor + 8, &c, 4);
-    arch::cpuid(0x80000000, 0, a, b, c, d);
-    if (a >= 0x80000004) {
-        uint32_t* w = (uint32_t*)si.cpu_brand;
-        for (uint32_t leaf = 0; leaf < 3; leaf++) {
-            arch::cpuid(0x80000002 + leaf, 0, w[leaf * 4], w[leaf * 4 + 1], w[leaf * 4 + 2], w[leaf * 4 + 3]);
-        }
-        si.cpu_brand[47] = 0;
-    }
+    char brand[49];
+    arch::cpu_brand(si.cpu_vendor, brand);
+    memcpy(si.cpu_brand, brand, sizeof si.cpu_brand - 1);
     return copy_to_user((void*)uinfo, &si, sizeof si);
 }
 
@@ -584,10 +570,10 @@ static int64_t sys_umask(uint64_t mask, uint64_t, uint64_t, uint64_t, uint64_t, 
 void system_halt(bool reboot, uint32_t code) {
     fs::sync_all();                  // write-back cache and journal checkpoint
     fs::fsx_shutdown();
-    dev::nvme_shutdown();
-    if (reboot) arch::acpi_reboot();
+    arch::devices_shutdown();
+    if (reboot) arch::reboot();
     kern::qemu_exit(code);           // test harness
-    arch::acpi_poweroff();
+    arch::power_off();
     kern::kprintf("MOS: power off failed; it is now safe to switch the machine off\n");
     arch::halt_forever();
 }
@@ -620,7 +606,7 @@ static int64_t sys_reboot(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint
 static int64_t sys_set_tls(uint64_t base, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
     if (base >= mm::USER_TOP) return -MOS_EINVAL;
     sched::current()->fs_base = base;
-    arch::wrmsr(arch::MSR_FS_BASE, base);
+    arch::tls_write(base);
     return 0;
 }
 
@@ -683,17 +669,14 @@ void init() {
     static bool registered = false;
     if (!registered) {
         registered = true;
-        arch::set_handler(arch::VEC_SYSCALL, int80_handler);
+        arch::set_syscall_trap(int80_handler);
         register_process_syscalls();
         register_fs_syscalls();
         register_gui_syscalls();
         register_net_syscalls();
         register_epoll_syscalls();
     }
-    arch::wrmsr(arch::MSR_EFER, arch::rdmsr(arch::MSR_EFER) | 1); // SCE
-    arch::wrmsr(arch::MSR_STAR, (0x10ull << 48) | ((uint64_t)arch::KERNEL_CS << 32));
-    arch::wrmsr(arch::MSR_LSTAR, (uint64_t)syscall_entry);
-    arch::wrmsr(arch::MSR_FMASK, 0x44700); // clear TF, IF, DF, NT and AC on entry
+    arch::syscall_cpu_init(); // this CPU's fast system call entry
 }
 
 } // namespace sys

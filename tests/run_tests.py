@@ -612,6 +612,7 @@ def run_shell_session(build, results):
     # Kernel log lines share the serial console; let DHCP finish so its message cannot land
     # inside a command's output (the network commands need the address anyway).
     wait_for("[dhcp]", 15)
+    wait_for("[ipv6] global address", 10)
     results.append(Result("shell_prompt", "shell", booted, "" if booted else text()[-300:]))
     # (command, expected substring in the output that follows)
     script = [
@@ -715,7 +716,9 @@ def run_shell_session(build, results):
                 time.sleep(0.05)
         while time.time() - t0 < (10 if interrupt_after is not None else 30):
             out = text()[mark:]
-            if expect in out and (out.rstrip().endswith(("$", "#")) or c.endswith("&")):
+            # kernel log lines ("[net] ...") can land after the prompt; ignore them
+            tail = "\n".join(l for l in out.rstrip().split("\n") if not l.startswith("[")).rstrip()
+            if expect in out and (tail.endswith(("$", "#")) or c.endswith("&")):
                 ok = True
                 break
             time.sleep(0.1)

@@ -40,7 +40,7 @@ void pmm_init() {
     uint64_t bitmap_bytes = align_up((g_frames + 63) / 64 * 8, PAGE_SIZE);
 
     // Place the bitmap and the share counts in the first usable RAM after the kernel image,
-    // inside the first GiB (mapped at KERNEL_VMA by both loaders). Under UEFI the memory
+    // inside the boot mapping (boot_phys_to_virt). Under UEFI the memory
     // right after the kernel may belong to the firmware (e.g. ACPI NVS), so check the map.
     uint64_t kend_phys = align_up(kernel_virt_to_phys(__kernel_end), PAGE_SIZE);
     uint64_t refs_bytes = align_up(g_frames * sizeof(uint16_t), PAGE_SIZE);
@@ -50,12 +50,12 @@ void pmm_init() {
         if (e.type != MOS_E820_USABLE) continue;
         uint64_t start = align_up(e.base, PAGE_SIZE);
         if (start < kend_phys) start = kend_phys;
-        if (start + need <= e.base + e.length && start + need <= 0x40000000) bitmap_phys = start;
+        if (start + need <= e.base + e.length && start + need <= boot_map_end()) bitmap_phys = start;
     }
-    if (!bitmap_phys) kern::panic("pmm: no usable memory for the page bitmap in the first GiB");
-    g_bitmap = reinterpret_cast<uint64_t*>(bitmap_phys + KERNEL_VMA);
+    if (!bitmap_phys) kern::panic("pmm: no usable memory for the page bitmap in the boot mapping");
+    g_bitmap = boot_phys_to_virt<uint64_t>(bitmap_phys);
     memset(g_bitmap, 0xFF, bitmap_bytes);
-    g_refs = reinterpret_cast<uint16_t*>(bitmap_phys + bitmap_bytes + KERNEL_VMA);
+    g_refs = boot_phys_to_virt<uint16_t>(bitmap_phys + bitmap_bytes);
     memset(g_refs, 0, refs_bytes);
     bitmap_bytes += refs_bytes; // reserved together below
 
@@ -102,8 +102,8 @@ void pmm_init() {
 
 // Called by vmm_init once the direct map is live.
 void pmm_relocate_bitmap() {
-    g_bitmap = phys_to_virt<uint64_t>((uint64_t)g_bitmap - KERNEL_VMA);
-    g_refs = phys_to_virt<uint16_t>((uint64_t)g_refs - KERNEL_VMA);
+    g_bitmap = phys_to_virt<uint64_t>((uint64_t)g_bitmap - (uint64_t)boot_phys_to_virt(0));
+    g_refs = phys_to_virt<uint16_t>((uint64_t)g_refs - (uint64_t)boot_phys_to_virt(0));
     g_high_ready = true;
 }
 

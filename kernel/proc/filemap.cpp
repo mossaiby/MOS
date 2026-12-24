@@ -2,8 +2,7 @@
 // pages the process changed (the CPU's dirty bit) back to it.
 #include "proc/process.h"
 #include "fs/file.h"
-#include "arch/x86_64/cpu.h"
-#include "arch/x86_64/percpu.h"
+#include "arch/arch.h"
 #include "mm/mm.h"
 #include "mos_common.h"
 

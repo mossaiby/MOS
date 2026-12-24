@@ -5,11 +5,7 @@
 #include "core/kernel.h"
 #include "core/ktest.h"
 #include "core/time.h"
-#include "arch/x86_64/cpu.h"
-#include "arch/x86_64/idt.h"
-#include "arch/x86_64/apic.h"
-#include "arch/x86_64/acpi.h"
-#include "arch/x86_64/percpu.h"
+#include "arch/arch.h"
 #include "mm/mm.h"
 #include "gui/fbcon.h"
 #include "mos_common.h"
@@ -42,7 +38,7 @@ static const char* e820_name(uint32_t t) {
 extern "C" [[noreturn]] void kmain(uint64_t bootinfo_phys) {
     using namespace kern;
     log_init();
-    kprintf("\nMOS %s (x86_64) kernel starting\n", MOS_VERSION);
+    kprintf("\nMOS %s (%s) kernel starting\n", MOS_VERSION, arch::NAME);
 
     // Low memory is still identity mapped by stage 2: copy what we need.
     auto* bi = reinterpret_cast<mos_bootinfo*>(bootinfo_phys);
@@ -78,21 +74,14 @@ extern "C" [[noreturn]] void kmain(uint64_t bootinfo_phys) {
     mm::heap_init();
 
     // CPU tables and interrupts
-    arch::idt_init();
-    arch::g_cpus[0].id = 0;
-    arch::cpu_setup(&arch::g_cpus[0]);
-    arch::g_cpus[0].online = true;
+    arch::cpu_init_bsp();
 
     gui::fbcon_init();
     if (g_bootinfo.fb_addr)
         LOG("boot", "framebuffer %lx %ux%u pitch %u bpp %u", g_bootinfo.fb_addr, g_bootinfo.fb_width,
             g_bootinfo.fb_height, g_bootinfo.fb_pitch, g_bootinfo.fb_bpp);
 
-    arch::acpi_init();
-    arch::pic_disable();
-    arch::lapic_init();
-    arch::g_cpus[0].apic_id = arch::lapic_id();
-    arch::ioapic_init();
+    arch::platform_init();
     time_init();
     arch::sti();
     LOG("boot", "interrupts enabled");

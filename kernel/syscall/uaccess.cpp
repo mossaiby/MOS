@@ -1,7 +1,7 @@
 #include "syscall/uaccess.h"
 #include "proc/process.h"
 #include "mm/mm.h"
-#include "arch/x86_64/cpu.h"
+#include "arch/arch.h"
 #include "mos_common.h"
 #include <mos/syscall.h>
 

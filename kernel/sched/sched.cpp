@@ -15,12 +15,7 @@
 // and balancing, not lock scalability.)
 #include "sched/sched.h"
 #include "proc/process.h"
-#include "arch/x86_64/percpu.h"
-#include "arch/x86_64/acpi.h"
-#include "arch/x86_64/idt.h"
-#include "arch/x86_64/gdt.h"
-#include "arch/x86_64/cpu.h"
-#include "arch/x86_64/apic.h"
+#include "arch/arch.h"
 #include "core/spinlock.h"
 #include "core/time.h"
 #include "core/log.h"
@@ -29,10 +24,6 @@
 #include "mos_common.h"
 
 extern "C" void switch_context(uint64_t* save, uint64_t next);
-extern "C" void kthread_trampoline();
-extern "C" void uthread_trampoline();
-extern "C" void fx_save(void*);
-extern "C" void fx_restore(const void*);
 extern "C" uint64_t boot_stack_top[];
 
 namespace sched {
@@ -51,7 +42,7 @@ static List g_reap;              // dead threads awaiting stack release
 static WaitQueue g_reaper_wq;
 static int g_next_tid = 1;
 static int g_nthreads;
-static uint8_t g_fx_template[512] __attribute__((aligned(16)));
+alignas(16) static uint8_t g_fx_template[arch::FPU_STATE_SIZE];
 static Thread* g_prev_dead[arch::MAX_CPUS];
 
 Thread* current() { return arch::this_cpu()->current; }
@@ -104,7 +95,7 @@ static int choose_cpu(const Thread* t) {
 static void kick_cpu_locked(int cpu) {
     if (cpu == arch::this_cpu()->id || g_resched_pending[cpu]) return;
     g_resched_pending[cpu] = true;
-    arch::lapic_send_ipi(arch::g_cpus[cpu].apic_id, arch::VEC_IPI_RESCHED);
+    arch::send_resched_ipi(cpu);
 }
 
 static void rq_remove_locked(Thread* t) {
@@ -256,17 +247,16 @@ static void reschedule_locked() {
     next->cpu = c->id;
     next->slice = TIME_SLICE_TICKS;
     c->current = next;
-    c->kernel_rsp = next->kstack_top;
-    arch::tss_set_kernel_stack(c->tables.tss, next->kstack_top);
+    arch::thread_set_kernel_stack(c, next->kstack_top);
     if (next->process) mm::switch_space(next->process->as);
     else mm::switch_space(mm::kernel_space());
     if (cur->user) {
-        fx_save(cur->fxstate);
-        cur->fs_base = arch::rdmsr(arch::MSR_FS_BASE);
+        arch::fpu_save(cur->fxstate);
+        cur->fs_base = arch::tls_read();
     }
     if (next->user) {
-        fx_restore(next->fxstate);
-        arch::wrmsr(arch::MSR_FS_BASE, next->fs_base);
+        arch::fpu_restore(next->fxstate);
+        arch::tls_write(next->fs_base);
     }
     if (cur->state == State::Dead) g_prev_dead[c->id] = cur;
     switch_context(&cur->rsp, next->rsp);
@@ -293,7 +283,7 @@ static Thread* alloc_thread(const char* name, int prio) {
     strlcpy(t->name, name, sizeof t->name);
     t->priority = prio < 0 ? 0 : prio >= PRIO_LEVELS ? PRIO_LEVELS - 1 : prio;
     t->kstack_top = mm::alloc_kernel_stack(KSTACK_PAGES, &t->kstack_base);
-    memcpy(t->fxstate, g_fx_template, 512);
+    memcpy(t->fxstate, g_fx_template, arch::FPU_STATE_SIZE);
     t->detached = true;
     uint64_t f = lock();
     t->tid = g_next_tid++;
@@ -303,21 +293,10 @@ static Thread* alloc_thread(const char* name, int prio) {
     return t;
 }
 
-static void push(uint64_t*& sp, uint64_t v) { *--sp = v; }
-
 Thread* create_kernel_thread(const char* name, void (*fn)(void*), void* arg, int prio) {
     Thread* t = alloc_thread(name, prio);
     if (!t) return nullptr;
-    uint64_t* sp = (uint64_t*)t->kstack_top;
-    push(sp, 0);                       // alignment / fake return
-    push(sp, (uint64_t)kthread_trampoline);
-    push(sp, 0);                       // rbx
-    push(sp, 0);                       // rbp
-    push(sp, (uint64_t)fn);            // r12
-    push(sp, (uint64_t)arg);           // r13
-    push(sp, 0);                       // r14
-    push(sp, 0);                       // r15
-    t->rsp = (uint64_t)sp;
+    t->rsp = arch::thread_init_kernel(t->kstack_top, fn, arg);
     return t;
 }
 
@@ -326,36 +305,25 @@ Thread* create_user_thread(proc::Process* p, const char* name, uint64_t rip, uin
     if (!t) return nullptr;
     t->user = true;
     t->process = p;
-    auto* fr = (arch::InterruptFrame*)(t->kstack_top - sizeof(arch::InterruptFrame));
-    memset(fr, 0, sizeof *fr);
-    fr->rip = rip;
-    fr->cs = arch::USER_CS;
-    fr->rflags = 0x202;
-    fr->rsp = rsp;
-    fr->ss = arch::USER_DS;
-    fr->rdi = arg;
-    uint64_t* sp = (uint64_t*)fr;
-    push(sp, (uint64_t)uthread_trampoline);
-    for (int i = 0; i < 6; i++) push(sp, 0);
-    t->rsp = (uint64_t)sp;
+    arch::InterruptFrame* fr;
+    t->rsp = arch::thread_init_user(t->kstack_top, &fr);
+    arch::frame_init_user(fr, rip, rsp, arg);
     return t;
 }
 
 Thread* create_user_thread_from(proc::Process* p, const char* name, const arch::InterruptFrame& frame,
                                 const uint8_t* fxstate, uint64_t fs_base) {
-    Thread* t = create_user_thread(p, name, frame.rip, frame.rsp, 0);
+    Thread* t = create_user_thread(p, name, arch::frame_pc(&frame), arch::frame_sp(&frame), 0);
     if (!t) return nullptr;
-    auto* fr = (arch::InterruptFrame*)(t->kstack_top - sizeof(arch::InterruptFrame));
+    auto* fr = arch::thread_user_frame(t->kstack_top);
     *fr = frame;
-    fr->cs = arch::USER_CS;
-    fr->ss = arch::USER_DS;
-    fr->rflags = (frame.rflags & 0x40DD5) | 0x202;
-    memcpy(t->fxstate, fxstate, 512);
+    arch::frame_sanitize_user(fr);
+    memcpy(t->fxstate, fxstate, arch::FPU_STATE_SIZE);
     t->fs_base = fs_base;
     return t;
 }
 
-void fpu_reset() { fx_restore(g_fx_template); }
+void fpu_reset() { arch::fpu_restore(g_fx_template); }
 
 void start(Thread* t) {
     uint64_t f = lock();
@@ -525,8 +493,7 @@ static Thread* make_idle(int cpu, uint64_t stack_top) {
     unlock(f);
     arch::Cpu* c = arch::this_cpu();
     c->idle = c->current = t;
-    c->kernel_rsp = stack_top;
-    arch::tss_set_kernel_stack(c->tables.tss, stack_top);
+    arch::thread_set_kernel_stack(c, stack_top);
     return t;
 }
 
@@ -537,12 +504,10 @@ void init() {
     g_all.init();
     g_reap.init();
     g_reaper_wq.waiters.init();
-    asm volatile("fninit");
-    fx_save(g_fx_template);
-    *(uint32_t*)(g_fx_template + 24) = 0x1F80; // MXCSR default
+    arch::fpu_init_template(g_fx_template);
     make_idle(0, (uint64_t)boot_stack_top);
     kern::timer_tick_hook(on_tick);
-    arch::set_handler(arch::VEC_IPI_RESCHED, resched_ipi);
+    arch::set_resched_handler(resched_ipi);
     start(create_kernel_thread("reaper", reaper, nullptr, PRIO_HIGH));
     LOG("sched", "scheduler initialised (%d priority levels, %d ms slice)", PRIO_LEVELS, TIME_SLICE_TICKS);
 }
@@ -558,7 +523,7 @@ void init_ap(int cpu, uint64_t stack_top) { make_idle(cpu, stack_top); }
             schedule();
             continue;
         }
-        asm volatile("sti; hlt" ::: "memory"); // no wake-up lost between the check and hlt
+        arch::idle_wait(); // no wake-up lost between the check and the wait
     }
 }
 
@@ -586,8 +551,8 @@ void dump() {
         kern::kprintf("  tid %3d %-16s prio %d state %d cpu %d ticks %lu", t->tid, t->name, t->priority,
                       (int)t->state, t->cpu, t->cpu_ticks);
         if (t->user && t->kstack_base) {
-            auto* fr = (arch::InterruptFrame*)(t->kstack_top - sizeof(arch::InterruptFrame));
-            kern::kprintf(" user rip %lx rsp %lx", fr->rip, fr->rsp);
+            auto* fr = arch::thread_user_frame(t->kstack_top);
+            kern::kprintf(" user pc %lx sp %lx", arch::frame_pc(fr), arch::frame_sp(fr));
         }
         kern::kprintf("\n");
     }

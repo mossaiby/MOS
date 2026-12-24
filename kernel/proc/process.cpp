@@ -4,15 +4,12 @@
 #include "fs/vfs.h"
 #include "drivers/console.h"
 #include "ipc/ipc.h"
-#include "arch/x86_64/idt.h"
-#include "arch/x86_64/cpu.h"
-#include "arch/x86_64/percpu.h"
+#include "arch/arch.h"
 #include "core/log.h"
 #include "core/random.h"
 #include "core/new.h"
 #include "mos_common.h"
 
-extern "C" void fx_save(void*);
 
 namespace proc {
 
@@ -71,12 +68,12 @@ static void free_process(Process* p) {
 }
 
 static bool page_fault(arch::InterruptFrame* f, uint64_t addr) {
-    if (!(f->cs & 3) && addr >= 0x800000000000ull) return false; // kernel fault on kernel address
-    // The interrupted code ran with interrupts on (always so in ring 3): keep them on, so the
+    if (!arch::frame_from_user(f) && addr >= arch::USER_HALF_END) return false; // kernel fault on kernel address
+    // The interrupted code ran with interrupts on (always so in user mode): keep them on, so the
     // handler may wait for other CPUs (TLB shootdown) and be preempted like that code.
-    bool irq = f->rflags & (1ull << 9);
+    bool irq = arch::frame_irqs_on(f);
     if (irq) arch::sti();
-    bool ok = handle_user_page_fault(addr, f->error);
+    bool ok = handle_user_page_fault(addr, arch::frame_fault_code(f));
     if (irq) arch::cli();
     return ok;
 }
@@ -155,7 +152,7 @@ bool resolve_cow(Process* p, uint64_t addr) {
 bool handle_user_page_fault(uint64_t addr, uint64_t err) {
     Process* p = current();
     if (!p) return false;
-    if (err & 1) return (err & 2) && resolve_cow(p, addr); // write to a present page
+    if (err & arch::PF_PRESENT) return (err & arch::PF_WRITE) && resolve_cow(p, addr); // write to a present page
     if (addr >= p->stack_top - USER_STACK_SIZE && addr < p->stack_top) {
         // map_user_range checks and maps under the page-table lock: two threads faulting on
         // the same page get one frame
@@ -437,13 +434,13 @@ int fork(arch::InterruptFrame* frame) {
     sched::Thread* ct = nullptr;
     if (c->as) {
         // the parent's writable pages just became read-only: drop stale TLB entries
-        arch::write_cr3(arch::read_cr3());
+        arch::flush_tlb_local();
         if (p->live_threads > 1) arch::tlb_shootdown();
-        alignas(16) uint8_t fx[512];
-        fx_save(fx);
+        alignas(16) uint8_t fx[arch::FPU_STATE_SIZE];
+        arch::fpu_save(fx);
         arch::InterruptFrame cf = *frame;
-        cf.rax = 0; // fork() returns 0 in the child
-        ct = sched::create_user_thread_from(c, t->name, cf, fx, arch::rdmsr(arch::MSR_FS_BASE));
+        arch::frame_set_ret(&cf, 0); // fork() returns 0 in the child
+        ct = sched::create_user_thread_from(c, t->name, cf, fx, arch::tls_read());
     }
     if (!ct) {
         for (int i = 0; i < MAX_FDS; i++)
@@ -510,13 +507,8 @@ int exec(const char* path, const char* const* argv, const char* const* envp, arc
     for (int s = 1; s < MOS_NSIG; s++) // caught signals revert to the default, ignored stay ignored
         if (p->sigact[s].handler > MOS_SIG_IGN) memset(&p->sigact[s], 0, sizeof(mos_sigaction));
     sched::unlock(f);
-    memset(frame, 0, sizeof *frame);
-    frame->rip = info.entry;
-    frame->rsp = rsp;
-    frame->cs = arch::USER_CS;
-    frame->ss = arch::USER_DS;
-    frame->rflags = 0x202;
-    arch::wrmsr(arch::MSR_FS_BASE, 0);
+    arch::frame_init_user(frame, info.entry, rsp, 0);
+    arch::tls_write(0);
     sched::current()->fs_base = 0;
     sched::fpu_reset();
     return 0;

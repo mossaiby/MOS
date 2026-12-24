@@ -8,9 +8,7 @@
 #include "proc/process.h"
 #include "core/log.h"
 #include "mm/mm.h"
-#include "arch/x86_64/apic.h"
-#include "arch/x86_64/idt.h"
-#include "arch/x86_64/cpu.h"
+#include "arch/arch.h"
 #include "mos_common.h"
 
 namespace dev::console {
@@ -339,9 +337,7 @@ static void serial_irq(arch::InterruptFrame*) {
 void init() {
     g_console.is_console = true;
     g_ptys.init();
-    arch::set_handler(arch::VEC_IRQ_BASE + 4, serial_irq);
-    arch::outb(0x3F8 + 1, 0x01); // UART: interrupt on received data
-    arch::ioapic_route_isa(4, arch::VEC_IRQ_BASE + 4, 0);
+    serial::enable_rx_irq(serial_irq);
 }
 
 } // namespace dev::console

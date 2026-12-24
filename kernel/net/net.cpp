@@ -1,5 +1,6 @@
 // Ethernet, ARP, IPv4 and ICMP; receive queue and the network thread.
 #include "net/net.h"
+#include "arch/arch.h"
 #include "core/log.h"
 #include "core/time.h"
 #include "core/spinlock.h"
@@ -421,9 +422,7 @@ static void configure_thread(void*) {
 }
 
 void init() {
-    e1000_init();
-    mos_e1000e_init(); // 82574L: Linux e1000e adapted (kernel/drivers/linux/e1000e, GPL-2.0)
-    virtio_net_init();
+    arch::probe_network();
     if (!default_if()) {
         LOG("net", "no network interface");
         return;

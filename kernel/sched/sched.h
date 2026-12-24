@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "core/list.h"
+#include "arch/arch.h"
 
 namespace proc { struct Process; }
 namespace arch { struct InterruptFrame; }
@@ -55,7 +56,7 @@ struct Thread {
     int64_t restart_nr = -1;      // system call that returned EINTR and may be restarted
     uint64_t restart_deadline = 0; // its deadline (uptime ms), kept across the restart
     char name[24];
-    alignas(16) uint8_t fxstate[512];
+    alignas(16) uint8_t fxstate[arch::FPU_STATE_SIZE];
 };
 
 void init();                       // BSP: create idle thread from the boot context
@@ -64,7 +65,7 @@ void init_ap(int cpu, uint64_t stack_top); // AP: boot stack becomes this CPU's 
 Thread* current();
 
 Thread* create_kernel_thread(const char* name, void (*fn)(void*), void* arg, int prio = PRIO_NORMAL);
-// User thread entering ring 3 at rip with stack rsp, rdi = arg.
+// User thread entering user mode at rip with stack rsp and the first argument register = arg.
 Thread* create_user_thread(proc::Process* p, const char* name, uint64_t rip, uint64_t rsp, uint64_t arg);
 // User thread resuming a copy of a saved user frame (fork); FPU state and FS base given.
 Thread* create_user_thread_from(proc::Process* p, const char* name, const arch::InterruptFrame& f,

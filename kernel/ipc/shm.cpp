@@ -4,7 +4,7 @@
 #include "proc/process.h"
 #include "sched/sync.h"
 #include "mm/mm.h"
-#include "arch/x86_64/percpu.h"
+#include "arch/arch.h"
 #include "mos_common.h"
 
 namespace ipc {

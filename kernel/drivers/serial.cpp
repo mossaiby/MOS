@@ -1,6 +1,8 @@
 // 16550 UART driver (COM1), used for the kernel log and automated tests.
 #include "drivers/serial.h"
 #include "arch/x86_64/cpu.h"
+#include "arch/x86_64/apic.h"
+#include "arch/x86_64/idt.h"
 
 namespace dev::serial {
 
@@ -31,5 +33,11 @@ void write(const char* s, size_t n) {
 
 bool can_read() { return g_present && (arch::inb(COM1 + 5) & 1); }
 int getc() { return can_read() ? arch::inb(COM1) : -1; }
+
+void enable_rx_irq(arch::InterruptHandler h) {
+    arch::set_handler(arch::VEC_IRQ_BASE + 4, h);
+    arch::outb(COM1 + 1, 0x01); // interrupt on received data
+    arch::ioapic_route_isa(4, arch::VEC_IRQ_BASE + 4, 0);
+}
 
 } // namespace dev::serial

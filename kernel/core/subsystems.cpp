@@ -1,15 +1,11 @@
 // Initialisation of optional subsystems started after the root file system is mounted.
-#include "drivers/input.h"
-#include "drivers/pci.h"
+#include "arch/arch.h"
 #include "ipc/ipc.h"
 #include "net/net.h"
-#include "drivers/usb.h"
 
 namespace kern {
 void subsystems_late_init() {
-    dev::pci::enumerate();
-    input::ps2_init();
-    usb::init();
+    arch::probe_late();
     ipc::init();
     net::init();
 }

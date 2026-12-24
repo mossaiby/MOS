@@ -4,7 +4,7 @@
 #include "sched/sched.h"
 #include "sched/sync.h"
 #include "proc/process.h"
-#include "arch/x86_64/percpu.h"
+#include "arch/arch.h"
 #include "mos_common.h"
 
 

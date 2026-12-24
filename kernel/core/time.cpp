@@ -1,7 +1,5 @@
 #include "core/time.h"
-#include "arch/x86_64/apic.h"
-#include "arch/x86_64/idt.h"
-#include "arch/x86_64/percpu.h"
+#include "arch/arch.h"
 
 namespace kern {
 
@@ -20,9 +18,7 @@ static void on_timer(arch::InterruptFrame* f) {
 }
 
 void time_init() {
-    arch::set_handler(arch::VEC_LAPIC_TIMER, on_timer);
-    arch::timer_calibrate();
-    arch::timer_start(TIMER_HZ);
+    arch::timer_start_periodic(TIMER_HZ, on_timer);
 }
 
 } // namespace kern

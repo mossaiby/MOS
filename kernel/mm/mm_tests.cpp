@@ -3,7 +3,7 @@
 #include "core/time.h"
 #include "core/kernel.h"
 #include "mm/mm.h"
-#include "arch/x86_64/cpu.h"
+#include "arch/arch.h"
 #include "mos_common.h"
 
 using namespace mm;
@@ -187,9 +187,9 @@ KTEST("early", format_strings) {
 
 KTEST("early", timer_ticks) {
     uint64_t t0 = kern::ticks();
-    uint64_t start = arch::rdtsc();
+    uint64_t start = kern::uptime_ms();
     while (kern::ticks() < t0 + 20) {
-        if (arch::rdtsc() - start > 20000000000ull) return false;
+        if (kern::uptime_ms() - start > 5000) return false; // the clock may not tick at all
         arch::hlt();
     }
     return true;

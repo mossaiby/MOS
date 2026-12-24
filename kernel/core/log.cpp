@@ -1,7 +1,7 @@
 #include "core/log.h"
 #include "core/spinlock.h"
 #include "drivers/serial.h"
-#include "arch/x86_64/cpu.h"
+#include "arch/arch.h"
 
 namespace kern {
 
@@ -82,7 +82,7 @@ int ksnprintf(char* buf, size_t n, const char* fmt, ...) {
     return r;
 }
 
-void qemu_exit(uint32_t code) { arch::outl(0xF4, code); }
+void qemu_exit(uint32_t code) { arch::debug_exit(code); }
 
 void panic(const char* fmt, ...) {
     arch::cli();

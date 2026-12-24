@@ -1,7 +1,7 @@
 // DHCP client (RFC 2131): DISCOVER -> OFFER -> REQUEST -> ACK; sets address, mask,
 // router and DNS server on the interface.
 #include "net/net.h"
-#include "arch/x86_64/cpu.h"
+#include "arch/arch.h"
 #include "core/log.h"
 #include "core/time.h"
 #include "mos_common.h"
@@ -114,7 +114,7 @@ int dhcp_configure(NetIf* nif, uint32_t timeout_ms) {
     if (g_dhcp) return -MOS_EBUSY; // one exchange at a time: the reply hook has one state
     if (!timeout_ms) timeout_ms = 1;
     DhcpState s;
-    s.xid = (uint32_t)arch::rdtsc();
+    s.xid = (uint32_t)arch::cycle_counter();
     s.stage = 0;
     s.offered = s.server = s.mask = s.router = s.dns = 0;
     g_dhcp = &s;

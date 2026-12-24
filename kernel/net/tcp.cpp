@@ -4,7 +4,7 @@
 // SACK or timestamps. All functions run with net::g_lock held.
 #include "net/socket.h"
 #include "fs/file.h"
-#include "arch/x86_64/cpu.h"
+#include "arch/arch.h"
 #include "proc/process.h"
 #include "core/time.h"
 #include "core/log.h"
@@ -118,7 +118,7 @@ static void destroy(Tcb* t) {
     mm::kfree(t);
 }
 
-static uint32_t new_iss() { return (uint32_t)(arch::rdtsc() >> 4); }
+static uint32_t new_iss() { return (uint32_t)(arch::cycle_counter() >> 4); }
 
 bool tcp_port_in_use(uint16_t port) {
     list_for_each(n, g_tcbs) if (container_of(n, Tcb, link)->lport == port) return true;

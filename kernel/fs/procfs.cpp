@@ -10,8 +10,7 @@
 #include "core/log.h"
 #include "core/time.h"
 #include "core/version.h"
-#include "arch/x86_64/cpu.h"
-#include "arch/x86_64/percpu.h"
+#include "arch/arch.h"
 #include "mos_common.h"
 
 namespace fs {
@@ -94,24 +93,7 @@ Node parse(const char* rel, int* pid) {
     return N_BAD;
 }
 
-void cpu_brand(char vendor[16], char brand[49]) {
-    uint32_t a, b, c, d;
-    memset(vendor, 0, 16);
-    memset(brand, 0, 49);
-    arch::cpuid(0, 0, a, b, c, d);
-    memcpy(vendor, &b, 4);
-    memcpy(vendor + 4, &d, 4);
-    memcpy(vendor + 8, &c, 4);
-    arch::cpuid(0x80000000, 0, a, b, c, d);
-    if (a >= 0x80000004) {
-        uint32_t* w = (uint32_t*)brand;
-        for (uint32_t leaf = 0; leaf < 3; leaf++)
-            arch::cpuid(0x80000002 + leaf, 0, w[leaf * 4], w[leaf * 4 + 1], w[leaf * 4 + 2], w[leaf * 4 + 3]);
-    }
-    char* p = brand; // drop leading blanks
-    while (*p == ' ') p++;
-    if (p != brand) memmove(brand, p, strlen(p) + 1);
-}
+void cpu_brand(char vendor[16], char brand[49]) { arch::cpu_brand(vendor, brand); }
 
 int generate(Node n, int pid, Text** out) {
     Out o;
