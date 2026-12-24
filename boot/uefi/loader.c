@@ -1,6 +1,6 @@
 /* MOS UEFI loader (\EFI\BOOT\BOOTX64.EFI).
  *
- * Produces the same machine state and BootInfo as the BIOS loader (boot/stage2.asm), so the
+ * Produces the same machine state and BootInfo as the BIOS loader (boot/x86_64/bios/stage2.asm), so the
  * kernel runs unchanged:
  *   1. read \EFI\MOS\BOOT.CFG and \MOS\KERNEL.BIN (flat image, 'MOSK' header); the kernel
  *      runs at physical 1 MiB. If the firmware still uses memory there, the image is staged

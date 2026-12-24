@@ -17,14 +17,14 @@ machine state and `BootInfo`.
 The image builder (`tools/mkimage.py`) writes the kernel location into the
 stage 2 *locator* block, so stage 2 needs no file system.
 
-## Stage 1 (`boot/stage1.asm`)
+## Stage 1 (`boot/x86_64/bios/stage1.asm`)
 
 Runs at 0x7C00 in real mode. Normalises segments, keeps the BIOS boot drive
 (DL), checks INT 13h extensions, reads LBA 1–63 to 0x7E00, verifies the
 `MOS2` signature, and jumps to it. All messages go to both the BIOS console
 and COM1, so failures are visible in headless QEMU runs.
 
-## Stage 2 (`boot/stage2.asm`)
+## Stage 2 (`boot/x86_64/bios/stage2.asm`)
 
 1. Enable A20 (BIOS INT 15h/2401, then port 0x92), verified by a wrap-around test.
 2. Collect the E820 memory map.

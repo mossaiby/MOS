@@ -3,16 +3,16 @@
   Write the MOS disk image to a USB stick (Windows, run as Administrator).
 
 .DESCRIPTION
-  Copies build\debug\mos.img sector by sector to a USB disk, which ERASES EVERYTHING on it.
+  Copies build\x86_64-debug\pc\mos.img sector by sector to a USB disk, which ERASES EVERYTHING on it.
   Only disks on the USB bus are offered; the disk number and its model must be confirmed.
   The image is hybrid (BIOS MBR + UEFI ESP), so the stick boots on both kinds of firmware.
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File scripts\write-usb.ps1
-  powershell -ExecutionPolicy Bypass -File scripts\write-usb.ps1 -Image build\debug\mos.img -DiskNumber 3
+  powershell -ExecutionPolicy Bypass -File scripts\write-usb.ps1 -Image build\x86_64-debug\pc\mos.img -DiskNumber 3
 #>
 param(
-    [string]$Image = (Join-Path $PSScriptRoot "..\build\debug\mos.img"),
+    [string]$Image = (Join-Path $PSScriptRoot "..\build\x86_64-debug\pc\mos.img"),
     [int]$DiskNumber = -1
 )
 $ErrorActionPreference = "Stop"

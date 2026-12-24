@@ -1,21 +1,25 @@
-# Build the MOS SDK examples on the host (WSL):
-#   make                      build every example (*.mos)
-#   make install IMG=../../build/debug/mos.img    copy them into a MOS disk image (/bin)
+# Build the MOS SDK examples on the host (WSL or Linux):
+#   make [ARCH=x86_64|aarch64]          build every example into $(O) (default: ./<arch>)
+#   make install IMG=path/to/mos.img     copy them into a MOS disk image (/bin)
 # Template for your own application: copy this file and list your sources.
 SDK    ?= ..
-MOSCC  := $(SDK)/bin/moscc
-MOSCXX := $(SDK)/bin/mosc++
+ARCH   ?= x86_64
+O      ?= $(ARCH)
+MOSCC  := $(SDK)/bin/moscc --arch=$(ARCH)
+MOSCXX := $(SDK)/bin/mosc++ --arch=$(ARCH)
 CFLAGS ?= -O2 -Wall
 C_SRC   := $(wildcard *.c)
 CXX_SRC := $(wildcard *.cpp)
-PROGS   := $(C_SRC:.c=.mos) $(CXX_SRC:.cpp=.mos)
+PROGS   := $(addprefix $(O)/,$(C_SRC:.c=.mos) $(CXX_SRC:.cpp=.mos))
 
 all: $(PROGS)
 
-%.mos: %.c
+$(O)/%.mos: %.c
+	@mkdir -p $(O)
 	$(MOSCC) $(CFLAGS) $< -o $@
 
-%.mos: %.cpp
+$(O)/%.mos: %.cpp
+	@mkdir -p $(O)
 	$(MOSCXX) $(CFLAGS) $< -o $@
 
 install: $(PROGS)
@@ -23,6 +27,6 @@ install: $(PROGS)
 	for p in $(PROGS); do $(SDK)/bin/mosinstall $(IMG) $$p || exit 1; done
 
 clean:
-	rm -f *.mos *.o
+	rm -rf $(O)
 
 .PHONY: all install clean

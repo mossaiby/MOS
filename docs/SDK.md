@@ -21,7 +21,7 @@ stack-protector canary at `%fs:0x28`, `__sprintf_chk`, ...).
 sdk/bin/      moscc, mosc++, mosinstall, mosfs
 sdk/include/  C headers (libc + <mos/*.h> ABI and GUI headers)
 sdk/include/c++/  MOS libc++ headers
-sdk/lib/      crt0.o, libc.a, libc++.a, libmosgui.a, mos.ld
+sdk/lib/<arch>/  crt0.o, libc.a, libc++.a, libmosgui.a, mos.ld, toolchain.conf (one per `make ARCH=<arch> sdk`)
 sdk/examples/ hello.c, hellocpp.cpp, fileio.c, memory.c, process.c, threads.cpp,
               tcp_client.c, udp_echo.c, Makefile (template for applications)
 ```
@@ -29,9 +29,18 @@ sdk/examples/ hello.c, hellocpp.cpp, fileio.c, memory.c, process.c, threads.cpp,
 Workflow:
 
 ```bash
-sdk/bin/moscc -O2 app.c -o app.mos
-sdk/bin/mosinstall build/debug/mos.img app.mos        # -> /bin/app
-make -C sdk/examples install IMG=../../build/debug/mos.img
+sdk/bin/moscc -O2 app.c -o app.mos                    # x86_64 (default)
+sdk/bin/moscc --arch=aarch64 -O2 app.c -o app.mos     # or MOS_ARCH=aarch64
+sdk/bin/mosinstall build/x86_64-debug/pc/mos.img app.mos        # -> /bin/app
+make -C sdk/examples ARCH=aarch64                     # -> sdk/examples/aarch64/*.mos
+make -C sdk/examples install IMG=../../build/x86_64-debug/pc/mos.img
+```
+
+The wrappers read `sdk/lib/<arch>/toolchain.conf`, written by `make sdk`: the compiler (GCC for
+x86_64, clang for aarch64), its flags, the linker and the compiler runtime archives. The
+programs, headers and ABI are the same on every architecture.
+
+```
 ```
 
 ## MOS libc (`libc/`)

@@ -1,30 +1,43 @@
 # MOS — a minimal 64-bit operating system
 
-MOS is an independently developed x86-64 operating system: its own BIOS
-bootloader, a modular monolithic C++ kernel, ring-3 processes, its own file
-system (MOSFS), a TCP/IP stack, a windowing GUI and a C/C++ SDK. It runs in QEMU.
-An AArch64 port runs on QEMU `virt` and the Raspberry Pi 3 (see [docs/ARM64.md](docs/ARM64.md)).
+MOS is an independently developed 64-bit operating system: its own bootloaders,
+a modular monolithic C++ kernel, user-mode processes, its own file system (MOSFS),
+a TCP/IP stack, a windowing GUI and a C/C++ SDK. It runs on several platforms from
+one tree, all built, run and tested with the same commands
+(see [docs/PLATFORMS.md](docs/PLATFORMS.md)):
+
+| Platform | Machine |
+|---|---|
+| `x86_64-pc` | PCs with BIOS or UEFI, QEMU `pc`/`q35` |
+| `aarch64-virt` | QEMU `virt` (ARMv8-A) |
+| `aarch64-rpi3` | Raspberry Pi 3 Model B, QEMU `raspi3b` |
 
 ![login](docs/images/login.png) ![desktop](docs/images/desktop.png)
 
 ## Quick start (WSL / Linux)
 
-Requirements: `gcc`/`g++` (tested with GCC 16), `nasm`, GNU `ld`, `make`,
-`python3`, `qemu-system-x86_64`.
+Requirements: `gcc`/`g++` (tested with GCC 16), `nasm`, GNU `ld`, `clang`, `make`,
+`python3`, `qemu-system-x86_64`; `bash scripts/toolchain.sh` checks them and unpacks the
+AArch64 tools (ld.lld, QEMU, GCC runtime archives) without root.
 
 ```bash
-make -j16            # builds build/debug/mos.img (bootloader, kernel, root file system)
+make -j16                          # x86_64-pc: build/x86_64-debug/pc/mos.img
+make -j16 ARCH=aarch64             # aarch64-virt: build/aarch64-debug/virt/mos.img
+make -j16 ARCH=aarch64 MACHINE=rpi3   # aarch64-rpi3: the SD card image
+make platforms                     # list the platforms
 ```
 
 ```bash
 make run             # boots MOS in a QEMU window (login screen; serial console with text login on stdio)
+make ARCH=aarch64 run   # the same commands for every platform
 ```
 
 ```bash
-make test            # host unit tests + QEMU boot tests (1 and 4 CPUs) + shell/GUI/network tests
+make test            # host unit tests + QEMU boot tests + shell/GUI/network tests for one platform
+make test-all        # every platform
 ```
 
-`make BUILD=release` builds an optimised image under `build/release`.
+`make BUILD=release` builds an optimised image under `build/<arch>-release`.
 `make run-headless` boots without a display (serial console only).
 
 **Accounts.** MOS starts with a graphical login and a text login on the serial console.
@@ -38,10 +51,11 @@ The built-in accounts and their **default passwords** are `root` / `root` and `u
 ## Writing applications
 
 ```bash
-make sdk                                    # populates sdk/include and sdk/lib
+make sdk                                    # sdk/include and sdk/lib/x86_64 (ARCH=aarch64: sdk/lib/aarch64)
 sdk/bin/moscc  hello.c   -o hello.mos       # C
 sdk/bin/mosc++ hello.cpp -o hello.mos       # C++ (exceptions, RTTI, STL subset)
-sdk/bin/mosinstall build/debug/mos.img hello.mos   # copy into the image as /bin/hello
+sdk/bin/moscc --arch=aarch64 hello.c -o hello.mos  # any built architecture (or MOS_ARCH=aarch64)
+sdk/bin/mosinstall build/x86_64-debug/pc/mos.img hello.mos   # copy into the image as /bin/hello
 ```
 
 See [docs/SDK.md](docs/SDK.md) and the examples in [sdk/examples](sdk/examples).

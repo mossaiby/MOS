@@ -75,8 +75,24 @@ static int cpuinfo(void) {
 static int uname_cmd(int argc, char** argv) {
     mos_utsname u;
     mos_uname(&u);
-    if (argc > 1 && !strcmp(argv[1], "-a")) printf("%s %s %s %s\n", u.sysname, u.release, u.version, u.machine);
-    else puts(u.sysname);
+    // -a (all), -s (system), -r (release), -v (version), -m (machine), as on Unix
+    const char* fields[] = {u.sysname, u.release, u.version, u.machine};
+    const char* flags = "srvm";
+    unsigned want = 0;
+    for (int i = 1; i < argc; i++) {
+        if (argv[i][0] != '-') { fprintf(stderr, "usage: uname [-asrvm]\n"); return 1; }
+        for (const char* c = argv[i] + 1; *c; c++) {
+            const char* f = strchr(flags, *c);
+            if (*c == 'a') want = 15;
+            else if (f) want |= 1u << (f - flags);
+            else { fprintf(stderr, "uname: unknown option -%c\n", *c); return 1; }
+        }
+    }
+    if (!want) want = 1;
+    int first = 1;
+    for (int i = 0; i < 4; i++)
+        if (want & (1u << i)) { printf(first ? "%s" : " %s", fields[i]); first = 0; }
+    putchar('\n');
     return 0;
 }
 

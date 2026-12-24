@@ -49,3 +49,11 @@ int _dl_find_object(void* pc, struct dl_find_object* out) {
     out->dlfo_eh_frame = (void*)__mos_eh_frame_hdr;
     return 0;
 }
+
+/* AArch64 GCC code keeps the stack-protector canary in a global (x86_64 uses the TCB);
+ * start.c sets it per process. */
+uintptr_t __stack_chk_guard = 0x5e4d6f53a9c3d217ull;
+
+/* libgcc's AArch64 atomics probe the CPU features (AT_HWCAP); 0 selects the portable LL/SC code. */
+unsigned long __getauxval(unsigned long type) { (void)type; return 0; }
+unsigned long getauxval(unsigned long type) { (void)type; return 0; }

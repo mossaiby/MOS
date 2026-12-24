@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
 """MOS automated test runner.
 
-1. Host unit tests (tests/host/*, built with the host compiler).
-2. QEMU boot of the test image (boot flag bit 0): the kernel runs its KTEST
-   suites, prints results on COM1 and exits QEMU through isa-debug-exit.
+  tests/run_tests.py [--platform x86_64-pc|aarch64-virt|aarch64-rpi3|all] [--build-type debug]
 
-Writes build/<cfg>/test-report.md and exits non-zero on any failure."""
+1. Host unit tests (tests/host/*, built with the host compiler) and the foreign file system tests.
+2. On every platform: a boot of the test image (the kernel runs its KTEST suites and the
+   user-space ones, then exits QEMU through the test-harness exit), a shell session over the
+   serial console, reboot and power button, and power cuts with journal recovery. The PC
+   also boots its test image on many machine configurations (chipsets, disks, UEFI, NVMe).
+
+Results are named <test>@<platform>. Writes build/test-report.md and exits non-zero on any
+failure."""
 import argparse
 import atexit
 import contextlib
@@ -310,9 +315,18 @@ DNS_PORT = 15353
 HOSTFWD_PORT = 15555   # host 127.0.0.1:15555 -> guest port 7
 
 
+_servers_lock = threading.Lock()
+_servers_up = False
+
+
 def start_host_servers():
+    """Echo and DNS peers for the guests' network tests (once; every platform shares them)."""
+    global _servers_up
     import socket
-    import threading
+    with _servers_lock:
+        if _servers_up:
+            return
+        _servers_up = True
 
     def tcp_echo():
         ls = socket.socket()
@@ -363,13 +377,13 @@ def start_host_servers():
     time.sleep(0.2)
 
 
-def check_inbound_tcp(results):
+def check_inbound_tcp(results, port):
     """Host connects through the QEMU port forward to 'nc -l 7 -e' running on MOS."""
     import socket
     ok, detail = False, ""
     for _ in range(20):
         try:
-            c = socket.create_connection(("127.0.0.1", HOSTFWD_PORT), timeout=5)
+            c = socket.create_connection(("127.0.0.1", port), timeout=5)
             c.sendall(b"inbound-test")
             data = c.recv(100)
             c.close()
@@ -383,101 +397,228 @@ def check_inbound_tcp(results):
     results.append(Result("tcp_inbound_hostfwd", "net", ok, detail))
 
 
-MOSFS_OFFSET = 16384 * 512   # MOSFS partition start inside the disk image (tools/mkimage.py)
 ROOT_PASSWORD = os.environ.get("ROOT_PASSWORD", "root")   # build defaults (Makefile)
 USER_PASSWORD = os.environ.get("USER_PASSWORD", "user")
 
 
-def console_login(send, wait_for, user="root", password=None):
+def mosfs_offset(image):
+    """Byte offset of the MOSFS root partition (MBR type 0x4D) in a disk image, on every platform."""
+    with open(image, "rb") as f:
+        mbr = f.read(512)
+    for i in range(4):
+        e = mbr[446 + 16 * i:446 + 16 * (i + 1)]
+        if e[4] == 0x4D:
+            return int.from_bytes(e[8:12], "little") * 512
+    raise ValueError("%s: no MOSFS partition" % image)
+
+
+def console_login(send, wait_for, user="root", password=None, slow=1):
     """Log in at the serial console (MOS login: / Password:). Returns True at the shell prompt."""
     if password is None:
         password = ROOT_PASSWORD if user == "root" else USER_PASSWORD
-    if not wait_for("MOS login:", 60):
+    if not wait_for("MOS login:", 60 * slow):
         return False
     send(user)
-    if not wait_for("Password:", 15):
+    if not wait_for("Password:", 15 * slow):
         return False
     send(password)
-    return wait_for("# " if user == "root" else "$ ", 20)
+    return wait_for("# " if user == "root" else "$ ", 20 * slow)
 
 
-def run_power_sessions(build, results):
-    """ACPI: `reboot` must reset the machine (with -no-reboot QEMU then exits with status 0),
-    and the virtual power button (QMP system_powerdown) must shut MOS down in an orderly way
-    (sync, then the debug-exit device: status 1)."""
+class Console:
+    """A QEMU machine whose serial console is this process's pipe."""
+    def __init__(self, cmd):
+        self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.buf = bytearray()
+        self.lock = threading.Lock()
+        threading.Thread(target=self._reader, daemon=True).start()
+
+    def _reader(self):
+        while True:
+            b = self.p.stdout.read1(4096)
+            if not b:
+                break
+            with self.lock:
+                self.buf.extend(b)
+
+    def text(self):
+        with self.lock:
+            return ANSI.sub("", self.buf.decode("utf-8", "replace")).replace("\r", "")
+
+    def wait_for(self, s, timeout=30, start=0):
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            if s in self.text()[start:]:
+                return True
+            time.sleep(0.1)
+        return False
+
+    def send(self, data):
+        self.p.stdin.write(data)
+        self.p.stdin.flush()
+
+    def send_line(self, s):
+        self.send((s + "\r").encode())
+
+    def wait(self, timeout):
+        try:
+            return self.p.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            self.kill()
+            return None
+
+    def kill(self):
+        self.p.kill()
+        self.p.wait()
+
+
+def tool_qemu(name):
+    """QEMU from ~/mos-tools (scripts/toolchain.sh) when present, else from PATH."""
+    p = os.path.expanduser("~/mos-tools/root/usr/bin/" + name)
+    return p if os.path.exists(p) else shutil.which(name)
+
+
+class Platform:
+    """One MOS platform, <arch>-<machine>: its build output and how QEMU runs it."""
+    ALL = ("x86_64-pc", "aarch64-virt", "aarch64-rpi3")
+
+    def __init__(self, name, build_type, index):
+        self.name = name
+        self.arch, self.machine = name.split("-", 1)
+        self.out = os.path.join(ROOT, "build", "%s-%s" % (self.arch, build_type))
+        self.pout = os.path.join(self.out, self.machine)
+        self.image = os.path.join(self.pout, "mos.img")
+        self.test_image = os.path.join(self.pout, "mos-test.img")
+        self.build_type = build_type
+        self.qemu = tool_qemu("qemu-system-" + self.arch)
+        self.hostfwd = HOSTFWD_PORT + index          # each platform's own host port
+        self.slow = {"x86_64-pc": 1, "aarch64-virt": 2, "aarch64-rpi3": 3}.get(name, 2)   # TCG speed
+        self.smp = 4 if self.machine == "rpi3" else 2   # the Pi always has 4 cores
+        self.net = self.machine != "rpi3"                # QEMU's raspi3b has no network device
+        self.power_button = self.machine in ("pc", "virt")
+        self.kernel = os.path.join(self.out, "kernel.bin" if self.arch == "x86_64" else "Image")
+
+    def exit_status(self, code):
+        """QEMU's exit status after MOS's test-harness exit with `code`."""
+        return code * 2 + 1 if self.arch == "x86_64" else code   # isa-debug-exit / semihosting
+
+    def make(self):
+        return subprocess.run(["make", "-s", "-j8", "ARCH=" + self.arch, "MACHINE=" + self.machine,
+                               "BUILD=" + self.build_type, "image", "test-image"],
+                              cwd=ROOT, capture_output=True, text=True)
+
+    def qemu_cmd(self, img, serial="stdio", smp=None, mem=None, net=True, fwd=False, qmp=None, test=False, extra=()):
+        """Headless QEMU running `img`, console on `serial`; `test` asks the kernel for its self-tests
+        where the image cannot (QEMU loading the kernel directly)."""
+        smp = smp or self.smp
+        if self.machine == "pc":
+            cmd = [self.qemu, "-machine", "pc", "-cpu", SECURE_CPU, "-smp", str(smp), "-m", mem or "512M",
+                   "-drive", "file=%s,format=raw,if=ide" % img, "-serial", serial,
+                   "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"]
+            nic = "e1000"
+        elif self.machine == "virt":
+            # the test boot runs on an ARMv8.2 core (PAN, like SECURE_CPU's SMAP on x86), the rest
+            # on the Cortex-A53 that the Raspberry Pi 3 has (ARMv8.0, no PAN: the fallback path)
+            cpu = "cortex-a76" if test else "cortex-a53"
+            cmd = [self.qemu, "-M", "virt", "-cpu", cpu, "-smp", str(smp), "-m", mem or "512M",
+                   "-nodefaults", "-semihosting", "-serial", serial, "-global", "virtio-mmio.force-legacy=false",
+                   "-kernel", self.kernel, "-drive", "file=%s,format=raw,if=none,id=d0" % img,
+                   "-device", "virtio-blk-device,drive=d0", "-device", "ramfb",
+                   "-device", "virtio-keyboard-device", "-device", "virtio-tablet-device"]
+            nic = "virtio-net-device"
+        elif self.machine == "rpi3":
+            cmd = [self.qemu, "-M", "raspi3b", "-nodefaults", "-semihosting", "-kernel", self.kernel,
+                   "-dtb", os.path.join(self.out, "rpi3.dtb"), "-serial", "null", "-serial", serial,
+                   "-drive", "file=%s,if=sd,format=raw" % img,
+                   "-device", "usb-hub,bus=usb-bus.0,port=1", "-device", "usb-kbd,port=1.1", "-device", "usb-tablet,port=1.2"]
+            nic = None
+        else:
+            raise ValueError(self.name)
+        cmd += ["-display", "none", "-monitor", "none", "-no-reboot"]
+        if test and self.arch != "x86_64":
+            cmd += ["-append", "test"]
+        if nic and net:
+            user = "user,id=n0" + (",hostfwd=tcp:127.0.0.1:%d-:7" % self.hostfwd if fwd else "")   # host port -> guest 7
+            cmd += ["-netdev", user, "-device", nic + ",netdev=n0"]
+        elif self.machine == "pc":
+            cmd += ["-nic", "none"]
+        if qmp:
+            cmd += ["-qmp", "unix:%s,server,nowait" % qmp]
+        return cmd + list(extra)
+
+
+def qmp_command(path, command):
     import json
     import socket
-    src = os.path.join(build, "mos.img")
-    if not os.path.exists(src):
+    q = socket.socket(socket.AF_UNIX)
+    q.connect(path)
+    f = q.makefile("rw")
+    f.readline()
+    for c in ({"execute": "qmp_capabilities"}, {"execute": command}):
+        f.write(json.dumps(c) + "\n")
+        f.flush()
+        f.readline()
+    q.close()
+
+
+def run_test_boot(plat, results, smp=4, mem="1024M"):
+    """The test image's boot on platforms without variant boots: the kernel runs its self-test
+    suites, then the user-space ones, and ends QEMU through the test-harness exit."""
+    img = os.path.join(WORK, "%s-test.img" % plat.name)
+    shutil.copyfile(plat.test_image, img)
+    log_path = os.path.join(WORK, "serial-%s.log" % plat.name)
+    t0 = time.time()
+    with open(log_path, "wb") as log:
+        try:
+            p = subprocess.run(plat.qemu_cmd(img, serial="stdio", smp=smp, mem=mem, test=True),
+                               stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, timeout=HARD_LIMIT)
+            code = p.returncode
+        except subprocess.TimeoutExpired:
+            code = "timeout"
+    text = open(log_path, errors="replace").read()
+    shutil.copyfile(log_path, os.path.join(plat.pout, "serial-test.log"))
+    for m in re.finditer(r"^(KTEST|UTEST|PTEST|GTEST) (\S+) (PASS|FAIL)", text, re.M):
+        sub = {"KTEST": "kernel", "PTEST": "process"}.get(m.group(1), "user")
+        results.append(Result(m.group(2), sub, m.group(3) == "PASS",
+                              "" if m.group(3) == "PASS" else "see %s/serial-test.log" % os.path.relpath(plat.pout, ROOT)))
+    panic = re.search(r"KERNEL PANIC: (.*)", text)
+    ok = code == plat.exit_status(0) and "KTEST-DONE" in text and not panic
+    stages = ", ".join(re.findall(r"KTEST-STAGE (\S+ pass=\d+ fail=\d+)", text))
+    detail = "%.1fs, exit %s; %s" % (time.time() - t0, code, stages)
+    if panic:
+        detail += ", panic: " + panic.group(1).strip()
+    results.append(Result("boot-test", "boot", ok, detail))
+
+
+def run_power_sessions(plat, results):
+    """`reboot` must reset the machine (with -no-reboot QEMU then exits with status 0), and the
+    power button (QMP system_powerdown: ACPI on a PC, the GPIO key on virt) must shut MOS down
+    in an orderly way (sync, then the test-harness exit)."""
+    if not os.path.exists(plat.image):
         return
-    for case in ("reboot", "button"):
-        img = os.path.join(WORK, "mos-power.img")
-        shutil.copyfile(src, img)
-        qmp_path = "/tmp/mos-qmp-%d-power.sock" % os.getpid()
+    cases = ("reboot", "button") if plat.power_button else ("reboot",)
+    for case in cases:
+        img = os.path.join(WORK, "%s-power.img" % plat.name)
+        shutil.copyfile(plat.image, img)
+        qmp_path = "/tmp/mos-qmp-%d-%s-power.sock" % (os.getpid(), plat.name)
         if os.path.exists(qmp_path):
             os.remove(qmp_path)
-        cmd = ["qemu-system-x86_64", "-machine", "pc", "-cpu", SECURE_CPU, "-smp", "2", "-m", "512M",
-               "-drive", "file=%s,format=raw,if=ide" % img, "-serial", "stdio", "-display", "none",
-               "-no-reboot", "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04", "-nic", "none",
-               "-qmp", "unix:%s,server,nowait" % qmp_path]
-        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        buf = bytearray()
-        lock = threading.Lock()
-
-        def reader():
-            while True:
-                b = p.stdout.read1(4096)
-                if not b:
-                    break
-                with lock:
-                    buf.extend(b)
-
-        threading.Thread(target=reader, daemon=True).start()
-
-        def text():
-            with lock:
-                return ANSI.sub("", buf.decode("utf-8", "replace")).replace("\r", "")
-
-        def wait_for(s, timeout=30):
-            t0 = time.time()
-            while time.time() - t0 < timeout:
-                if s in text():
-                    return True
-                time.sleep(0.1)
-            return False
-
-        def send_line(s):
-            p.stdin.write((s + "\r").encode())
-            p.stdin.flush()
-
-        booted = console_login(send_line, wait_for)
+        con = Console(plat.qemu_cmd(img, net=False, qmp=qmp_path))
+        booted = console_login(con.send_line, con.wait_for, slow=plat.slow)
         detail = ""
         if case == "reboot":
             if booted:
-                send_line("reboot")
-            want, name = 0, "acpi_reboot"
+                con.send_line("reboot")
+            want, name = 0, "reboot"
         else:
-            want, name = 1, "acpi_power_button"
+            want, name = plat.exit_status(0), "power_button"
             if booted:
                 try:
-                    q = socket.socket(socket.AF_UNIX)
-                    q.connect(qmp_path)
-                    f = q.makefile("rw")
-                    f.readline()
-                    for c in ({"execute": "qmp_capabilities"}, {"execute": "system_powerdown"}):
-                        f.write(json.dumps(c) + "\n")
-                        f.flush()
-                        f.readline()
-                    q.close()
+                    qmp_command(qmp_path, "system_powerdown")
                 except (OSError, ValueError) as e:
                     detail = "QMP: %s" % e
-        try:
-            code = p.wait(timeout=30)
-        except subprocess.TimeoutExpired:
-            p.kill()
-            p.wait()
-            code = None
-        out = text()
+        code = con.wait(30 * plat.slow)
+        out = con.text()
         ok = booted and code == want
         if case == "reboot":
             ok = ok and "reboot requested" in out
@@ -485,23 +626,24 @@ def run_power_sessions(build, results):
             ok = ok and "power button enabled" in out and "power button: shutting down" in out
         if not ok:
             detail = (detail + " qemu exit %s; " % code + repr(out[-300:])).strip()
-        results.append(Result(name, "shell", ok, detail))
+        results.append(Result(name, "power", ok, detail))
         if os.path.exists(qmp_path):
             os.remove(qmp_path)
 
 
-def run_crash_recovery(build, results):
+def run_crash_recovery(plat, results):
     """Power-cut test: QEMU is killed while the shell copies, renames and deletes files.
     After every cut, (1) the host tool recovers a copy of the disk (journal replay with the
     same core code) and checks it, (2) MOS boots the crashed disk itself: it must replay,
     find no inconsistency and reach the shell prompt."""
-    src = os.path.join(build, "mos.img")
-    img = os.path.join(WORK, "mos-crash.img")
-    snap = os.path.join(WORK, "mos-crash-snapshot.img")
-    tool = os.path.join(build, "host", "mosfs")
-    if not os.path.exists(src) or not os.path.exists(tool):
+    img = os.path.join(WORK, "%s-crash.img" % plat.name)
+    snap = os.path.join(WORK, "%s-crash-snapshot.img" % plat.name)
+    tool = os.path.join(ROOT, "build", "host", "mosfs")
+    if not os.path.exists(plat.image) or not os.path.exists(tool):
+        results.append(Result("crash-setup", "fs", False, "image or build/host/mosfs missing"))
         return
-    shutil.copyfile(src, img)
+    shutil.copyfile(plat.image, img)
+    offset = mosfs_offset(img)
     full_log = []
 
     def work(i):
@@ -512,35 +654,9 @@ def run_crash_recovery(build, results):
 
     delays = (0.5, 1.5, 3.0, 6.5, None)   # None: final verification boot only
     for rnd, delay in enumerate(delays):
-        cmd = ["qemu-system-x86_64", "-machine", "pc", "-smp", "2", "-m", "512M",
-               "-drive", "file=%s,format=raw,if=ide" % img, "-serial", "stdio", "-display", "none",
-               "-no-reboot", "-netdev", "user,id=n0", "-device", "e1000,netdev=n0"]
-        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        buf = bytearray()
-
-        def reader():
-            while True:
-                b = p.stdout.read1(4096) if hasattr(p.stdout, "read1") else p.stdout.read(1)
-                if not b:
-                    break
-                buf.extend(b)
-
-        threading.Thread(target=reader, daemon=True).start()
-
-        def wait_buf(s, timeout):
-            t0 = time.time()
-            while time.time() - t0 < timeout:
-                if s.encode() in buf:
-                    return True
-                time.sleep(0.1)
-            return False
-
-        def send_line(s):
-            p.stdin.write((s + "\r").encode())
-            p.stdin.flush()
-
-        logged_in = console_login(send_line, wait_buf)
-        log = buf.decode(errors="replace")
+        con = Console(plat.qemu_cmd(img))
+        logged_in = console_login(con.send_line, con.wait_for, slow=plat.slow)
+        log = con.text()
         if rnd > 0:   # this boot recovers from the previous power cut
             m = re.search(r"check after unclean shutdown: (\d+) problem", log)
             replay = re.search(r"journal replayed (\d+)", log)
@@ -549,71 +665,67 @@ def run_crash_recovery(build, results):
                                   "MOS: replayed %s transaction(s), check %s" %
                                   (replay.group(1) if replay else "0", m.group(1) + " problem(s)" if m else "skipped (clean)")))
         if delay is not None and logged_in:
-            p.stdin.write((work(rnd) + "\r").encode())
-            p.stdin.flush()
-            time.sleep(delay)
-        p.kill()   # power cut
-        p.wait()
-        full_log.append(buf.decode(errors="replace"))
+            con.send_line(work(rnd))
+            time.sleep(delay * plat.slow)
+        con.kill()   # power cut
+        full_log.append(con.text())
         if delay is None:
             break
         shutil.copyfile(img, snap)
-        r = subprocess.run([tool, "--offset", str(MOSFS_OFFSET), "check", snap], capture_output=True, text=True)
+        r = subprocess.run([tool, "--offset", str(offset), "check", snap], capture_output=True, text=True)
         results.append(Result("crash_host_recovery_%d" % (rnd + 1), "fs", r.returncode == 0,
                               "cut after %.1fs: %s" % (delay, (r.stdout + r.stderr).strip().replace("\n", "; ")[-160:])))
-    open(os.path.join(build, "crash-recovery.log"), "w").write("\n----\n".join(full_log))
+    open(os.path.join(plat.pout, "crash-recovery.log"), "w").write("\n----\n".join(full_log))
 
 
-def run_shell_session(build, results):
+def usb_stick(path):
+    """A 16 MiB FAT16 USB stick with /NOTE.TXT."""
+    note = path + ".txt"
+    open(note, "w").write("hello-from-usb-stick\n")
+    subprocess.run([sys.executable, "tools/mkfat.py", path + ".fat", "16384", "2048", "/NOTE.TXT=" + note],
+                   cwd=ROOT, check=True, capture_output=True)
+    subprocess.run([sys.executable, "tools/mkdisk.py", "--out", path, "--size-mb", "16", "--part", "06:%s.fat:16384" % path],
+                   cwd=ROOT, check=True, capture_output=True)
+
+
+def run_shell_session(plat, results):
     """Boot the normal image, drive /bin/sh over the serial console, check outputs."""
-    src = os.path.join(build, "mos.img")
-    img = os.path.join(WORK, "mos-shelltest.img")
-    if not os.path.exists(src):
+    img = os.path.join(WORK, "%s-shell.img" % plat.name)
+    if not os.path.exists(plat.image):
         results.append(Result("shell-image", "shell", False, "mos.img missing"))
         return
-    shutil.copyfile(src, img)
-    cmd = ["qemu-system-x86_64", "-machine", "pc", "-cpu", SECURE_CPU, "-smp", "2", "-m", "512M",
-           "-drive", "file=%s,format=raw,if=ide" % img, "-serial", "stdio", "-display", "none",
-           "-no-reboot", "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04",
-           "-netdev", "user,id=n0,hostfwd=tcp:127.0.0.1:%d-:7" % HOSTFWD_PORT, "-device", "e1000,netdev=n0"]
-    servers = start_host_servers()
-    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    buf = bytearray()
-    lock = threading.Lock()
+    shutil.copyfile(plat.image, img)
+    extra = []
+    if plat.machine == "rpi3":   # a USB stick behind the hub (DWC2 bulk transfers)
+        stick = os.path.join(WORK, "%s-stick.img" % plat.name)
+        usb_stick(stick)
+        extra = ["-drive", "if=none,id=stick,format=raw,file=%s" % stick, "-device", "usb-storage,drive=stick,port=1.3"]
+    if plat.net:
+        start_host_servers()
+    con = Console(plat.qemu_cmd(img, fwd=True, extra=extra))
+    text, wait_for, send_line = con.text, con.wait_for, con.send_line
+    slow = plat.slow
 
-    def reader():
-        while True:
-            b = p.stdout.read1(4096) if hasattr(p.stdout, "read1") else p.stdout.read(1)
-            if not b:
-                break
-            with lock:
-                buf.extend(b)
-
-    threading.Thread(target=reader, daemon=True).start()
-
-    def text():
-        with lock:
-            return ANSI.sub("", buf.decode("utf-8", "replace")).replace("\r", "")
-
-    def wait_for(s, timeout=30):
-        t0 = time.time()
-        while time.time() - t0 < timeout:
-            if s in text():
-                return True
-            time.sleep(0.1)
-        return False
-
-    def send_line(s):
-        p.stdin.write((s + "\r").encode())
-        p.stdin.flush()
-
-    booted = console_login(send_line, lambda s, t: wait_for(s, t))
+    booted = console_login(send_line, wait_for, slow=slow)
     results.append(Result("console_login_root", "accounts", booted, "" if booted else text()[-300:]))
     # Kernel log lines share the serial console; let DHCP finish so its message cannot land
     # inside a command's output (the network commands need the address anyway).
-    wait_for("[dhcp]", 15)
-    wait_for("[ipv6] global address", 10)
+    if plat.net:
+        wait_for("[dhcp]", 15 * slow)
+        wait_for("[ipv6] global address", 10 * slow)
     results.append(Result("shell_prompt", "shell", booted, "" if booted else text()[-300:]))
+    boot_log = text()
+    if plat.machine == "rpi3":   # Pi hardware as QEMU models it
+        for name, ok, detail in [
+            ("rpi3_irq_bcm2836", "BCM2836 local controller" in boot_log, "BCM2836/2835 interrupt controllers"),
+            ("rpi3_smp", "[smp] 4 CPU(s) online" in boot_log, "4 cores via the spin table"),
+            ("rpi3_framebuffer", "[boot] framebuffer" in boot_log, "mailbox framebuffer"),
+            ("rpi3_sdhci_root", "root file system on mmcblk0p2" in boot_log, "SD card root (SDHCI)"),
+            ("rpi3_usb_hub", "hub with 8 port(s)" in boot_log, "DWC2 root port, hub"),
+            ("rpi3_usb_hid", "HID keyboard" in boot_log and "HID tablet" in boot_log, "keyboard and tablet behind the hub"),
+            ("rpi3_usb_storage", "[block] usb0p1" in boot_log, "USB stick partitions read through DWC2 bulk transfers"),
+        ]:
+            results.append(Result(name, "hardware", booted and ok, detail))
     # (command, expected substring in the output that follows)
     script = [
         ("echo hello-from-mos", "hello-from-mos"),
@@ -626,7 +738,8 @@ def run_shell_session(build, results):
         ("export GREETING=hi; echo \"$GREETING there\" $?", "hi there 0"),
         ("nosuchcmd", "command not found"),
         ("uname -a", "MOS"),
-        ("cpuinfo", "CPUs:    2"),
+        ("uname -m", plat.arch),
+        ("cpuinfo", "CPUs:    %d" % plat.smp),
         ("free", "Mem:"),
         ("dmesg | head -n 2", "kernel starting"),
         ("ps", "sh"),
@@ -634,7 +747,7 @@ def run_shell_session(build, results):
         ("cat /proc/version", "MOS version"),
         ("grep MemTotal /proc/meminfo", "MemTotal:"),
         ("grep proc /proc/mounts", "proc /proc proc ro"),
-        ("grep -c processor /proc/cpuinfo", "\n2\n"),
+        ("grep -c processor /proc/cpuinfo", "\n%d\n" % plat.smp),
         ("head -n 1 /proc/self/status", "Name:\thead"),
         ("grep stack /proc/self/maps", "[stack]"),
         ("ls /proc", "self"),
@@ -642,6 +755,7 @@ def run_shell_session(build, results):
         ("export MOS_TEST=1; utest hello > /tmp/u.log; grep -c FAIL /tmp/u.log", "\n0\n"),
         # process model: fork/exec/signals run as a child of the shell; ^C sends SIGINT
         ("ptest > /tmp/p.log; grep -c FAIL /tmp/p.log", "\n0\n"),
+        ("cxxtest > /tmp/x.log; grep -c FAIL /tmp/x.log", "\n0\n"),
         ("kill -l", "15 SIGTERM"),
         # users and permissions (root shell; passwords typed at the prompts, not echoed)
         ("id", "uid=0(root) gid=0(root)"),
@@ -677,19 +791,25 @@ def run_shell_session(build, results):
         ("process", "said: message from child"),
         ("fileio", "fileio demo done"),
         ("memory", "mapped 8 MiB"),
-        # networking (QEMU user network: host is 10.0.2.2; peers started by start_host_servers)
-        ("ifconfig", "inet 10.0.2.15"),
-        ("ping -c 2 10.0.2.2", "2 received"),
-        ("ifconfig", "scope global (autoconf)"),
-        ("ping6 -c 2 fec0::2", "2 received"),
-        ("nslookup mos.test 10.0.2.2:%d" % DNS_PORT, "Address: 10.1.2.3"),
-        ("echo hello-tcp | nc 10.0.2.2 %d" % TCP_ECHO_PORT, "hello-tcp"),
-        ("udpsend 10.0.2.2 %d hi-udp" % UDP_ECHO_PORT, "hi-udp"),
-        ("tcp_client 10.0.2.2 %d sdk-tcp" % TCP_ECHO_PORT, "sdk-tcp"),
-        ("udp_echo client 10.0.2.2 %d sdk-udp" % UDP_ECHO_PORT, "udp echo reply: sdk-udp"),
-        ("nc 10.0.2.2 %d < /bin/sh > /tmp/sh.copy; cmp /bin/sh /tmp/sh.copy" % TCP_ECHO_PORT, "identical"),
-        ("nc -l 7 -e &", "["),
+        # the root file system keeps what is written to it
+        ("echo persist-%s > /root/p.txt; cat /root/p.txt" % plat.name, "persist-" + plat.name),
     ]
+    if plat.machine == "rpi3":
+        script += [("cat /mnt/usb0p1/NOTE.TXT", "hello-from-usb-stick")]
+    if plat.net:   # QEMU user network: host is 10.0.2.2; peers started by start_host_servers
+        script += [
+            ("ifconfig", "inet 10.0.2.15"),
+            ("ping -c 2 10.0.2.2", "2 received"),
+            ("ifconfig", "scope global (autoconf)"),
+            ("ping6 -c 2 fec0::2", "2 received"),
+            ("nslookup mos.test 10.0.2.2:%d" % DNS_PORT, "Address: 10.1.2.3"),
+            ("echo hello-tcp | nc 10.0.2.2 %d" % TCP_ECHO_PORT, "hello-tcp"),
+            ("udpsend 10.0.2.2 %d hi-udp" % UDP_ECHO_PORT, "hi-udp"),
+            ("tcp_client 10.0.2.2 %d sdk-tcp" % TCP_ECHO_PORT, "sdk-tcp"),
+            ("udp_echo client 10.0.2.2 %d sdk-udp" % UDP_ECHO_PORT, "udp echo reply: sdk-udp"),
+            ("nc 10.0.2.2 %d < /bin/sh > /tmp/sh.copy; cmp /bin/sh /tmp/sh.copy" % TCP_ECHO_PORT, "identical"),
+            ("nc -l 7 -e &", "["),
+        ]
     for step in script:
         c, expect = step[0], step[1]
         extra = step[2] if len(step) > 2 else None
@@ -698,23 +818,21 @@ def run_shell_session(build, results):
         if not booted:
             break
         mark = len(text())
-        p.stdin.write((c + "\r").encode())
-        p.stdin.flush()
+        send_line(c)
         t0 = time.time()
         ok = False
         if interrupt_after is not None:   # type ^C (or the given key) while the command runs
-            time.sleep(interrupt_after)
-            p.stdin.write(key)
-            p.stdin.flush()
+            time.sleep(interrupt_after * slow)
+            con.send(key)
         for prompt_text, answer in answers:   # answer interactive prompts (passwords...)
             t1 = time.time()
-            while time.time() - t1 < 15 and prompt_text not in text()[mark:]:
+            while time.time() - t1 < 15 * slow and prompt_text not in text()[mark:]:
                 time.sleep(0.1)
             mark2 = len(text())
             send_line(answer)
-            while len(text()) == mark2 and time.time() - t1 < 15:   # let the program read it
+            while len(text()) == mark2 and time.time() - t1 < 15 * slow:   # let the program read it
                 time.sleep(0.05)
-        while time.time() - t0 < (10 if interrupt_after is not None else 30):
+        while time.time() - t0 < (10 if interrupt_after is not None else 30) * slow:
             out = text()[mark:]
             # kernel log lines ("[net] ...") can land after the prompt; ignore them
             tail = "\n".join(l for l in out.rstrip().split("\n") if not l.startswith("[")).rstrip()
@@ -723,153 +841,37 @@ def run_shell_session(build, results):
                 break
             time.sleep(0.1)
         results.append(Result("sh: " + c, "shell", ok, "" if ok else repr(text()[mark:][-200:])))
-    if booted:
-        check_inbound_tcp(results)
-    p.stdin.write(b"poweroff 0\r")
-    p.stdin.flush()
-    try:
-        code = p.wait(timeout=20)
-    except subprocess.TimeoutExpired:
-        p.kill()
-        code = None
-    results.append(Result("shell_poweroff", "shell", code == 1, "qemu exit %s" % code))
-    open(os.path.join(build, "shell-session.log"), "w").write(text())
-
-
-A64_QEMU = os.path.expanduser("~/mos-tools/root/usr/bin/qemu-system-aarch64")
-
-
-def run_arm64(results):
-    """AArch64 port: the kernel test boot on QEMU virt, then the Raspberry Pi 3 model (raspi3b)
-    with the SD card root, a USB hub with keyboard, tablet and stick on DWC2, and a shell session."""
-    out = os.path.join(ROOT, "build", "aarch64-debug")
-    qemu = A64_QEMU if os.path.exists(A64_QEMU) else shutil.which("qemu-system-aarch64")
-    r = subprocess.run(["make", "-s", "-j8", "arm64", os.path.join("build", "aarch64-debug", "disk.img"),
-                        os.path.join("build", "aarch64-debug", "sd-qemu.img")], cwd=ROOT, capture_output=True, text=True)
-    if r.returncode != 0 or not qemu:
-        results.append(Result("arm64-build", "arm64", False, (r.stdout + r.stderr)[-400:] or "qemu-system-aarch64 missing"))
-        return
-    # 1. Kernel test suites on virt (4 cores, GICv2, virtio-mmio disk, network, ramfb, input).
-    disk = os.path.join(WORK, "arm-virt.img")
-    shutil.copyfile(os.path.join(out, "disk.img"), disk)
-    log_path = os.path.join(out, "serial-arm64-virt.log")
-    with open(log_path, "wb") as log:
-        try:
-            p = subprocess.run([qemu, "-M", "virt", "-cpu", "cortex-a53", "-smp", "4", "-m", "1024", "-nodefaults",
-                                "-display", "none", "-semihosting", "-serial", "stdio", "-monitor", "none",
-                                "-global", "virtio-mmio.force-legacy=false", "-kernel", os.path.join(out, "Image"),
-                                "-append", "test", "-drive", "file=%s,format=raw,if=none,id=d0" % disk,
-                                "-device", "virtio-blk-device,drive=d0", "-netdev", "user,id=n0",
-                                "-device", "virtio-net-device,netdev=n0", "-device", "ramfb",
-                                "-device", "virtio-keyboard-device", "-device", "virtio-tablet-device"],
-                               stdout=log, stderr=subprocess.STDOUT, timeout=600)
-            code = p.returncode
-        except subprocess.TimeoutExpired:
-            code = "timeout"
-    text = open(log_path, errors="replace").read()
-    for m in re.finditer(r"^(KTEST|UTEST|PTEST|GTEST) (\S+) (PASS|FAIL)", text, re.M):
-        results.append(Result(m.group(2) + "@arm64", "arm64", m.group(3) == "PASS", ""))
-    ok = code == 0 and "KTEST-DONE" in text and "KERNEL PANIC" not in text
-    stages = ", ".join(re.findall(r"KTEST-STAGE (\S+ pass=\d+ fail=\d+)", text))
-    results.append(Result("boot-arm64-virt", "arm64", ok, "exit %s; %s" % (code, stages)))
-
-    # 2. Raspberry Pi 3: built-in device tree, BCM interrupt controllers, mailbox framebuffer,
-    # SDHCI root file system, DWC2 USB. The mini UART console is QEMU's second serial port.
-    sd = os.path.join(WORK, "arm-sd.img")
-    stick = os.path.join(WORK, "arm-stick.img")
-    shutil.copyfile(os.path.join(out, "sd-qemu.img"), sd)
-    note = os.path.join(WORK, "usb-note.txt")
-    open(note, "w").write("hello-from-usb-stick\n")
-    subprocess.run([sys.executable, "tools/mkfat.py", stick + ".fat", "16384", "2048", "/NOTE.TXT=" + note],
-                   cwd=ROOT, check=True, capture_output=True)
-    subprocess.run([sys.executable, "tools/mkdisk.py", "--out", stick, "--size-mb", "16", "--part", "06:%s.fat:16384" % stick],
-                   cwd=ROOT, check=True, capture_output=True)
-    cmd = [qemu, "-M", "raspi3b", "-nodefaults", "-display", "none", "-monitor", "none",
-           "-kernel", os.path.join(out, "Image"), "-serial", "null", "-serial", "stdio",
-           "-drive", "file=%s,if=sd,format=raw" % sd,
-           "-device", "usb-hub,bus=usb-bus.0,port=1", "-device", "usb-kbd,port=1.1", "-device", "usb-tablet,port=1.2",
-           "-drive", "if=none,id=stick,format=raw,file=%s" % stick, "-device", "usb-storage,drive=stick,port=1.3"]
-    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    buf = bytearray()
-    lock = threading.Lock()
-
-    def reader():
-        while True:
-            b = p.stdout.read1(4096)
-            if not b:
-                break
-            with lock:
-                buf.extend(b)
-
-    threading.Thread(target=reader, daemon=True).start()
-
-    def txt():
-        with lock:
-            return ANSI.sub("", buf.decode("utf-8", "replace")).replace("\r", "")
-
-    def wait_for(s, timeout=30, start=0):
-        t0 = time.time()
-        while time.time() - t0 < timeout:
-            if s in txt()[start:]:
-                return True
-            time.sleep(0.1)
-        return False
-
-    def send_line(s):
-        p.stdin.write((s + "\n").encode())
-        p.stdin.flush()
-
-    try:
-        booted = console_login(send_line, lambda s, t: wait_for(s, t * 3))
-        boot_log = txt()
-        checks = [
-            ("rpi3_boot", booted and "MOS: boot OK" in boot_log, "MOS: boot OK"),
-            ("rpi3_irq_bcm2836", "BCM2836 local controller" in boot_log, "BCM2836/2835 interrupt controllers"),
-            ("rpi3_smp", "[smp] 4 CPU(s) online" in boot_log, "4 cores via the spin table"),
-            ("rpi3_framebuffer", "[boot] framebuffer" in boot_log, "mailbox framebuffer"),
-            ("rpi3_sdhci_root", "root file system on mmcblk0p1" in boot_log, "SD card root (SDHCI)"),
-            ("rpi3_usb_hub", "hub with 8 port(s)" in boot_log, "DWC2 root port, hub"),
-            ("rpi3_usb_hid", "HID keyboard" in boot_log and "HID tablet" in boot_log, "keyboard and tablet behind the hub"),
-            ("rpi3_usb_storage", "[block] usb0p1" in boot_log, "USB stick partitions read through DWC2 bulk transfers"),
-        ]
-        for name, ok, detail in checks:
-            results.append(Result(name, "arm64", ok, detail))
-        script = [
-            ("uname -a", "aarch64"),
-            ("cat /proc/cpuinfo | grep model", "Cortex-A53"),
-            ("echo arm-persist > /root/arm.txt; cat /root/arm.txt", "arm-persist"),
-            ("cat /mnt/usb0p1/NOTE.TXT", "hello-from-usb-stick"),
-        ]
-        for c, want in script:
-            mark = len(txt())
-            send_line(c)
-            wait_for("# ", 20, mark + len(c) + 1)
-            got = txt()[mark:]
-            got = got[got.find(c) + len(c):] if c in got else got   # past the echoed command line
-            results.append(Result("rpi3_shell: " + c, "arm64", booted and want in got and "not found" not in got,
-                                  got.strip()[-120:].replace("\n", " / ")))
-    finally:
-        p.kill()
-        p.wait()
-        with open(os.path.join(out, "serial-rpi3.log"), "w") as f:
-            f.write(txt())
+    if booted and plat.net:
+        check_inbound_tcp(results, plat.hostfwd)
+    send_line("poweroff 0")
+    code = con.wait(20 * slow)
+    results.append(Result("shell_poweroff", "shell", code == plat.exit_status(0), "qemu exit %s" % code))
+    open(os.path.join(plat.pout, "shell-session.log"), "w").write(text())
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--build", default="build/debug")
+    ap.add_argument("--platform", default="x86_64-pc",
+                    help="platform(s) to test, comma-separated, or 'all': %s" % ", ".join(Platform.ALL))
+    ap.add_argument("--build-type", default="debug", help="debug or release (build/<arch>-<type>)")
     ap.add_argument("--timeout", type=int, default=90, help="seconds without log output before a boot counts as hung")
-    ap.add_argument("--no-host", action="store_true")
-    ap.add_argument("--only", help="comma-separated parts to run (host, fsx, pc, q35, uefi, ramdisk, nvme, big, shell, crash, arm64)")
+    ap.add_argument("--no-host", action="store_true", help="skip the host-side tests")
+    ap.add_argument("--no-build", action="store_true", help="test what is built (no make)")
+    ap.add_argument("--only", help="comma-separated parts to run: host, fsx; on every platform test, shell, "
+                                   "power, crash; x86_64-pc variant chains pc, q35, uefi, ramdisk, nvme, big")
     a = ap.parse_args()
-    build = os.path.join(ROOT, a.build)
-    image = os.path.join(build, "mos-test.img")
+    names = Platform.ALL if a.platform == "all" else a.platform.split(",")
+    for n in names:
+        if n not in Platform.ALL:
+            ap.error("unknown platform %s (known: %s)" % (n, ", ".join(Platform.ALL)))
+    plats = [Platform(n, a.build_type, i) for i, n in enumerate(names)]
     uefi = os.path.exists(OVMF_CODE)
+    host_build = os.path.join("build", "host")
 
     # Independent parts run at the same time, each with its own results and disk image. The
     # boots within one chain share an image and depend on each other: the boot counter must
     # advance from one to the next, whatever disk controller the image is attached to.
-    def boot(img, label, results):
+    def boot(plat, img, label, results):
         smp, mem, timeout, cpu, variant = 2, "512M", a.timeout, "qemu64,+apic", label
         if label.startswith("smp"):   # 1 CPU without SMEP/SMAP/RDRAND (fallback paths), 4 CPUs with them
             smp, variant = int(label[3:]), None
@@ -887,72 +889,97 @@ def main():
                 run_qemu(img, smp, mem, timeout, os.path.join(WORK, log), [], results, label, variant=variant, cpu=cpu)
             finally:
                 if os.path.exists(os.path.join(WORK, log)):
-                    shutil.copyfile(os.path.join(WORK, log), os.path.join(build, log))
+                    shutil.copyfile(os.path.join(WORK, log), os.path.join(plat.pout, log))
 
-    def chain(name, labels, results):
+    def chain(plat, name, labels, results):
         img = os.path.join(WORK, "mos-test-%s.img" % name)
-        shutil.copyfile(image, img)
+        shutil.copyfile(plat.test_image, img)
         for label in labels:
-            boot(img, label, results)
+            boot(plat, img, label, results)
         if len(labels) == 1:   # a single boot: nothing to compare
             return
         counts = []
         for label in labels:
-            p = os.path.join(build, "serial-%s.log" % label)
+            p = os.path.join(plat.pout, "serial-%s.log" % label)
             m = re.search(r"PERSIST-COUNT (\d+)", open(p, errors="replace").read()) if os.path.exists(p) else None
             counts.append(int(m.group(1)) if m else None)
         ok = None not in counts and all(counts[i + 1] == counts[i] + 1 for i in range(len(counts) - 1))
         results.append(Result("disk_persistence_reboot_%s" % name, "fs", ok, "%s: boot counts %s" % (", ".join(labels), counts)))
 
+    # builds first, one after another (the platforms share the host tools and SDK headers)
+    failed_builds = []
+    pre = []
     global FSXTOOL
-    tool = os.path.join(a.build, "host", "fsxtool")
+    tool = os.path.join(host_build, "fsxtool")
     if subprocess.run(["make", "-s", tool], cwd=ROOT, capture_output=True).returncode == 0:
         FSXTOOL = os.path.join(ROOT, tool)
+    for plat in plats:
+        if a.no_build:
+            continue
+        r = plat.make()
+        if r.returncode != 0:
+            failed_builds.append(plat.name)
+            pre.append(Result("build@" + plat.name, "build", False, (r.stdout + r.stderr)[-600:]))
+        elif not plat.qemu:
+            failed_builds.append(plat.name)
+            pre.append(Result("qemu@" + plat.name, "build", False, "qemu-system-%s missing" % plat.arch))
+
     cpus = CpuBudget(min(12, max(2, (os.cpu_count() or 2) * 3 // 4)))
-    parts = []
+    parts = []   # (part, platform or None, function, CPUs)
     if not a.no_host and os.path.exists(os.path.join(ROOT, "tests", "host")):
-        parts.append(("host", lambda r: run_host_tests(a.build, r)))
+        parts.append(("host", None, lambda r: run_host_tests(host_build, r), 0))
     if not a.no_host:
-        parts.append(("fsx", run_fsx_tests))
-    parts.append(("pc", lambda r: chain("pc", ["smp1", "smp4", "virtio", "ahci"], r)))
-    parts.append(("q35", lambda r: chain("q35", ["e1000e", "q35"], r)))
-    if uefi:
-        parts.append(("uefi", lambda r: chain("uefi", ["uefi", "laptop"], r)))
-        parts.append(("ramdisk", lambda r: chain("ramdisk", ["ramdisk"], r)))
-        parts.append(("nvme", lambda r: chain("nvme", ["nvme", "nvme-reboot"], r)))
-    parts.append(("big", lambda r: chain("big", ["big"], r)))
-    parts.append(("shell", lambda r: run_shell_session(build, r)))
-    parts.append(("shell", lambda r: run_power_sessions(build, r)))
-    parts.append(("crash", lambda r: run_crash_recovery(build, r)))
-    parts.append(("arm64", run_arm64))
+        parts.append(("fsx", None, run_fsx_tests, 0))
+    for plat in plats:
+        if plat.name in failed_builds:
+            continue
+        if plat.name == "x86_64-pc":   # boots of the test image on many PC configurations
+            parts.append(("pc", plat, lambda r, p=plat: chain(p, "pc", ["smp1", "smp4", "virtio", "ahci"], r), 0))
+            parts.append(("q35", plat, lambda r, p=plat: chain(p, "q35", ["e1000e", "q35"], r), 0))
+            if uefi:
+                parts.append(("uefi", plat, lambda r, p=plat: chain(p, "uefi", ["uefi", "laptop"], r), 0))
+                parts.append(("ramdisk", plat, lambda r, p=plat: chain(p, "ramdisk", ["ramdisk"], r), 0))
+                parts.append(("nvme", plat, lambda r, p=plat: chain(p, "nvme", ["nvme", "nvme-reboot"], r), 0))
+            parts.append(("big", plat, lambda r, p=plat: chain(p, "big", ["big"], r), 0))
+        else:
+            parts.append(("test", plat, lambda r, p=plat: run_test_boot(p, r), 4))
+        parts.append(("shell", plat, lambda r, p=plat: run_shell_session(p, r), plat.smp))
+        parts.append(("power", plat, lambda r, p=plat: run_power_sessions(p, r), plat.smp))
+        parts.append(("crash", plat, lambda r, p=plat: run_crash_recovery(p, r), plat.smp))
     if a.only:
-        parts = [p for p in parts if p[0] in a.only.split(",")]
+        only = a.only.split(",")
+        parts = [p for p in parts if p[0] in only or (p[0] in ("pc", "q35", "uefi", "ramdisk", "nvme", "big") and "test" in only)]
     outcome = [[] for _ in parts]
 
     def run_part(i):
+        part, plat, fn, ncpu = parts[i]
         try:
-            with cpus.take({"shell": 2, "crash": 2, "arm64": 4}.get(parts[i][0], 0)):   # one 2-CPU machine each
-                parts[i][1](outcome[i])
+            with cpus.take(ncpu):
+                fn(outcome[i])
         except Exception as e:   # a crashed part is a failure, not a shorter report
-            outcome[i].append(Result("part-" + parts[i][0], "runner", False, repr(e)))
+            outcome[i].append(Result("part-" + part, "runner", False, repr(e)))
+        if plat:   # name@platform, and name@platform:variant for the PC's variant boots
+            for r in outcome[i]:
+                r.name = r.name.replace("@", "@%s:" % plat.name, 1) if "@" in r.name else r.name + "@" + plat.name
 
     threads = [threading.Thread(target=run_part, args=(i,)) for i in range(len(parts))]
     for t in threads:
         t.start()
     for t in threads:
         t.join()
-    results = [r for part in outcome for r in part]
+    results = pre + [r for part in outcome for r in part]
 
     passed = sum(r.ok for r in results)
     failed = len(results) - passed
-    lines = ["# MOS test report", "", "Generated %s" % time.strftime("%Y-%m-%d %H:%M:%S"), "",
+    lines = ["# MOS test report", "", "Generated %s; platforms: %s" % (time.strftime("%Y-%m-%d %H:%M:%S"), ", ".join(names)), "",
              "| Test | Subsystem | Result | Details |", "|---|---|---|---|"]
     for r in results:
         lines.append("| %s | %s | %s | %s |" % (r.name, r.subsystem, "PASS" if r.ok else "**FAIL**",
                                                r.details.replace("|", "/")))
     lines += ["", "**%d passed, %d failed**" % (passed, failed)]
     report = "\n".join(lines) + "\n"
-    open(os.path.join(build, "test-report.md"), "w").write(report)
+    os.makedirs(os.path.join(ROOT, "build"), exist_ok=True)
+    open(os.path.join(ROOT, "build", "test-report.md"), "w").write(report)
     for r in results:
         print("%-4s %-10s %s %s" % ("PASS" if r.ok else "FAIL", r.subsystem, r.name, r.details))
     print("%d passed, %d failed" % (passed, failed))

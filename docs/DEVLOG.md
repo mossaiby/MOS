@@ -329,3 +329,19 @@ The laptop's 14-inch 1080p panel made the 13 px UI text look thin and soft, and 
   USB core, PM watchdog reboot and power-off. `make rpi3-sd` builds a bootable SD card image.
 - **Tests:** runner part `arm64` (virt kernel tests; raspi3b with SD card, USB hub, keyboard,
   tablet and stick, shell commands over the mini UART).
+
+### Platforms as equals: `<arch>-<machine>`
+
+- **Build:** one `Makefile` for every platform, `make [ARCH=x86_64|aarch64] [MACHINE=pc|virt|rpi3]
+  <target>` with the same targets everywhere (`image`, `run`, `run-headless`, `debug`, `test`,
+  `sdk`, ...). Toolchains in `mk/arch/<arch>.mk`, images and QEMU machines in
+  `mk/platform/<arch>-<machine>.mk`. Output in `build/<arch>-<build>/[<machine>/]`.
+- **Sources:** arch code in `kernel/arch/<arch>`, `boot/<arch>`, `libc/arch/<arch>` (the x86
+  linker script, UART, RTC, PS/2 and BIOS stages moved there).
+- **SDK:** `sdk/lib/<arch>` with a `toolchain.conf`; `moscc --arch=aarch64`. The C++ runtime
+  (libc++, exceptions) now builds for AArch64 too.
+- **Parity:** `aarch64-virt` power button (PL061 GPIO key, QMP `system_powerdown`); PAN on
+  ARMv8.1+ cores (the SMAP counterpart) with a PXN/PAN kernel test; the test kernel command line
+  `test` on every ARM machine (the Pi test card carries `CMDLINE.TXT`); `uname -m`.
+- **Tests:** `tests/run_tests.py --platform <p>|all`; each platform runs the same test boot, shell
+  session, reboot, power button, power-cut recovery and (where there is a NIC) network tests.

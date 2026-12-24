@@ -22,6 +22,7 @@ namespace mm { bool arm_dirty_fault(uint64_t va); }
 namespace arch {
 
 FaultFixup g_fixup;
+bool g_pan_enabled;
 Cpu g_cpus[MAX_CPUS];
 int g_cpu_count = 1;
 const IrqChip* g_irqchip;
@@ -164,6 +165,10 @@ static bool handle_sync(InterruptFrame* f) {
             f->elr = g_fixup.resume_rip ? g_fixup.resume_rip : f->x[30];
             return true;
         }
+        // a permission fault on a user page while PSTATE.PAN was set: a kernel bug, as on x86 SMAP
+        if (!user && g_pan_enabled && (f->spsr & (1u << 22)) && esr_class(f) == 0x25 && (fsc & 0x3C) == 0x0C &&
+            far < USER_HALF_END)
+            kern::panic("PAN violation: kernel accessed user address %lx at pc %lx outside a user copy", far, f->elr);
         if (page_fault_hook && page_fault_hook(f, far)) return true;
     }
     if (user && user_fault_hook && user_fault_hook(f)) return true;
@@ -278,6 +283,19 @@ static void cpu_setup(int idx) {
     c->id = idx;
     c->mpidr = MOS_SYSREG_READ(mpidr_el1) & 0xFF00FFFFFFull;
     MOS_SYSREG_WRITE(tpidr_el1, c);
+    // PAN: SCTLR_EL1.SPAN = 0 sets PSTATE.PAN on every exception taken to EL1
+    bool pan = (MOS_SYSREG_READ(id_aa64mmfr1_el1) >> 20) & 0xF;
+    if (idx == 0) {
+        g_pan_enabled = pan;
+        uint64_t pfr0 = MOS_SYSREG_READ(id_aa64pfr0_el1);
+        LOG("cpu", "MIDR %08lx, PXN on, PAN %s, FP %s", MOS_SYSREG_READ(midr_el1), pan ? "on" : "unsupported (ARMv8.0)",
+            ((pfr0 >> 16) & 0xF) != 0xF ? "yes" : "no");
+    }
+    if (g_pan_enabled && pan) {
+        MOS_SYSREG_WRITE(sctlr_el1, MOS_SYSREG_READ(sctlr_el1) & ~(1ull << 23));
+        isb();
+        user_access_end();
+    }
 }
 
 void cpu_init_bsp() {
@@ -457,8 +475,6 @@ void reboot() {
     if (g_board == Board::RaspberryPi3) rpi_reboot();
     halt_forever();
 }
-
-bool power_button_init(void (*)()) { return false; }
 
 // QEMU semihosting SYS_EXIT (needs -semihosting); the exit status is code.
 void debug_exit(uint32_t code) {

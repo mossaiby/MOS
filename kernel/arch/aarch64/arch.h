@@ -30,9 +30,12 @@ static inline void dsb_sy() { asm volatile("dsb sy" ::: "memory"); }
 #define MOS_SYSREG_READ(name) ({ uint64_t _v; asm volatile("mrs %0, " #name : "=r"(_v)::"memory"); _v; })
 #define MOS_SYSREG_WRITE(name, v) asm volatile("msr " #name ", %0" ::"r"((uint64_t)(v)) : "memory")
 
-// Kernel-mode access to user memory needs nothing extra (PAN is not enabled).
-static inline void user_access_begin() {}
-static inline void user_access_end() {}
+// Privileged Access Never (ARMv8.1, the counterpart of x86 SMAP): with PSTATE.PAN set the kernel
+// faults on any access to a user page; the user-copy routines clear it around their accesses.
+// MSR PAN, #imm is written as an instruction word so the kernel still builds for ARMv8.0.
+extern bool g_pan_enabled;
+static inline void user_access_begin() { if (g_pan_enabled) asm volatile(".inst 0xd500409f" ::: "memory"); } // PAN = 0
+static inline void user_access_end() { if (g_pan_enabled) asm volatile(".inst 0xd500419f" ::: "memory"); }   // PAN = 1
 // Copies to or from user memory that survive a fault (see vectors.S); same contract as x86.
 extern "C" uint64_t arch_copy_user(void* dst, const void* src, size_t n);
 extern "C" uint64_t arch_load_user_u32(const volatile uint32_t* p, uint32_t* out);

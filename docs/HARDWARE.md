@@ -59,7 +59,7 @@ ways QEMU hides, so the bring-up added:
 
 ## Booting the laptop from a USB stick
 
-1. **Build:** run `make` in WSL. The result is `build/debug/mos.img`, a 64 MiB hybrid BIOS/UEFI image. Its BOOT.CFG sets `video=native` and `ramdisk=1`.
+1. **Build:** run `make` in WSL. The result is `build/x86_64-debug/pc/mos.img`, a 64 MiB hybrid BIOS/UEFI image. Its BOOT.CFG sets `video=native` and `ramdisk=1`.
 2. **Write the stick:** this erases the stick. In an elevated PowerShell, run:
    ```
    powershell -ExecutionPolicy Bypass -File scripts\write-usb.ps1
@@ -85,7 +85,7 @@ log and the console. When the text console takes the screen back, it replays the
 so the reason (for example a `[proc] compositor (pid 2): page fault at ...` line, or the
 compositor's own error message) appears just above. The text console accepts a login
 afterwards, and `dmesg` prints the whole ring. For a crash, the next two lines give the caller
-addresses (look them up with `addr2line -e build/debug/user/.../NAME.elf ADDR`) and the page
+addresses (look them up with `addr2line -e build/x86_64-debug/user/.../NAME.elf ADDR`) and the page
 walk of the faulting address.
 
 ## Not supported yet

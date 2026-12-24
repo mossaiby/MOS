@@ -8,5 +8,6 @@
 /sdk/include/
 /sdk/bin/mosfs
 /sdk/examples/*.mos
+/sdk/examples/*/
 __pycache__/
 /firmware/

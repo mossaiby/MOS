@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cstdio>
+#include <stdarg.h>
 #include <cerrno>
 
 namespace std {
@@ -33,6 +34,15 @@ MOS_ERROR_IMPL(runtime_error)
 #undef MOS_ERROR_IMPL
 
 void __throw_out_of_range(const char* w) { throw out_of_range(w); }
+// referenced by GCC's libsupc++ (eh_alloc) on some targets
+void __throw_out_of_range_fmt(const char* fmt, ...) {
+    char b[256];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(b, sizeof b, fmt, ap);
+    va_end(ap);
+    throw out_of_range(b);
+}
 void __throw_length_error(const char* w) { throw length_error(w); }
 void __throw_system_error(const char* w) { throw system_error(w); }
 void __throw_bad_function_call() { throw bad_function_call(); }

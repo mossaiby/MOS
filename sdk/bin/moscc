@@ -1,22 +1,79 @@
 #!/bin/sh
-# moscc: compile and link C programs for MOS.
-#   moscc hello.c -o hello.mos        compile + link a static MOS ELF64 executable
-#   moscc -c foo.c -o foo.o           compile only
-# Uses the host GCC in freestanding mode with the MOS headers, crt0, libc and linker script.
+# moscc / mosc++: compile and link programs for MOS (static ELF64 executables).
+#   moscc  [--arch=ARCH] hello.c -o hello.mos        C
+#   mosc++ [--arch=ARCH] hello.cpp -o hello.mos      C++ (exceptions, RTTI, MOS libc++ subset)
+#   moscc -c foo.c -o foo.o                          compile only
+# ARCH: x86_64 (default) or aarch64, or the MOS_ARCH environment variable. Each architecture's
+# libraries and toolchain description are in sdk/lib/<arch> (make ARCH=<arch> sdk).
 SDK=$(cd "$(dirname "$0")/.." && pwd)
-CC=${MOS_CC:-gcc}
-GCC_INC=$("$CC" -print-file-name=include)
-CFLAGS="-nostdinc -isystem $SDK/include -isystem $GCC_INC -fno-pic -fno-pie -fno-stack-protector -D__MOS__"
-link=1
+ARCH=${MOS_ARCH:-x86_64}
+case "$(basename "$0")" in *++) cxx=1 ;; *) cxx=${MOS_SDK_CXX_MODE:-0} ;; esac
+me=$(basename "$0")
+
+# --arch first (may appear anywhere)
 for a in "$@"; do
-    case "$a" in -c|-S|-E|-M|-MM) link=0 ;; esac
+    case "$a" in --arch=*) ARCH=${a#--arch=} ;; esac
 done
-if [ ! -f "$SDK/lib/libc.a" ]; then
-    echo "moscc: SDK not built ($SDK/lib/libc.a missing); run 'make sdk' in the MOS tree" >&2
+LIB="$SDK/lib/$ARCH"
+if [ ! -f "$LIB/toolchain.conf" ]; then
+    echo "$me: no SDK for '$ARCH' ($LIB missing); run 'make ARCH=$ARCH sdk' in the MOS tree" >&2
     exit 1
 fi
-if [ $link = 0 ]; then
-    exec "$CC" $CFLAGS "$@"
+. "$LIB/toolchain.conf"
+
+if [ $cxx = 1 ]; then
+    CC=${MOS_CXX:-$MOS_SDK_CXX}
+    LANGFLAGS="-std=c++20 -nostdinc++ -isystem $SDK/include/c++ -fno-threadsafe-statics"
+else
+    CC=${MOS_CC:-$MOS_SDK_CC}
+    LANGFLAGS=""
 fi
-exec "$CC" $CFLAGS -nostdlib -static -no-pie -Wl,-T,"$SDK/lib/mos.ld" -Wl,-z,max-page-size=0x1000 -Wl,--build-id=none \
-    "$SDK/lib/crt0.o" "$@" "$SDK/lib/libmosgui.a" "$SDK/lib/libc.a" -lgcc
+CFLAGS="$LANGFLAGS -nostdinc -isystem $SDK/include -isystem $MOS_SDK_CC_INC -fno-pic -fno-pie -fno-stack-protector -D__MOS__ $MOS_SDK_CFLAGS"
+
+# Split the command line: sources are compiled one by one, everything else is passed to the
+# compiler (options) or the linker (objects, archives, -l, -L, -Wl,).
+tmp=$(mktemp -d) || exit 1
+trap 'rm -rf "$tmp"' EXIT
+compile_only=0 out="" n=0
+set -f
+copts="" lopts="" inputs=""
+while [ $# -gt 0 ]; do
+    a=$1; shift
+    case "$a" in
+        --arch=*) ;;
+        -c|-S|-E|-M|-MM) compile_only=1; copts="$copts $a" ;;
+        -o) out=$1; shift ;;
+        -I|-D|-U|-include|-isystem|-MF|-MT|-MQ|-x) copts="$copts $a $1"; shift ;;
+        -L) lopts="$lopts -L $1"; shift ;;
+        -l*|-L*) lopts="$lopts $a" ;;
+        -Wl,*) lopts="$lopts $(echo "${a#-Wl,}" | tr ',' ' ')" ;;
+        -static|-nostdlib|-no-pie) ;;
+        -*) copts="$copts $a" ;;
+        *) inputs="$inputs $a" ;;
+    esac
+done
+
+if [ $compile_only = 1 ]; then
+    exec $CC $CFLAGS $copts ${out:+-o "$out"} $inputs
+fi
+
+objs=""
+for f in $inputs; do
+    case "$f" in
+        *.c|*.cc|*.cpp|*.cxx|*.C|*.S|*.s)
+            n=$((n + 1)); o="$tmp/$n.o"
+            $CC $CFLAGS $copts -c -o "$o" "$f" || exit 1
+            objs="$objs $o" ;;
+        *) objs="$objs $f" ;;
+    esac
+done
+[ -n "$objs" ] || { echo "$me: no input files" >&2; exit 2; }
+
+LD="$MOS_SDK_LD -nostdlib -static -z max-page-size=0x1000 --build-id=none $MOS_SDK_LDFLAGS -T $LIB/mos.ld"
+if [ $cxx = 1 ]; then
+    $LD --eh-frame-hdr -o "${out:-a.out}" "$LIB/crt0.o" $objs $lopts --start-group "$LIB/libc++.a" \
+        "$MOS_SDK_LIBSUPCXX" "$LIB/libmosgui.a" "$LIB/libc.a" "$MOS_SDK_LIBGCC_EH" "$MOS_SDK_LIBGCC" --end-group
+else
+    $LD -o "${out:-a.out}" "$LIB/crt0.o" $objs $lopts --start-group "$LIB/libmosgui.a" "$LIB/libc.a" \
+        "$MOS_SDK_LIBGCC" --end-group
+fi

@@ -1,5 +1,5 @@
 /* MOS boot protocol - shared between the loaders (BIOS stage2 in asm, UEFI loader in C)
- * and the kernel. Keep offsets in sync with boot/stage2.asm (BI_* constants).
+ * and the kernel. Keep offsets in sync with boot/x86_64/bios/stage2.asm (BI_* constants).
  * Version 1: BIOS stage 2. Version 2 adds rsdp (UEFI loader). Version 3 (UEFI loader) adds the
  * AP start-up page and the RAM disk; the kernel accepts all three. */
 #ifndef MOS_BOOTINFO_H

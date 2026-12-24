@@ -1,13 +1,17 @@
 #!/bin/sh
-# mosinstall: copy files into the MOSFS root partition of a MOS disk image.
+# mosinstall: copy files into the MOSFS root partition of a MOS disk image (any platform).
 #   mosinstall IMAGE HOSTFILE [MOS_PATH]     (default MOS_PATH: /bin/<name without .mos>)
 #   mosinstall IMAGE --ls [DIR]
-# The MOSFS partition starts at LBA 16384 (docs/BOOT.md).
+# The root partition is the MBR entry of type 0x4D.
 SDK=$(cd "$(dirname "$0")/.." && pwd)
 TOOL="$SDK/bin/mosfs"
-OFFSET=$((16384 * 512))
 [ $# -ge 2 ] || { echo "usage: mosinstall IMAGE HOSTFILE [MOS_PATH] | IMAGE --ls [DIR]" >&2; exit 2; }
 img=$1
+lba=$(od -An -tu1 -j446 -N64 -v "$img" | tr -s ' \n' '  ' | awk '{
+    for (i = 0; i < 4; i++) if ($(i*16 + 5) == 77) {
+        b = i*16 + 9; print $b + 256*$(b+1) + 65536*$(b+2) + 16777216*$(b+3); exit } }')
+[ -n "$lba" ] || { echo "mosinstall: $img has no MOSFS partition (MBR type 0x4D)" >&2; exit 1; }
+OFFSET=$((lba * 512))
 if [ "$2" = "--ls" ]; then
     exec "$TOOL" --offset $OFFSET ls "$img" "${3:-/}"
 fi

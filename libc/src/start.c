@@ -105,6 +105,7 @@ static void setup_tls(char** envp) {
     struct __mos_tcb* tcb = __mos_tls_init(mem);
     g_main_thread.tid = (int)__mos_syscall6(SYS_GETTID, 0, 0, 0, 0, 0, 0);
     tcb->thread = &g_main_thread;
+    { extern uintptr_t __stack_chk_guard; __stack_chk_guard ^= (uintptr_t)tcb; }
     __mos_syscall6(SYS_SET_TLS, (long)__mos_tp(tcb), 0, 0, 0, 0, 0);
 }
 
