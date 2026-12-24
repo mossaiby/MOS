@@ -16,6 +16,7 @@ documented limitations; **planned** = not implemented.
 | 6 Graphics & input | framebuffer, compositor, WM, PS/2, USB HID, apps | done |
 | 7 Networking | e1000, ARP/IPv4/ICMP/UDP/TCP, DHCP, DNS, sockets | done |
 | 8 Driver expansion | VirtIO, DMA, Linux driver adaptation, optimisation | plan items done: virtio-blk, virtio-net, ATA DMA, AHCI, xHCI + hubs, UEFI loader, copy-on-write fork, exec, POSIX signals, MOSFS journal + write-back cache, per-CPU scheduling, SMEP/SMAP, ASLR, user-space compositor + TrueType, users/login/permissions, Linux e1000e (82574L) adapted through a small compatibility layer; q35 machine supported. Phase complete; open: more real-hardware NICs |
+| 9 System interfaces | `/proc`, file-backed `mmap`, OOM killer, Unix domain sockets, `epoll`, ACPI reboot and power button, IPv6 basics | done (limitations below); next: IPv6 sockets, descriptor passing over Unix sockets, demand-paged file mappings |
 
 ## Definition-of-success checklist
 
@@ -49,9 +50,10 @@ documented limitations; **planned** = not implemented.
 - Storage: up to 8 requests in flight on virtio-blk and AHCI (NCQ), one per IDE channel; zero-copy DMA with bounce-buffer fallback; the MOSFS cache still issues its I/O synchronously from one thread at a time (no read-ahead); metadata journal with ordered data, 5 s write-back, no `fsync` yet.
 - GUI: user-space compositor without alpha blending or hardware cursor; TrueType without hinting/kerning; libmosgui single-threaded.
 - USB: UHCI and xHCI (several controllers) with hubs; HID and mass storage (bulk-only, xHCI only); no hot-plug, polling, no EHCI.
-- Network: no loopback, e1000e without offloads/jumbo frames, no IP fragmentation, in-order TCP reception only.
+- Network: no loopback, e1000e without offloads/jumbo frames, no IP fragmentation, in-order TCP reception only; IPv6 without sockets (ICMPv6, NDP and SLAAC only); Unix sockets without descriptor passing; `EPOLLET` approximate.
+- Memory: file mappings are read eagerly and `MAP_SHARED` pages reach the file only at `msync`/`munmap`/exit; the OOM killer acts on page faults (system calls get `ENOMEM`).
 - Boot: BIOS and UEFI (hybrid image); kernel image limited to ~1 MiB by the disk layout (LBA 64–2047); no Secure Boot.
-- Real hardware (see HARDWARE.md): no NVMe, I2C HID touchpads, Wi-Fi, USB NICs, GPU drivers or ACPI AML (battery, thermal, sleep); root file system from a USB stick or the loader's RAM copy.
+- Real hardware (see HARDWARE.md): no NVMe, I2C HID touchpads, Wi-Fi, USB NICs, GPU drivers or ACPI AML (battery, thermal, sleep, lid; the power button works only as a fixed-feature button); root file system from a USB stick or the loader's RAM copy.
 
 ## Phase 8 plan (next steps)
 

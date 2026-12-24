@@ -50,8 +50,8 @@ See [docs/SDK.md](docs/SDK.md) and the examples in [sdk/examples](sdk/examples).
 | Area | Status |
 |---|---|
 | Boot | Own MBR + stage 2: A20, E820, VBE 1024×768×32, long mode, MOS boot protocol |
-| Kernel | GDT/TSS/IDT, ACPI MADT, LAPIC/IOAPIC, APIC timer, SMP (tested with 4 CPUs) |
-| Memory | Bitmap PMM, 4-level paging, per-process address spaces, kernel heap, demand-paged user stacks |
+| Kernel | GDT/TSS/IDT, ACPI MADT, LAPIC/IOAPIC, APIC timer, SMP (tested with 4 CPUs); ACPI power-off, reboot and power button; `/proc` |
+| Memory | Bitmap PMM, 4-level paging, per-process address spaces, kernel heap, demand-paged user stacks, file-backed `mmap` with `msync`, OOM killer |
 | Processes | Preemptive priority scheduler, kernel/user threads, futexes, mutex/semaphore/condvar, ELF64 loader |
 | Syscalls | SYSCALL/SYSRET-style entry (iretq return) + `int 0x80`, validated user pointers |
 | Storage | ATA PIO (LBA48), MBR partitions, block cache, MOSFS (journal-ready format), host `mosfs` tool |
@@ -60,7 +60,7 @@ See [docs/SDK.md](docs/SDK.md) and the examples in [sdk/examples](sdk/examples).
 | Users | accounts in `/etc/passwd`, `/etc/group`, `/etc/shadow` (PBKDF2-HMAC-SHA256), graphical and console login, `su`, `passwd`, `id`, `chmod`, `chown`; Unix permissions enforced (owner/group/other, setuid/setgid, sticky `/tmp`) |
 | GUI | User-space compositor + window manager (ports, shared-memory surfaces), TrueType text (DejaVu Sans), decorated movable/resizable windows, desktop and task bar from `/etc/desktop.conf` and `~/.desktop.conf`, wallpaper images (PNG, JPEG, BMP, PPM decoders in libgui), terminal, files, editor, image viewer, system info, demo |
 | Input | PS/2 keyboard and mouse (wheel), USB (UHCI and xHCI, external hubs) with HID keyboard / mouse / tablet |
-| Network | e1000, e1000e (Linux driver adapted, GPL-2.0), virtio-net, ARP, IPv4, ICMP, UDP, TCP (retransmission, flow + congestion control), DHCP, DNS, BSD sockets |
+| Network | e1000, e1000e (Linux driver adapted, GPL-2.0), virtio-net, ARP, IPv4, ICMP, UDP, TCP (retransmission, flow + congestion control), DHCP, DNS, BSD sockets; IPv6 basics (link-local, SLAAC, neighbour discovery, `ping6`); Unix domain sockets; `epoll` |
 
 Details, limitations and plans: [docs/ROADMAP.md](docs/ROADMAP.md).
 Architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Test report: [docs/TEST_REPORT.md](docs/TEST_REPORT.md).

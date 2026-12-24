@@ -296,3 +296,20 @@ The laptop's 14-inch 1080p panel made the 13 px UI text look thin and soft, and 
 - **Still set aside:** the first MiB and the ACPI tables (needed for power-off).
 - **Test runner:** machines run from a native temporary directory. On `/mnt/d` every guest write
   went through Windows, which caused the time-outs seen after the runner became parallel.
+
+### /proc, file mappings, OOM killer, Unix sockets, epoll, ACPI power, IPv6
+
+- **Kernel:** `/proc` (meminfo, cpuinfo, uptime, version, mounts, stat, per-process status
+  and maps). `mmap` of files with `msync`; shared writable mappings write their dirty pages
+  back. An OOM killer frees memory for page faults by killing the largest process, with a
+  reserve the kernel keeps for itself.
+- **IPC:** Unix domain sockets (stream and datagram, path and abstract names,
+  `socketpair`) and `epoll`. `bind`, `connect`, `sendto`, `accept` and `recvfrom` now pass
+  address lengths, so the same calls serve `sockaddr_in` and `sockaddr_un`.
+- **Power:** `reboot` and the ACPI power button (an orderly shutdown: SIGTERM, a short wait,
+  sync, power off). ACPI mode is switched on only under a hypervisor.
+- **Network:** IPv6 basics: link-local address, duplicate address detection, neighbour
+  discovery, SLAAC from router advertisements, ICMPv6 echo and `ping6`. The e1000 and e1000e
+  now receive all multicast (neighbour discovery needs it; MLD is not implemented).
+- **Tests:** ptest checks Unix sockets, epoll, file mappings, the OOM killer, /proc and IPv6;
+  the runner reboots MOS from the shell and presses QEMU's power button over QMP.

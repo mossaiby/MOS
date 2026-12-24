@@ -198,6 +198,52 @@ always ready). All waiters share one queue with a generation counter: anything t
 make a descriptor ready calls `fs::poll_notify`, and each waiter rescans its set. The
 counter is read before the scan, so no change is lost. `select` is built on `poll` in libc.
 
+### epoll (`kernel/fs/epoll.cpp`)
+
+`epoll_create1`, `epoll_ctl` and `epoll_wait` keep an interest list (up to 1024
+descriptors) and wait on the same generation counter as `poll`. Level-triggered by
+default; `EPOLLONESHOT` disarms an entry after one report until `EPOLL_CTL_MOD`;
+`EPOLLET` is approximate (an entry is reported when it shows a ready bit it did not
+show at the previous report). An epoll descriptor is itself pollable, but adding one
+epoll set to another is refused (`EINVAL`). An entry is dropped when its descriptor is
+closed or now refers to another file.
+
+### /proc (`kernel/fs/procfs.cpp`)
+
+Text files generated when opened, so a reader sees one snapshot however it splits its
+reads: `meminfo`, `cpuinfo`, `uptime`, `version`, `mounts`, `stat`, and per process
+`/proc/<pid>/status` and `maps`; `/proc/self` is the caller's directory.
+
+### File-backed mmap (`kernel/proc/filemap.cpp`)
+
+`mmap` of a file reads the range in at once (no demand paging from files).
+`MAP_PRIVATE` mappings are private copies. Writable `MAP_SHARED` mappings remember
+their file; `msync`, `munmap` and process exit write the pages the CPU marked dirty back
+to it. Limitations: two processes mapping the same file share data only through the
+file (at those points), a `fork` child gets a private copy of a shared mapping, and
+`read`/`pread` of the file can see older data until the next write-back.
+
+### Out of memory
+
+The physical allocator keeps a reserve for the kernel (1/64 of memory, 1–16 MiB) that
+user page allocations may not take. When a page fault (demand paging, copy-on-write)
+cannot get a frame, the OOM killer kills the process with the most user pages (never
+init), waits for its memory to come back and retries the fault; if the faulting
+process is the largest, it is the one killed. The kill is logged (`[oom]` in the kernel
+log). Allocations made inside system calls fail with `ENOMEM` instead.
+
+### Power (`kernel/arch/x86_64/acpi.cpp`)
+
+`poweroff` (root or `wheel`) flushes the file systems and disks and enters S5 with the
+sleep type from the DSDT's `_S5` package. `reboot` does the same flushing, then tries
+the FADT reset register, the 8042 reset line, port 0xCF9 and finally a triple fault.
+The power button is handled when the FADT describes a fixed-feature button: MOS turns
+on ACPI mode through `SMI_CMD` if the firmware has not (only under a hypervisor; on
+real hardware legacy mode is left alone), masks all general-purpose events (there is
+no AML interpreter to answer them), enables only the button and routes the SCI. A press
+sends SIGTERM to every process, gives them up to two seconds, then powers off.
+Sleep states, lid, battery and thermal events need AML and are not supported.
+
 System call ABI (stable, see `include/mos/syscall.h`): `syscall` with RAX =
 number, arguments in RDI, RSI, RDX, R10, R8, R9; result in RAX, negative
 `MOS_E*` on error. The entry stub builds the same frame as interrupts and
