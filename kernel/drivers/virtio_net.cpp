@@ -86,12 +86,14 @@ static void vnet_irq(void* ctx) {
     }
 }
 
-static void probe(const dev::pci::Device* pd) {
+static void probe(const dev::virtio::Handle* h) {
+    char where[48];
+    dev::virtio::describe(h, where, sizeof where);
     auto* v = new VirtioNet();
-    if (!v || !v->dev.init(pd)) return;
+    if (!v || !v->dev.init(h)) return;
     uint64_t f = v->dev.negotiate(F_NET_MAC | F_NET_STATUS);
     if (!f || !v->dev.setup_queue(0, QSIZE, v->rxq) || !v->dev.setup_queue(1, QSIZE, v->txq)) {
-        LOG("virtio-net", "%02x:%02x.%u: initialisation failed", pd->bus, pd->slot, pd->func);
+        LOG("virtio-net", "%s: initialisation failed", where);
         v->dev.fail();
         return;
     }
@@ -113,21 +115,21 @@ static void probe(const dev::pci::Device* pd) {
     v->nif.poll = vnet_poll;
     v->nif.priv = v;
     v->nif.up = v->has_status ? (v->dev.cfg16(6) & 1) : true;
-    dev::pci::register_irq(*pd, vnet_irq, v);
+    dev::virtio::register_irq(h, vnet_irq, v);
     v->dev.driver_ok();
     v->rxq.kick();
     g_vnet[g_nvnet++] = v;
-    LOG("virtio-net", "%s: %02x:%02x:%02x:%02x:%02x:%02x, irq %u, link %s", v->nif.name, v->nif.mac[0],
-        v->nif.mac[1], v->nif.mac[2], v->nif.mac[3], v->nif.mac[4], v->nif.mac[5], pd->irq_line,
+    LOG("virtio-net", "%s: %02x:%02x:%02x:%02x:%02x:%02x, %s, link %s", v->nif.name, v->nif.mac[0],
+        v->nif.mac[1], v->nif.mac[2], v->nif.mac[3], v->nif.mac[4], v->nif.mac[5], where,
         v->nif.up ? "up" : "down");
     register_netif(&v->nif);
 }
 
 void virtio_net_init() {
     for (int i = 0; g_nvnet < 2; i++) {
-        const dev::pci::Device* pd = find(TYPE_NET, i);
-        if (!pd) break;
-        probe(pd);
+        const dev::virtio::Handle* h = find(TYPE_NET, i);
+        if (!h) break;
+        probe(h);
     }
 }
 

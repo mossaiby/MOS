@@ -27,11 +27,25 @@ struct __mos_tcb {
 };
 _Static_assert(__builtin_offsetof(struct __mos_tcb, stack_guard) == 0x28, "stack guard offset");
 
+/* The thread pointer the kernel installs (SYS_SET_TLS). x86-64: the TCB itself (%fs:0).
+ * AArch64 (TLS variant I): TPIDR_EL0 points at a 16-byte header followed by the TLS block;
+ * the header is the last 16 bytes of the TCB, so tp = tcb + 48. */
+#if defined(__aarch64__)
+#define __MOS_TP_OFFSET 48
+static inline struct __mos_tcb* __mos_tcb_self(void) {
+    uintptr_t tp;
+    __asm__ volatile("mrs %0, tpidr_el0" : "=r"(tp));
+    return (struct __mos_tcb*)(tp - __MOS_TP_OFFSET);
+}
+#else
+#define __MOS_TP_OFFSET 0
 static inline struct __mos_tcb* __mos_tcb_self(void) {
     struct __mos_tcb* t;
     __asm__("movq %%fs:0, %0" : "=r"(t));
     return t;
 }
+#endif
+static inline void* __mos_tp(struct __mos_tcb* t) { return (char*)t + __MOS_TP_OFFSET; }
 
 long __mos_ret(long r);                 /* set errno from a raw syscall result */
 size_t __mos_tls_alloc_size(void);

@@ -240,12 +240,14 @@ static int blk_write(BlockDevice* bd, uint64_t lba, uint32_t count, const void* 
     return finish(d, s);
 }
 
-static void probe(const pci::Device* pd) {
+static void probe(const virtio::Handle* h) {
+    char where[48];
+    virtio::describe(h, where, sizeof where);
     auto* d = new VirtioBlk();
-    if (!d || !d->dev.init(pd)) return;
+    if (!d || !d->dev.init(h)) return;
     uint64_t f = d->dev.negotiate(F_BLK_SEG_MAX | F_BLK_RO | F_BLK_FLUSH);
     if (!f || !d->dev.setup_queue(0, 256, d->q)) {
-        LOG("virtio-blk", "%02x:%02x.%u: initialisation failed", pd->bus, pd->slot, pd->func);
+        LOG("virtio-blk", "%s: initialisation failed", where);
         d->dev.fail();
         return;
     }
@@ -274,7 +276,7 @@ static void probe(const pci::Device* pd) {
         d->free_mask |= 1u << i;
         d->free_slots.up();
     }
-    pci::register_irq(*pd, blk_irq, d);
+    virtio::register_irq(h, blk_irq, d);
     d->dev.driver_ok();
     kern::ksnprintf(d->bd.name, sizeof d->bd.name, "vd%c", 'a' + g_ndisks);
     d->bd.sectors = d->dev.cfg64(0); // capacity in 512-byte sectors
@@ -282,17 +284,16 @@ static void probe(const pci::Device* pd) {
     d->bd.write = blk_write;
     d->bd.priv = d;
     g_disks[g_ndisks++] = d;
-    LOG("virtio-blk", "%s: %02x:%02x.%u irq %u, queue %u, %d slots x %u segments%s%s", d->bd.name, pd->bus,
-        pd->slot, pd->func, pd->irq_line, d->q.size(), d->nslots, d->seg_max, d->flush ? ", flush" : "",
+    LOG("virtio-blk", "%s: %s, queue %u, %d slots x %u segments%s%s", d->bd.name, where, d->q.size(), d->nslots, d->seg_max, d->flush ? ", flush" : "",
         d->readonly ? ", read-only" : "");
     block_register(&d->bd);
 }
 
 void virtio_blk_init() {
     for (int i = 0; g_ndisks < 4; i++) {
-        const pci::Device* pd = virtio::find(TYPE_BLOCK, i);
-        if (!pd) break;
-        probe(pd);
+        const virtio::Handle* h = virtio::find(TYPE_BLOCK, i);
+        if (!h) break;
+        probe(h);
     }
 }
 

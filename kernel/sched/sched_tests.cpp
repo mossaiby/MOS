@@ -124,15 +124,23 @@ KTEST("late", user_process_from_disk) {
 
 KTEST("late", user_fault_kills_process) {
     // A tiny ELF whose code dereferences a kernel address: must be killed, kernel survives.
+#if defined(__aarch64__)
+    static const uint8_t code[] = {0xE0, 0xFF, 0xFF, 0xD2,   // movz x0, #0xffff, lsl #48
+                                   0x00, 0x00, 0x40, 0xF9,   // ldr x0, [x0]
+                                   0x00, 0x00, 0x00, 0x14};  // b .
+    constexpr uint16_t machine = 183;                        // EM_AARCH64
+#else
     static const uint8_t code[] = {0x48, 0xB8, 0, 0, 0, 0, 0, 0x80, 0xFF, 0xFF, // mov rax, 0xFFFF800000000000
                                    0x48, 0x8B, 0x00,                          // mov rax, [rax]
                                    0xEB, 0xFE};                               // jmp $
+    constexpr uint16_t machine = 62;                         // EM_X86_64
+#endif
     static uint8_t elf[4096];
     memset(elf, 0, sizeof elf);
     // ELF header
     memcpy(elf, "\x7f" "ELF\x02\x01\x01", 7);
     *(uint16_t*)(elf + 16) = 2;      // ET_EXEC
-    *(uint16_t*)(elf + 18) = 62;     // x86-64
+    *(uint16_t*)(elf + 18) = machine;
     *(uint32_t*)(elf + 20) = 1;
     *(uint64_t*)(elf + 24) = 0x401000; // entry
     *(uint64_t*)(elf + 32) = 64;     // phoff
@@ -179,6 +187,7 @@ static bool run_program(const char* path, const char* const* argv, int* status, 
     return false;
 }
 
+#if !defined(__aarch64__)   // the C++ runtime (libc++/libsupc++) is not built for AArch64 yet
 KTEST("late", user_cxx_runtime) {
     const char* argv[] = {"cxxtest", nullptr};
     int status = -1;
@@ -187,6 +196,7 @@ KTEST("late", user_cxx_runtime) {
     KEXPECT(status == 0);
     return true;
 }
+#endif
 
 KTEST("late", user_fork_exec_signals) {
     const char* argv[] = {"ptest", nullptr};

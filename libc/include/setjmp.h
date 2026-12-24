@@ -4,7 +4,11 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-typedef unsigned long jmp_buf[8];
+#if defined(__aarch64__)
+typedef unsigned long jmp_buf[22];   /* x19-x30, sp, d8-d15 */
+#else
+typedef unsigned long jmp_buf[8];    /* rbx rbp r12-r15 rsp rip */
+#endif
 int setjmp(jmp_buf env) __attribute__((returns_twice));
 void longjmp(jmp_buf env, int val) __attribute__((noreturn));
 

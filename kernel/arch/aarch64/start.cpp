@@ -1,0 +1,206 @@
+// AArch64 boot: turn the device tree into the MOS boot info (memory map, RAM disk, flags),
+// set up the early console, then enter the generic kmain. Runs on the boot page tables:
+// only the 1 GiB of RAM holding the kernel is mapped (direct map), plus the kernel image.
+#include <mos/bootinfo.h>
+#include "arch/arch.h"
+#include "arch/aarch64/fdt.h"
+#include "arch/aarch64/platform.h"
+#include "mm/mm.h"
+#include "mos_common.h"
+
+extern "C" char __kernel_start[], __kernel_end[];
+extern "C" uint64_t boot_l2_k[512];
+extern "C" [[noreturn]] void kmain(uint64_t bootinfo);
+
+namespace arch {
+
+uint64_t g_dtb_phys;
+static mos_bootinfo g_bi;
+static mos_e820_entry g_map[128];
+static uint32_t g_map_n;
+
+namespace {
+
+struct Range { uint64_t base, end; };
+Range g_ram[16], g_resv[32];
+int g_ram_n, g_resv_n;
+
+void add_ram(uint64_t b, uint64_t s) {
+    if (s && g_ram_n < 16) g_ram[g_ram_n++] = {b, b + s};
+}
+void add_resv(uint64_t b, uint64_t e) {
+    if (e > b && g_resv_n < 32) g_resv[g_resv_n++] = {mm::align_down(b, mm::PAGE_SIZE), mm::align_up(e, mm::PAGE_SIZE)};
+}
+void add_entry(uint64_t b, uint64_t e, uint32_t type) {
+    if (e <= b || g_map_n >= 128) return;
+    g_map[g_map_n++] = {b, e - b, type, 1};
+}
+
+template <typename T> void sort(T* a, int n) {
+    for (int i = 1; i < n; i++)
+        for (int j = i; j > 0 && a[j].base < a[j - 1].base; j--) {
+            T t = a[j];
+            a[j] = a[j - 1];
+            a[j - 1] = t;
+        }
+}
+
+// RAM minus the reserved ranges -> usable entries; the reserved ranges -> reserved entries.
+void build_map() {
+    sort(g_ram, g_ram_n);
+    sort(g_resv, g_resv_n);
+    for (int i = 0; i < g_ram_n; i++) {
+        uint64_t cur = mm::align_up(g_ram[i].base, mm::PAGE_SIZE), end = mm::align_down(g_ram[i].end, mm::PAGE_SIZE);
+        for (int j = 0; j < g_resv_n && cur < end; j++) {
+            if (g_resv[j].end <= cur || g_resv[j].base >= end) continue;
+            add_entry(cur, g_resv[j].base, MOS_E820_USABLE);
+            if (g_resv[j].end > cur) cur = g_resv[j].end;
+        }
+        add_entry(cur, end, MOS_E820_USABLE);
+    }
+    for (int j = 0; j < g_resv_n; j++) add_entry(g_resv[j].base, g_resv[j].end, MOS_E820_RESERVED);
+}
+
+uint64_t prop_addr(const fdt::Node& n, const char* name, bool* ok) {
+    uint32_t len;
+    const void* p = fdt::prop(n, name, &len);
+    *ok = p && (len == 4 || len == 8);
+    return *ok ? fdt::cells(p, (int)(len / 4)) : 0;
+}
+
+bool has_word(const char* s, const char* w) {
+    size_t wl = strlen(w);
+    for (const char* p = s; *p;) {
+        while (*p == ' ') p++;
+        const char* e = p;
+        while (*e && *e != ' ') e++;
+        if ((size_t)(e - p) == wl && !memcmp(p, w, wl)) return true;
+        p = e;
+    }
+    return false;
+}
+
+void scan_memory() {
+    fdt::for_each_node(
+        [](const fdt::Node& n, void*) {
+            const char* t = (const char*)fdt::prop(n, "device_type");
+            if (n.depth == 1 && t && !strcmp(t, "memory")) {
+                uint64_t a, s;
+                for (int i = 0; fdt::reg(n, i, &a, &s); i++) add_ram(a, s);
+            }
+            // /reserved-memory children with a static address
+            if (n.depth == 2) {
+                fdt::Node parent = n;
+                parent.off = n.anc[1];
+                if (!strcmp(fdt::name(parent), "reserved-memory")) {
+                    uint64_t a, s;
+                    for (int i = 0; fdt::reg(n, i, &a, &s); i++) add_resv(a, a + s);
+                }
+            }
+            return true;
+        },
+        nullptr);
+    uint64_t a, s;
+    for (int i = 0; fdt::mem_reserve(i, &a, &s); i++) add_resv(a, a + s);
+}
+
+} // namespace
+
+// Map the early console's 2 MiB region as device memory at the top of the kernel image's
+// GiB (L2 slot 511 of the boot tables; vmm_init keeps it). Returns its virtual address.
+uint64_t early_device_map(uint64_t phys) {
+    constexpr uint64_t BLOCK_DEVICE = 0x0060000000000405ull;  // UXN | PXN | AF | idx 1 | block
+    boot_l2_k[511] = (phys & ~0x1FFFFFull) | BLOCK_DEVICE;
+    asm volatile("dsb ishst; isb" ::: "memory");
+    return 0xFFFFFFFFBFE00000ull + (phys & 0x1FFFFF);
+}
+
+// A second early device window (L2 slot 510) for firmware interfaces used while building the
+// boot info (fw_cfg, the Raspberry Pi mailbox). Gone once vmm_init switches page tables.
+uint64_t early_scratch_map(uint64_t phys) {
+    constexpr uint64_t BLOCK_DEVICE = 0x0060000000000405ull;
+    boot_l2_k[510] = (phys & ~0x1FFFFFull) | BLOCK_DEVICE;
+    asm volatile("dsb ishst; tlbi vmalle1; dsb ish; isb" ::: "memory");
+    return 0xFFFFFFFFBFC00000ull + (phys & 0x1FFFFF);
+}
+
+// Take `size` bytes of RAM (aligned) for a firmware-owned buffer, from the top of the highest
+// RAM bank, avoiding the reserved ranges; the range becomes reserved. Before build_map only.
+uint64_t platform_steal(uint64_t size, uint64_t align) {
+    size = mm::align_up(size, mm::PAGE_SIZE);
+    for (int i = g_ram_n - 1; i >= 0; i--) {
+        uint64_t top = g_ram[i].end;
+        for (int tries = 0; tries < 8; tries++) {
+            if (top < g_ram[i].base + size) break;
+            uint64_t b = mm::align_down(top - size, align);
+            if (b < g_ram[i].base) break;
+            int clash = -1;
+            for (int j = 0; j < g_resv_n; j++)
+                if (g_resv[j].base < b + size && g_resv[j].end > b) clash = j;
+            if (clash < 0) {
+                add_resv(b, b + size);
+                return b;
+            }
+            top = g_resv[clash].base;
+        }
+    }
+    return 0;
+}
+
+const char* boot_args() {
+    fdt::Node chosen;
+    if (!fdt::find_path("/chosen", &chosen)) return "";
+    const char* a = (const char*)fdt::prop(chosen, "bootargs");
+    return a ? a : "";
+}
+
+} // namespace arch
+
+extern "C" [[noreturn]] void arm_start(uint64_t dtb_phys) {
+    using namespace arch;
+    uint64_t base = mm::align_down(mm::g_kernel_phys, 0x40000000ull);
+    const void* dtb = nullptr;
+    if (dtb_phys >= base && dtb_phys + 64 <= mm::g_boot_map_end) dtb = mm::boot_phys_to_virt(dtb_phys);
+    if (!fdt::init(dtb)) {
+        // No device tree from the loader: QEMU raspi3b without -dtb, or a Pi SD card without
+        // the firmware's .dtb file. The built-in Pi 3 tree is the only sensible guess.
+        dtb = mos_rpi3_dtb;
+        dtb_phys = mm::kernel_virt_to_phys(mos_rpi3_dtb);
+        if (!fdt::init(dtb)) halt_forever();
+    }
+    g_dtb_phys = dtb_phys;
+    platform_detect();                        // which board; the early console
+    scan_memory();
+
+    uint64_t kstart = mm::g_kernel_phys, kend = kstart + (uint64_t)(__kernel_end - __kernel_start);
+    add_resv(kstart, kend);
+    add_resv(dtb_phys, dtb_phys + fdt::total_size());
+
+    g_bi.magic = MOS_BOOTINFO_MAGIC;
+    g_bi.version = MOS_BOOTINFO_VERSION;
+    g_bi.kernel_start = kstart;
+    g_bi.kernel_end = kend;
+    g_bi.firmware = MOS_FIRMWARE_DT;
+    fdt::Node chosen;
+    if (fdt::find_path("/chosen", &chosen)) {
+        bool ok1, ok2;
+        uint64_t rs = prop_addr(chosen, "linux,initrd-start", &ok1), re = prop_addr(chosen, "linux,initrd-end", &ok2);
+        if (ok1 && ok2 && re > rs) {
+            g_bi.ramdisk_addr = rs;
+            g_bi.ramdisk_size = re - rs;
+            add_resv(rs, re);
+        }
+        const char* args = (const char*)fdt::prop(chosen, "bootargs");
+        if (args && has_word(args, "test")) g_bi.flags |= MOS_BOOT_FLAG_TEST;
+    }
+    platform_boot_info(&g_bi);                // framebuffer, reserved firmware memory
+    build_map();
+    g_bi.mmap_count = g_map_n;
+    g_bi.mmap_entry_size = sizeof(mos_e820_entry);
+    g_bi.mmap_addr = (uint64_t)g_map;         // kmain copies through this pointer
+    kmain((uint64_t)&g_bi);
+}
+
+namespace arch {
+void platform_reserve(uint64_t base, uint64_t end) { add_resv(base, end); }
+}

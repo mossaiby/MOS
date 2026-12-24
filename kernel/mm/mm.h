@@ -23,8 +23,8 @@ inline uint64_t virt_to_phys_direct(const void* v) { return (uint64_t)v - DIRECT
 #if defined(__aarch64__)
 // The kernel image runs wherever the firmware loaded it; boot.S maps RAM from the 1 GiB-aligned
 // base below it into the direct map before the C++ code starts.
-extern uint64_t g_kernel_phys;     // physical address of KERNEL_VMA
-extern uint64_t g_boot_map_end;    // physical end of the boot direct map
+extern uint64_t g_kernel_phys asm("g_kernel_phys");    // physical address of KERNEL_VMA
+extern uint64_t g_boot_map_end asm("g_boot_map_end");   // physical end of the boot direct map
 inline uint64_t kernel_virt_to_phys(const void* v) { return (uint64_t)v - KERNEL_VMA + g_kernel_phys; }
 template <typename T = void>
 inline T* boot_phys_to_virt(uint64_t p) { return reinterpret_cast<T*>(p + DIRECT_MAP_BASE); }

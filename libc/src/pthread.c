@@ -4,6 +4,7 @@
 #include <string.h>
 #include <errno.h>
 #include <mos/mos.h>
+#include <mos/usys.h>
 #include "libc_internal.h"
 
 #define DEFAULT_STACK (256 * 1024)
@@ -14,7 +15,7 @@ static void thread_entry(void* arg) {
     struct __mos_thread* t = (struct __mos_thread*)arg;
     struct __mos_tcb* tcb = __mos_tls_init(t->tls_mem);
     tcb->thread = t;
-    mos_set_tls(tcb);
+    mos_set_tls(__mos_tp(tcb));
     pthread_exit(t->fn(t->arg));
 }
 
@@ -54,7 +55,7 @@ void pthread_exit(void* ret) {
         tcb->thread->ret = ret;
     }
     for (;;) {
-        __asm__ volatile("syscall" ::"a"(SYS_THREAD_EXIT), "D"(0) : "rcx", "r11", "memory");
+        __mos_syscall6(SYS_THREAD_EXIT, 0, 0, 0, 0, 0, 0);   /* no stack use after the stack is freed */
     }
 }
 

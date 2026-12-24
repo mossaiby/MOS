@@ -49,6 +49,7 @@ typedef struct __attribute__((packed)) {
 
 #define MOS_FIRMWARE_BIOS 0
 #define MOS_FIRMWARE_UEFI 1
+#define MOS_FIRMWARE_DT   2  /* device tree (ARM: QEMU virt, Raspberry Pi firmware) */
 
 #define MOS_BOOT_FLAG_TEST 1u
 

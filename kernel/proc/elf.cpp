@@ -1,4 +1,5 @@
 #include "proc/elf.h"
+#include "arch/arch.h"
 #include "core/log.h"
 #include "mos_common.h"
 #include <mos/syscall.h>
@@ -31,6 +32,7 @@ bool copy_to_space(mm::AddressSpace* as, uint64_t va, const void* src, size_t n)
         size_t chunk = mm::PAGE_SIZE - (va & (mm::PAGE_SIZE - 1));
         if (chunk > n) chunk = n;
         memcpy(mm::phys_to_virt(pa), s, chunk);
+        arch::sync_icache((uint64_t)mm::phys_to_virt(pa), chunk);
         s += chunk;
         va += chunk;
         n -= chunk;
@@ -43,7 +45,7 @@ int elf_load(mm::AddressSpace* as, const uint8_t* data, size_t len, ElfInfo* out
     auto* eh = (const Elf64Ehdr*)data;
     if (memcmp(eh->ident, "\x7f" "ELF", 4) || eh->ident[4] != 2 /*64-bit*/ || eh->ident[5] != 1 /*LE*/)
         return -MOS_ENOEXEC;
-    if (eh->machine != 62 /*x86-64*/ || (eh->type != 2 && eh->type != 3)) return -MOS_ENOEXEC;
+    if (eh->machine != arch::ELF_MACHINE || (eh->type != 2 && eh->type != 3)) return -MOS_ENOEXEC;
     if (eh->phentsize != sizeof(Elf64Phdr) || eh->phoff > len ||
         (uint64_t)eh->phnum * sizeof(Elf64Phdr) > len - eh->phoff) // no wrap-around
         return -MOS_ENOEXEC;

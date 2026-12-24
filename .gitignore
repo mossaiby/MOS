@@ -9,3 +9,4 @@
 /sdk/bin/mosfs
 /sdk/examples/*.mos
 __pycache__/
+/firmware/

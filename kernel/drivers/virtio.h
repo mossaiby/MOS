@@ -1,13 +1,21 @@
-// VirtIO 1.x over the modern PCI transport (virtio-v1.1 spec, sections 2 and 4.1) and
-// split virtqueues. Used by the virtio-blk and virtio-net drivers.
+// VirtIO 1.x over the modern PCI transport (virtio-v1.1 spec, section 4.1) or the
+// virtio-mmio version 2 transport (section 4.2, AArch64 device-tree machines), and split
+// virtqueues. Used by the virtio-blk and virtio-net drivers.
 //
-// Interrupts: MSI-X is left disabled, so devices raise legacy INTx (shared via
-// dev::pci::register_irq); reading the ISR register acknowledges them. Drivers also poll.
+// Interrupts: PCI devices raise legacy INTx (MSI-X is left disabled; shared via
+// dev::pci::register_irq) and reading the ISR register acknowledges them. MMIO devices have
+// their own interrupt line; read_isr() reads and acknowledges InterruptStatus. Drivers also poll.
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
-#include "drivers/pci.h"
 #include "core/spinlock.h"
+#if defined(__x86_64__)
+#define MOS_VIRTIO_PCI 1
+#include "drivers/pci.h"
+#else
+#define MOS_VIRTIO_PCI 0
+namespace dev::pci { struct Device; }
+#endif
 
 namespace dev::virtio {
 
@@ -68,14 +76,24 @@ private:
     volatile Desc* m_desc = nullptr;
     volatile Avail* m_avail = nullptr;
     volatile Used* m_used = nullptr;
-    volatile uint16_t* m_notify = nullptr;
+    volatile uint8_t* m_notify = nullptr;
+    bool m_notify32 = false;                       // MMIO QueueNotify takes 32-bit writes
     void** m_cookie = nullptr;
+};
+
+// A discovered virtio device, whichever transport it sits on.
+struct Handle {
+    enum Kind : uint8_t { PCI, MMIO } kind;
+    uint16_t type;                                 // TYPE_NET, TYPE_BLOCK...
+    const pci::Device* pci;                        // PCI
+    uint64_t mmio_phys;                            // MMIO: register window
+    int irq;                                       // MMIO: interrupt number
 };
 
 class Device {
 public:
-    // Locate the transport capabilities, reset the device and acknowledge it.
-    bool init(const pci::Device* pd);
+    // Locate the transport registers, reset the device and acknowledge it.
+    bool init(const Handle* h);
     // Offer `wanted` & device features (F_VERSION_1 is required). Returns the accepted set,
     // or 0 if the device rejected the negotiation.
     uint64_t negotiate(uint64_t wanted);
@@ -88,13 +106,20 @@ public:
     uint16_t num_queues() const;
     // Device-specific configuration space
     uint8_t cfg8(uint32_t off) const { return m_device[off]; }
+    void cfg_write8(uint32_t off, uint8_t v) { m_device[off] = v; }
     uint16_t cfg16(uint32_t off) const { return *(volatile uint16_t*)(m_device + off); }
     uint32_t cfg32(uint32_t off) const { return *(volatile uint32_t*)(m_device + off); }
     uint64_t cfg64(uint32_t off) const;
-    const pci::Device* pci() const { return m_pci; }
+    const Handle* handle() const { return m_handle; }
 
 private:
-    const pci::Device* m_pci = nullptr;
+    bool init_pci(const pci::Device* pd);
+    bool init_mmio(uint64_t phys);
+    bool mmio() const { return m_mmio != nullptr; }
+    uint8_t status() const;
+    void set_status(uint8_t st);
+    const Handle* m_handle = nullptr;
+    volatile uint8_t* m_mmio = nullptr;            // MMIO transport: the whole register window
     volatile uint8_t* m_common = nullptr;
     volatile uint8_t* m_isr = nullptr;
     volatile uint8_t* m_device = nullptr;
@@ -105,11 +130,16 @@ private:
 // PCI ids: transitional devices use 0x1000 + (type - 1) style ids, modern ones 0x1040 + type.
 constexpr uint16_t VENDOR = 0x1AF4;
 constexpr uint16_t TYPE_NET = 1, TYPE_BLOCK = 2;
-// n-th PCI function implementing device type `type` (transitional or modern id).
-const pci::Device* find(uint16_t type, int n = 0);
+// n-th device implementing type `type` (PCI functions first, then virtio-mmio windows).
+const Handle* find(uint16_t type, int n = 0);
+using IrqHandler = void (*)(void* ctx);
+bool register_irq(const Handle* h, IrqHandler fn, void* ctx);
+// "00:04.0 irq 11" or "mmio a003e00 irq 79", for log lines
+void describe(const Handle* h, char* buf, size_t len);
 
 } // namespace dev::virtio
 
 namespace dev {
+void virtio_input_init(); // virtio keyboard / mouse / tablet -> input layer
 void virtio_blk_init();   // registers vda, vdb, ... with the block layer
 }

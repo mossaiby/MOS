@@ -408,7 +408,7 @@ void on_tick(arch::InterruptFrame* frame) {
     if (cur == c->idle) c->idle_ticks++;
     else c->busy_ticks++;
     // A process being killed: terminate its threads when they are interrupted in user mode.
-    if ((frame->cs & 3) && cur->process && cur->process->killed) {
+    if (arch::frame_from_user(frame) && cur->process && cur->process->killed) {
         exit_current(-1);
     }
     g_lock.lock();

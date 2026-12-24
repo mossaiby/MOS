@@ -313,3 +313,19 @@ The laptop's 14-inch 1080p panel made the 13 px UI text look thin and soft, and 
   now receive all multicast (neighbour discovery needs it; MLD is not implemented).
 - **Tests:** ptest checks Unix sockets, epoll, file mappings, the OOM killer, /proc and IPv6;
   the runner reboots MOS from the shell and presses QEMU's power button over QMP.
+
+### ARM64 port: QEMU virt and Raspberry Pi 3
+
+- **Arch split:** x86 code moved behind `arch/arch.h` (CPU, interrupts, page tables, frames,
+  context switch, timers, power). The generic kernel, libc and all programs build for both.
+- **AArch64 core:** Linux arm64 `Image` header, EL3/EL2 to EL1, TTBR0/TTBR1 split with the same
+  virtual layout as x86, exception vectors, `svc` system calls, eager FP/SIMD switching, GICv2,
+  the generic timer, PSCI and spin-table SMP, a DTB parser. libc: TLS variant I, `setjmp`, crt0.
+- **QEMU virt:** virtio over MMIO (block, net, keyboard, tablet), `ramfb` screen, PL011. The
+  kernel test boot passes all suites (the C++ runtime test stays x86-only).
+- **Raspberry Pi 3:** BCM2836/2835 interrupt controllers, mailbox framebuffer and clocks, mini
+  UART, a built-in device tree (`tools/mkdtb.py`, as QEMU `raspi3b` passes none), Arasan SDHCI
+  root file system, DWC2 USB host (control, bulk, interrupt, split transactions) on the shared
+  USB core, PM watchdog reboot and power-off. `make rpi3-sd` builds a bootable SD card image.
+- **Tests:** runner part `arm64` (virt kernel tests; raspi3b with SD card, USB hub, keyboard,
+  tablet and stick, shell commands over the mini UART).

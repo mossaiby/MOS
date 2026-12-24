@@ -736,12 +736,131 @@ def run_shell_session(build, results):
     open(os.path.join(build, "shell-session.log"), "w").write(text())
 
 
+A64_QEMU = os.path.expanduser("~/mos-tools/root/usr/bin/qemu-system-aarch64")
+
+
+def run_arm64(results):
+    """AArch64 port: the kernel test boot on QEMU virt, then the Raspberry Pi 3 model (raspi3b)
+    with the SD card root, a USB hub with keyboard, tablet and stick on DWC2, and a shell session."""
+    out = os.path.join(ROOT, "build", "aarch64-debug")
+    qemu = A64_QEMU if os.path.exists(A64_QEMU) else shutil.which("qemu-system-aarch64")
+    r = subprocess.run(["make", "-s", "-j8", "arm64", os.path.join("build", "aarch64-debug", "disk.img"),
+                        os.path.join("build", "aarch64-debug", "sd-qemu.img")], cwd=ROOT, capture_output=True, text=True)
+    if r.returncode != 0 or not qemu:
+        results.append(Result("arm64-build", "arm64", False, (r.stdout + r.stderr)[-400:] or "qemu-system-aarch64 missing"))
+        return
+    # 1. Kernel test suites on virt (4 cores, GICv2, virtio-mmio disk, network, ramfb, input).
+    disk = os.path.join(WORK, "arm-virt.img")
+    shutil.copyfile(os.path.join(out, "disk.img"), disk)
+    log_path = os.path.join(out, "serial-arm64-virt.log")
+    with open(log_path, "wb") as log:
+        try:
+            p = subprocess.run([qemu, "-M", "virt", "-cpu", "cortex-a53", "-smp", "4", "-m", "1024", "-nodefaults",
+                                "-display", "none", "-semihosting", "-serial", "stdio", "-monitor", "none",
+                                "-global", "virtio-mmio.force-legacy=false", "-kernel", os.path.join(out, "Image"),
+                                "-append", "test", "-drive", "file=%s,format=raw,if=none,id=d0" % disk,
+                                "-device", "virtio-blk-device,drive=d0", "-netdev", "user,id=n0",
+                                "-device", "virtio-net-device,netdev=n0", "-device", "ramfb",
+                                "-device", "virtio-keyboard-device", "-device", "virtio-tablet-device"],
+                               stdout=log, stderr=subprocess.STDOUT, timeout=600)
+            code = p.returncode
+        except subprocess.TimeoutExpired:
+            code = "timeout"
+    text = open(log_path, errors="replace").read()
+    for m in re.finditer(r"^(KTEST|UTEST|PTEST|GTEST) (\S+) (PASS|FAIL)", text, re.M):
+        results.append(Result(m.group(2) + "@arm64", "arm64", m.group(3) == "PASS", ""))
+    ok = code == 0 and "KTEST-DONE" in text and "KERNEL PANIC" not in text
+    stages = ", ".join(re.findall(r"KTEST-STAGE (\S+ pass=\d+ fail=\d+)", text))
+    results.append(Result("boot-arm64-virt", "arm64", ok, "exit %s; %s" % (code, stages)))
+
+    # 2. Raspberry Pi 3: built-in device tree, BCM interrupt controllers, mailbox framebuffer,
+    # SDHCI root file system, DWC2 USB. The mini UART console is QEMU's second serial port.
+    sd = os.path.join(WORK, "arm-sd.img")
+    stick = os.path.join(WORK, "arm-stick.img")
+    shutil.copyfile(os.path.join(out, "sd-qemu.img"), sd)
+    note = os.path.join(WORK, "usb-note.txt")
+    open(note, "w").write("hello-from-usb-stick\n")
+    subprocess.run([sys.executable, "tools/mkfat.py", stick + ".fat", "16384", "2048", "/NOTE.TXT=" + note],
+                   cwd=ROOT, check=True, capture_output=True)
+    subprocess.run([sys.executable, "tools/mkdisk.py", "--out", stick, "--size-mb", "16", "--part", "06:%s.fat:16384" % stick],
+                   cwd=ROOT, check=True, capture_output=True)
+    cmd = [qemu, "-M", "raspi3b", "-nodefaults", "-display", "none", "-monitor", "none",
+           "-kernel", os.path.join(out, "Image"), "-serial", "null", "-serial", "stdio",
+           "-drive", "file=%s,if=sd,format=raw" % sd,
+           "-device", "usb-hub,bus=usb-bus.0,port=1", "-device", "usb-kbd,port=1.1", "-device", "usb-tablet,port=1.2",
+           "-drive", "if=none,id=stick,format=raw,file=%s" % stick, "-device", "usb-storage,drive=stick,port=1.3"]
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    buf = bytearray()
+    lock = threading.Lock()
+
+    def reader():
+        while True:
+            b = p.stdout.read1(4096)
+            if not b:
+                break
+            with lock:
+                buf.extend(b)
+
+    threading.Thread(target=reader, daemon=True).start()
+
+    def txt():
+        with lock:
+            return ANSI.sub("", buf.decode("utf-8", "replace")).replace("\r", "")
+
+    def wait_for(s, timeout=30, start=0):
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            if s in txt()[start:]:
+                return True
+            time.sleep(0.1)
+        return False
+
+    def send_line(s):
+        p.stdin.write((s + "\n").encode())
+        p.stdin.flush()
+
+    try:
+        booted = console_login(send_line, lambda s, t: wait_for(s, t * 3))
+        boot_log = txt()
+        checks = [
+            ("rpi3_boot", booted and "MOS: boot OK" in boot_log, "MOS: boot OK"),
+            ("rpi3_irq_bcm2836", "BCM2836 local controller" in boot_log, "BCM2836/2835 interrupt controllers"),
+            ("rpi3_smp", "[smp] 4 CPU(s) online" in boot_log, "4 cores via the spin table"),
+            ("rpi3_framebuffer", "[boot] framebuffer" in boot_log, "mailbox framebuffer"),
+            ("rpi3_sdhci_root", "root file system on mmcblk0p1" in boot_log, "SD card root (SDHCI)"),
+            ("rpi3_usb_hub", "hub with 8 port(s)" in boot_log, "DWC2 root port, hub"),
+            ("rpi3_usb_hid", "HID keyboard" in boot_log and "HID tablet" in boot_log, "keyboard and tablet behind the hub"),
+            ("rpi3_usb_storage", "[block] usb0p1" in boot_log, "USB stick partitions read through DWC2 bulk transfers"),
+        ]
+        for name, ok, detail in checks:
+            results.append(Result(name, "arm64", ok, detail))
+        script = [
+            ("uname -a", "aarch64"),
+            ("cat /proc/cpuinfo | grep model", "Cortex-A53"),
+            ("echo arm-persist > /root/arm.txt; cat /root/arm.txt", "arm-persist"),
+            ("cat /mnt/usb0p1/NOTE.TXT", "hello-from-usb-stick"),
+        ]
+        for c, want in script:
+            mark = len(txt())
+            send_line(c)
+            wait_for("# ", 20, mark + len(c) + 1)
+            got = txt()[mark:]
+            got = got[got.find(c) + len(c):] if c in got else got   # past the echoed command line
+            results.append(Result("rpi3_shell: " + c, "arm64", booted and want in got and "not found" not in got,
+                                  got.strip()[-120:].replace("\n", " / ")))
+    finally:
+        p.kill()
+        p.wait()
+        with open(os.path.join(out, "serial-rpi3.log"), "w") as f:
+            f.write(txt())
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--build", default="build/debug")
     ap.add_argument("--timeout", type=int, default=90, help="seconds without log output before a boot counts as hung")
     ap.add_argument("--no-host", action="store_true")
-    ap.add_argument("--only", help="comma-separated parts to run (host, fsx, pc, q35, uefi, ramdisk, nvme, big, shell, crash)")
+    ap.add_argument("--only", help="comma-separated parts to run (host, fsx, pc, q35, uefi, ramdisk, nvme, big, shell, crash, arm64)")
     a = ap.parse_args()
     build = os.path.join(ROOT, a.build)
     image = os.path.join(build, "mos-test.img")
@@ -805,13 +924,14 @@ def main():
     parts.append(("shell", lambda r: run_shell_session(build, r)))
     parts.append(("shell", lambda r: run_power_sessions(build, r)))
     parts.append(("crash", lambda r: run_crash_recovery(build, r)))
+    parts.append(("arm64", run_arm64))
     if a.only:
         parts = [p for p in parts if p[0] in a.only.split(",")]
     outcome = [[] for _ in parts]
 
     def run_part(i):
         try:
-            with cpus.take(2 if parts[i][0] in ("shell", "crash") else 0):   # one 2-CPU machine each
+            with cpus.take({"shell": 2, "crash": 2, "arm64": 4}.get(parts[i][0], 0)):   # one 2-CPU machine each
                 parts[i][1](outcome[i])
         except Exception as e:   # a crashed part is a failure, not a shorter report
             outcome[i].append(Result("part-" + parts[i][0], "runner", False, repr(e)))

@@ -360,6 +360,7 @@ static int64_t sys_mmap(uint64_t addr, uint64_t len, uint64_t prot, uint64_t fla
         }
         int64_t r = fs::file_pread(file, mm::phys_to_virt<uint8_t>(pa & mm::PTE_ADDR_MASK), mm::PAGE_SIZE, off + o);
         if (r < 0) err = r;
+        if (r > 0 && (prot & MOS_PROT_EXEC)) arch::sync_icache((uint64_t)mm::phys_to_virt(pa & mm::PTE_ADDR_MASK), (size_t)r);
         if (r < (int64_t)mm::PAGE_SIZE) break; // end of file: the rest stays zero
     }
     if (!err && file && shared && (prot & MOS_PROT_WRITE)) err = proc::filemap_add(p, va, len, file, off);
@@ -528,7 +529,7 @@ static int64_t sys_uname(uint64_t ubuf, uint64_t, uint64_t, uint64_t, uint64_t, 
     strlcpy(u.sysname, "MOS", sizeof u.sysname);
     strlcpy(u.release, MOS_VERSION, sizeof u.release);
     strlcpy(u.version, "MOS " MOS_VERSION " " __DATE__, sizeof u.version);
-    strlcpy(u.machine, "x86_64", sizeof u.machine);
+    strlcpy(u.machine, arch::NAME, sizeof u.machine);
     return copy_to_user((void*)ubuf, &u, sizeof u);
 }
 

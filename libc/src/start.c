@@ -33,6 +33,28 @@ static size_t tls_block_size(void) {
     return (g_tls_memsz + a - 1) & ~(a - 1);
 }
 
+#if defined(__aarch64__)
+/* AArch64 variant I: [TCB (tp = tcb + 48)][TLS block at tp + align_up(16, p_align)] */
+static size_t tls_tp_align(void) { return g_tls_align > 16 ? g_tls_align : 16; }
+static size_t tls_data_offset(void) { return (16 + g_tls_seg_align - 1) & ~(g_tls_seg_align - 1); }
+size_t __mos_tls_alloc_size(void) {
+    return sizeof(struct __mos_tcb) + tls_tp_align() + tls_data_offset() + tls_block_size();
+}
+
+struct __mos_tcb* __mos_tls_init(void* mem) {
+    size_t a = tls_tp_align();
+    uintptr_t tp = ((uintptr_t)mem + __MOS_TP_OFFSET + a - 1) & ~(uintptr_t)(a - 1);
+    unsigned char* data = (unsigned char*)(tp + tls_data_offset());
+    size_t sz = tls_block_size();
+    if (g_tls_filesz) memcpy(data, g_tls_image, g_tls_filesz);
+    memset(data + g_tls_filesz, 0, sz - g_tls_filesz);
+    struct __mos_tcb* tcb = (struct __mos_tcb*)(tp - __MOS_TP_OFFSET);
+    memset(tcb, 0, sizeof *tcb);
+    tcb->self = tcb;
+    tcb->stack_guard = 0x5e4d6f53a9c3d217ull ^ (uintptr_t)tcb;
+    return tcb;
+}
+#else
 size_t __mos_tls_alloc_size(void) { return tls_block_size() + sizeof(struct __mos_tcb) + g_tls_align; }
 
 /* Initialise TLS inside `mem` (size __mos_tls_alloc_size()); returns thread pointer. */
@@ -48,6 +70,7 @@ struct __mos_tcb* __mos_tls_init(void* mem) {
     tcb->stack_guard = 0x5e4d6f53a9c3d217ull ^ (uintptr_t)tcb;
     return tcb;
 }
+#endif
 
 static struct __mos_thread g_main_thread;
 uintptr_t __mos_image_start, __mos_image_end, __mos_eh_frame_hdr; /* for the C++ unwinder */
@@ -82,7 +105,7 @@ static void setup_tls(char** envp) {
     struct __mos_tcb* tcb = __mos_tls_init(mem);
     g_main_thread.tid = (int)__mos_syscall6(SYS_GETTID, 0, 0, 0, 0, 0, 0);
     tcb->thread = &g_main_thread;
-    __mos_syscall6(SYS_SET_TLS, (long)tcb, 0, 0, 0, 0, 0);
+    __mos_syscall6(SYS_SET_TLS, (long)__mos_tp(tcb), 0, 0, 0, 0, 0);
 }
 
 /* ---- errno */

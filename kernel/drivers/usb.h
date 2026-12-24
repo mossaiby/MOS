@@ -1,4 +1,4 @@
-// USB host support (UHCI) for HID keyboards, mice and tablets.
+// USB host support (UHCI, xHCI, DWC2): HID keyboards, mice and tablets, hubs, mass storage.
 #pragma once
 namespace usb {
 void init();

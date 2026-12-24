@@ -70,6 +70,7 @@ const Device* device(int i);
 
 void uhci_init();
 void xhci_init();
+void dwc2_init();   // AArch64: DesignWare OTG (Raspberry Pi)
 int xhci_count();
 
 // Mass storage (bulk-only transport, SCSI transparent command set): called by attach() for

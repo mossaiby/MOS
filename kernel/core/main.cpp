@@ -62,7 +62,8 @@ extern "C" [[noreturn]] void kmain(uint64_t bootinfo_phys) {
 
     run_global_ctors();
 
-    LOG("boot", "%s boot, kernel phys %lx-%lx, flags %x", g_bootinfo.firmware == MOS_FIRMWARE_UEFI ? "UEFI" : "BIOS",
+    LOG("boot", "%s boot, kernel phys %lx-%lx, flags %x", g_bootinfo.firmware == MOS_FIRMWARE_UEFI ? "UEFI"
+                                              : g_bootinfo.firmware == MOS_FIRMWARE_DT ? "device-tree" : "BIOS",
         g_bootinfo.kernel_start, g_bootinfo.kernel_end, g_bootinfo.flags);
     for (uint32_t i = 0; i < n; i++)
         LOG("boot", "e820 %016lx-%016lx %s", g_mmap[i].base, g_mmap[i].base + g_mmap[i].length,

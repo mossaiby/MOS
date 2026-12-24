@@ -35,7 +35,7 @@ KCXXFLAGS := -std=c++20 $(KFLAGS_COMMON) -fno-exceptions -fno-rtti -fno-threadsa
 GCC_INC    := $(shell $(CC) -print-file-name=include)
 LIBGCC     := $(shell $(CC) -print-libgcc-file-name)
 
-KERNEL_CXX := $(shell find kernel -name '*.cpp' | sort)
+KERNEL_CXX := $(shell find kernel -name '*.cpp' -not -path 'kernel/arch/aarch64/*' | sort)
 KERNEL_ASM := $(shell find kernel -name '*.asm' | sort)
 COMMON_C   := common/format.c common/string.c
 FSX_C      := common/fsx.c common/fsx_fat.c common/fsx_ext.c common/fsx_ntfs.c
@@ -377,3 +377,5 @@ clean:
 	rm -rf build
 
 -include $(shell find $(OUT) -name '*.d' 2>/dev/null)
+
+include mk/aarch64.mk

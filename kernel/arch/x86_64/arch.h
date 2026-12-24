@@ -14,6 +14,9 @@ struct mos_ucontext_s;
 namespace arch {
 
 constexpr const char* NAME = "x86_64";
+constexpr uint16_t ELF_MACHINE = 62;   // EM_X86_64
+// Instruction fetches see stores without help on x86.
+inline void sync_icache(uint64_t, size_t) {}
 constexpr uint64_t USER_HALF_END = 0x800000000000ull;   // first non-canonical user address
 constexpr size_t FPU_STATE_SIZE = 512;                  // FXSAVE image
 

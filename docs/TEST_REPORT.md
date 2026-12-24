@@ -1,6 +1,6 @@
 # MOS test report
 
-Generated 2026-12-24 21:13:52
+Generated 2026-12-24 23:29:36
 
 | Test | Subsystem | Result | Details |
 |---|---|---|---|
@@ -422,7 +422,7 @@ Generated 2026-12-24 21:13:52
 | user_fault_kills_process | kernel | PASS |  |
 | user_cxx_runtime | kernel | PASS |  |
 | user_fork_exec_signals | kernel | PASS |  |
-| boot-smp1 | boot | PASS | 23.8s |
+| boot-smp1 | boot | PASS | 18.7s |
 | fork_returns_child_pid@smp4 | process | PASS |  |
 | fork_child_exit_status@smp4 | process | PASS |  |
 | cow_child_sees_its_writes@smp4 | process | PASS |  |
@@ -602,30 +602,30 @@ Generated 2026-12-24 21:13:52
 | user_fault_kills_process | kernel | PASS |  |
 | user_cxx_runtime | kernel | PASS |  |
 | user_fork_exec_signals | kernel | PASS |  |
-| boot-smp4 | boot | PASS | 20.7s |
+| boot-smp4 | boot | PASS | 17.3s |
 | virtio_blk_parallel@virtio | kernel | PASS |  |
 | virtio_blk_io@virtio | kernel | PASS |  |
 | virtio_net_present@virtio | kernel | PASS |  |
-| boot-virtio | boot | PASS | 15.0s |
+| boot-virtio | boot | PASS | 14.1s |
 | ahci_io@ahci | kernel | PASS |  |
-| boot-ahci | boot | PASS | 14.9s |
+| boot-ahci | boot | PASS | 13.7s |
 | disk_persistence_reboot_pc | fs | PASS | smp1, smp4, virtio, ahci: boot counts [1, 2, 3, 4] |
 | e1000e_linux_driver@e1000e | kernel | PASS |  |
-| boot-e1000e | boot | PASS | 24.7s |
-| boot-q35 | boot | PASS | 21.2s |
+| boot-e1000e | boot | PASS | 19.8s |
+| boot-q35 | boot | PASS | 20.3s |
 | fsx_kernel_volumes | fsx | PASS | 3 of 3 volumes tested in MOS |
 | fsx_written_by_mos_fat | fsx | PASS |  |
 | fsx_written_by_mos_ext | fsx | PASS |  |
 | fsx_written_by_mos_ntfs | fsx | PASS |  |
 | disk_persistence_reboot_q35 | fs | PASS | e1000e, q35: boot counts [1, 2] |
-| boot-uefi | boot | PASS | 42.4s |
-| boot-laptop | boot | PASS | 18.3s |
+| boot-uefi | boot | PASS | 34.0s |
+| boot-laptop | boot | PASS | 17.7s |
 | disk_persistence_reboot_uefi | fs | PASS | uefi, laptop: boot counts [1, 2] |
-| boot-ramdisk | boot | PASS | 15.6s |
-| boot-nvme | boot | PASS | 16.5s |
-| boot-nvme-reboot | boot | PASS | 14.8s |
+| boot-ramdisk | boot | PASS | 14.5s |
+| boot-nvme | boot | PASS | 15.3s |
+| boot-nvme-reboot | boot | PASS | 15.9s |
 | disk_persistence_reboot_nvme | fs | PASS | nvme, nvme-reboot: boot counts [1, 2] |
-| boot-big | boot | PASS | 70.2s |
+| boot-big | boot | PASS | 49.4s |
 | console_login_root | accounts | PASS |  |
 | shell_prompt | shell | PASS |  |
 | sh: echo hello-from-mos | shell | PASS |  |
@@ -699,13 +699,212 @@ Generated 2026-12-24 21:13:52
 | shell_poweroff | shell | PASS | qemu exit 1 |
 | acpi_reboot | shell | PASS |  |
 | acpi_power_button | shell | PASS |  |
-| crash_host_recovery_1 | fs | PASS | cut after 0.5s: mosfs: journal replayed 40 transaction(s), 0 problem(s) |
-| crash_boot_after_cut_1 | fs | PASS | MOS: replayed 40 transaction(s), check 0 problem(s) |
+| crash_host_recovery_1 | fs | PASS | cut after 0.5s: mosfs: journal replayed 38 transaction(s), 0 problem(s) |
+| crash_boot_after_cut_1 | fs | PASS | MOS: replayed 38 transaction(s), check 0 problem(s) |
 | crash_host_recovery_2 | fs | PASS | cut after 1.5s: mosfs: journal replayed 39 transaction(s), 0 problem(s) |
 | crash_boot_after_cut_2 | fs | PASS | MOS: replayed 39 transaction(s), check 0 problem(s) |
 | crash_host_recovery_3 | fs | PASS | cut after 3.0s: mosfs: journal replayed 39 transaction(s), 0 problem(s) |
 | crash_boot_after_cut_3 | fs | PASS | MOS: replayed 39 transaction(s), check 0 problem(s) |
 | crash_host_recovery_4 | fs | PASS | cut after 6.5s: mosfs: journal replayed 0 transaction(s), 0 problem(s) |
 | crash_boot_after_cut_4 | fs | PASS | MOS: replayed 0 transaction(s), check 0 problem(s) |
+| pmm_alloc_free@arm64 | arm64 | PASS |  |
+| pmm_contiguous@arm64 | arm64 | PASS |  |
+| pmm_low_and_high_memory@arm64 | arm64 | PASS |  |
+| pmm_exhaustion@arm64 | arm64 | PASS |  |
+| vmm_map_translate@arm64 | arm64 | PASS |  |
+| vmm_user_space_lifecycle@arm64 | arm64 | PASS |  |
+| heap_stress@arm64 | arm64 | PASS |  |
+| heap_aligned_realloc@arm64 | arm64 | PASS |  |
+| format_strings@arm64 | arm64 | PASS |  |
+| timer_ticks@arm64 | arm64 | PASS |  |
+| block_dma_map@arm64 | arm64 | PASS |  |
+| virtio_blk_parallel@arm64 | arm64 | PASS |  |
+| virtio_blk_io@arm64 | arm64 | PASS |  |
+| virtio_net_present@arm64 | arm64 | PASS |  |
+| vfs_path_resolve@arm64 | arm64 | PASS |  |
+| vfs_file_rw@arm64 | arm64 | PASS |  |
+| vfs_directories@arm64 | arm64 | PASS |  |
+| vfs_pipe@arm64 | arm64 | PASS |  |
+| vfs_persistence_counter@arm64 | arm64 | PASS |  |
+| fsx_volumes@arm64 | arm64 | PASS |  |
+| mosfs_writeback_and_journal@arm64 | arm64 | PASS |  |
+| gui_user_compositor@arm64 | arm64 | PASS |  |
+| net_dhcp_and_ping@arm64 | arm64 | PASS |  |
+| sched_mutex_threads@arm64 | arm64 | PASS |  |
+| sched_sleep@arm64 | arm64 | PASS |  |
+| sched_semaphore_timeout@arm64 | arm64 | PASS |  |
+| sched_condvar@arm64 | arm64 | PASS |  |
+| argv@arm64 | arm64 | PASS |  |
+| environ@arm64 | arm64 | PASS |  |
+| malloc@arm64 | arm64 | PASS |  |
+| printf_float@arm64 | arm64 | PASS |  |
+| sscanf@arm64 | arm64 | PASS |  |
+| strtol@arm64 | arm64 | PASS |  |
+| math@arm64 | arm64 | PASS |  |
+| qsort@arm64 | arm64 | PASS |  |
+| setjmp@arm64 | arm64 | PASS |  |
+| efault_kernel_ptr@arm64 | arm64 | PASS |  |
+| efault_null_ptr@arm64 | arm64 | PASS |  |
+| ebadf@arm64 | arm64 | PASS |  |
+| pthread_mutex@arm64 | arm64 | PASS |  |
+| tls@arm64 | arm64 | PASS |  |
+| pthread_cond@arm64 | arm64 | PASS |  |
+| sleep@arm64 | arm64 | PASS |  |
+| sysinfo@arm64 | arm64 | PASS |  |
+| uname@arm64 | arm64 | PASS |  |
+| user_process_from_disk@arm64 | arm64 | PASS |  |
+| user_fault_kills_process@arm64 | arm64 | PASS |  |
+| fork_returns_child_pid@arm64 | arm64 | PASS |  |
+| fork_child_exit_status@arm64 | arm64 | PASS |  |
+| cow_child_sees_its_writes@arm64 | arm64 | PASS |  |
+| cow_parent_memory_intact@arm64 | arm64 | PASS |  |
+| cow_parent_write_after_exit@arm64 | arm64 | PASS |  |
+| fork_exit_releases_memory@arm64 | arm64 | PASS |  |
+| exec_replaces_image@arm64 | arm64 | PASS |  |
+| execvp_path_search@arm64 | arm64 | PASS |  |
+| exec_failure_returns@arm64 | arm64 | PASS |  |
+| handler_runs@arm64 | arm64 | PASS |  |
+| siginfo_delivered@arm64 | arm64 | PASS |  |
+| blocked_signal_pending_then_delivered@arm64 | arm64 | PASS |  |
+| ignored_signal_discarded@arm64 | arm64 | PASS |  |
+| sigkill_not_catchable@arm64 | arm64 | PASS |  |
+| kill_sig0_probe@arm64 | arm64 | PASS |  |
+| fpu_state_preserved@arm64 | arm64 | PASS |  |
+| segv_handler_and_siglongjmp@arm64 | arm64 | PASS |  |
+| segv_default_terminates@arm64 | arm64 | PASS |  |
+| sigterm_default_terminates@arm64 | arm64 | PASS |  |
+| sigkill_terminates@arm64 | arm64 | PASS |  |
+| abort_raises_sigabrt@arm64 | arm64 | PASS |  |
+| sigpipe_default_terminates@arm64 | arm64 | PASS |  |
+| sigpipe_ignored_gives_epipe@arm64 | arm64 | PASS |  |
+| stop_reported_by_waitpid@arm64 | arm64 | PASS |  |
+| stop_reported_once@arm64 | arm64 | PASS |  |
+| stopped_process_does_not_run@arm64 | arm64 | PASS |  |
+| continue_reported@arm64 | arm64 | PASS |  |
+| read_restarts_after_stop@arm64 | arm64 | PASS |  |
+| sigkill_ends_stopped_process@arm64 | arm64 | PASS |  |
+| sleep_keeps_deadline_after_stop@arm64 | arm64 | PASS |  |
+| setpgid_joins_group@arm64 | arm64 | PASS |  |
+| setpgid_rejects_foreign_group@arm64 | arm64 | PASS |  |
+| waitpid_group_filter@arm64 | arm64 | PASS |  |
+| killpg_reaches_every_member@arm64 | arm64 | PASS |  |
+| setsid_and_orphaned_group@arm64 | arm64 | PASS |  |
+| pty_open@arm64 | arm64 | PASS |  |
+| terminal_foreground_background@arm64 | arm64 | PASS |  |
+| terminal_hangup_sighup@arm64 | arm64 | PASS |  |
+| alarm_cancel_returns_rest@arm64 | arm64 | PASS |  |
+| alarm_interrupts_sleep@arm64 | arm64 | PASS |  |
+| itimer_repeats@arm64 | arm64 | PASS |  |
+| sigalrm_default_terminates@arm64 | arm64 | PASS |  |
+| sa_restart_resumes_read@arm64 | arm64 | PASS |  |
+| pipe2_cloexec@arm64 | arm64 | PASS |  |
+| fcntl_dupfd@arm64 | arm64 | PASS |  |
+| exec_closes_cloexec_only@arm64 | arm64 | PASS |  |
+| fork_and_parent_keep_cloexec@arm64 | arm64 | PASS |  |
+| fcntl_nonblock@arm64 | arm64 | PASS |  |
+| fcntl_bad_fd@arm64 | arm64 | PASS |  |
+| poll_writable_and_ignored@arm64 | arm64 | PASS |  |
+| poll_timeout@arm64 | arm64 | PASS |  |
+| poll_wakes_on_data@arm64 | arm64 | PASS |  |
+| poll_hangup@arm64 | arm64 | PASS |  |
+| poll_nval@arm64 | arm64 | PASS |  |
+| select_timeout_and_ready@arm64 | arm64 | PASS |  |
+| poll_eintr@arm64 | arm64 | PASS |  |
+| blocking_read_eintr@arm64 | arm64 | PASS |  |
+| sigsuspend_waits_and_restores_mask@arm64 | arm64 | PASS |  |
+| sigchld_on_child_exit@arm64 | arm64 | PASS |  |
+| aslr_stack_and_heap_differ@arm64 | arm64 | PASS |  |
+| aslr_code_static@arm64 | arm64 | PASS |  |
+| fork_keeps_layout@arm64 | arm64 | PASS |  |
+| affinity_pins_thread@arm64 | arm64 | PASS |  |
+| affinity_rejects_empty_mask@arm64 | arm64 | PASS |  |
+| getrandom@arm64 | arm64 | PASS |  |
+| port_create_named@arm64 | arm64 | PASS |  |
+| port_name_unique@arm64 | arm64 | PASS |  |
+| port_nowait_empty@arm64 | arm64 | PASS |  |
+| port_timeout@arm64 | arm64 | PASS |  |
+| port_message_and_sender_pid@arm64 | arm64 | PASS |  |
+| shm_shared_between_processes@arm64 | arm64 | PASS |  |
+| shm_grant_required_and_child_ok@arm64 | arm64 | PASS |  |
+| port_dies_with_owner@arm64 | arm64 | PASS |  |
+| port_message_size_limit@arm64 | arm64 | PASS |  |
+| port_full_queue_eagain@arm64 | arm64 | PASS |  |
+| port_destroy@arm64 | arm64 | PASS |  |
+| root_sets_setuid_bit@arm64 | arm64 | PASS |  |
+| unprivileged_user_restricted@arm64 | arm64 | PASS |  |
+| root_cleans_up@arm64 | arm64 | PASS |  |
+| proc_meminfo@arm64 | arm64 | PASS |  |
+| proc_pid_status@arm64 | arm64 | PASS |  |
+| proc_rss_counted@arm64 | arm64 | PASS |  |
+| proc_self@arm64 | arm64 | PASS |  |
+| proc_maps@arm64 | arm64 | PASS |  |
+| proc_read_only@arm64 | arm64 | PASS |  |
+| proc_missing_pid@arm64 | arm64 | PASS |  |
+| proc_readdir@arm64 | arm64 | PASS |  |
+| mmap_file_setup@arm64 | arm64 | PASS |  |
+| mmap_private_contents@arm64 | arm64 | PASS |  |
+| mmap_private_not_written@arm64 | arm64 | PASS |  |
+| mmap_offset@arm64 | arm64 | PASS |  |
+| mmap_bad_offset@arm64 | arm64 | PASS |  |
+| mmap_shared_msync@arm64 | arm64 | PASS |  |
+| mmap_shared_munmap_writeback@arm64 | arm64 | PASS |  |
+| mmap_shared_exit_writeback@arm64 | arm64 | PASS |  |
+| mmap_shared_needs_rdwr@arm64 | arm64 | PASS |  |
+| mmap_shared_read_only@arm64 | arm64 | PASS |  |
+| mmap_bad_fd@arm64 | arm64 | PASS |  |
+| mmap_anonymous_fixed@arm64 | arm64 | PASS |  |
+| unix_socketpair_stream@arm64 | arm64 | PASS |  |
+| unix_poll@arm64 | arm64 | PASS |  |
+| unix_nonblock@arm64 | arm64 | PASS |  |
+| unix_shutdown_eof@arm64 | arm64 | PASS |  |
+| unix_epipe@arm64 | arm64 | PASS |  |
+| unix_large_transfer@arm64 | arm64 | PASS |  |
+| unix_bind_listen@arm64 | arm64 | PASS |  |
+| unix_addr_in_use@arm64 | arm64 | PASS |  |
+| unix_getsockname@arm64 | arm64 | PASS |  |
+| unix_accept_exchange@arm64 | arm64 | PASS |  |
+| unix_peer_closed_eof@arm64 | arm64 | PASS |  |
+| unix_connect_refused@arm64 | arm64 | PASS |  |
+| unix_rebind_after_close@arm64 | arm64 | PASS |  |
+| unix_dgram@arm64 | arm64 | PASS |  |
+| unix_dgram_no_dest@arm64 | arm64 | PASS |  |
+| unix_bad_family@arm64 | arm64 | PASS |  |
+| epoll_create@arm64 | arm64 | PASS |  |
+| epoll_ctl_add@arm64 | arm64 | PASS |  |
+| epoll_ctl_exists@arm64 | arm64 | PASS |  |
+| epoll_ctl_self@arm64 | arm64 | PASS |  |
+| epoll_idle@arm64 | arm64 | PASS |  |
+| epoll_ready@arm64 | arm64 | PASS |  |
+| epoll_level_triggered@arm64 | arm64 | PASS |  |
+| epoll_wakes@arm64 | arm64 | PASS |  |
+| epoll_oneshot@arm64 | arm64 | PASS |  |
+| epoll_edge_triggered@arm64 | arm64 | PASS |  |
+| epoll_hup@arm64 | arm64 | PASS |  |
+| epoll_ctl_del@arm64 | arm64 | PASS |  |
+| epoll_close_removes@arm64 | arm64 | PASS |  |
+| epoll_pollable@arm64 | arm64 | PASS |  |
+| epoll_bad_fd@arm64 | arm64 | PASS |  |
+| ipv6_text_forms@arm64 | arm64 | PASS |  |
+| ipv6_text_rejects@arm64 | arm64 | PASS |  |
+| ipv6_link_local@arm64 | arm64 | PASS |  |
+| ipv6_slaac@arm64 | arm64 | PASS |  |
+| ipv6_ping6@arm64 | arm64 | PASS |  |
+| ipv6_ping6_timeout@arm64 | arm64 | PASS |  |
+| oom_kills_largest@arm64 | arm64 | PASS |  |
+| oom_memory_returned@arm64 | arm64 | PASS |  |
+| user_fork_exec_signals@arm64 | arm64 | PASS |  |
+| boot-arm64-virt | arm64 | PASS | exit 0; early pass=10 fail=0, late pass=20 fail=0 |
+| rpi3_boot | arm64 | PASS | MOS: boot OK |
+| rpi3_irq_bcm2836 | arm64 | PASS | BCM2836/2835 interrupt controllers |
+| rpi3_smp | arm64 | PASS | 4 cores via the spin table |
+| rpi3_framebuffer | arm64 | PASS | mailbox framebuffer |
+| rpi3_sdhci_root | arm64 | PASS | SD card root (SDHCI) |
+| rpi3_usb_hub | arm64 | PASS | DWC2 root port, hub |
+| rpi3_usb_hid | arm64 | PASS | keyboard and tablet behind the hub |
+| rpi3_usb_storage | arm64 | PASS | USB stick partitions read through DWC2 bulk transfers |
+| rpi3_shell: uname -a | arm64 | PASS | MOS 0.1.0 MOS 0.1.0 Dec 24 2026 aarch64 / root@mos:/root# compositor: 1024x768, port 1, TrueType titles |
+| rpi3_shell: cat /proc/cpuinfo | grep model | arm64 | PASS | : Cortex-A53 r0p4 / model name	: Cortex-A53 r0p4 / model name	: Cortex-A53 r0p4 / model name	: Cortex-A53 r0p4 / root@mos:/root# |
+| rpi3_shell: echo arm-persist > /root/arm.txt; cat /root/arm.txt | arm64 | PASS | arm-persist / root@mos:/root# |
+| rpi3_shell: cat /mnt/usb0p1/NOTE.TXT | arm64 | PASS | hello-from-usb-stick / root@mos:/root# |
 
-**703 passed, 0 failed**
+**902 passed, 0 failed**

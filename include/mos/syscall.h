@@ -340,6 +340,18 @@ typedef struct {
 /* Signal frame pushed on the user stack: handler(signo, &info, &uc) is entered with
  * [rsp] = restorer (return address). When the handler returns into the restorer, rsp
  * points at uc; SYS_SIGRETURN restores everything from it. */
+#if defined(__aarch64__)
+/* AArch64: handler(signo, &info, &uc) is entered with x30 = restorer and sp = &uc; the
+ * restorer runs with sp still at uc. */
+typedef struct {
+    uint64_t x[31];
+    uint64_t sp, pc, pstate;
+    uint64_t mask;       /* signal mask to restore */
+    uint64_t pad;
+    uint8_t fpstate[528];  /* q0..q31, fpsr, fpcr; 16-byte aligned */
+    mos_siginfo info;
+} mos_ucontext;
+#else
 typedef struct {
     uint64_t r15, r14, r13, r12, r11, r10, r9, r8;
     uint64_t rbp, rdi, rsi, rdx, rcx, rbx, rax;
@@ -349,6 +361,7 @@ typedef struct {
     uint8_t fxstate[512];  /* FXSAVE image, 16-byte aligned */
     mos_siginfo info;
 } mos_ucontext;
+#endif
 
 /* spawn flags */
 #define MOS_SPAWN_DETACH 1   /* do not keep as child of caller */

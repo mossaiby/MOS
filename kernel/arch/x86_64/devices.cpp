@@ -21,6 +21,7 @@ void probe_storage() {
 void probe_late() {
     dev::pci::enumerate();
     input::ps2_init();
+    dev::virtio_input_init();
     usb::init();
 }
 

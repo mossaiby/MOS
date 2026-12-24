@@ -17,6 +17,7 @@ documented limitations; **planned** = not implemented.
 | 7 Networking | e1000, ARP/IPv4/ICMP/UDP/TCP, DHCP, DNS, sockets | done |
 | 8 Driver expansion | VirtIO, DMA, Linux driver adaptation, optimisation | plan items done: virtio-blk, virtio-net, ATA DMA, AHCI, xHCI + hubs, UEFI loader, copy-on-write fork, exec, POSIX signals, MOSFS journal + write-back cache, per-CPU scheduling, SMEP/SMAP, ASLR, user-space compositor + TrueType, users/login/permissions, Linux e1000e (82574L) adapted through a small compatibility layer; q35 machine supported. Phase complete; open: more real-hardware NICs |
 | 9 System interfaces | `/proc`, file-backed `mmap`, OOM killer, Unix domain sockets, `epoll`, ACPI reboot and power button, IPv6 basics | done (limitations below); next: IPv6 sockets, descriptor passing over Unix sockets, demand-paged file mappings |
+| 10 ARM64 port | arch split, AArch64 kernel and libc, QEMU `virt`, Raspberry Pi 3 (interrupts, framebuffer, SD card, DWC2 USB) | done on QEMU; next: Pi Ethernet (LAN9514), a run on a real board, PCIe on `virt` |
 
 ## Definition-of-success checklist
 

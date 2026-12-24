@@ -3,6 +3,7 @@
 MOS is an independently developed x86-64 operating system: its own BIOS
 bootloader, a modular monolithic C++ kernel, ring-3 processes, its own file
 system (MOSFS), a TCP/IP stack, a windowing GUI and a C/C++ SDK. It runs in QEMU.
+An AArch64 port runs on QEMU `virt` and the Raspberry Pi 3 (see [docs/ARM64.md](docs/ARM64.md)).
 
 ![login](docs/images/login.png) ![desktop](docs/images/desktop.png)
 
