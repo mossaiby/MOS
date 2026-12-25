@@ -24,12 +24,19 @@ SYNTAX
        cmd < FILE           standard input from FILE
        cmd &                run in the background as a job
        cmd1 ; cmd2          one after the other
+       cmd1 && cmd2         cmd2 only if cmd1 succeeded (exit status 0)
+       cmd1 || cmd2         cmd2 only if cmd1 failed
+
+       && and || have equal precedence and group left to right: in
+       a && b || c, c runs if a or b failed. A command that is skipped
+       leaves $? unchanged. A trailing & puts only the last pipeline of
+       such a list in the background.
 
        'single quotes' keep everything literal; "double quotes" keep
        spaces but expand variables. $NAME expands an environment variable,
        $? the exit status of the last command, and a leading ~ the home
        directory. There is no globbing (* is an ordinary character), no
-       && or ||, and no NAME=VALUE prefix: use export.
+       subshells or grouping, and no NAME=VALUE prefix: use export.
 
 LINE EDITING
        Backspace     delete the character before the cursor
@@ -41,6 +48,7 @@ LINE EDITING
 BUILTINS
        cd [DIR]           change directory (default $HOME)
        pwd                print the working directory
+       true, false, :     do nothing, with exit status 0 (true, :) or 1
        exit [CODE]        leave the shell
        export NAME=VALUE  set an environment variable
        unset NAME         remove it

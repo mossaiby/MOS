@@ -141,9 +141,9 @@ This list is kept up to date as features land; limitations and plans are in
   system information, graphics demo.
 
 **Shell and tools**
-- `/bin/sh` with history, pipes, redirection, background jobs, environment variables and
-  scripts; about 50 utilities (`ls`, `cp`, `grep`, `ps`, `kill`, `free`, `dmesg`, `stty`,
-  `su`, `passwd`, ...).
+- `/bin/sh` with history, pipes, redirection, `&&` and `||` lists, background jobs,
+  environment variables and scripts; about 50 utilities (`ls`, `cp`, `grep`, `ps`, `kill`,
+  `free`, `dmesg`, `stty`, `su`, `passwd`, ...).
 - Native development on MOS: the TinyCC C compiler (x86_64 and AArch64, rebuilds itself),
   `make` (POSIX with common GNU extensions), `ar`, `edit` (a full-screen console editor) and
   `db`, a source-level debugger.

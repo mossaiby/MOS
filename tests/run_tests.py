@@ -868,6 +868,14 @@ def run_shell_session(plat, results):
         ("exit", "root@mos"),
         ("sleep 25", "^C", 1.0),
         ("echo status=$?", "status=130"),
+        # and-or lists: && runs on success, || on failure; a skipped command keeps $?
+        ("true && echo and-$? || echo bad-$?", "$?\nand-0\n"),
+        ("false && echo bad-$? || echo or-$?", "$?\nor-1\n"),
+        ("unset S; true || export S=a; false && export S=b; echo S=${S}.", "S=."),
+        ("grep zz /proc/version | wc -l > /dev/null && grep zz /proc/version || echo grep-$?", "grep-1"),
+        ("cd /nonexistent && echo bad || cd /tmp && pwd; cd", "directory\n/tmp\n"),
+        ("echo x &&", "syntax error"),
+        ("|| echo x; echo st=$?", "syntax error"),
         # job control: ^Z stops the foreground job; jobs, bg, fg, kill %N, wait
         ("sleep 300", "Stopped", (b"\x1a", 1.0)),
         ("echo status=$?; ps | grep sleep", "stopped"),

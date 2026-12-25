@@ -1,5 +1,5 @@
 /* MOS shell: line editing with history, quoting, $VAR expansion, pipes (|),
- * redirection (< > >>), command lists (;), builtins and scripts. Interactive shells run
+ * redirection (< > >>), command lists (; && ||), builtins and scripts. Interactive shells run
  * every pipeline as a job in its own process group: & ^Z jobs fg bg wait kill %N.
  *   sh              interactive
  *   sh -c "cmd"     run one command line
@@ -120,9 +120,12 @@ typedef struct {
     cmd_t cmds[MAX_CMDS];
     int n;
     int background;
+    int next_op;      /* how the pipeline after this one runs: OP_SEQ, OP_AND (&&) or OP_OR (||) */
     const char* text; /* source, for the job list */
     int text_len;
 } pipeline_t;
+
+enum { OP_SEQ, OP_AND, OP_OR };
 
 static char g_store[MAX_LINE * 4];
 static size_t g_store_pos;
@@ -154,7 +157,8 @@ static void expand_var(const char** p) {
     *p = s;
 }
 
-/* Parses one pipeline from *line (stops at ';' or end). Returns 0 ok, 1 empty, -1 error. */
+/* Parses one pipeline from *line (stops at ';', '&', '&&', '||' or end; pl->next_op says which).
+ * Returns 0 ok, 1 empty, -1 error. */
 static int parse(const char** line, pipeline_t* pl) {
     memset(pl, 0, sizeof *pl);
     const char* p = *line;
@@ -165,6 +169,12 @@ static int parse(const char** line, pipeline_t* pl) {
     for (;;) {
         while (*p == ' ' || *p == '\t') p++;
         if (!*p || *p == ';' || *p == '#') break;
+        if ((p[0] == '&' && p[1] == '&') || (p[0] == '|' && p[1] == '|')) {
+            pl->next_op = *p == '&' ? OP_AND : OP_OR;
+            pl->text_len = (int)(p - *line);
+            p += 2;
+            break;
+        }
         if (*p == '|') {
             if (c->argc == 0 || pl->n == MAX_CMDS) return -1;
             c = &pl->cmds[pl->n++];
@@ -220,7 +230,7 @@ static int parse(const char** line, pipeline_t* pl) {
             c->argv[c->argc++] = word;
         }
     }
-    pl->text_len = (int)(p - *line);
+    if (pl->next_op == OP_SEQ) pl->text_len = (int)(p - *line);
     if (*p == ';') p++;
     if (*p == '#') while (*p) p++;
     *line = p;
@@ -503,11 +513,11 @@ static int job_builtin(cmd_t* c) {
 
 static void help(void) {
     puts("MOS shell builtins:\n"
-         "  cd [dir]  pwd  exit [code]  export NAME=VALUE  unset NAME  set  help  clear\n"
+         "  cd [dir]  pwd  true  false  exit [code]  export NAME=VALUE  unset NAME  set  help  clear\n"
          "  run PROG [ARGS]   start a program detached in the background\n"
          "  source FILE       run a script in this shell\n"
          "  jobs  fg [%N]  bg [%N]  wait [%N]  kill [-SIG] %N   (^Z stops the running program)\n"
-         "Syntax: cmd args | cmd > file >> file < file & ; 'quotes' \"$VAR\" $? ~\n"
+         "Syntax: cmd args | cmd > file >> file < file & ; && || 'quotes' \"$VAR\" $? ~\n"
          "Programs in /bin: ls cat cp mv rm mkdir rmdir touch echo ps kill free meminfo cpuinfo uname\n"
          "                  sleep wc grep head env hexdump poweroff (and more: ls /bin)\n"
          "Manual: man PAGE (man sh, man ls, man printf), man -k WORD to search, man -a lists all");
@@ -526,6 +536,8 @@ static int exit_blocked(void) {
 /* Returns 1 if handled as a builtin. */
 static int builtin(cmd_t* c) {
     const char* n = c->argv[0];
+    if (!strcmp(n, "true") || !strcmp(n, ":")) { g_status = 0; return 1; }
+    if (!strcmp(n, "false")) { g_status = 1; return 1; }
     if (!strcmp(n, "cd")) {
         const char* d = c->argc > 1 ? c->argv[1] : getenv("HOME");
         if (!d) d = "/";
@@ -672,18 +684,24 @@ static int execute(pipeline_t* pl) {
     return g_status;
 }
 
+/* A line is a sequence of and-or lists separated by ; or &. In an and-or list
+ * (a && b || c), each pipeline runs only if the one before it succeeded (&&) or failed (||);
+ * a skipped pipeline leaves $? as it was, so the next operator tests the last one that ran. */
 static int run_line(const char* line) {
     const char* p = line;
-    while (*p) {
+    int op = OP_SEQ; /* the operator before the next pipeline */
+    while (*p || op != OP_SEQ) {
         pipeline_t pl;
         g_store_pos = 0;
         int r = parse(&p, &pl);
-        if (r < 0) {
+        if (r < 0 || (r == 1 && (op != OP_SEQ || pl.next_op != OP_SEQ))) {
             fputs("sh: syntax error\n", stderr);
             g_status = 2;
             return 2;
         }
-        if (r == 0) execute(&pl);
+        int run = op == OP_SEQ || (op == OP_AND ? g_status == 0 : g_status != 0);
+        if (r == 0 && run) execute(&pl);
+        op = pl.next_op;
     }
     return g_status;
 }
