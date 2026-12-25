@@ -282,6 +282,12 @@ void* mmap(void* addr, size_t len, int prot, int flags, int fd, off_t off) {
 }
 int munmap(void* addr, size_t len) { return (int)R(mos_syscall2(SYS_MUNMAP, addr, len)); }
 int msync(void* addr, size_t len, int flags) { return (int)R(mos_syscall3(SYS_MSYNC, addr, len, flags)); }
+int mprotect(void* addr, size_t len, int prot) { return (int)R(mos_syscall3(SYS_MPROTECT, addr, len, prot)); }
+int madvise(void* addr, size_t len, int advice) { return (int)R(mos_syscall3(SYS_MADVISE, addr, len, advice)); }
+int posix_madvise(void* addr, size_t len, int advice) {
+    long r = mos_syscall3(SYS_MADVISE, addr, len, advice);
+    return r < 0 ? (int)-r : 0;
+}
 int fsync(int fd) { return (int)R(mos_syscall2(SYS_FSYNC, fd, 0)); }
 int fdatasync(int fd) { return (int)R(mos_syscall2(SYS_FSYNC, fd, 1)); }
 void sync(void) { mos_syscall0(SYS_SYNC); }

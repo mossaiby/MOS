@@ -253,12 +253,33 @@ reads: `meminfo`, `cpuinfo`, `uptime`, `version`, `mounts`, `stat`, and per proc
 
 ### File-backed mmap (`kernel/proc/filemap.cpp`)
 
-`mmap` of a file reads the range in at once (no demand paging from files).
 `MAP_PRIVATE` mappings are private copies. Writable `MAP_SHARED` mappings remember
 their file; `msync`, `munmap` and process exit write the pages the CPU marked dirty back
 to it. Limitations: two processes mapping the same file share data only through the
 file (at those points), a `fork` child gets a private copy of a shared mapping, and
 `read`/`pread` of the file can see older data until the next write-back.
+
+### Demand paging, mprotect and madvise (`kernel/proc/vma.cpp`)
+
+`mmap` records a region (`Vma`: range, protection, file and offset) in a per-process
+list and maps nothing. The first touch of a page faults; `vma_fault` takes a zeroed
+frame, reads the file page into it with no lock held, and maps it only if the region
+list did not change meanwhile (`vma_gen`), so two threads touching one page get one
+frame and a racing `munmap` wins. `MAP_POPULATE` and `madvise(MADV_WILLNEED)` fault the
+range in at once; `MADV_DONTNEED` writes back shared pages and unmaps the range, so
+it is filled again on the next touch. `fork` copies the list (and the present pages
+copy-on-write); `exec` and exit free it.
+
+`mprotect` splits regions at the range ends, sets their protection and joins neighbours
+that continue each other with equal protection, then rewrites
+the present pages: a page without write access becomes copy-on-write, and the fault
+handler refuses the write when its region is read-only (`resolve_cow` checks the
+region), so a page shared with a `fork` child stays private; `PROT_NONE` pages lose
+user access (on AArch64 they stay non-global). Making a page executable synchronises
+the instruction cache on AArch64. Lock order: `vma_lock`, then the address space lock.
+
+`/proc/<pid>/maps` shows each region as `start-end perms pages [mmap] / [mmap file]
+N present` along with the program image and stack.
 
 ### Out of memory
 

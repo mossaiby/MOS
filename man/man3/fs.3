@@ -1,7 +1,8 @@
 NAME
        fs, stat, fstat, mkdir, rmdir, unlink, chdir, getcwd, access, chmod,
-       chown, umask, opendir, readdir, closedir, mmap, munmap, msync - files
-       and directories
+       chown, umask, opendir, readdir, closedir, mmap, munmap, msync,
+       mprotect, madvise, posix_madvise - files, directories and memory
+       mappings
 
 SYNOPSIS
        #include <sys/stat.h>
@@ -29,6 +30,9 @@ SYNOPSIS
                   off_t offset);
        int munmap(void* addr, size_t len);
        int msync(void* addr, size_t len, int flags);
+       int mprotect(void* addr, size_t len, int prot);
+       int madvise(void* addr, size_t len, int advice);
+       int posix_madvise(void* addr, size_t len, int advice);
 
        rename(3) and remove(3) are in <stdio.h>, see stdio(3).
 
@@ -62,6 +66,25 @@ DESCRIPTION
        MS_ASYNC, munmap or exit). prot is PROT_READ, PROT_WRITE,
        PROT_EXEC or PROT_NONE. MAP_FIXED places the mapping at addr.
        mmap returns MAP_FAILED on failure.
+
+       Pages are filled when first touched: anonymous pages with zeros,
+       file pages from the file. MAP_POPULATE fills them at once. A
+       private mapping larger than all memory fails with ENOMEM; others
+       are allowed, and a page that cannot be filled later invokes the
+       out-of-memory killer. /proc/self/maps shows each mapping with its
+       present pages.
+
+       mprotect changes the access of whole pages of mmap memory (EINVAL
+       when addr is not page aligned, ENOMEM when part of the range is
+       not mapped, EACCES for write access to a MAP_SHARED mapping of a
+       file opened read-only). Access that breaks it raises SIGSEGV, and
+       system calls given such memory fail with EFAULT. madvise takes
+       MADV_NORMAL, MADV_RANDOM or MADV_SEQUENTIAL (no effect),
+       MADV_WILLNEED (fill the pages now) or MADV_DONTNEED (drop them:
+       anonymous pages read as zeros again, file pages are read from the
+       file again, MAP_SHARED pages are written back first).
+       posix_madvise is madvise that returns the error number instead of
+       setting errno.
 
 FILE SYSTEMS
        /         MOSFS on the system disk (journal, write-back cache,

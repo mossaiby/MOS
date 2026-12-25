@@ -313,27 +313,53 @@ static int64_t sys_setitimer(uint64_t which, uint64_t unew, uint64_t uold, uint6
     return r;
 }
 
-// mmap(addr, len, prot, flags, fd, offset). Memory is allocated (and file pages read) at once.
+// mmap(addr, len, prot, flags, fd, offset). Only a region is recorded: each page is filled
+// when it is first touched (proc/vma.cpp), or at once with MOS_MAP_POPULATE.
 // flags 0 or MOS_MAP_ANONYMOUS: zeroed memory; otherwise fd's pages from offset, either a
 // private copy or MOS_MAP_SHARED (writes go back to the file: filemap.cpp).
+static bool mmap_range_ok(uint64_t addr, uint64_t len) {
+    return addr >= proc::USER_MMAP_BASE && addr + len <= proc::USER_THREAD_STACKS && addr + len >= addr;
+}
+
+static uint64_t prot_flags(uint64_t prot) {
+    if (!prot) return mm::PTE_NX; // PROT_NONE: no access
+    uint64_t fl = mm::PTE_USER;   // write and execute access imply read access
+    if (prot & MOS_PROT_WRITE) fl |= mm::PTE_WRITE;
+    if (!(prot & MOS_PROT_EXEC)) fl |= mm::PTE_NX;
+    return fl;
+}
+
+// Fill the pages of [va, va+len) that are not present yet (stops at the first failure).
+static int populate(proc::Process* p, uint64_t va, uint64_t len, bool write) {
+    for (uint64_t o = 0; o < len; o += mm::PAGE_SIZE)
+        if (!mm::translate(p->as, va + o) && proc::vma_fault(p, va + o, write) <= 0) return -MOS_ENOMEM;
+    return 0;
+}
+
 static int64_t sys_mmap(uint64_t addr, uint64_t len, uint64_t prot, uint64_t flags, uint64_t fd, uint64_t off) {
     proc::Process* p = proc::current();
     if (len == 0 || len > (1ull << 36)) return -MOS_EINVAL;
-    if (flags & ~(uint64_t)(MOS_MAP_SHARED | MOS_MAP_PRIVATE | MOS_MAP_FIXED | MOS_MAP_ANONYMOUS)) return -MOS_EINVAL;
-    bool anon = flags == 0 || (flags & MOS_MAP_ANONYMOUS);
+    if (flags & ~(uint64_t)(MOS_MAP_SHARED | MOS_MAP_PRIVATE | MOS_MAP_FIXED | MOS_MAP_ANONYMOUS | MOS_MAP_POPULATE))
+        return -MOS_EINVAL;
+    if (prot & ~(uint64_t)(MOS_PROT_READ | MOS_PROT_WRITE | MOS_PROT_EXEC)) return -MOS_EINVAL;
+    bool anon = (flags & ~(uint64_t)MOS_MAP_POPULATE) == 0 || (flags & MOS_MAP_ANONYMOUS);
     bool shared = flags & MOS_MAP_SHARED;
     if (!anon && ((shared && (flags & MOS_MAP_PRIVATE)) || (!shared && !(flags & MOS_MAP_PRIVATE)))) return -MOS_EINVAL;
     len = mm::align_up(len, mm::PAGE_SIZE);
+    // no overcommit beyond reason: a private mapping larger than all memory cannot be backed
+    if ((anon || !shared) && len / mm::PAGE_SIZE > mm::total_pages()) return -MOS_ENOMEM;
     fs::File* file = nullptr;
+    bool maywrite = true;
     if (!anon) {
         if (off & (mm::PAGE_SIZE - 1)) return -MOS_EINVAL;
         file = proc::fd_get(p, (int)fd);
         if (!file) return -MOS_EBADF;
         uint32_t acc = file->flags & MOS_O_ACCMODE;
         int err = 0;
+        if (shared) maywrite = acc == MOS_O_RDWR && file->ops->write;
         if (file->type != MOS_FT_FILE || !file->ops->read) err = -MOS_ENODEV;
         else if (acc == MOS_O_WRONLY) err = -MOS_EACCES;
-        else if (shared && (prot & MOS_PROT_WRITE) && (acc != MOS_O_RDWR || !file->ops->write)) err = -MOS_EACCES;
+        else if ((prot & MOS_PROT_WRITE) && !maywrite) err = -MOS_EACCES;
         if (err) {
             fs::file_unref(file);
             return err;
@@ -341,13 +367,16 @@ static int64_t sys_mmap(uint64_t addr, uint64_t len, uint64_t prot, uint64_t fla
     }
     uint64_t va;
     if (flags & MOS_MAP_FIXED) {
-        if ((addr & (mm::PAGE_SIZE - 1)) || addr < proc::USER_MMAP_BASE || addr + len > proc::USER_THREAD_STACKS ||
-            addr + len < addr) {
+        if ((addr & (mm::PAGE_SIZE - 1)) || !mmap_range_ok(addr, len)) {
             if (file) fs::file_unref(file);
             return -MOS_EINVAL;
         }
         va = addr;
         proc::filemap_remove(p, va, len);
+        if (proc::vma_remove(p, va, len) < 0) {
+            if (file) fs::file_unref(file);
+            return -MOS_ENOMEM;
+        }
         mm::unmap_user_range(p->as, va, len, true, p->live_threads > 1);
     } else {
         uint64_t f = sched::lock();
@@ -355,26 +384,14 @@ static int64_t sys_mmap(uint64_t addr, uint64_t len, uint64_t prot, uint64_t fla
         p->mmap_next += len + mm::PAGE_SIZE; // guard gap
         sched::unlock(f);
     }
-    uint64_t fl = mm::PTE_USER;
-    if (prot & MOS_PROT_WRITE) fl |= mm::PTE_WRITE;
-    if (!(prot & MOS_PROT_EXEC)) fl |= mm::PTE_NX;
-    int64_t err = 0;
-    if (!mm::map_user_range(p->as, va, len, fl)) err = -MOS_ENOMEM;
-    // fill from the file through the kernel's view of each frame (no dirty bits are set)
-    for (uint64_t o = 0; !err && file && o < len; o += mm::PAGE_SIZE) {
-        uint64_t pa = mm::translate(p->as, va + o);
-        if (!pa) {
-            err = -MOS_ENOMEM;
-            break;
-        }
-        int64_t r = fs::file_pread(file, mm::phys_to_virt<uint8_t>(pa & mm::PTE_ADDR_MASK), mm::PAGE_SIZE, off + o);
-        if (r < 0) err = r;
-        if (r > 0 && (prot & MOS_PROT_EXEC)) arch::sync_icache((uint64_t)mm::phys_to_virt(pa & mm::PTE_ADDR_MASK), (size_t)r);
-        if (r < (int64_t)mm::PAGE_SIZE) break; // end of file: the rest stays zero
-    }
-    if (!err && file && shared && (prot & MOS_PROT_WRITE)) err = proc::filemap_add(p, va, len, file, off);
+    int64_t err = proc::vma_add(p, va, len, prot_flags(prot), file, off, shared, maywrite);
+    // shared and writable (now or after mprotect): dirty pages go back to the file
+    if (!err && file && shared && maywrite) err = proc::filemap_add(p, va, len, file, off);
     if (file) fs::file_unref(file);
+    if (!err && (flags & MOS_MAP_POPULATE) && prot) err = populate(p, va, len, false); // PROT_NONE: nothing to fill
     if (err) {
+        proc::filemap_remove(p, va, len);
+        proc::vma_remove(p, va, len);
         mm::unmap_user_range(p->as, va, len, true, p->live_threads > 1);
         return err;
     }
@@ -383,10 +400,46 @@ static int64_t sys_mmap(uint64_t addr, uint64_t len, uint64_t prot, uint64_t fla
 
 static int64_t sys_munmap(uint64_t addr, uint64_t len, uint64_t, uint64_t, uint64_t, uint64_t) {
     if ((addr & 0xFFF) || addr < proc::USER_MMAP_BASE || len > proc::USER_THREAD_STACKS - addr) return -MOS_EINVAL;
+    len = mm::align_up(len, mm::PAGE_SIZE);
     proc::Process* p = proc::current();
     proc::filemap_remove(p, addr, len); // shared file pages go back to their file first
+    if (proc::vma_remove(p, addr, len) < 0) return -MOS_ENOMEM;
     // other CPUs may still cache the old entries: flush them before the frames are freed
     mm::unmap_user_range(p->as, addr, len, true, p->live_threads > 1);
+    return 0;
+}
+
+// mprotect(addr, len, prot): only for mmap memory (the whole range must be mapped).
+static int64_t sys_mprotect(uint64_t addr, uint64_t len, uint64_t prot, uint64_t, uint64_t, uint64_t) {
+    if ((addr & 0xFFF) || (prot & ~(uint64_t)(MOS_PROT_READ | MOS_PROT_WRITE | MOS_PROT_EXEC))) return -MOS_EINVAL;
+    if (len > (1ull << 47)) return -MOS_ENOMEM;
+    len = mm::align_up(len, mm::PAGE_SIZE);
+    if (len == 0) return 0;
+    if (!mmap_range_ok(addr, len)) return -MOS_ENOMEM;
+    proc::Process* p = proc::current();
+    // a page that loses write access loses its dirty state on some CPUs: write it back first
+    if (!(prot & MOS_PROT_WRITE)) proc::filemap_sync(p, addr, len);
+    int r = proc::vma_protect(p, addr, len, prot_flags(prot));
+    if (r < 0) return r;
+    mm::protect_user_range(p->as, addr, len, prot != 0, prot & MOS_PROT_WRITE, prot & MOS_PROT_EXEC);
+    if (p->live_threads > 1) arch::tlb_shootdown();
+    return 0;
+}
+
+static int64_t sys_madvise(uint64_t addr, uint64_t len, uint64_t advice, uint64_t, uint64_t, uint64_t) {
+    if (addr & 0xFFF) return -MOS_EINVAL;
+    if (advice > MOS_MADV_DONTNEED) return -MOS_EINVAL;
+    if (len > (1ull << 47)) return -MOS_ENOMEM;
+    len = mm::align_up(len, mm::PAGE_SIZE);
+    if (len == 0) return 0;
+    proc::Process* p = proc::current();
+    if (!mmap_range_ok(addr, len) || !proc::vma_covers(p, addr, len)) return -MOS_ENOMEM;
+    if (advice == MOS_MADV_WILLNEED) {
+        populate(p, addr, len, false); // advice: what cannot be filled stays for later
+    } else if (advice == MOS_MADV_DONTNEED) {
+        proc::filemap_sync(p, addr, len); // a shared file mapping keeps its changes in the file
+        mm::unmap_user_range(p->as, addr, len, true, p->live_threads > 1);
+    }
     return 0;
 }
 
@@ -670,6 +723,8 @@ void register_process_syscalls() {
     register_syscall(SYS_FUTEX_WAIT, sys_futex_wait);
     register_syscall(SYS_FUTEX_WAKE, sys_futex_wake);
     register_syscall(SYS_MSYNC, sys_msync);
+    register_syscall(SYS_MPROTECT, sys_mprotect);
+    register_syscall(SYS_MADVISE, sys_madvise);
     register_syscall(SYS_SYSINFO, sys_sysinfo);
     register_syscall(SYS_PROC_LIST, sys_proc_list);
     register_syscall(SYS_UNAME, sys_uname);

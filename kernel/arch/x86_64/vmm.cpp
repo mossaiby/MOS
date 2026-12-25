@@ -394,6 +394,27 @@ bool test_and_clear_dirty(AddressSpace* as, uint64_t va, uint64_t* pa) {
     return true;
 }
 
+int map_user_page_new(AddressSpace* as, uint64_t va, uint64_t pa, uint64_t flags) {
+    kern::IrqLockGuard g(as->lock);
+    if (translate(as, va)) return 0;
+    return map_locked(as, va, pa, flags | PTE_USER) ? 1 : -1;
+}
+
+void protect_user_range(AddressSpace* as, uint64_t va, uint64_t len, bool access, bool write, bool exec) {
+    uint64_t s = align_down(va, PAGE_SIZE), e = align_up(va + len, PAGE_SIZE);
+    for (uint64_t p = s; p < e; p += PAGE_SIZE) {
+        kern::IrqLockGuard g(as->lock);
+        uint64_t* pte = walk(as->pml4_phys, p, false, false);
+        if (!pte || !(*pte & PTE_PRESENT)) {
+            if (uint64_t h = hole_size(as->pml4_phys, p)) p = align_down(p, h) + h - PAGE_SIZE; // skip it
+            continue;
+        }
+        uint64_t pa = *pte & PTE_ADDR_MASK;
+        *pte = pa | protect_entry(*pte & ~PTE_ADDR_MASK, access, write, exec);
+        arch::invlpg(p);
+    }
+}
+
 uint64_t alloc_kernel_stack(size_t pages, uint64_t* base_out) {
     uint64_t base;
     {

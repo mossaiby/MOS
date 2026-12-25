@@ -169,7 +169,8 @@ static Process* stopped_tracee_locked(Process* me, int pid) {
 }
 
 // Copy to or from the tracee's memory, page by page through its page tables.
-static int access_memory(mm::AddressSpace* as, uint64_t addr, void* buf, size_t len, bool write) {
+// An mmap page the tracee has not touched yet is filled first.
+static int access_memory(Process* t, mm::AddressSpace* as, uint64_t addr, void* buf, size_t len, bool write) {
     uint8_t* b = (uint8_t*)buf;
     while (len) {
         if (addr >= arch::USER_HALF_END) return -MOS_EIO;
@@ -177,6 +178,7 @@ static int access_memory(mm::AddressSpace* as, uint64_t addr, void* buf, size_t 
         if (n > len) n = len;
         uint64_t fl = 0;
         uint64_t pa = mm::translate(as, addr, &fl);
+        if (!pa && vma_fault(t, addr, false) > 0) pa = mm::translate(as, addr, &fl);
         if (!pa || !(fl & mm::PTE_USER) || (fl & mm::PTE_SHARED)) return -MOS_EIO;
         if (write) {
             uint64_t old = 0;
@@ -261,7 +263,7 @@ int64_t sys_ptrace(int64_t req, int pid, uint64_t addr, uint64_t data) {
         sched::unlock(f);
         if (!p) return -MOS_ESRCH;
         uint64_t word = data;
-        int r = access_memory(as, addr, &word, sizeof word, req == MOS_PTRACE_POKEDATA);
+        int r = access_memory(p, as, addr, &word, sizeof word, req == MOS_PTRACE_POKEDATA);
         f = sched::lock();
         p->trace_access--;
         sched::wake_all_locked(&p->stop_wq);

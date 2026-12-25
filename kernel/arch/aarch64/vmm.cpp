@@ -50,7 +50,8 @@ uint64_t to_hw(uint64_t pa, uint64_t fl, bool page) {
     else d |= D_ATTR_NORMAL | D_SH_INNER;
     bool user = fl & PTE_USER;
     if (user) d |= D_AP_EL0 | D_NG | D_PXN | ((fl & PTE_NX) ? D_UXN : 0);
-    else d |= D_UXN | ((fl & PTE_NX) ? D_PXN : 0);
+    else d |= D_UXN | ((fl & PTE_NX) ? D_PXN : 0) | ((fl & PTE_GLOBAL) ? 0 : D_NG); // a PROT_NONE user page is
+                                                                                // not global
     if (fl & PTE_WRITE) {
         d |= D_SW_WRITE;
         if (user && !(fl & PTE_DIRTY)) d |= D_AP_RO;  // clean: the first write faults
@@ -506,6 +507,28 @@ bool arm_dirty_fault(uint64_t va) {
     }
     arch::invlpg(align_down(va, PAGE_SIZE));
     return true;
+}
+
+int map_user_page_new(AddressSpace* as, uint64_t va, uint64_t pa, uint64_t flags) {
+    kern::IrqLockGuard g(as->lock);
+    if (translate(as, va)) return 0;
+    return map_locked(as, va, pa, flags | PTE_USER) ? 1 : -1;
+}
+
+void protect_user_range(AddressSpace* as, uint64_t va, uint64_t len, bool access, bool write, bool exec) {
+    uint64_t s = align_down(va, PAGE_SIZE), e = align_up(va + len, PAGE_SIZE);
+    for (uint64_t p = s; p < e; p += PAGE_SIZE) {
+        kern::IrqLockGuard g(as->lock);
+        uint64_t* pte = walk(as->pml4_phys, p, false);
+        if (!pte || !(*pte & D_VALID)) {
+            if (uint64_t h = hole_size(as->pml4_phys, p)) p = align_down(p, h) + h - PAGE_SIZE; // skip it
+            continue;
+        }
+        uint64_t pa = *pte & D_ADDR;
+        uint64_t fl = protect_entry(to_logical(*pte, 3) & ~PTE_ADDR_MASK, access, write, exec);
+        if (access && exec && (*pte & D_UXN)) arch::sync_icache((uint64_t)phys_to_virt(pa), PAGE_SIZE); // written as data
+        set_pte(pte, to_hw(pa, fl, true), p);
+    }
 }
 
 uint64_t alloc_kernel_stack(size_t pages, uint64_t* base_out) {

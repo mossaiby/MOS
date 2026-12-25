@@ -88,7 +88,7 @@ void init() {
 // Returns true when the fault may be retried; false when nothing could be freed or the
 // faulting process itself was chosen.
 uint64_t g_oom_kills;
-static bool oom_recover(Process* me) {
+bool oom_recover(Process* me) {
     static sched::Mutex lock; // one killer at a time: concurrent faults wait for its result
     sched::MutexGuard g(lock);
     for (int round = 0; round < 4; round++) {
@@ -134,6 +134,7 @@ static bool oom_recover(Process* me) {
 static bool may_sleep() { return arch::irqs_enabled(); }
 
 bool resolve_cow(Process* p, uint64_t addr) {
+    if (!vma_write_ok(p, addr)) return false; // mprotect took write access away
     uint64_t old = 0;
     while (!mm::cow_fault(p->as, addr, &old)) {
         uint64_t fl = 0;
@@ -153,6 +154,10 @@ bool handle_user_page_fault(uint64_t addr, uint64_t err) {
     Process* p = current();
     if (!p) return false;
     if (err & arch::PF_PRESENT) return (err & arch::PF_WRITE) && resolve_cow(p, addr); // write to a present page
+    if (addr >= USER_MMAP_BASE && addr < USER_THREAD_STACKS) {
+        int r = vma_fault(p, addr, err & arch::PF_WRITE); // first touch of an mmap page
+        if (r) return r > 0;
+    }
     if (addr >= p->stack_top - USER_STACK_SIZE && addr < p->stack_top) {
         // map_user_range checks and maps under the page-table lock: two threads faulting on
         // the same page get one frame
@@ -310,6 +315,7 @@ void on_thread_exit(sched::Thread* t) {
     }
     sched::unlock(f);
     filemap_release_all(p); // shared file pages go back to their files while the space lives
+    vma_release_all(p);
     for (int i = 0; i < MAX_FDS; i++) {
         if (p->fds[i]) {
             fs::file_unref(p->fds[i]);
@@ -433,7 +439,8 @@ int fork(arch::InterruptFrame* frame) {
     // the copy-on-write split below loses dirty bits: write shared file pages back first
     // (the child gets a private copy of them)
     filemap_sync(p, 0, USER_THREAD_STACKS);
-    c->as = mm::clone_address_space(p->as);
+    // the regions first: a page a thread fills meanwhile is either copied or filled again
+    c->as = vma_copy(c, p) == 0 ? mm::clone_address_space(p->as) : nullptr;
     sched::Thread* ct = nullptr;
     if (c->as) {
         // the parent's writable pages just became read-only: drop stale TLB entries
@@ -449,6 +456,7 @@ int fork(arch::InterruptFrame* frame) {
         for (int i = 0; i < MAX_FDS; i++)
             if (c->fds[i]) fs::file_unref(c->fds[i]);
         if (c->as) mm::destroy_address_space(c->as);
+        vma_release_all(c);
         free_process(c);
         return -MOS_ENOMEM;
     }
@@ -522,6 +530,7 @@ int exec(const char* path, const char* const* argv, const char* const* envp, arc
     }
     // point of no return
     filemap_release_all(p);
+    vma_release_all(p);
     for (int i = 0; i < MAX_FDS; i++)
         if (p->fd_cloexec >> i & 1) fd_close(p, i);
     ipc::on_process_exit(p, false); // shared mappings belong to the old image
@@ -690,11 +699,15 @@ bool snapshot(int pid, Snapshot* out) {
 }
 
 namespace {
+constexpr int MAPS_VMAS = 128;
 struct MapsCtx {
     char* buf;
     size_t len, cap;
-    uint64_t start, end, flags; // the run being built (end 0: none)
+    uint64_t start, end, flags; // the run of present pages being built (end 0: none)
     uint64_t stack_lo, image_end;
+    VmaInfo* vmas;              // the mmap regions, with their present pages counted
+    uint64_t* resident;
+    int nvmas, next_vma;        // regions printed so far
 };
 void maps_flush(MapsCtx* c) {
     if (!c->end || c->len + 96 > c->cap) return;
@@ -707,6 +720,21 @@ void maps_flush(MapsCtx* c) {
                         'r', c->flags & mm::PTE_WRITE ? 'w' : '-', c->flags & mm::PTE_NX ? '-' : 'x',
                         c->flags & mm::PTE_SHARED ? 's' : c->flags & mm::PTE_COW ? 'c' : 'p',
                         (c->end - c->start) / mm::PAGE_SIZE, what);
+    c->end = 0;
+}
+// An mmap region: its size in pages, then how many of them are present (filled).
+void maps_region(MapsCtx* c, int i) {
+    const VmaInfo& v = c->vmas[i];
+    if (c->len + 112 > c->cap) return;
+    c->len += kern::ksnprintf(c->buf + c->len, c->cap - c->len, "%012lx-%012lx %c%c%c%c %6lu %s %lu present\n", v.va,
+                        v.va + v.len, 'r', v.flags & mm::PTE_WRITE ? 'w' : '-', v.flags & mm::PTE_NX ? '-' : 'x',
+                        v.shared ? 's' : 'p', v.len / mm::PAGE_SIZE, v.file ? "[mmap file]" : "[mmap]",
+                        c->resident[i]);
+}
+int maps_region_of(MapsCtx* c, uint64_t va) {
+    for (int i = 0; i < c->nvmas && c->vmas[i].va <= va; i++)
+        if (va < c->vmas[i].va + c->vmas[i].len) return i;
+    return -1;
 }
 } // namespace
 
@@ -714,19 +742,40 @@ int64_t maps_text(int pid, char** out) {
     MapsCtx c{};
     c.cap = 16384;
     c.buf = (char*)mm::kmalloc(c.cap);
-    if (!c.buf) return -MOS_ENOMEM;
+    c.vmas = (VmaInfo*)mm::kmalloc(MAPS_VMAS * sizeof(VmaInfo));
+    c.resident = (uint64_t*)mm::kcalloc(MAPS_VMAS, sizeof(uint64_t));
+    if (!c.buf || !c.vmas || !c.resident) {
+        mm::kfree(c.buf);
+        mm::kfree(c.vmas);
+        mm::kfree(c.resident);
+        return -MOS_ENOMEM;
+    }
     uint64_t f = sched::lock();
     Process* p = find_locked(pid);
     if (!p) {
         sched::unlock(f);
         mm::kfree(c.buf);
+        mm::kfree(c.vmas);
+        mm::kfree(c.resident);
         return -MOS_ENOENT;
     }
     c.stack_lo = p->stack_top - USER_STACK_SIZE;
     c.image_end = p->image_end;
     if (!p->zombie) {
+        c.nvmas = vma_list(p, c.vmas, MAPS_VMAS);
+        // first count the present pages of each region, then print in address order
+        mm::walk_user_pages(p->as, [](void* ctx, uint64_t va, uint64_t) {
+            MapsCtx* c = (MapsCtx*)ctx;
+            int i = maps_region_of(c, va);
+            if (i >= 0) c->resident[i]++;
+        }, &c);
         mm::walk_user_pages(p->as, [](void* ctx, uint64_t va, uint64_t pte) {
             MapsCtx* c = (MapsCtx*)ctx;
+            while (c->next_vma < c->nvmas && c->vmas[c->next_vma].va <= va) {
+                maps_flush(c);
+                maps_region(c, c->next_vma++);
+            }
+            if (maps_region_of(c, va) >= 0) return; // printed with its region
             uint64_t fl = pte & (mm::PTE_WRITE | mm::PTE_NX | mm::PTE_SHARED | mm::PTE_COW);
             if (c->end == va && c->flags == fl) {
                 c->end += mm::PAGE_SIZE;
@@ -738,8 +787,11 @@ int64_t maps_text(int pid, char** out) {
             c->flags = fl;
         }, &c);
         maps_flush(&c);
+        while (c.next_vma < c.nvmas) maps_region(&c, c.next_vma++);
     }
     sched::unlock(f);
+    mm::kfree(c.vmas);
+    mm::kfree(c.resident);
     *out = c.buf;
     return (int64_t)c.len;
 }

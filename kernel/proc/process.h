@@ -75,6 +75,9 @@ struct Process {
     uint64_t alarm_at, alarm_interval;
     struct FileMap* filemaps;    // MAP_SHARED writable file mappings (filemap_lock)
     sched::Mutex filemap_lock;
+    struct Vma* vmas;            // mmap regions in address order (vma_lock)
+    kern::IrqSpinlock vma_lock;
+    uint64_t vma_gen;            // bumped when a region shrinks, goes or changes protection
     // execve from a multi-threaded process: the other threads are told to exit (scheduler lock)
     bool exec_busy;
     sched::WaitQueue exec_wq;    // the exec'ing thread waits here for the others to go
@@ -86,6 +89,27 @@ int filemap_add(Process* p, uint64_t va, uint64_t len, fs::File* f, uint64_t off
 int filemap_sync(Process* p, uint64_t va, uint64_t len);   // write back dirty pages in the range
 void filemap_remove(Process* p, uint64_t va, uint64_t len); // write back, then forget the range
 void filemap_release_all(Process* p);                       // exit / exec
+
+// mmap regions (vma.cpp). Their pages are filled on first touch (demand paging): zeroed, or
+// read from the file. flags: mm::PTE_USER (readable: not PROT_NONE), mm::PTE_WRITE and mm::PTE_NX. maywrite: mprotect may add write
+// access (not to a shared mapping of a file opened read-only).
+int vma_add(Process* p, uint64_t va, uint64_t len, uint64_t flags, fs::File* f, uint64_t off, bool shared,
+            bool maywrite);                                 // takes a file ref
+int vma_remove(Process* p, uint64_t va, uint64_t len);      // 0 or -MOS_ENOMEM (a split found no memory)
+void vma_release_all(Process* p);                           // exit / exec
+int vma_copy(Process* child, Process* parent);              // fork
+// A not-present page: 1 filled, 0 not inside a region, -1 failed (no access, no memory, a
+// read error). p need not be the caller (ptrace).
+int vma_fault(Process* p, uint64_t addr, bool write);
+bool vma_write_ok(Process* p, uint64_t addr);                // false: inside a region without write access
+bool vma_covers(Process* p, uint64_t va, uint64_t len);     // the whole range lies in regions
+int vma_protect(Process* p, uint64_t va, uint64_t len, uint64_t flags); // 0, -MOS_ENOMEM, -MOS_EACCES
+struct VmaInfo {
+    uint64_t va, len, flags;
+    bool file, shared;
+};
+int vma_list(Process* p, VmaInfo* out, int max);            // a snapshot, in address order
+bool oom_recover(Process* me);                              // process.cpp
 
 void init();
 Process* current();          // process of the running thread (null for kernel threads)

@@ -119,6 +119,22 @@ void walk_user_pages(AddressSpace* as, void (*fn)(void* ctx, uint64_t va, uint64
 // Clear the dirty bit of the page at va; returns whether it was set (*pa = its frame).
 // The caller flushes other CPUs' TLBs when the space may be live there.
 bool test_and_clear_dirty(AddressSpace* as, uint64_t va, uint64_t* pa);
+// Map frame pa at user va unless a page is there already (demand paging: two threads may
+// fault on the same page). 1: mapped; 0: a page was present (pa is the caller's); -1: no
+// memory for a page table.
+int map_user_page_new(AddressSpace* as, uint64_t va, uint64_t pa, uint64_t flags);
+// mprotect: set the access of the present pages of [va, va+len). Without access (PROT_NONE)
+// a page loses PTE_USER: user mode cannot touch it. Write access stays only on a page that had
+// it; a page without it becomes copy-on-write, so its first write faults and the fault handler
+// decides (the region's protection). The caller flushes other CPUs' TLBs.
+void protect_user_range(AddressSpace* as, uint64_t va, uint64_t len, bool access, bool write, bool exec);
+inline uint64_t protect_entry(uint64_t e, bool access, bool write, bool exec) {
+    if (access) e |= PTE_USER;
+    else e &= ~PTE_USER, write = exec = false;
+    if (e & PTE_SHARED) e = write ? e | PTE_WRITE : e & ~PTE_WRITE;
+    else if (!(write && (e & PTE_WRITE))) e = (e & ~PTE_WRITE) | PTE_COW;
+    return exec ? e & ~PTE_NX : e | PTE_NX;
+}
 
 // Kernel stacks with an unmapped guard page below.
 uint64_t alloc_kernel_stack(size_t pages, uint64_t* base_out = nullptr); // returns top

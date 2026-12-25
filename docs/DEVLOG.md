@@ -498,3 +498,30 @@ The laptop's 14-inch 1080p panel made the 13 px UI text look thin and soft, and 
   4000, 30001 and the largest size over 127.0.0.1 and ::1, `EMSGSIZE` beyond, non-blocking
   connect with `poll` and with `epoll` to a closed port) and an AAAA shell check against
   the host DNS peer.
+
+### Phase 16: memory 2
+
+- **Regions:** `mmap` now records a `Vma` (range, protection, file and offset, shared,
+  may-write) in a per-process list guarded by `vma_lock`, and maps nothing. `munmap`,
+  `MAP_FIXED` and `mprotect` split regions (a split needs a spare node, allocated before
+  the lock is taken); `mprotect` joins equal neighbours again afterwards. `fork` copies the list before the address space, `exec` and exit free
+  it. A private mapping larger than all memory fails with `ENOMEM`.
+- **Faults:** a not-present fault in the mmap area calls `vma_fault`: copy the region under
+  the lock, take a zeroed frame (with the OOM killer's retry), read the file page with no
+  lock held, then map it with `map_user_page_new` only if `vma_gen` (bumped by every
+  removal and protection change) is unchanged; a page that appeared meanwhile is kept and
+  the new frame freed. Write faults map the page dirty at once. `user_range_ok` and
+  `ptrace` fill untouched pages the same way.
+- **mprotect:** `protect_entry` turns a page without write access into a copy-on-write
+  one, and `resolve_cow` now asks the region first, so a read-only page refuses the write
+  while a page shared with a `fork` child still copies when write access returns.
+  `PROT_NONE` clears the user bit; on AArch64 `to_hw` now sets nG for every mapping without
+  `PTE_GLOBAL`, so such a page is not global. Shared mappings of files opened read-write
+  always register with the file map, so `mprotect` can grant write later; read-only files
+  get `EACCES`.
+- **madvise:** `WILLNEED` faults the range in, `DONTNEED` writes back shared pages and
+  unmaps the range; `MAP_POPULATE` fills at `mmap` time.
+- **/proc/<pid>/maps** lists each region (`[mmap]`, `[mmap file]`, shared or private) with
+  its page count and present pages, from a snapshot taken under the scheduler lock.
+- **Tests:** 26 new `ptest` checks; the OOM test now touches every page of its 4 MiB
+  chunks until little memory is left, since mapping alone no longer uses memory.

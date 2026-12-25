@@ -131,6 +131,8 @@
 #define SYS_SETSOCKOPT    120  /* (fd, level, name, const void* value, len) */
 #define SYS_GETSOCKOPT    121  /* (fd, level, name, void* value, uint32_t* len) */
 #define SYS_PTRACE        122  /* (MOS_PTRACE_*, pid, addr, data): debugging, see below */
+#define SYS_MPROTECT      123  /* (addr, len, MOS_PROT_*): change an mmap range's protection */
+#define SYS_MADVISE       124  /* (addr, len, MOS_MADV_*) */
 #define SYS_COUNT         128
 
 /* error codes (returned negated) */
@@ -246,6 +248,7 @@ typedef struct {
 } mos_itimer;
 
 /* mmap prot / flags */
+#define MOS_PROT_NONE  0
 #define MOS_PROT_READ  1
 #define MOS_PROT_WRITE 2
 #define MOS_PROT_EXEC  4
@@ -253,6 +256,12 @@ typedef struct {
 #define MOS_MAP_PRIVATE   0x02  /* file pages: a private copy */
 #define MOS_MAP_FIXED     0x10  /* exactly at addr (inside the mmap area), replacing what is there */
 #define MOS_MAP_ANONYMOUS 0x20  /* zeroed memory, no file (also when flags are 0) */
+#define MOS_MAP_POPULATE  0x8000 /* fill every page now instead of on first touch */
+#define MOS_MADV_NORMAL     0
+#define MOS_MADV_RANDOM     1
+#define MOS_MADV_SEQUENTIAL 2
+#define MOS_MADV_WILLNEED   3  /* fill the pages now */
+#define MOS_MADV_DONTNEED   4  /* drop the pages: the next touch gives zeros or the file's data */
 #define MOS_MS_ASYNC      1
 #define MOS_MS_INVALIDATE 2
 #define MOS_MS_SYNC       4

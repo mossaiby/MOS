@@ -2094,8 +2094,207 @@ static void test_mmap_file(void) {
     unlink(path);
 }
 
+/* ---- memory 2: demand paging, mprotect, madvise */
+static long vm_rss_kib(void) {
+    char buf[1024];
+    read_text("/proc/self/status", buf, sizeof buf);
+    char* v = strstr(buf, "VmRSS:");
+    return v ? strtol(v + 6, 0, 10) : -1;
+}
+
+/* The "N present" count of the mmap region starting at p (-1: not listed). */
+static long present_pages(void* p) {
+    static char buf[16384];
+    char key[32];
+    read_text("/proc/self/maps", buf, sizeof buf);
+    snprintf(key, sizeof key, "%012lx-", (unsigned long)p);
+    char* l = strstr(buf, key);
+    if (!l) return -1;
+    char* nl = strchr(l, '\n');
+    char* m = strstr(l, " present");
+    if (!m || (nl && m > nl)) return -1;
+    while (m > l && m[-1] != ' ') m--;
+    return strtol(m, 0, 10);
+}
+
+/* 1 when touching p raises SIGSEGV at p. */
+static int touch_faults(volatile char* p, int write) {
+    struct sigaction sa, old;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = on_segv;
+    sa.sa_flags = SA_SIGINFO;
+    sigaction(SIGSEGV, &sa, &old);
+    int hit = 0;
+    g_fault_addr = 0;
+    if (sigsetjmp(g_jb, 1) == 0) {
+        if (write) *p = 7;
+        else (void)*p;
+    } else {
+        hit = (volatile char*)g_fault_addr == p;
+    }
+    sigaction(SIGSEGV, &old, 0);
+    return hit;
+}
+
+static char* g_lazy;
+static volatile long g_lazy_sum;
+static void* lazy_reader(void* arg) {
+    long sum = 0;
+    for (long o = (long)arg * 4096; o < (16l << 20); o += 4096 * 3) sum += g_lazy[o]; /* overlapping pages */
+    __atomic_add_fetch(&g_lazy_sum, sum + 1, __ATOMIC_SEQ_CST);
+    return 0;
+}
+
+static void test_memory2(void) {
+    enum { MB = 1 << 20 };
+    /* anonymous memory costs nothing until touched */
+    long rss0 = vm_rss_kib();
+    char* a = mmap(0, 64 * MB, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    long rss1 = vm_rss_kib();
+    CHECK("demand_mmap_lazy", a != MAP_FAILED && rss1 - rss0 < 512 && present_pages(a) == 0);
+    int zero = 1;
+    for (long o = 0; a != MAP_FAILED && o < 64 * MB; o += MB) {
+        zero &= a[o] == 0;
+        a[o + 100] = 5;
+    }
+    long rss2 = vm_rss_kib();
+    CHECK("demand_first_touch", a != MAP_FAILED && zero && present_pages(a) == 64 && rss2 - rss1 >= 256 &&
+                                    rss2 - rss1 < 1024);
+    if (a != MAP_FAILED) munmap(a, 64 * MB);
+    mos_sysinfo si;
+    mos_get_sysinfo(&si);
+    void* huge = mmap(0, si.total_mem + 256 * MB, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK("mmap_larger_than_memory", huge == MAP_FAILED && errno == ENOMEM);
+    char* pop = mmap(0, MB, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_POPULATE, -1, 0);
+    CHECK("mmap_populate", pop != MAP_FAILED && present_pages(pop) == 256);
+    if (pop != MAP_FAILED) munmap(pop, MB);
+
+    /* threads touching the same untouched pages get one frame each */
+    g_lazy = mmap(0, 16 * MB, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    pthread_t th[4];
+    g_lazy_sum = 0;
+    for (long i = 0; i < 4; i++) pthread_create(&th[i], 0, lazy_reader, (void*)i);
+    for (int i = 0; i < 4; i++) pthread_join(th[i], 0);
+    CHECK("demand_threads_race", g_lazy != MAP_FAILED && g_lazy_sum == 4 && present_pages(g_lazy) == 4096);
+    if (g_lazy != MAP_FAILED) munmap(g_lazy, 16 * MB);
+
+    /* fork: touched pages are copied, untouched ones are filled separately */
+    char* f = mmap(0, 4 * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    f[0] = 'A';
+    pid_t pid = fork();
+    if (pid == 0) _exit(f[0] == 'A' && f[4096] == 0 && (f[4096] = 'C', f[0] = 'B', 1) ? 0 : 1);
+    int st = wait_status(pid);
+    CHECK("demand_fork", WIFEXITED(st) && WEXITSTATUS(st) == 0 && f[0] == 'A' && f[4096] == 0);
+
+    /* mprotect */
+    strcpy(f, "data");
+    CHECK("mprotect_read_only", mprotect(f, 4096, PROT_READ) == 0 && touch_faults(f, 1) && !strcmp(f, "data") &&
+                                    !touch_faults(f + 8192, 1));
+    int pfd[2];
+    pipe(pfd);
+    write(pfd[1], "x", 1);
+    CHECK("mprotect_kernel_write_refused", read(pfd[0], f, 1) == -1 && errno == EFAULT && f[0] == 'd');
+    close(pfd[0]);
+    close(pfd[1]);
+    CHECK("mprotect_write_again", mprotect(f, 4096, PROT_READ | PROT_WRITE) == 0 && !touch_faults(f, 1) && f[0] == 7);
+    pipe(pfd);
+    CHECK("mprotect_none", mprotect(f, 4096, PROT_NONE) == 0 && touch_faults(f, 0) &&
+                               write(pfd[1], f, 1) == -1 && errno == EFAULT);
+    close(pfd[0]);
+    close(pfd[1]);
+    CHECK("mprotect_none_restored", mprotect(f, 4096, PROT_READ) == 0 && f[0] == 7 && f[1] == 'a');
+    CHECK("mprotect_untouched_page", mprotect(f + 12288, 4096, PROT_READ) == 0 && touch_faults(f + 12288, 1) &&
+                                         f[12288] == 0);
+    char* g = mmap(0, 3 * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    mprotect(g + 4096, 4096, PROT_READ);
+    CHECK("mprotect_split", !touch_faults(g, 1) && touch_faults(g + 4096, 1) && !touch_faults(g + 8192, 1) &&
+                                present_pages(g) == 1 && present_pages(g + 4096) == 0 && present_pages(g + 8192) == 1);
+    munmap(g, 3 * 4096);
+    CHECK("mprotect_unmapped", mprotect(g, 4096, PROT_READ) == -1 && errno == ENOMEM);
+    CHECK("mprotect_bad_args", mprotect(f + 1, 4096, PROT_READ) == -1 && errno == EINVAL &&
+                                   mprotect(f, 4096, 64) == -1 && errno == EINVAL);
+    char* none = mmap(0, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK("mmap_prot_none", none != MAP_FAILED && touch_faults(none, 0) && touch_faults(none, 1));
+    if (none != MAP_FAILED) munmap(none, 4096);
+
+    /* a page shared after fork stays private through mprotect */
+    mprotect(f, 4096, PROT_READ | PROT_WRITE);
+    f[0] = 'A';
+    pid = fork();
+    if (pid == 0) {
+        if (mprotect(f, 4096, PROT_READ) || mprotect(f, 4096, PROT_READ | PROT_WRITE)) _exit(1);
+        f[0] = 'B';
+        _exit(f[0] == 'B' ? 0 : 2);
+    }
+    st = wait_status(pid);
+    CHECK("mprotect_after_fork_cow", WIFEXITED(st) && WEXITSTATUS(st) == 0 && f[0] == 'A');
+
+    /* generated code: written, then made executable */
+#if defined(__x86_64__)
+    static const unsigned char code[] = {0xb8, 0x2a, 0, 0, 0, 0xc3};            /* mov eax, 42; ret */
+#elif defined(__aarch64__)
+    static const unsigned int code[] = {0x52800540, 0xd65f03c0};                /* mov w0, #42; ret */
+#endif
+    char* jit = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    memcpy(jit, code, sizeof code);
+    int ran = mprotect(jit, 4096, PROT_READ | PROT_EXEC) == 0 && ((int (*)(void))jit)() == 42;
+    CHECK("mprotect_exec", ran && touch_faults(jit, 1));
+    munmap(jit, 4096);
+
+    /* madvise */
+    f[0] = 'X';
+    long before = present_pages(f);
+    CHECK("madvise_dontneed", madvise(f, 4 * 4096, MADV_DONTNEED) == 0 && present_pages(f) == 0 && before > 0 &&
+                                  f[0] == 0 && f[4096] == 0);
+    /* the last page is a region of its own (read-only) */
+    CHECK("madvise_willneed", madvise(f, 4 * 4096, MADV_WILLNEED) == 0 && present_pages(f) == 3 &&
+                                  present_pages(f + 12288) == 1);
+    CHECK("madvise_bad", madvise(f, 4096, 99) == -1 && errno == EINVAL && madvise(f + 4 * 4096 + 4096, 4096,
+                             MADV_DONTNEED) == -1 && errno == ENOMEM && posix_madvise(f, 4096, POSIX_MADV_NORMAL) == 0);
+    /* munmap in the middle of an untouched region */
+    munmap(f + 4096, 2 * 4096);
+    CHECK("munmap_lazy_hole", touch_faults(f + 4096, 0) && touch_faults(f + 8192, 0) && !touch_faults(f + 12288, 0) &&
+                                  !touch_faults(f, 1));
+    munmap(f, 4 * 4096);
+
+    /* file mappings are read on first touch; DONTNEED drops a private copy's changes */
+    const char* path = "/tmp/ptest-lazy.dat";
+    int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    char page[4096];
+    for (int i = 0; i < 3; i++) {
+        memset(page, 'a' + i, sizeof page);
+        write(fd, page, sizeof page);
+    }
+    char* m = mmap(0, 3 * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+    int okf = m != MAP_FAILED && present_pages(m) == 0 && m[8192] == 'c' && present_pages(m) == 1 && m[4095] == 'a';
+    CHECK("demand_file_private", okf);
+    if (m != MAP_FAILED) {
+        m[0] = 'Z';
+        madvise(m, 4096, MADV_DONTNEED);
+        CHECK("madvise_dontneed_file", m[0] == 'a');
+        munmap(m, 3 * 4096);
+    }
+    m = mmap(0, 3 * 4096, PROT_READ, MAP_SHARED, fd, 0);
+    okf = m != MAP_FAILED && mprotect(m, 4096, PROT_READ | PROT_WRITE) == 0;
+    if (okf) {
+        m[1] = 'S';
+        okf = msync(m, 4096, MS_SYNC) == 0 && lseek(fd, 0, SEEK_SET) == 0 && read(fd, page, 2) == 2 && page[1] == 'S' && m[4096] == 'b';
+    }
+    CHECK("mprotect_shared_file_writeback", okf);
+    if (m != MAP_FAILED) munmap(m, 3 * 4096);
+    close(fd);
+    fd = open(path, O_RDONLY);
+    m = mmap(0, 4096, PROT_READ, MAP_SHARED, fd, 0);
+    CHECK("mprotect_shared_read_only_file", m != MAP_FAILED && mprotect(m, 4096, PROT_READ | PROT_WRITE) == -1 &&
+                                                errno == EACCES && m[1] == 'S');
+    if (m != MAP_FAILED) munmap(m, 4096);
+    close(fd);
+    unlink(path);
+}
+
 /* Out of memory: a process that copies a parent holding nearly all memory is killed (it is
- * the largest); the parent survives. Only on small machines (the memory is allocated eagerly). */
+ * the largest); the parent survives. Only on small machines. Pages are filled on first touch,
+ * so the parent touches every page until little memory is left. */
 static void test_oom(void) {
     mos_sysinfo si;
     mos_get_sysinfo(&si);
@@ -2109,13 +2308,15 @@ static void test_oom(void) {
         static char* chunks[MAXC];
         int n = 0;
         while (n < MAXC) {
+            mos_sysinfo now;
+            mos_get_sysinfo(&now);
+            if (now.free_mem < (40ull << 20)) break;
             char* m = mmap(0, CHUNK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
             if (m == MAP_FAILED) break;
-            m[0] = 1;
+            for (int o = 0; o < CHUNK; o += 4096) m[o] = 1;
             chunks[n++] = m;
         }
-        int enomem = errno == ENOMEM;
-        if (n < 4 || !enomem) _exit(10);
+        if (n < 4) _exit(10);
         munmap(chunks[--n], CHUNK); /* room for the fork and our own needs */
         pid_t g = fork();
         if (g == 0) {
@@ -2177,6 +2378,7 @@ int main(int argc, char** argv) {
     test_peercred_gc();
     test_exec_threads();
     test_ptrace();
+    test_memory2();
     test_oom();
     printf("PTEST-DONE fail=%d\n", g_fail);
     return g_fail;

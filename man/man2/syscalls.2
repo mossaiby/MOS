@@ -111,6 +111,10 @@ SYSTEM CALLS
        22  MUNMAP       (address, length)
       106  MSYNC        (address, length, flags): write back MAP_SHARED
                         file pages
+      123  MPROTECT     (address, length, prot): change the access of
+                        mmap pages
+      124  MADVISE      (address, length, MOS_MADV_*): WILLNEED fills
+                        pages now, DONTNEED drops them
 
    Synchronisation and waiting
        25  FUTEX_WAIT   (address, expected value, timeout_ms)
