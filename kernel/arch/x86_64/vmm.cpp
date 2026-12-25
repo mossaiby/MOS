@@ -335,6 +335,23 @@ bool cow_fault(AddressSpace* as, uint64_t va, uint64_t* old_frame) {
     return true;
 }
 
+bool unshare_page(AddressSpace* as, uint64_t va, uint64_t* old_frame) {
+    va = align_down(va, PAGE_SIZE);
+    *old_frame = 0;
+    kern::IrqLockGuard g(as->lock);
+    uint64_t* pte = walk(as->pml4_phys, va, false, false);
+    if (!pte || !(*pte & PTE_PRESENT) || !(*pte & PTE_USER) || (*pte & PTE_SHARED)) return false;
+    uint64_t e = *pte, pa = e & PTE_ADDR_MASK;
+    if (page_owners(pa) <= 1) return true;
+    uint64_t np = alloc_user_page();
+    if (!np) return false;
+    memcpy(phys_to_virt(np), phys_to_virt(pa), PAGE_SIZE);
+    *pte = np | (e & ~PTE_ADDR_MASK);    // a copy-on-write page stays so (now its only owner)
+    *old_frame = pa;
+    arch::invlpg(va);
+    return true;
+}
+
 void walk_user_pages(AddressSpace* as, void (*fn)(void* ctx, uint64_t va, uint64_t pte), void* ctx) {
     kern::IrqLockGuard g(as->lock);
     uint64_t* p4 = table(as->pml4_phys);

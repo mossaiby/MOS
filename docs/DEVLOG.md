@@ -446,3 +446,25 @@ The laptop's 14-inch 1080p panel made the 13 px UI text look thin and soft, and 
   failed exec still returns to an intact, still multi-threaded process.
 - **Tests:** 14 new `ptest` checks on every platform (IPv6 UDP/TCP and dual stack over loopback,
   options, credentials, three collector cases, exec from busy, blocked and secondary threads).
+
+### Phase 14: a debugger
+
+- **ptrace:** a new system call (122) with the Linux request numbers. A trace stop is held per
+  process: the thread that stops records its frame and signal and sleeps on `stop_wq`, and the
+  other threads park in `deliver_signals` until the tracer resumes it, so a debugger sees a
+  process that holds still. Signals, faults, breakpoints, single steps and exec all stop through
+  one function (`trace_stop`); the tracer picks the signal that is delivered.
+- **Single-step on both architectures:** x86 sets TF in the iretq frame. AArch64 uses the debug
+  architecture's software step: `SPSR.SS` in the frame, copied into `MDSCR_EL1.SS` on each return
+  to EL0 (only when it changes), after clearing the OS lock at boot. Stepping over a `syscall`
+  instruction cannot trap on x86 (FMASK clears TF), so the dispatcher reports that step itself.
+- **Breakpoints in shared code:** `POKEDATA` into a page that has other owners first copies it
+  (`unshare_page` keeps the PTE bits, so a copy-on-write page stays copy-on-write) and syncs the
+  instruction cache, so a breakpoint in a forked child does not appear in its parent.
+- **db:** `user/bin/db.c` reads the ELF symbol table and tcc's stabs (`N_FUN` start addresses,
+  function-relative `N_SLINE` lines, `N_LSYM`/`N_PSYM` frame offsets and their types). Breakpoints
+  are only in memory while the program runs; resuming from one steps over it first. `next` and
+  `finish` run to the return address with an internal breakpoint, checking the stack pointer so a
+  recursive call does not end them early. Commands come from `-ex` and standard input, so the
+  shell-session test drives it on a `tcc -g` program.
+- **Tests:** 21 new `ptest` checks and 10 shell-session checks, on every platform.

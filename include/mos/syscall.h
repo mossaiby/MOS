@@ -130,6 +130,7 @@
 #define SYS_RECVMSG       119  /* (fd, mos_msghdr*, flags) */
 #define SYS_SETSOCKOPT    120  /* (fd, level, name, const void* value, len) */
 #define SYS_GETSOCKOPT    121  /* (fd, level, name, void* value, uint32_t* len) */
+#define SYS_PTRACE        122  /* (MOS_PTRACE_*, pid, addr, data): debugging, see below */
 #define SYS_COUNT         128
 
 /* error codes (returned negated) */
@@ -274,6 +275,23 @@ typedef struct {
 #define MOS_WSTATUS_STOP(sig)  (((sig) << 8) | 0x7f)
 #define MOS_WSTATUS_CONT       0xffff
 
+/* SYS_PTRACE requests (Linux numbering). A tracee stops when a signal is about to be
+ * delivered to it, when it hits a breakpoint or finishes a single step (SIGTRAP), and right
+ * after a successful execve (SIGTRAP); its tracer sees the stop through waitpid (with or
+ * without WUNTRACED) and then inspects and resumes it. All requests but TRACEME, ATTACH and
+ * KILL need the tracee to be stopped. The registers are those of the thread that stopped. */
+#define MOS_PTRACE_TRACEME    0   /* the parent becomes the tracer */
+#define MOS_PTRACE_PEEKDATA   2   /* addr: tracee address; data: uint64_t* that receives the word */
+#define MOS_PTRACE_POKEDATA   5   /* addr: tracee address; data: the word to store (also into code) */
+#define MOS_PTRACE_CONT       7   /* data: signal to deliver (0: none) */
+#define MOS_PTRACE_KILL       8
+#define MOS_PTRACE_SINGLESTEP 9   /* like CONT, stopping again after one instruction */
+#define MOS_PTRACE_GETREGS    12  /* data: mos_regs* */
+#define MOS_PTRACE_SETREGS    13  /* data: const mos_regs* */
+#define MOS_PTRACE_ATTACH     16  /* trace pid (same user or root); it is sent SIGSTOP */
+#define MOS_PTRACE_DETACH     17  /* data: signal to deliver; the process runs on untraced */
+#define MOS_PTRACE_GETSIGINFO 0x4202 /* data: mos_siginfo* of the signal that stopped it */
+
 /* Signals (Linux numbering). */
 #define MOS_SIGHUP    1
 #define MOS_SIGINT    2
@@ -383,6 +401,21 @@ typedef struct {
     uint8_t fxstate[512];  /* FXSAVE image, 16-byte aligned */
     mos_siginfo info;
 } mos_ucontext;
+#endif
+
+/* General-purpose registers of a stopped tracee (MOS_PTRACE_GETREGS/SETREGS); the
+ * same order as the start of mos_ucontext. */
+#if defined(__aarch64__)
+typedef struct {
+    uint64_t x[31];
+    uint64_t sp, pc, pstate;
+} mos_regs;
+#else
+typedef struct {
+    uint64_t r15, r14, r13, r12, r11, r10, r9, r8;
+    uint64_t rbp, rdi, rsi, rdx, rcx, rbx, rax;
+    uint64_t rip, rflags, rsp;
+} mos_regs;
 #endif
 
 /* spawn flags */

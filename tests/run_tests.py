@@ -892,6 +892,20 @@ def run_shell_session(plat, results):
         ("tcc -c $T/calc.c; tcc -c $T/calc_main.c; tcc calc_main.o calc.o -o calc; ./calc '1 2 + 4 *'",
          "calc: 1 2 + 4 * = 12.00 (2 ops)"),
         ("tcc $T/sys.c -o sys -lm -lpthread; ./sys", "sys: 0 failed"),
+        # db (user/bin/db.c, ptrace): breakpoints, stepping and variables in a tcc -g program
+        ("tcc -g $T/dbt.c -o dbt; db -q -batch -ex 'break square' -ex run -ex bt -ex 'p x' -ex c -ex 'p x' dbt",
+         "Breakpoint 1, square () at dbt.c:7\n7\t    int r = x * x;"),
+        ("db -q -batch -ex 'b square' -ex r -ex bt dbt", "in main () at dbt.c:15"),
+        ("db -q -batch -ex 'b square' -ex r -ex c -ex 'p x' dbt", "(db) p x\n$ = 2"),
+        ("db -q -batch -ex 'b square' -ex r -ex finish dbt", "Value returned: 1"),
+        ("db -q -batch -ex 'b square' -ex r -ex delete -ex c dbt", "total=14 counter=21 debug me\n[process"),
+        ("db -q -batch -ex 'b main' -ex r -ex n -ex n -ex n -ex s dbt", "square () at dbt.c:7"),
+        ("db -q -batch -ex 'b dbt.c:16' -ex r -ex 'info locals' dbt", "total = 14"),
+        ("db -q -batch -ex 'b 16' -ex r -ex 'p counter' -ex 'p/x total' -ex 'x/s name' dbt",
+         "$ = 7\n(db) p/x total\n$ = 0xe\n(db) x/s name\n0x"),
+        ("db -q -batch -ex 'b 16' -ex r -ex 'set $%s = 0' -ex kill dbt" % ("rax" if plat.arch == "x86_64" else "x0"),
+         "[process killed]"),
+        ("echo 'list square' | db -q dbt", "6\tint square(int x) {"),
         # make (user/bin/make.c) and ar (tcc -ar) build the same program from tests/tcc/Makefile
         # (copies of the sources: the Pi has no clock, so the image's files are dated in the future there)
         ("cp $T/calc.c $T/calc_main.c $T/calc.h .; make -f $T/Makefile T=.; ./calc2 '1 2 + 4 *'",

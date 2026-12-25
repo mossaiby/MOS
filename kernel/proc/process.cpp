@@ -317,6 +317,7 @@ void on_thread_exit(sched::Thread* t) {
         }
     }
     ipc::on_process_exit(p, true); // ports, shared memory, display/input ownership
+    trace_wait_access(p);           // a tracer reading our memory finishes first
     mm::switch_space(mm::kernel_space());
     mm::AddressSpace* as = p->as;
     f = sched::lock();
@@ -326,6 +327,7 @@ void on_thread_exit(sched::Thread* t) {
 
     f = sched::lock();
     p->zombie = true;
+    trace_exit_locked(p);
     // orphan our children
     list_for_each(n, g_procs) {
         Process* c = container_of(n, Process, all_link);
@@ -528,12 +530,13 @@ int exec(const char* path, const char* const* argv, const char* const* envp, arc
     p->as = as;
     sched::unlock(f);
     mm::switch_space(as);
+    trace_wait_access(p);
     mm::destroy_address_space(old);
     const char* base = strrchr(path, '/');
     strlcpy(p->name, base ? base + 1 : path, sizeof p->name);
     p->image_end = info.image_end;
     apply_layout(p, layout);
-    apply_setid(p, &st);
+    if (!traced_by_unprivileged(p)) apply_setid(p, &st); // a debugger must not gain privileges
     f = sched::lock();
     for (int s = 1; s < MOS_NSIG; s++) // caught signals revert to the default, ignored stay ignored
         if (p->sigact[s].handler > MOS_SIG_IGN) memset(&p->sigact[s], 0, sizeof(mos_sigaction));
@@ -542,6 +545,7 @@ int exec(const char* path, const char* const* argv, const char* const* envp, arc
     arch::frame_init_user(frame, info.entry, rsp, 0);
     arch::tls_write(0);
     sched::current()->fs_base = 0;
+    sched::current()->trace_exec = p->tracer != 0; // traced: stop with SIGTRAP at the entry point
     sched::fpu_reset();
     return 0;
 }
@@ -555,14 +559,29 @@ int wait(int pid, int* status, int flags, int* wstatus) {
         Process* found = nullptr;
         list_for_each(n, g_procs) {
             Process* c = container_of(n, Process, all_link);
-            if (c->ppid != mypid || c->detached) continue;
+            bool child = c->ppid == mypid && !c->detached;
+            bool tracee = me && c->tracer == mypid; // the tracer waits for its tracees too
+            if (!child && !tracee) continue;
             if (pid > 0 && c->pid != pid) continue;
             if (pid == 0 && c->pgid != (me ? me->pgid : 0)) continue;
             if (pid < -1 && c->pgid != -pid) continue;
+            if (c->zombie && !child) {   // a tracee of ours exited; its parent reaps it
+                if (!c->report_trace_exit) continue;
+                c->report_trace_exit = false;
+                c->tracer = 0;
+                int r = c->pid, ws = c->term_signal ? c->term_signal : MOS_WSTATUS_EXIT(c->exit_code);
+                sched::unlock(f);
+                if (status) *status = c->exit_code;
+                if (wstatus) *wstatus = ws;
+                return r;
+            }
             have_child = true;
             if (c->zombie) { found = c; break; }
             int ws = 0;
-            if ((flags & MOS_WUNTRACED) && c->report_stop) {
+            if (tracee && c->report_trace) {
+                c->report_trace = false;
+                ws = MOS_WSTATUS_STOP(c->trace_sig);
+            } else if ((flags & MOS_WUNTRACED || tracee) && c->report_stop) {
                 c->report_stop = false;
                 ws = MOS_WSTATUS_STOP(c->stop_signal);
             } else if ((flags & MOS_WCONTINUED) && c->report_cont) {

@@ -46,4 +46,31 @@ bool sigframe_pop(InterruptFrame* fr, mos_ucontext* uc, int64_t* ret) {
     return true;
 }
 
+void frame_get_regs(const InterruptFrame* fr, mos_regs* r) {
+    static_assert(sizeof(mos_regs) == 18 * 8, "r15 .. rax, rip, rflags, rsp");
+    memcpy(r, fr, 15 * sizeof(uint64_t)); // r15 .. rax, same order as the interrupt frame
+    r->rip = fr->rip;
+    r->rflags = fr->rflags & ~0x100ull;   // the debugger's trap flag is not the program's
+    r->rsp = fr->rsp;
+}
+
+bool frame_set_regs(InterruptFrame* fr, const mos_regs* r) {
+    if (r->rip >= USER_HALF_END || r->rsp >= USER_HALF_END) return false; // iretq would fault
+    bool step = fr->rflags & 0x100;
+    memcpy(fr, r, 15 * sizeof(uint64_t));
+    fr->rip = r->rip;
+    fr->rsp = r->rsp;
+    fr->rflags = r->rflags & ~0x100ull;
+    frame_sanitize_user(fr);
+    if (step) fr->rflags |= 0x100;
+    return true;
+}
+
+void frame_set_step(InterruptFrame* fr, bool on) {
+    if (on) fr->rflags |= 0x100;  // TF: #DB after the next instruction
+    else fr->rflags &= ~0x100ull;
+}
+
+bool frame_step_armed(const InterruptFrame* fr) { return fr->rflags & 0x100; }
+
 } // namespace arch

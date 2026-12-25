@@ -1,0 +1,83 @@
+NAME
+       ptrace - trace and control another process
+
+SYNOPSIS
+       #include <sys/ptrace.h>
+
+       long ptrace(int request, pid_t pid, void* addr, void* data);
+
+DESCRIPTION
+       ptrace lets a tracer (a debugger such as db(1)) stop, examine and
+       change a tracee. A process becomes a tracee by calling
+       ptrace(PTRACE_TRACEME, 0, 0, 0), which makes its parent the
+       tracer, or when the tracer attaches with PTRACE_ATTACH.
+
+       A tracee stops instead of receiving a signal: the tracer learns
+       of the stop through waitpid(2) (WIFSTOPPED, WSTOPSIG; no
+       WUNTRACED needed) and decides with the signal argument of
+       PTRACE_CONT whether the signal is delivered. A tracee also stops
+       with SIGTRAP after a successful exec, after each single step,
+       and at a breakpoint instruction (int3 on x86_64, brk #0 on
+       AArch64). While one thread is stopped, the other threads of the
+       tracee are stopped too.
+
+       The requests (pid is the tracee; it must be stopped unless noted):
+
+       PTRACE_TRACEME     the parent becomes the tracer
+       PTRACE_ATTACH      trace pid (same user, or root) and send it
+                          SIGSTOP; pid need not be stopped
+       PTRACE_PEEKDATA    read the 8 bytes at addr; the word is returned
+                          (PTRACE_PEEKTEXT is the same)
+       PTRACE_POKEDATA    write the 8 bytes data at addr, also into code
+                          (PTRACE_POKETEXT); the page is made private
+       PTRACE_GETREGS     copy the registers into the ptrace_regs_t
+                          (mos_regs) at data
+       PTRACE_SETREGS     set them from data
+       PTRACE_GETSIGINFO  copy the siginfo of the stop to data
+       PTRACE_CONT        resume; data is the signal to deliver, or 0
+       PTRACE_SINGLESTEP  resume for one instruction, then stop with
+                          SIGTRAP
+       PTRACE_DETACH      stop tracing; the tracee runs on with signal
+                          data
+       PTRACE_KILL        end the tracee with SIGKILL; it need not be
+                          stopped
+
+       The registers are those of the user context: on x86_64 r15 to r8,
+       rbp, rdi, rsi, rdx, rcx, rbx, rax, rip, rflags and rsp; on
+       AArch64 x[31], sp, pc and pstate. After a breakpoint trap the pc
+       points after an int3 (x86_64) or at the brk (AArch64).
+
+       If the tracer ends, its tracees are detached and run on. Setuid
+       and setgid bits are ignored when a process traced by a user other
+       than root runs exec.
+
+RETURN VALUE
+       PTRACE_PEEKDATA returns the word read; set errno to 0 first, or
+       check it afterwards, since the word may be -1 (on success errno
+       is 0). The other requests return 0. On an error -1 is returned
+       and errno is set.
+
+ERRORS
+       ESRCH    pid does not exist, is not traced by the caller, or is
+                not stopped
+       EPERM    TRACEME twice, attaching to oneself, to init, to a
+                process that is already traced, or to another user's
+                process
+       EIO      addr is not mapped in the tracee (or is in a shared
+                mapping), an unknown request, a bad signal number, or
+                registers that point into the kernel
+       EFAULT   data points to memory the caller cannot access
+
+EXAMPLE
+       pid_t pid = fork();
+       if (pid == 0) {
+           ptrace(PTRACE_TRACEME, 0, 0, 0);
+           execl("./prog", "prog", (char*)0);
+       }
+       waitpid(pid, &status, 0);         /* SIGTRAP: exec done */
+       ptrace(PTRACE_SINGLESTEP, pid, 0, 0);
+       waitpid(pid, &status, 0);         /* SIGTRAP: one step */
+       ptrace(PTRACE_CONT, pid, 0, 0);
+
+SEE ALSO
+       db(1), signal(3), process(3), syscalls(2)

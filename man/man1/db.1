@@ -1,0 +1,88 @@
+NAME
+       db - a debugger
+
+SYNOPSIS
+       db [-q] [-batch] [-ex CMD]... PROGRAM [ARGS...]
+       db [-q] [-batch] [-ex CMD]... -p PID [PROGRAM]
+
+DESCRIPTION
+       db runs PROGRAM under its control (or attaches to the running
+       process PID) and lets you stop it at breakpoints, step through
+       it one source line or one instruction at a time, and look at its
+       variables, registers, memory and call stack. It is built on
+       ptrace(3) (user/bin/db.c).
+
+       Function names and addresses come from the ELF symbol table.
+       Source files, line numbers and the types of variables come from
+       the stabs debug information that tcc -g writes, so compile the
+       program on MOS with tcc -g for source-level debugging. Programs
+       without it can still be debugged by function and address.
+
+       Commands are read from standard input, one per line; commands
+       from a pipe or a file are echoed after the (db) prompt. An empty
+       line repeats the last step, next, stepi or continue.
+
+OPTIONS
+       -q          do not print the symbol summary and start banner
+       -ex CMD     run CMD before reading standard input (repeatable)
+       -batch      quit after the -ex commands instead of reading input
+       -p PID      attach to process PID (same user, or root); PROGRAM
+                   gives its symbols. When db quits it detaches.
+
+COMMANDS
+       run [ARGS]       start the program (r), with new ARGS if given
+       break LOC        a breakpoint at LOC (b): FUNCTION (after its
+                        prologue), FILE:LINE, LINE (in the current file)
+                        or *ADDRESS; no LOC: the current pc
+       tbreak LOC       a breakpoint that is deleted when it is hit
+       delete [N]       delete breakpoint N, or all of them (d)
+       info break       list breakpoints (also info regs, info locals)
+       continue         run until a breakpoint, a signal or the end (c);
+                        a signal the program stopped with is delivered
+       step, next       run to the start of another source line,
+                        entering calls (s) or running over them (n)
+       stepi            one machine instruction (si)
+       finish           run until the current function returns, and
+                        print the value it returned
+       print EXPR       print a value (p); p/x prints it in hex
+       x/NF ADDR        examine N units of memory; F is x (8 bytes),
+                        w (4 bytes), b (1 byte) or s (a string)
+       set $REG = EXPR  change a register
+       backtrace        the call stack (bt, where)
+       list [LOC]       ten source lines around LOC or the stop (l)
+       regs             all registers
+       kill             end the program
+       detach           let the program run on without db
+       quit             leave db (q); a program db started is killed
+       help             a list of commands
+
+EXPRESSIONS
+       A number (decimal, 0x hex), a register ($pc, $sp, $fp, $rax or
+       $x0 and so on), a variable (a local or parameter of the current
+       function, or a global), &VARIABLE for its address, or a function
+       name for its address. Variables are printed by their type: char*
+       pointers with the string they point to.
+
+EXAMPLE
+       $ tcc -g prog.c -o prog
+       $ db prog
+       (db) break square
+       Breakpoint 1 at 0x40104c: file prog.c, line 7.
+       (db) run
+       Breakpoint 1, square () at prog.c:7
+       7           int r = x * x;
+       (db) bt
+       #0  square () at prog.c:7
+       #1  0x4010b4 in main () at prog.c:15
+       (db) finish
+
+       In a script: db -q -batch -ex 'b main' -ex r -ex 'info locals' prog
+
+NOTES
+       The call stack is found through the frame pointer, which tcc and
+       the MOS build keep. Watchpoints, conditional breakpoints, threads
+       other than the one that stopped, and the DWARF line tables of
+       programs built on the host are not supported.
+
+SEE ALSO
+       ptrace(3), tcc(1), signal(3), process(3)

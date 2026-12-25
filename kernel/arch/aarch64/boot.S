@@ -129,6 +129,8 @@ virt_entry:
     mov     x29, #0
     ldr     x1, =exception_vectors
     msr     vbar_el1, x1
+    msr     oslar_el1, xzr      // unlock the debug registers: software step for ptrace
+    msr     osdlr_el1, xzr
     isb
     mov     x0, x19
     bl      arm_start
@@ -233,6 +235,8 @@ secondary_virt:
     mov     x29, #0
     ldr     x1, =exception_vectors
     msr     vbar_el1, x1
+    msr     oslar_el1, xzr      // unlock the debug registers: software step for ptrace
+    msr     osdlr_el1, xzr
     isb
     mov     x0, x19
     bl      arm_secondary_main

@@ -92,6 +92,15 @@ exception_return:
     b.ne    1f
     ldr     x21, [sp, #248]
     msr     sp_el0, x21
+    // Software step (ptrace): MDSCR_EL1.SS follows the SPSR.SS of the thread returned to, since
+    // with MDSCR_EL1.SS set an EL0 thread whose PSTATE.SS is clear would trap at once.
+    mrs     x21, mdscr_el1
+    ubfx    x22, x23, #21, #1
+    and     x20, x21, #1
+    cmp     x20, x22
+    b.eq    1f
+    bfi     x21, x22, #0, #1
+    msr     mdscr_el1, x21
 1:  ldp     x0, x1, [sp, #0]
     ldp     x2, x3, [sp, #16]
     ldp     x4, x5, [sp, #32]

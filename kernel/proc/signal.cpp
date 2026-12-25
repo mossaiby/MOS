@@ -173,7 +173,8 @@ bool interrupted() {
     sched::Thread* t = sched::current();
     Process* p = t ? t->process : nullptr;
     if (!p) return false;
-    return p->killed || t->exit_requested || p->stopped || (__atomic_load_n(&p->sig_pending, __ATOMIC_RELAXED) & ~t->sig_blocked);
+    return p->killed || t->exit_requested || p->stopped || (p->trace_stopped && p->trace_thread != t) ||
+           (__atomic_load_n(&p->sig_pending, __ATOMIC_RELAXED) & ~t->sig_blocked);
 }
 
 [[noreturn]] static void terminate_by(int sig) {
@@ -225,7 +226,8 @@ void deliver_signals(arch::InterruptFrame* fr) {
     if (!p || !arch::frame_from_user(fr)) return;
     for (int guard = 0; guard < MOS_NSIG; guard++) {
         uint64_t f = sched::lock();
-        while (p->stopped && !must_exit(t)) sched::block_locked(&p->stop_wq);
+        while ((p->stopped || (p->trace_stopped && p->trace_thread != t)) && !must_exit(t))
+            sched::block_locked(&p->stop_wq);
         uint64_t ready = p->sig_pending & ~t->sig_blocked;
         if (!ready || must_exit(t)) {
             sched::unlock(f);
@@ -233,8 +235,26 @@ void deliver_signals(arch::InterruptFrame* fr) {
         }
         int sig = __builtin_ctzll(ready) + 1;
         p->sig_pending &= ~sigbit(sig);
-        mos_sigaction act = p->sigact[sig];
         mos_siginfo info = p->siginfo[sig];
+        if (p->tracer) { // the tracer sees the signal first and decides what is delivered
+            sched::unlock(f);
+            int r = trace_stop(fr, sig, &info);
+            if (!r || must_exit(t)) continue;
+            if (r != sig) {
+                memset(&info, 0, sizeof info);
+                info.si_signo = r;
+                info.si_code = MOS_SI_USER;
+            }
+            sig = r;
+            f = sched::lock();
+            if (t->sig_blocked & sigbit(sig)) { // blocked by this thread: pending until unblocked
+                p->sig_pending |= sigbit(sig);
+                p->siginfo[sig] = info;
+                sched::unlock(f);
+                continue;
+            }
+        }
+        mos_sigaction act = p->sigact[sig];
         if (act.handler == MOS_SIG_DFL && default_stops(sig)) {
             // an orphaned group has no shell to continue it: only SIGSTOP stops it
             if (sig == MOS_SIGSTOP || !group_orphaned_locked(p->pgid)) stop_locked(p, sig);
@@ -286,8 +306,18 @@ static bool user_fault(arch::InterruptFrame* fr) {
     int sig = fault_signal(fr);
     uint64_t addr = arch::frame_fault_addr(fr);
     arch::sti();
-    mos_sigaction act = p->sigact[sig];
     sched::Thread* t = sched::current();
+    {
+        mos_siginfo info{};
+        info.si_signo = sig;
+        info.si_code = MOS_SI_KERNEL;
+        info.si_addr = addr;
+        if ((p->tracer || t->trace_step) && trace_fault(fr, &sig, &info)) {
+            arch::cli();
+            return true;
+        }
+    }
+    mos_sigaction act = p->sigact[sig];
     bool catchable = act.handler != MOS_SIG_DFL && act.handler != MOS_SIG_IGN && !(t->sig_blocked & sigbit(sig));
     if (catchable) {
         mos_siginfo info{};

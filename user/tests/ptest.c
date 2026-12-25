@@ -27,6 +27,7 @@
 #include <netdb.h>
 #include <netinet/tcp.h>
 #include <pthread.h>
+#include <sys/ptrace.h>
 #include <mos/mos.h>
 
 static int g_fail;
@@ -1662,6 +1663,170 @@ static void test_exec_threads(void) {
     CHECK("exec_from_second_thread", WIFEXITED(st) && WEXITSTATUS(st) == 6);
 }
 
+#if defined(__x86_64__)
+#define T_PC(r) ((r).rip)
+#define T_BP_INSN 0xccull
+#define T_BP_MASK 0xffull
+#define T_BP_AFTER 1
+#else
+#define T_PC(r) ((r).pc)
+#define T_BP_INSN 0xd4200000ull
+#define T_BP_MASK 0xffffffffull
+#define T_BP_AFTER 0
+#endif
+static volatile uint64_t g_trace_word = 0x1234;
+static volatile int g_trace_flag;
+
+__attribute__((noinline)) static int trace_target(int x) {
+    __asm__ volatile("" ::: "memory");
+    return x * 9 + 2;
+}
+
+static int stopped_with(pid_t pid, int sig) {
+    int st = wait_status(pid);
+    return WIFSTOPPED(st) && WSTOPSIG(st) == sig;
+}
+
+/* a child that asks to be traced and stops itself */
+static pid_t traced_child(void (*body)(void)) {
+    pid_t pid = fork();
+    if (pid == 0) {
+        if (ptrace(PTRACE_TRACEME, 0, 0, 0) < 0) _exit(80);
+        raise(SIGSTOP);
+        body();
+        _exit(81);
+    }
+    return pid;
+}
+
+static void body_word(void) { _exit(g_trace_word == 0xfeedface ? 0 : 1); }
+static void body_steps(void) {
+    volatile int n = 0;
+    for (int i = 0; i < 100; i++) n += i;
+    _exit(n == 4950 ? 0 : 1);
+}
+static void body_breakpoint(void) { _exit(trace_target(5)); }
+static void body_signal(void) {
+    raise(SIGUSR1); /* would end the process, but the tracer swallows it */
+    _exit(12);
+}
+static void body_spin(void) { for (;;) mos_sleep_ms(5); }
+
+static void test_ptrace(void) {
+    errno = 0;
+    CHECK("ptrace_not_traced_esrch", ptrace(PTRACE_CONT, getppid(), 0, 0) == -1 && errno == ESRCH);
+    CHECK("ptrace_attach_self_eperm", ptrace(PTRACE_ATTACH, getpid(), 0, 0) == -1 && errno == EPERM);
+    { /* pid 1 need not exist in the test boot */
+        int init_alive = kill(1, 0) == 0 || errno == EPERM;
+        errno = 0;
+        CHECK("ptrace_attach_init_eperm",
+              ptrace(PTRACE_ATTACH, 1, 0, 0) == -1 && errno == (init_alive ? EPERM : ESRCH));
+    }
+
+    /* exec of a traced process stops with SIGTRAP before its first instruction */
+    pid_t pid = fork();
+    if (pid == 0) {
+        if (ptrace(PTRACE_TRACEME, 0, 0, 0) < 0) _exit(80);
+        int again = ptrace(PTRACE_TRACEME, 0, 0, 0) == -1 && errno == EPERM;
+        execl("/bin/sh", "sh", "-c", again ? "exit 3" : "exit 4", (char*)0);
+        _exit(82);
+    }
+    int ok = stopped_with(pid, SIGTRAP);
+    mos_regs regs;
+    memset(&regs, 0, sizeof regs);
+    ok = ok && ptrace(PTRACE_GETREGS, pid, 0, &regs) == 0 && T_PC(regs) != 0;
+    CHECK("ptrace_exec_stop", ok);
+    ptrace(PTRACE_CONT, pid, 0, 0);
+    int st = wait_status(pid);
+    CHECK("ptrace_cont_after_exec", WIFEXITED(st) && WEXITSTATUS(st) == 3);
+
+    /* memory: read the tracee's copy of a word and change it */
+    pid = traced_child(body_word);
+    ok = stopped_with(pid, SIGSTOP);
+    errno = 0;
+    long w = ptrace(PTRACE_PEEKDATA, pid, (void*)&g_trace_word, 0);
+    CHECK("ptrace_peekdata", ok && errno == 0 && w == 0x1234);
+    g_trace_word = 1; /* the parent's copy is its own */
+    CHECK("ptrace_pokedata", ptrace(PTRACE_POKEDATA, pid, (void*)&g_trace_word, (void*)0xfeedfaceul) == 0);
+    errno = 0;
+    CHECK("ptrace_peek_bad_address", ptrace(PTRACE_PEEKDATA, pid, (void*)8, 0) == -1 && errno == EIO);
+    ptrace(PTRACE_CONT, pid, 0, 0);
+    st = wait_status(pid);
+    CHECK("ptrace_poke_seen_by_tracee", WIFEXITED(st) && WEXITSTATUS(st) == 0 && g_trace_word == 1);
+
+    /* single-step: each step stops with SIGTRAP at a new pc */
+    pid = traced_child(body_steps);
+    ok = stopped_with(pid, SIGSTOP);
+    int moved = 0;
+    for (int i = 0; ok && i < 20; i++) {
+        mos_regs a, b;
+        ok = ptrace(PTRACE_GETREGS, pid, 0, &a) == 0 && ptrace(PTRACE_SINGLESTEP, pid, 0, 0) == 0 &&
+             stopped_with(pid, SIGTRAP) && ptrace(PTRACE_GETREGS, pid, 0, &b) == 0;
+        if (ok && T_PC(a) != T_PC(b)) moved++;
+    }
+    CHECK("ptrace_singlestep", ok && moved == 20);
+    ptrace(PTRACE_CONT, pid, 0, 0);
+    st = wait_status(pid);
+    CHECK("ptrace_cont_after_steps", WIFEXITED(st) && WEXITSTATUS(st) == 0);
+
+    /* a breakpoint written into the code */
+    pid = traced_child(body_breakpoint);
+    ok = stopped_with(pid, SIGSTOP);
+    uint64_t addr = (uint64_t)(uintptr_t)&trace_target, base = addr & ~7ull;
+    int shift = (int)(addr - base) * 8;
+    errno = 0;
+    uint64_t orig = (uint64_t)ptrace(PTRACE_PEEKDATA, pid, (void*)base, 0);
+    ok = ok && errno == 0 &&
+         ptrace(PTRACE_POKEDATA, pid, (void*)base, (void*)((orig & ~(T_BP_MASK << shift)) | (T_BP_INSN << shift))) == 0 &&
+         ptrace(PTRACE_CONT, pid, 0, 0) == 0 && stopped_with(pid, SIGTRAP);
+    memset(&regs, 0, sizeof regs);
+    ok = ok && ptrace(PTRACE_GETREGS, pid, 0, &regs) == 0 && T_PC(regs) == addr + T_BP_AFTER;
+    CHECK("ptrace_breakpoint_hit", ok);
+    mos_siginfo si;
+    memset(&si, 0, sizeof si);
+    CHECK("ptrace_getsiginfo", ptrace(PTRACE_GETSIGINFO, pid, 0, &si) == 0 && si.si_signo == SIGTRAP);
+    T_PC(regs) = addr;
+    ok = ok && ptrace(PTRACE_POKEDATA, pid, (void*)base, (void*)orig) == 0 &&
+         ptrace(PTRACE_SETREGS, pid, 0, &regs) == 0 && ptrace(PTRACE_CONT, pid, 0, 0) == 0;
+    st = wait_status(pid);
+    CHECK("ptrace_resume_after_breakpoint", ok && WIFEXITED(st) && WEXITSTATUS(st) == 47);
+    CHECK("ptrace_code_of_tracer_intact", trace_target(5) == 47);
+
+    /* signals stop the tracee first; the tracer decides whether they are delivered */
+    pid = traced_child(body_signal);
+    ok = stopped_with(pid, SIGSTOP) && ptrace(PTRACE_CONT, pid, 0, 0) == 0 && stopped_with(pid, SIGUSR1);
+    ptrace(PTRACE_CONT, pid, 0, 0);
+    st = wait_status(pid);
+    CHECK("ptrace_signal_suppressed", ok && WIFEXITED(st) && WEXITSTATUS(st) == 12);
+    pid = traced_child(body_signal);
+    ok = stopped_with(pid, SIGSTOP) && ptrace(PTRACE_CONT, pid, 0, 0) == 0 && stopped_with(pid, SIGUSR1);
+    ptrace(PTRACE_CONT, pid, 0, (void*)(long)SIGUSR1);
+    st = wait_status(pid);
+    CHECK("ptrace_signal_delivered", ok && WIFSIGNALED(st) && WTERMSIG(st) == SIGUSR1);
+
+    /* attach to a running process, change it and let it go */
+    g_trace_flag = 0;
+    pid = fork();
+    if (pid == 0) {
+        while (!g_trace_flag) mos_sleep_ms(5);
+        _exit(9);
+    }
+    mos_sleep_ms(20);
+    ok = ptrace(PTRACE_ATTACH, pid, 0, 0) == 0 && stopped_with(pid, SIGSTOP);
+    CHECK("ptrace_attach", ok);
+    CHECK("ptrace_attach_twice_eperm", ptrace(PTRACE_ATTACH, pid, 0, 0) == -1 && errno == EPERM);
+    ok = ptrace(PTRACE_POKEDATA, pid, (void*)&g_trace_flag, (void*)1ul) == 0 &&
+         ptrace(PTRACE_DETACH, pid, 0, 0) == 0;
+    st = wait_status(pid);
+    CHECK("ptrace_detach", ok && WIFEXITED(st) && WEXITSTATUS(st) == 9);
+
+    /* PTRACE_KILL */
+    pid = traced_child(body_spin);
+    ok = stopped_with(pid, SIGSTOP) && ptrace(PTRACE_KILL, pid, 0, 0) == 0;
+    st = wait_status(pid);
+    CHECK("ptrace_kill", ok && WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL);
+}
+
 static void test_epoll(void) {
     int ep = epoll_create1(EPOLL_CLOEXEC);
     int sv[2], pf[2];
@@ -1910,6 +2075,7 @@ int main(int argc, char** argv) {
     test_ipv6_sockets();
     test_peercred_gc();
     test_exec_threads();
+    test_ptrace();
     test_oom();
     printf("PTEST-DONE fail=%d\n", g_fail);
     return g_fail;

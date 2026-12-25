@@ -12,6 +12,7 @@
 #include <sys/stat.h>
 #include <sys/mman.h>
 #include <sys/uio.h>
+#include <sys/ptrace.h>
 #include <mos/mos.h>
 #include <mos/usys.h>
 #include "libc_internal.h"
@@ -334,4 +335,15 @@ ssize_t writev(int fd, const struct iovec* iov, int n) {
         if ((size_t)r < iov[i].iov_len) break;
     }
     return total;
+}
+
+long ptrace(int request, pid_t pid, void* addr, void* data) {
+    if (request == MOS_PTRACE_PEEKDATA) { /* the kernel stores the word; the caller gets it back */
+        uint64_t word = 0;
+        long r = R(mos_syscall4(SYS_PTRACE, request, pid, addr, &word));
+        if (r < 0) return -1;
+        errno = 0;
+        return (long)word;
+    }
+    return R(mos_syscall4(SYS_PTRACE, request, pid, addr, data));
 }

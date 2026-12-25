@@ -63,6 +63,7 @@ extern "C" void syscall_dispatch(arch::InterruptFrame* f) {
     proc::Process* p = proc::current();
     if (p && proc::must_exit(t)) sched::exit_current(-1);
     if (!p) return;
+    if (t->trace_step || t->trace_exec) proc::trace_syscall_exit(f); // ptrace: step over it, exec stop
     // Only these calls return a real EINTR; sigreturn may return -EINTR as a restored value.
     t->restart_nr = r == -MOS_EINTR && restarts_silently((int64_t)n) ? (int64_t)n : -1;
     if (proc::interrupted()) proc::deliver_signals(f);
@@ -282,6 +283,10 @@ static int64_t sys_waitpid(uint64_t pid, uint64_t ustatus, uint64_t flags, uint6
     int r = proc::wait((int)pid, nullptr, (int)flags, &status);
     if (r > 0 && ustatus && copy_to_user((void*)ustatus, &status, sizeof status) < 0) return -MOS_EFAULT;
     return r;
+}
+
+static int64_t sys_ptrace(uint64_t req, uint64_t pid, uint64_t addr, uint64_t data, uint64_t, uint64_t) {
+    return proc::sys_ptrace((int64_t)req, (int)pid, addr, data);
 }
 
 static int64_t sys_kill(uint64_t pid, uint64_t sig, uint64_t, uint64_t, uint64_t, uint64_t) {
@@ -633,6 +638,7 @@ void register_process_syscalls() {
     register_syscall(SYS_SPAWN, sys_spawn);
     register_syscall(SYS_WAITPID, sys_waitpid);
     register_syscall(SYS_KILL, sys_kill);
+    register_syscall(SYS_PTRACE, sys_ptrace);
     register_syscall(SYS_SETPGID, sys_setpgid);
     register_syscall(SYS_GETPGID, sys_getpgid);
     register_syscall(SYS_SETSID, sys_setsid);

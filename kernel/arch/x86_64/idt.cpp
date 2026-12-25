@@ -47,6 +47,7 @@ void idt_init() {
     set_gate(8, isr_stub_table[8], 0x8E, IST_DOUBLE_FAULT);
     set_gate(2, isr_stub_table[2], 0x8E, IST_NMI);
     set_gate(VEC_SYSCALL, isr_stub_table[VEC_SYSCALL], 0xEE, 0); // DPL3 interrupt gate
+    set_gate(3, isr_stub_table[3], 0xEE, 0); // int3 from user mode: breakpoints (SIGTRAP)
     idt_load();
 }
 

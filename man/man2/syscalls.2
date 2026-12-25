@@ -102,6 +102,8 @@ SYSTEM CALLS
       102  SETITIMER    (MOS_ITIMER_REAL, const mos_itimer* new or 0,
                         mos_itimer* old or 0)
       117  SIGALTSTACK  (const mos_stack* new, mos_stack* old)
+      122  PTRACE       (MOS_PTRACE_*, pid, addr, data): debugging, see
+                        ptrace(3)
 
    Memory
        21  MMAP         (address or 0, length, prot, flags, fd, offset)

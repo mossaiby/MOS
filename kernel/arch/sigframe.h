@@ -15,4 +15,12 @@ bool sigframe_push(InterruptFrame* fr, mos_ucontext* uc, uint64_t handler, uint6
 // *ret is the value the interrupted context had in its return register. False if it is unusable.
 bool sigframe_pop(InterruptFrame* fr, mos_ucontext* uc, int64_t* ret);
 
+// ptrace: the general registers of a stopped user frame, and setting them (made safe for user
+// mode: privileged flags are dropped). frame_set_step arms or clears the single-step trap,
+// which fires after the next user instruction.
+void frame_get_regs(const InterruptFrame* fr, mos_regs* r);
+bool frame_set_regs(InterruptFrame* fr, const mos_regs* r); // false: pc or sp not a user address
+void frame_set_step(InterruptFrame* fr, bool on);
+bool frame_step_armed(const InterruptFrame* fr);
+
 } // namespace arch

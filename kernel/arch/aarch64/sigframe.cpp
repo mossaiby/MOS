@@ -42,4 +42,33 @@ bool sigframe_pop(InterruptFrame* fr, mos_ucontext* uc, int64_t* ret) {
     return true;
 }
 
+constexpr uint64_t SPSR_SS = 1ull << 21; // software step (MDSCR_EL1.SS is set on return, vectors.S)
+
+void frame_get_regs(const InterruptFrame* fr, mos_regs* r) {
+    static_assert(sizeof(mos_regs) == 34 * 8, "x0 .. x30, sp, pc, pstate");
+    memcpy(r->x, fr->x, sizeof r->x);
+    r->sp = fr->sp;
+    r->pc = fr->elr;
+    r->pstate = fr->spsr & ~SPSR_SS;
+}
+
+bool frame_set_regs(InterruptFrame* fr, const mos_regs* r) {
+    if (r->pc >= USER_HALF_END || r->sp >= USER_HALF_END) return false;
+    uint64_t step = fr->spsr & SPSR_SS;
+    memcpy(fr->x, r->x, sizeof fr->x);
+    fr->sp = r->sp;
+    fr->elr = r->pc;
+    fr->spsr = r->pstate;
+    frame_sanitize_user(fr);
+    fr->spsr |= step;
+    return true;
+}
+
+void frame_set_step(InterruptFrame* fr, bool on) {
+    if (on) fr->spsr |= SPSR_SS;
+    else fr->spsr &= ~SPSR_SS;
+}
+
+bool frame_step_armed(const InterruptFrame* fr) { return fr->spsr & SPSR_SS; }
+
 } // namespace arch

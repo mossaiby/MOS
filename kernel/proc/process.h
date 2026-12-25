@@ -60,6 +60,17 @@ struct Process {
     int stop_signal;
     bool report_stop, report_cont; // not yet collected by the parent's waitpid
     sched::WaitQueue stop_wq;
+    // ptrace (ptrace.cpp); scheduler lock
+    int tracer;                  // pid of the tracing process (0: not traced)
+    bool trace_stopped;          // one thread is in a trace stop; the others park
+    bool trace_resumed;          // the tracer let it go, delivering trace_resume_sig
+    bool report_trace;           // trace stop not yet collected by the tracer's waitpid
+    bool report_trace_exit;      // exited; the tracer (not the parent) has not been told
+    int trace_sig, trace_resume_sig;
+    int trace_access;            // tracer accesses to the address space in progress
+    mos_siginfo trace_info;      // why it stopped
+    sched::Thread* trace_thread; // the stopped thread and its user frame
+    arch::InterruptFrame* trace_frame;
     // ITIMER_REAL in ticks (0: disarmed)
     uint64_t alarm_at, alarm_interval;
     struct FileMap* filemaps;    // MAP_SHARED writable file mappings (filemap_lock)
@@ -154,6 +165,20 @@ int sys_sigprocmask(int how, uint64_t uset, uint64_t uold);
 int sys_sigpending(uint64_t uset);
 int sys_sigsuspend(uint64_t mask);
 int64_t sys_sigreturn(arch::InterruptFrame* frame);
+
+// ---- ptrace (ptrace.cpp)
+int64_t sys_ptrace(int64_t req, int pid, uint64_t addr, uint64_t data);
+// Enter a trace stop with signal sig (traced process, interrupts enabled); returns the signal
+// the tracer wants delivered (0: none), or sig if the process is not traced or must exit.
+int trace_stop(arch::InterruptFrame* fr, int sig, const mos_siginfo* info);
+// System call dispatcher: a single step over a system call ended, or execve succeeded.
+void trace_syscall_exit(arch::InterruptFrame* fr);
+// A synchronous fault: true if it was consumed by the tracer (the thread continues), false
+// to deliver *sig as usual.
+bool trace_fault(arch::InterruptFrame* fr, int* sig, const mos_siginfo* info);
+void trace_exit_locked(Process* p);              // p exits: release its tracees, tell its tracer
+bool traced_by_unprivileged(Process* p);         // exec ignores setuid/setgid bits then
+void trace_wait_access(Process* p);              // before the address space goes away
 
 // internal (scheduler lock held)
 Process* find_locked(int pid);

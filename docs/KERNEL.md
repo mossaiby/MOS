@@ -186,6 +186,32 @@ a stopped child (WUNTRACED) and 0xffff for a continued one (WCONTINUED).
   or `SS_DISABLE`.
 - Not implemented: real-time signals, ITIMER_VIRTUAL/ITIMER_PROF.
 
+### ptrace (`kernel/proc/ptrace.cpp`)
+- A process has at most one tracer (`Process::tracer`, set by `PTRACE_TRACEME` or
+  `PTRACE_ATTACH`). A trace stop is process-wide state: the stopping thread records the signal,
+  its siginfo and its interrupt frame (`trace_thread`, `trace_frame`), sets `report_trace`, wakes
+  the tracer's `child_wq` (and sends `SIGCHLD` unless `SA_NOCLDSTOP`) and sleeps on `stop_wq`.
+  The other threads park in `deliver_signals` until it resumes, so registers and memory hold
+  still. The tracer's resume sets `trace_resume_sig`: 0 swallows the signal, anything else is
+  delivered in its place.
+- Stops: every dequeued signal of a traced process (`deliver_signals`), faults (`user_fault` calls
+  `trace_fault` first), breakpoints and single steps (SIGTRAP), and a successful exec (the thread's
+  `trace_exec` flag makes the system call return path stop with SIGTRAP before the first user
+  instruction).
+- Single-step: `frame_set_step` sets x86 `RFLAGS.TF` or AArch64 `SPSR.SS`; on AArch64 the EL0
+  return path copies `SPSR.SS` into `MDSCR_EL1.SS`, and the OS lock is cleared at boot so software
+  step exceptions (EC 0x32) are taken. `SYSCALL` masks TF, so a step over a system call is
+  completed by the dispatcher (`trace_syscall_exit`). The `int3` gate is DPL 3.
+- Memory: `PEEKDATA`/`POKEDATA` walk the tracee's page tables (`access_memory`); a write first
+  gives the tracee a private copy of a page that is shared (copy-on-write after fork, code shared
+  with other processes), with `unshare_page`, a TLB shootdown and an instruction-cache sync, so a
+  breakpoint never reaches another process. Shared mappings are refused. The tracee's exit and
+  exec wait for an access in progress (`trace_access`).
+- `waitpid` reports tracees as well as children (without `WUNTRACED`); a tracee that is not the
+  tracer's child is reported once when it exits (`report_trace_exit`) and reaped by its parent.
+  When a tracer exits its tracees are detached and resumed. Attaching needs the same uid and gid,
+  or root; a process traced by a user other than root ignores setuid and setgid bits at exec.
+
 ### Job control and timers (`kernel/proc/jobs.cpp`, `kernel/drivers/console.cpp`)
 
 - Every process has a process group and a session, inherited by fork and spawn.

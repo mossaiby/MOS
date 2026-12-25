@@ -105,6 +105,10 @@ AddressSpace* clone_address_space(AddressSpace* src);
 // With old_frame, a frame the fault stopped using is not freed but returned there (0 if none):
 // other CPUs may still cache the old entry, so the caller flushes their TLBs and then frees it.
 bool cow_fault(AddressSpace* as, uint64_t va, uint64_t* old_frame = nullptr);
+// Give the page at va a frame of its own (ptrace writes into code shared after fork), keeping
+// its permissions. *old_frame: the frame given up (0 if the page owned its frame already); the
+// caller flushes all TLBs and then frees it. False: not mapped, a PTE_SHARED page, no memory.
+bool unshare_page(AddressSpace* as, uint64_t va, uint64_t* old_frame);
 
 // Present user pages that this space owns (PTE_SHARED excluded; copy-on-write frames count
 // in every space that maps them, like Linux's RSS).
