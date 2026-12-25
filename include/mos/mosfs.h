@@ -13,6 +13,12 @@
  *
  * Files map blocks with 12 direct pointers, one single, one double and one
  * triple indirect block (1024 u32 entries each). Block number 0 means "hole".
+ * On volumes with MOSFS_FEATURE_EXTENTS, regular files created there carry
+ * MOSFS_INODE_EXTENTS and map blocks with an extent tree instead: its root (a
+ * mosfs_ext_header and 4 entries) fills the 15 pointer slots; other nodes are
+ * blocks (header and 340 entries). Leaves (depth 0) hold extents sorted by file
+ * block; index nodes hold (first file block, child block, 0) entries, where the
+ * first entry also covers anything before its key. Unmapped ranges are holes.
  * Directories are files of fixed 64-byte entries; inode 0 marks a free slot.
  * All integers are little endian.
  *
@@ -51,6 +57,10 @@
 #define MOSFS_STATE_DIRTY 2
 
 #define MOSFS_FEATURE_JOURNAL 0x1
+#define MOSFS_FEATURE_EXTENTS 0x2
+
+/* inode flags */
+#define MOSFS_INODE_EXTENTS 0x1  /* blocks mapped by an extent tree */
 
 #define MOSFS_JHEADER_MAGIC "MOSJRNL1"
 #define MOSFS_JDESC_MAGIC "MOSJDESC"
@@ -127,6 +137,23 @@ typedef struct { /* naturally aligned, no packing needed */
     uint32_t acl;           /* block of the access control list, 0: none */
     uint32_t reserved[3];
 } mosfs_inode;
+
+/* Extent tree nodes */
+#define MOSFS_EXT_MAGIC 0xE7A1
+#define MOSFS_EXT_ROOT 4        /* entries in the inode */
+#define MOSFS_EXT_PER_BLOCK 340 /* entries in a node block */
+typedef struct {
+    uint16_t magic;
+    uint16_t count;         /* entries used */
+    uint16_t max;           /* MOSFS_EXT_ROOT or MOSFS_EXT_PER_BLOCK */
+    uint16_t depth;         /* 0: leaf */
+    uint32_t reserved;
+} mosfs_ext_header;
+typedef struct {
+    uint32_t lblock;        /* first file block */
+    uint32_t pblock;        /* first disk block (index: the child node) */
+    uint32_t len;           /* blocks (index: 0) */
+} mosfs_extent;
 
 /* Access control list block: the owning group's entry, then named users and groups (tags and
  * permissions as MOS_ACL_* in mos/syscall.h); the rest of the block is zero. */

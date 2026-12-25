@@ -222,6 +222,12 @@ int mosfs_format(const mosfs_dev* dev, uint32_t total, uint32_t inodes, const ch
 }
 
 int mosfs_format_ex(const mosfs_dev* dev, uint32_t total, uint32_t inodes, const char* label, int jblocks) {
+    return mosfs_format_opts(dev, total, inodes, label, jblocks, MOSFS_FEATURE_EXTENTS);
+}
+
+int mosfs_format_opts(const mosfs_dev* dev, uint32_t total, uint32_t inodes, const char* label, int jblocks,
+                      uint32_t features) {
+    if (features & ~(uint32_t)MOSFS_FEATURE_EXTENTS) return -MOS_EINVAL;
     if (total < 64) return -MOS_EINVAL;
     if (jblocks == 0) {
         jblocks = total < 1024 ? (total >= 256 ? 64 : -1) : (int)(total / 64);
@@ -248,6 +254,7 @@ int mosfs_format_ex(const mosfs_dev* dev, uint32_t total, uint32_t inodes, const
     sb->inode_table_start = sb->block_bitmap_start + sb->block_bitmap_blocks;
     sb->inode_table_blocks = inodes / MOSFS_INODES_PER_BLOCK;
     sb->data_start = sb->inode_table_start + sb->inode_table_blocks;
+    sb->features = features;
     if (jblocks > 0) {
         sb->features |= MOSFS_FEATURE_JOURNAL;
         sb->journal_start = sb->data_start;
@@ -334,7 +341,7 @@ int mosfs_mount(mosfs* fs, const mosfs_dev* dev) {
     mosfs_super* sb = &fs->sb;
     if (memcmp(sb->magic, MOSFS_MAGIC, 8) || sb->version != MOSFS_VERSION || sb->block_size != BS) return -MOS_EINVAL;
     if (sb->data_start >= sb->total_blocks || sb->root_inode != MOSFS_ROOT_INO) return -MOS_EINVAL;
-    if (sb->features & ~(uint32_t)MOSFS_FEATURE_JOURNAL) return -MOS_EINVAL; /* unknown features */
+    if (sb->features & ~(uint32_t)(MOSFS_FEATURE_JOURNAL | MOSFS_FEATURE_EXTENTS)) return -MOS_EINVAL; /* unknown */
     if (sb->features & MOSFS_FEATURE_JOURNAL) {
         if (sb->journal_blocks < 8 || sb->journal_start <= sb->inode_table_start ||
             sb->journal_start + sb->journal_blocks > sb->data_start)
@@ -458,17 +465,18 @@ static int free_block(mosfs* fs, uint32_t b);
 /* Allocation modes for bmap()/map_tree() and alloc_block() */
 enum { ALLOC_NONE = 0, ALLOC_DATA = 1, ALLOC_META = 2, ALLOC_DATA_NOZERO = 3 };
 
-static int alloc_block(mosfs* fs, uint32_t* out, int mode) {
+/* Allocate a block, searching from *hint (which moves past it). */
+static int alloc_block_at(mosfs* fs, uint32_t* out, int mode, uint32_t* hint) {
     if (fs->sb.free_blocks == 0) return -MOS_ENOSPC;
     int r = bitmap_alloc(fs, fs->sb.block_bitmap_start, fs->sb.block_bitmap_blocks, fs->sb.total_blocks,
-                         &fs->block_hint, out, fs->freed);
+                         hint, out, fs->freed);
     if (r == -MOS_ENOSPC && fs->freed_count) {
         /* only blocks freed by not-yet-durable transactions are left: make them durable.
          * (Inside a transaction: commit what we have first, so the frees reach the log.) */
         if (fs->tx.depth && (r = tx_commit(fs))) return r;
         if ((r = checkpoint(fs))) return r;
         r = bitmap_alloc(fs, fs->sb.block_bitmap_start, fs->sb.block_bitmap_blocks, fs->sb.total_blocks,
-                         &fs->block_hint, out, fs->freed);
+                         hint, out, fs->freed);
     }
     if (r) return r;
     fs->sb.free_blocks--;
@@ -483,6 +491,8 @@ static int alloc_block(mosfs* fs, uint32_t* out, int mode) {
     bfree_buf(fs, z);
     return r;
 }
+
+static int alloc_block(mosfs* fs, uint32_t* out, int mode) { return alloc_block_at(fs, out, mode, &fs->block_hint); }
 
 static int free_block(mosfs* fs, uint32_t b) {
     if (b < fs->sb.data_start || b >= fs->sb.total_blocks) return -MOS_EIO;
@@ -573,7 +583,314 @@ static int map_tree(mosfs* fs, mosfs_inode* ino, uint32_t* slot, int depth, uint
     return r;
 }
 
+/* ---------------------------------------------------------------- extent trees */
+/* Files with MOSFS_INODE_EXTENTS map their blocks with an extent tree whose root fills the
+ * inode's 15 block pointers (see mosfs.h). Nodes are handled in one-block heap buffers: the
+ * root is copied in and out of the inode, other nodes are metadata blocks. The key of an
+ * index entry is at most the first file block of its subtree, and the subtree holds only
+ * blocks below the next entry's key; entry 0 also takes anything below its key. */
+typedef struct {
+    mosfs_ext_header h;
+    mosfs_extent e[MOSFS_EXT_PER_BLOCK];
+} ext_node;
+
+#define EXT_MAX_DEPTH 4 /* levels below the root, at most */
+#define EXT_ROOT_BYTES (sizeof(mosfs_ext_header) + MOSFS_EXT_ROOT * sizeof(mosfs_extent))
+_Static_assert(sizeof(ext_node) <= MOSFS_BLOCK_SIZE, "extent node larger than a block");
+_Static_assert(EXT_ROOT_BYTES == (MOSFS_DIRECT + 3) * sizeof(uint32_t), "extent root must fill the pointers");
+
+static int is_ext(const mosfs_inode* ino) { return (ino->flags & MOSFS_INODE_EXTENTS) != 0; }
+static uint8_t* ext_root_area(mosfs_inode* ino) { return (uint8_t*)ino + offsetof(mosfs_inode, direct); }
+static void ext_root_load(const mosfs_inode* ino, ext_node* n) {
+    memcpy(n, (const uint8_t*)ino + offsetof(mosfs_inode, direct), EXT_ROOT_BYTES);
+}
+static void ext_root_store(mosfs_inode* ino, const ext_node* n) { memcpy(ext_root_area(ino), n, EXT_ROOT_BYTES); }
+
+static void ext_init_root(mosfs_inode* ino) {
+    mosfs_ext_header h = {MOSFS_EXT_MAGIC, 0, MOSFS_EXT_ROOT, 0, 0};
+    memset(ext_root_area(ino), 0, EXT_ROOT_BYTES);
+    memcpy(ext_root_area(ino), &h, sizeof h);
+    ino->flags |= MOSFS_INODE_EXTENTS;
+}
+
+static int ext_root_ok(const ext_node* n) {
+    return n->h.magic == MOSFS_EXT_MAGIC && n->h.max == MOSFS_EXT_ROOT && n->h.count <= MOSFS_EXT_ROOT &&
+           n->h.depth <= EXT_MAX_DEPTH;
+}
+
+static int ext_read_node(mosfs* fs, uint32_t b, ext_node* n, uint16_t depth) {
+    if (b < fs->sb.data_start || b >= fs->sb.total_blocks) return -MOS_EIO;
+    int r = rd(fs, b, n);
+    if (r) return r;
+    if (n->h.magic != MOSFS_EXT_MAGIC || n->h.depth != depth || n->h.max != MOSFS_EXT_PER_BLOCK ||
+        n->h.count > MOSFS_EXT_PER_BLOCK)
+        return -MOS_EIO;
+    return 0;
+}
+
+static int ext_child(const ext_node* n, uint32_t fb) {
+    int i = 0;
+    while (i + 1 < n->h.count && n->e[i + 1].lblock <= fb) i++;
+    return i;
+}
+
+/* Disk block of file block fb (0: a hole) and how many blocks from fb on follow it on disk
+ * (in a hole: how many blocks until the next mapping, or a large number). */
+static int ext_lookup(mosfs* fs, const mosfs_inode* ino, uint32_t fb, uint32_t* pb, uint32_t* run) {
+    ext_node* n = (ext_node*)balloc_buf(fs);
+    if (!n) return -MOS_ENOMEM;
+    ext_root_load(ino, n);
+    int r = ext_root_ok(n) ? 0 : -MOS_EIO;
+    uint32_t next = 0xFFFFFFFF;   /* where the subtree we are in ends */
+    while (!r && n->h.depth > 0 && n->h.count) {
+        int i = ext_child(n, fb);
+        if (i + 1 < n->h.count && n->e[i + 1].lblock < next) next = n->e[i + 1].lblock;
+        r = ext_read_node(fs, n->e[i].pblock, n, (uint16_t)(n->h.depth - 1));
+    }
+    *pb = 0;
+    *run = next > fb ? next - fb : 1;
+    if (!r && n->h.depth == 0) {
+        for (int i = 0; i < n->h.count; i++) {
+            const mosfs_extent* e = &n->e[i];
+            if (fb < e->lblock) {
+                if (e->lblock - fb < *run) *run = e->lblock - fb;
+                break;
+            }
+            if (fb - e->lblock < e->len) {
+                *pb = e->pblock + (fb - e->lblock);
+                *run = e->len - (fb - e->lblock);
+                break;
+            }
+        }
+    }
+    bfree_buf(fs, n);
+    return r;
+}
+
+static void ext_insert_at(ext_node* n, int i, const mosfs_extent* x) {
+    memmove(&n->e[i + 1], &n->e[i], (size_t)(n->h.count - i) * sizeof(mosfs_extent));
+    n->e[i] = *x;
+    n->h.count++;
+}
+
+static void ext_remove_at(ext_node* n, int i) {
+    memmove(&n->e[i], &n->e[i + 1], (size_t)(n->h.count - i - 1) * sizeof(mosfs_extent));
+    n->h.count--;
+}
+
+/* Add the one-block mapping fb -> pb to a leaf, merged into a neighbour when it continues
+ * one. Returns 0, or -1 if a new entry is needed and the leaf is full. */
+static int ext_leaf_add(ext_node* n, uint32_t fb, uint32_t pb) {
+    int i = 0;
+    while (i < n->h.count && n->e[i].lblock < fb) i++;
+    mosfs_extent* prev = i > 0 ? &n->e[i - 1] : 0;
+    mosfs_extent* next = i < n->h.count ? &n->e[i] : 0;
+    int join_prev = prev && prev->lblock + prev->len == fb && prev->pblock + prev->len == pb;
+    int join_next = next && next->lblock == fb + 1 && next->pblock == pb + 1;
+    if (join_prev && join_next) {
+        prev->len += 1 + next->len;
+        ext_remove_at(n, i);
+    } else if (join_prev) {
+        prev->len++;
+    } else if (join_next) {
+        next->lblock--;
+        next->pblock--;
+        next->len++;
+    } else {
+        if (n->h.count >= n->h.max) return -1;
+        mosfs_extent x = {fb, pb, 1};
+        ext_insert_at(n, i, &x);
+    }
+    return 0;
+}
+
+/* Split the full node n: its upper half moves to the new block *nb (buffer s). */
+static int ext_split(mosfs* fs, mosfs_inode* ino, ext_node* n, ext_node* s, uint32_t* nb) {
+    int r = alloc_block(fs, nb, ALLOC_META);
+    if (r) return r;
+    ino->blocks++;
+    memset(s, 0, BS);
+    s->h = n->h;
+    s->h.max = MOSFS_EXT_PER_BLOCK;
+    int half = n->h.count / 2;
+    s->h.count = (uint16_t)(n->h.count - half);
+    memcpy(s->e, &n->e[half], s->h.count * sizeof(mosfs_extent));
+    n->h.count = (uint16_t)half;
+    return 0;
+}
+
+/* Insert fb -> pb into the subtree of n, which is stored in block nb (0: n is the root,
+ * stored by the caller). If n has to split, its upper half goes to a new block, returned
+ * in *split with its first key in *split_key. */
+static int ext_insert(mosfs* fs, mosfs_inode* ino, ext_node* n, uint32_t nb, uint32_t fb, uint32_t pb,
+                      uint32_t* split, uint32_t* split_key) {
+    *split = 0;
+    int r = 0, changed = 1;
+    ext_node* s = 0;
+    if (n->h.depth == 0) {
+        if (ext_leaf_add(n, fb, pb) < 0) {
+            if (!(s = (ext_node*)balloc_buf(fs))) return -MOS_ENOMEM;
+            r = ext_split(fs, ino, n, s, split);
+            if (!r) {
+                ext_leaf_add(fb >= s->e[0].lblock ? s : n, fb, pb);   /* both halves have room */
+                *split_key = s->e[0].lblock;
+                r = wr(fs, *split, s);
+            }
+        }
+    } else {
+        int i = ext_child(n, fb);
+        ext_node* c = (ext_node*)balloc_buf(fs);
+        if (!c) return -MOS_ENOMEM;
+        uint32_t cb = n->e[i].pblock, cs = 0, ck = 0;
+        r = ext_read_node(fs, cb, c, (uint16_t)(n->h.depth - 1));
+        if (!r) r = ext_insert(fs, ino, c, cb, fb, pb, &cs, &ck);
+        bfree_buf(fs, c);
+        if (r) return r;
+        changed = 0;
+        if (fb < n->e[i].lblock) {   /* only entry 0 can be below fb's key */
+            n->e[i].lblock = fb;
+            changed = 1;
+        }
+        if (cs) {
+            mosfs_extent x = {ck, cs, 0};
+            changed = 1;
+            if (n->h.count < n->h.max) {
+                ext_insert_at(n, i + 1, &x);
+            } else {
+                if (!(s = (ext_node*)balloc_buf(fs))) return -MOS_ENOMEM;
+                int half = n->h.count / 2;
+                r = ext_split(fs, ino, n, s, split);
+                if (!r) {
+                    if (i + 1 >= half) ext_insert_at(s, i + 1 - half, &x);
+                    else ext_insert_at(n, i + 1, &x);
+                    *split_key = s->e[0].lblock;
+                    r = wr(fs, *split, s);
+                }
+            }
+        }
+    }
+    if (s) bfree_buf(fs, s);
+    if (!r && nb && changed) r = wr(fs, nb, n);
+    return r;
+}
+
+static int ext_map(mosfs* fs, mosfs_inode* ino, uint32_t fb, int alloc, uint32_t* out) {
+    uint32_t run;
+    int r = ext_lookup(fs, ino, fb, out, &run);
+    if (r || *out || !alloc) return r;
+    ext_node* root = (ext_node*)balloc_buf(fs);
+    if (!root) return -MOS_ENOMEM;
+    ext_root_load(ino, root);
+    /* room for the data block, a split at every level and a new root child, so a full
+     * disk fails before the tree changes */
+    if (fs->sb.free_blocks < (uint32_t)root->h.depth + 3) r = -MOS_ENOSPC;
+    else if (root->h.depth >= EXT_MAX_DEPTH && root->h.count >= MOSFS_EXT_ROOT) r = -MOS_EFBIG;
+    if (!r) {
+        /* put the block right after the previous one, so the file grows as one extent */
+        uint32_t goal = fs->block_hint, prev = 0;
+        if (fb && !ext_lookup(fs, ino, fb - 1, &prev, &run) && prev) goal = prev + 1;
+        r = alloc_block_at(fs, out, alloc, &goal);
+    }
+    if (r) {
+        bfree_buf(fs, root);
+        return r;
+    }
+    ino->blocks++;
+    uint32_t s, k;
+    r = ext_insert(fs, ino, root, 0, fb, *out, &s, &k);
+    if (!r && s) {
+        /* the root split: its lower half moves to a block too and the tree grows a level */
+        ext_node* c = (ext_node*)balloc_buf(fs);
+        uint32_t cb;
+        r = c ? alloc_block(fs, &cb, ALLOC_META) : -MOS_ENOMEM;
+        if (!r) {
+            ino->blocks++;
+            memset(c, 0, BS);
+            c->h = root->h;
+            c->h.max = MOSFS_EXT_PER_BLOCK;
+            memcpy(c->e, root->e, root->h.count * sizeof(mosfs_extent));
+            r = wr(fs, cb, c);
+            mosfs_extent lo = {0, cb, 0}, hi = {k, s, 0};
+            root->h.depth++;
+            root->h.count = 2;
+            root->e[0] = lo;
+            root->e[1] = hi;
+        }
+        if (c) bfree_buf(fs, c);
+    }
+    if (!r) ext_root_store(ino, root);
+    bfree_buf(fs, root);
+    return r;
+}
+
+/* Free the mappings of file blocks >= keep in the subtree of n (stored in block nb; 0: the
+ * root, stored by the caller). Empty child nodes are freed. */
+static int ext_trim(mosfs* fs, mosfs_inode* ino, ext_node* n, uint32_t nb, uint32_t keep) {
+    int r = 0, changed = 0;
+    for (int i = n->h.count - 1; i >= 0 && !r; i--) {
+        mosfs_extent* e = &n->e[i];
+        if (n->h.depth == 0) {
+            if (e->lblock + e->len <= keep) break;   /* this and all before end below keep */
+            uint32_t from = e->lblock >= keep ? 0 : keep - e->lblock;
+            for (uint32_t j = from; j < e->len && !r; j++) {
+                r = free_block(fs, e->pblock + j);
+                ino->blocks--;
+            }
+            if (from == 0) ext_remove_at(n, i);
+            else e->len = from;
+            changed = 1;
+            continue;
+        }
+        if (i + 1 < n->h.count && n->e[i + 1].lblock <= keep) break;   /* subtree ends below keep */
+        uint32_t key = e->lblock, cb = e->pblock;
+        ext_node* c = (ext_node*)balloc_buf(fs);
+        if (!c) return -MOS_ENOMEM;
+        r = ext_read_node(fs, cb, c, (uint16_t)(n->h.depth - 1));
+        if (!r) r = ext_trim(fs, ino, c, cb, keep);
+        if (!r && c->h.count == 0) {
+            r = free_block(fs, cb);
+            ino->blocks--;
+            ext_remove_at(n, i);
+            changed = 1;
+        }
+        bfree_buf(fs, c);
+        if (key < keep) break;   /* the subtrees before this one end below keep */
+    }
+    if (!r && nb && changed) r = wr(fs, nb, n);
+    return r;
+}
+
+static int ext_truncate(mosfs* fs, mosfs_inode* ino, uint32_t keep) {
+    ext_node* root = (ext_node*)balloc_buf(fs);
+    ext_node* c = (ext_node*)balloc_buf(fs);
+    int r = root && c ? 0 : -MOS_ENOMEM;
+    if (!r) {
+        ext_root_load(ino, root);
+        r = ext_root_ok(root) ? ext_trim(fs, ino, root, 0, keep) : -MOS_EIO;
+    }
+    /* shrink the tree while the root's only child fits in the root */
+    while (!r && root->h.depth > 0 && root->h.count <= 1) {
+        if (root->h.count == 0) {
+            root->h.depth = 0;
+            break;
+        }
+        uint32_t cb = root->e[0].pblock;
+        if ((r = ext_read_node(fs, cb, c, (uint16_t)(root->h.depth - 1)))) break;
+        if (c->h.count > MOSFS_EXT_ROOT) break;
+        memcpy(root->e, c->e, c->h.count * sizeof(mosfs_extent));
+        root->h.count = c->h.count;
+        root->h.depth = c->h.depth;
+        r = free_block(fs, cb);
+        ino->blocks--;
+    }
+    if (!r) ext_root_store(ino, root);
+    if (root) bfree_buf(fs, root);
+    if (c) bfree_buf(fs, c);
+    return r;
+}
+
 static int bmap(mosfs* fs, mosfs_inode* ino, uint32_t fb, int alloc, uint32_t* out) {
+    if (is_ext(ino)) return ext_map(fs, ino, fb, alloc, out);
     if (fb < MOSFS_DIRECT) return map_tree(fs, ino, &ino->direct[fb], 0, 0, alloc, out);
     fb -= MOSFS_DIRECT;
     if (fb < PPB) return map_tree(fs, ino, &ino->indirect, 1, fb, alloc, out);
@@ -623,14 +940,18 @@ static int free_tree(mosfs* fs, mosfs_inode* ino, uint32_t* slot, int depth, uin
 static int truncate_inode(mosfs* fs, mosfs_inode* ino, uint64_t size) {
     uint64_t keep = (size + BS - 1) / BS;
     int r = 0;
-    for (uint32_t i = 0; i < MOSFS_DIRECT && !r; i++)
-        if (i >= keep) r = free_tree(fs, ino, &ino->direct[i], 0, 0);
-    uint64_t base = MOSFS_DIRECT;
-    if (!r) r = free_tree(fs, ino, &ino->indirect, 1, keep > base ? keep - base : 0);
-    base += PPB;
-    if (!r) r = free_tree(fs, ino, &ino->dindirect, 2, keep > base ? keep - base : 0);
-    base += (uint64_t)PPB * PPB;
-    if (!r) r = free_tree(fs, ino, &ino->tindirect, 3, keep > base ? keep - base : 0);
+    if (is_ext(ino)) {
+        r = ext_truncate(fs, ino, keep > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)keep);
+    } else {
+        for (uint32_t i = 0; i < MOSFS_DIRECT && !r; i++)
+            if (i >= keep) r = free_tree(fs, ino, &ino->direct[i], 0, 0);
+        uint64_t base = MOSFS_DIRECT;
+        if (!r) r = free_tree(fs, ino, &ino->indirect, 1, keep > base ? keep - base : 0);
+        base += PPB;
+        if (!r) r = free_tree(fs, ino, &ino->dindirect, 2, keep > base ? keep - base : 0);
+        base += (uint64_t)PPB * PPB;
+        if (!r) r = free_tree(fs, ino, &ino->tindirect, 3, keep > base ? keep - base : 0);
+    }
     /* zero the tail of the last partial block so later growth reads zeros */
     if (!r && size % BS && size < ino->size) {
         uint32_t pb;
@@ -651,12 +972,48 @@ static int truncate_inode(mosfs* fs, mosfs_inode* ino, uint64_t size) {
 }
 
 /* ---------------------------------------------------------------- file data */
+#define RA_WINDOW 32   /* blocks read ahead of a sequential reader */
+#define RA_MAX 64      /* largest read-ahead request, in blocks */
+
+/* Ask the device to fetch the disk blocks behind file blocks [from, to) in contiguous runs. */
+static void readahead(mosfs* fs, mosfs_inode* ino, uint32_t from, uint32_t to) {
+    uint32_t start = 0, count = 0;
+    for (uint32_t fb = from; fb < to;) {
+        uint32_t pb, run = 1;
+        if (is_ext(ino) ? ext_lookup(fs, ino, fb, &pb, &run) : bmap(fs, ino, fb, 0, &pb)) break;
+        if (run > to - fb) run = to - fb;
+        if (count && (!pb || pb != start + count)) {
+            fs->dev.readahead(fs->dev.ctx, start, count);
+            count = 0;
+        }
+        if (pb) {
+            if (!count) start = pb;
+            count += run;
+        }
+        fb += run;
+    }
+    if (count) fs->dev.readahead(fs->dev.ctx, start, count);
+}
+
 int64_t mosfs_read(mosfs* fs, uint32_t ino_n, uint64_t off, void* buf, size_t n) {
     mosfs_inode ino;
     int r = mosfs_read_inode(fs, ino_n, &ino);
     if (r) return r;
     if (off >= ino.size || off >= MAX_BYTES) return 0;
     if (n > ino.size - off) n = (size_t)(ino.size - off);
+    /* read-ahead: fetch the blocks of this read in large requests and, for a sequential
+     * reader, a window beyond them, asked for again when the reader is half way through */
+    uint32_t want = 0;
+    if (fs->dev.readahead && n && (ino.mode & MOSFS_TYPE_MASK) == MOSFS_TYPE_FILE) {
+        uint32_t first = (uint32_t)(off / BS), last = (uint32_t)((off + n - 1) / BS);
+        uint32_t nblocks = (uint32_t)((ino.size + BS - 1) / BS);
+        int cont = fs->ra_ino == ino_n && fs->ra_next == first, seq = cont || off == 0;
+        if (!cont || fs->ra_until < first || fs->ra_until > nblocks) fs->ra_until = first;
+        want = last + 1 + (seq ? RA_WINDOW : 0);
+        if (want > nblocks) want = nblocks;
+        fs->ra_ino = ino_n;
+        fs->ra_next = last + 1;
+    }
     uint8_t* blk = (uint8_t*)balloc_buf(fs);
     if (!blk) return -MOS_ENOMEM;
     size_t done = 0;
@@ -664,6 +1021,11 @@ int64_t mosfs_read(mosfs* fs, uint32_t ino_n, uint64_t off, void* buf, size_t n)
         uint32_t fb = (uint32_t)((off + done) / BS), pb;
         uint32_t bo = (uint32_t)((off + done) % BS);
         size_t c = BS - bo < n - done ? BS - bo : n - done;
+        if (fs->ra_until < want && fs->ra_until - fb < RA_WINDOW / 2) {
+            uint32_t to = want - fs->ra_until > RA_MAX ? fs->ra_until + RA_MAX : want;
+            if (to - fs->ra_until > 1) readahead(fs, &ino, fs->ra_until, to);   /* one block: just read it */
+            fs->ra_until = to;
+        }
         r = bmap(fs, &ino, fb, 0, &pb);
         if (r) break;
         if (pb == 0) {
@@ -981,6 +1343,7 @@ static int do_create(mosfs* fs, const char* path, uint16_t mode, uint32_t* out) 
     in.mode = mode;
     in.links = (mode & MOSFS_TYPE_MASK) == MOSFS_TYPE_DIR ? 2 : 1;
     in.mtime = in.ctime = in.atime = now(fs);
+    if ((fs->sb.features & MOSFS_FEATURE_EXTENTS) && (mode & MOSFS_TYPE_MASK) == MOSFS_TYPE_FILE) ext_init_root(&in);
     if (!r) r = write_inode(fs, ino, &in);
     uint8_t type = (mode & MOSFS_TYPE_MASK) == MOSFS_TYPE_DIR ? MOS_FT_DIR : MOS_FT_FILE;
     if (!r) r = dir_add(fs, parent, name, len, ino, type);
@@ -1242,6 +1605,46 @@ static uint32_t walk_tree(checker* c, uint32_t ino, uint32_t blk, int depth) {
     return n;
 }
 
+/* Check an extent tree node holding file blocks in [lo, hi) and mark what it maps. Returns
+ * the blocks it accounts for (mapped data plus node blocks below it). */
+static uint32_t walk_ext(checker* c, uint32_t ino, const ext_node* n, uint32_t lo, uint64_t hi) {
+    uint32_t total = 0;
+    uint64_t end = lo;   /* extents must be sorted and not overlap */
+    for (int i = 0; i < n->h.count; i++) {
+        const mosfs_extent* e = &n->e[i];
+        if (n->h.depth == 0) {
+            if (e->len == 0 || e->lblock < end || (uint64_t)e->lblock + e->len > hi) {
+                problem(c, "inode %u: bad extent %u+%u", ino, e->lblock, e->len);
+                continue;
+            }
+            end = (uint64_t)e->lblock + e->len;
+            if (e->pblock < c->fs->sb.data_start || (uint64_t)e->pblock + e->len > c->fs->sb.total_blocks) {
+                problem(c, "inode %u: extent %u+%u outside the volume", ino, e->pblock, e->len);
+                continue;
+            }
+            for (uint32_t j = 0; j < e->len; j++) mark(c, ino, e->pblock + j);
+            total += e->len;
+            continue;
+        }
+        uint64_t next = i + 1 < n->h.count ? n->e[i + 1].lblock : hi;
+        if (e->len != 0 || (i > 0 && e->lblock < end) || next > hi || (i + 1 < n->h.count && next <= e->lblock)) {
+            problem(c, "inode %u: bad extent index entry %u", ino, e->lblock);
+            continue;
+        }
+        end = e->lblock;
+        mark(c, ino, e->pblock);
+        total++;
+        ext_node* child = (ext_node*)balloc_buf(c->fs);
+        if (!child) continue;
+        if (ext_read_node(c->fs, e->pblock, child, (uint16_t)(n->h.depth - 1)))
+            problem(c, "inode %u: bad extent node %u", ino, e->pblock);
+        else
+            total += walk_ext(c, ino, child, i == 0 ? lo : e->lblock, next);
+        bfree_buf(c->fs, child);
+    }
+    return total;
+}
+
 static int bit_get(mosfs* fs, uint32_t start, uint32_t n, uint8_t* buf, uint32_t* loaded) {
     uint32_t bits = BS * 8, b = n / bits;
     if (*loaded != b) {
@@ -1278,10 +1681,20 @@ int mosfs_check(mosfs* fs, void (*report)(void*, const char*), void* ctx) {
         if (!allocated) continue;
         used_inodes++;
         uint32_t n = 0;
-        for (int d = 0; d < MOSFS_DIRECT; d++) n += walk_tree(&c, i, in.direct[d], 0);
-        n += walk_tree(&c, i, in.indirect, 1);
-        n += walk_tree(&c, i, in.dindirect, 2);
-        n += walk_tree(&c, i, in.tindirect, 3);
+        if (is_ext(&in)) {
+            ext_node* root = (ext_node*)balloc_buf(fs);
+            if (!root) return -MOS_ENOMEM;
+            ext_root_load(&in, root);
+            if (!(sb->features & MOSFS_FEATURE_EXTENTS)) problem(&c, "inode %u: extents on a volume without them", i);
+            if (!ext_root_ok(root)) problem(&c, "inode %u: bad extent tree root", i);
+            else n += walk_ext(&c, i, root, 0, (uint64_t)1 << 32);
+            bfree_buf(fs, root);
+        } else {
+            for (int d = 0; d < MOSFS_DIRECT; d++) n += walk_tree(&c, i, in.direct[d], 0);
+            n += walk_tree(&c, i, in.indirect, 1);
+            n += walk_tree(&c, i, in.dindirect, 2);
+            n += walk_tree(&c, i, in.tindirect, 3);
+        }
         n += walk_tree(&c, i, in.acl, 0);
         if (in.acl) {
             mosfs_acl_entry e[MOSFS_ACL_MAX];

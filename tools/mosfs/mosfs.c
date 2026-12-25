@@ -46,7 +46,7 @@ static uint64_t dev_now(void* ctx) {
     const char* sde = getenv("SOURCE_DATE_EPOCH"); /* reproducible builds */
     return sde ? strtoull(sde, 0, 10) : (uint64_t)time(0);
 }
-static mosfs_dev g_dev = {0, dev_read, dev_write, dev_now, malloc, free, 0, 0, 0};
+static mosfs_dev g_dev = {0, dev_read, dev_write, dev_now, malloc, free, 0, 0, 0, 0};
 static mosfs g_fs;
 
 static void die(const char* what, int err) {

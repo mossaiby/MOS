@@ -72,6 +72,7 @@ struct mosfs_cache_stats {
     int journal;
     uint64_t hits, misses, flushes, block_writes, device_writes;
     uint64_t commits, checkpoints, replayed;
+    uint64_t readaheads, readahead_blocks; // read-ahead device reads and the blocks they fetched
 };
 int mosfs_cache_info(int volume, mosfs_cache_stats* out); // volume 0 = root
 int pipe_create(File** read_end, File** write_end);

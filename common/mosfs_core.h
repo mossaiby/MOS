@@ -32,6 +32,9 @@ typedef struct {
     /* optional: is the inode open? Removing its last name then keeps it as an orphan
      * (links 0, data kept) until mosfs_release() once it is closed. */
     int (*in_use)(void* ctx, uint32_t ino);
+    /* optional: blocks [block, block+count) of a file will be read soon; the device may read
+     * them into its cache in one request (blocks it already holds must stay as they are) */
+    void (*readahead)(void* ctx, uint32_t block, uint32_t count);
 } mosfs_dev;
 
 typedef struct {
@@ -54,6 +57,9 @@ typedef struct {
     uint8_t* freed;          /* blocks freed since the last sync: not reused until durable */
     uint32_t freed_count;
     uint64_t commits, replayed, checkpoints;
+    /* read-ahead: the inode read last, the file block after that read, and how far
+     * read-ahead has been asked for */
+    uint32_t ra_ino, ra_next, ra_until;
 } mosfs;
 
 typedef struct {
@@ -65,6 +71,9 @@ typedef struct {
 int mosfs_format_ex(const mosfs_dev* dev, uint32_t total_blocks, uint32_t inode_count, const char* label,
                     int journal_blocks);
 int mosfs_format(const mosfs_dev* dev, uint32_t total_blocks, uint32_t inode_count, const char* label);
+/* features: MOSFS_FEATURE_EXTENTS or 0 (the other calls enable extents) */
+int mosfs_format_opts(const mosfs_dev* dev, uint32_t total_blocks, uint32_t inode_count, const char* label,
+                      int journal_blocks, uint32_t features);
 int mosfs_mount(mosfs* fs, const mosfs_dev* dev);      /* replays the journal */
 /* Make everything durable: device sync, journal checkpoint. With mark_clean the superblock
  * is marked clean (until the next modification). */

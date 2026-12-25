@@ -33,7 +33,7 @@ static int ram_write(void* c, uint32_t b, const void* buf) {
     return 0;
 }
 static uint64_t ram_now(void* c) { (void)c; return 1700000000; }
-static mosfs_dev g_dev = {0, ram_read, ram_write, ram_now, malloc, free, 0, 0, 0};
+static mosfs_dev g_dev = {0, ram_read, ram_write, ram_now, malloc, free, 0, 0, 0, 0};
 
 static uint32_t g_open_ino; /* the inode the fake in_use hook reports as open */
 static int fake_in_use(void* c, uint32_t ino) { (void)c; return ino == g_open_ino; }
@@ -55,44 +55,48 @@ static void test_format(void) {
     TEST("common", "format_truncate", fmt(b, 3, "hello") == 5 && !strcmp(b, "he"));
 }
 
+/* The general tests run on a volume with extents (the default) and on one with block pointers. */
+static const char* g_sub = "mosfs";
+static uint32_t g_features = MOSFS_FEATURE_EXTENTS;
+
 static void test_mosfs(void) {
     g_blocks = 4096; /* 16 MiB */
     g_disk = calloc(g_blocks, MOSFS_BLOCK_SIZE);
     mosfs fs;
-    TEST("mosfs", "format", mosfs_format(&g_dev, g_blocks, 0, "test") == 0);
-    TEST("mosfs", "mount", mosfs_mount(&fs, &g_dev) == 0);
+    TEST(g_sub, "format", mosfs_format_opts(&g_dev, g_blocks, 0, "test", 0, g_features) == 0);
+    TEST(g_sub, "mount", mosfs_mount(&fs, &g_dev) == 0);
     uint32_t free0 = fs.sb.free_blocks;
-    TEST("mosfs", "fresh_check", mosfs_check(&fs, report, 0) == 0);
+    TEST(g_sub, "fresh_check", mosfs_check(&fs, report, 0) == 0);
 
     uint32_t d, f;
-    TEST("mosfs", "mkdir", mosfs_create(&fs, "/bin", MOSFS_TYPE_DIR | 0755, &d) == 0);
-    TEST("mosfs", "mkdir_exists", mosfs_create(&fs, "/bin", MOSFS_TYPE_DIR | 0755, &d) == -MOS_EEXIST);
-    TEST("mosfs", "create_no_parent", mosfs_create(&fs, "/nope/x", MOSFS_TYPE_FILE | 0644, &f) == -MOS_ENOENT);
-    TEST("mosfs", "create", mosfs_create(&fs, "/bin/hello", MOSFS_TYPE_FILE | 0644, &f) == 0);
+    TEST(g_sub, "mkdir", mosfs_create(&fs, "/bin", MOSFS_TYPE_DIR | 0755, &d) == 0);
+    TEST(g_sub, "mkdir_exists", mosfs_create(&fs, "/bin", MOSFS_TYPE_DIR | 0755, &d) == -MOS_EEXIST);
+    TEST(g_sub, "create_no_parent", mosfs_create(&fs, "/nope/x", MOSFS_TYPE_FILE | 0644, &f) == -MOS_ENOENT);
+    TEST(g_sub, "create", mosfs_create(&fs, "/bin/hello", MOSFS_TYPE_FILE | 0644, &f) == 0);
 
     /* large file crossing direct, indirect and double-indirect ranges */
     size_t big = (12 + 1024 + 300) * (size_t)MOSFS_BLOCK_SIZE + 123;
     uint8_t* data = malloc(big);
     for (size_t i = 0; i < big; i++) data[i] = (uint8_t)(i * 7 + (i >> 12));
-    TEST("mosfs", "write_large", mosfs_write(&fs, f, 0, data, big) == (int64_t)big);
+    TEST(g_sub, "write_large", mosfs_write(&fs, f, 0, data, big) == (int64_t)big);
     uint8_t* back = malloc(big);
-    TEST("mosfs", "read_large", mosfs_read(&fs, f, 0, back, big) == (int64_t)big && !memcmp(data, back, big));
-    TEST("mosfs", "read_offset", mosfs_read(&fs, f, 5000, back, 10) == 10 && !memcmp(back, data + 5000, 10));
-    TEST("mosfs", "check_after_write", mosfs_check(&fs, report, 0) == 0);
+    TEST(g_sub, "read_large", mosfs_read(&fs, f, 0, back, big) == (int64_t)big && !memcmp(data, back, big));
+    TEST(g_sub, "read_offset", mosfs_read(&fs, f, 5000, back, 10) == 10 && !memcmp(back, data + 5000, 10));
+    TEST(g_sub, "check_after_write", mosfs_check(&fs, report, 0) == 0);
 
     /* sparse write */
     uint32_t s;
     mosfs_create(&fs, "/sparse", MOSFS_TYPE_FILE | 0644, &s);
-    TEST("mosfs", "sparse_write", mosfs_write(&fs, s, 10 * 1024 * 1024, "end", 3) == 3);
+    TEST(g_sub, "sparse_write", mosfs_write(&fs, s, 10 * 1024 * 1024, "end", 3) == 3);
     uint8_t z[16];
-    TEST("mosfs", "sparse_hole_zero", mosfs_read(&fs, s, 4096 * 3, z, 16) == 16 && z[0] == 0 && z[15] == 0);
+    TEST(g_sub, "sparse_hole_zero", mosfs_read(&fs, s, 4096 * 3, z, 16) == 16 && z[0] == 0 && z[15] == 0);
 
     /* truncate */
-    TEST("mosfs", "truncate", mosfs_truncate(&fs, f, 6000) == 0);
+    TEST(g_sub, "truncate", mosfs_truncate(&fs, f, 6000) == 0);
     mosfs_inode in;
     mosfs_read_inode(&fs, f, &in);
-    TEST("mosfs", "truncate_size", in.size == 6000 && in.blocks == 2);
-    TEST("mosfs", "check_after_truncate", mosfs_check(&fs, report, 0) == 0);
+    TEST(g_sub, "truncate_size", in.size == 6000 && in.blocks == 2);
+    TEST(g_sub, "check_after_truncate", mosfs_check(&fs, report, 0) == 0);
 
     /* many directory entries */
     int ok = 1;
@@ -104,11 +108,11 @@ static void test_mosfs(void) {
     uint32_t cookie = 0, count = 0;
     mosfs_dirent e;
     while (mosfs_readdir(&fs, d, &cookie, &e) == 1) count++;
-    TEST("mosfs", "many_entries", ok && count == 201);
+    TEST(g_sub, "many_entries", ok && count == 201);
 
     /* rename / unlink / rmdir */
     uint32_t x;
-    TEST("mosfs", "rename", mosfs_rename(&fs, "/bin/hello", "/hello2") == 0 && mosfs_lookup(&fs, "/hello2", &x) == 0 &&
+    TEST(g_sub, "rename", mosfs_rename(&fs, "/bin/hello", "/hello2") == 0 && mosfs_lookup(&fs, "/hello2", &x) == 0 &&
                                 x == f && mosfs_lookup(&fs, "/bin/hello", &x) == -MOS_ENOENT);
     /* rename over an existing file replaces it in place and frees the old one */
     uint32_t r1, r2;
@@ -117,45 +121,45 @@ static void test_mosfs(void) {
     mosfs_write(&fs, r1, 0, "AAAA", 4);
     mosfs_write(&fs, r2, 0, "BBBB", 4);
     mosfs_read_inode(&fs, r2, &in);
-    TEST("mosfs", "rename_replace", mosfs_rename(&fs, "/ra", "/rb") == 0 && mosfs_lookup(&fs, "/rb", &x) == 0 &&
+    TEST(g_sub, "rename_replace", mosfs_rename(&fs, "/ra", "/rb") == 0 && mosfs_lookup(&fs, "/rb", &x) == 0 &&
                                         x == r1 && mosfs_lookup(&fs, "/ra", &x) == -MOS_ENOENT);
     mosfs_read_inode(&fs, r2, &in);
-    TEST("mosfs", "rename_replace_frees", in.mode == 0 && mosfs_check(&fs, report, 0) == 0);
+    TEST(g_sub, "rename_replace_frees", in.mode == 0 && mosfs_check(&fs, report, 0) == 0);
 
     /* an open file keeps its data after unlink, until released */
     fs.dev.in_use = fake_in_use;
     g_open_ino = r1;
     uint32_t before = fs.sb.free_blocks;
-    TEST("mosfs", "unlink_open", mosfs_unlink(&fs, "/rb") == 0 && mosfs_lookup(&fs, "/rb", &x) == -MOS_ENOENT);
+    TEST(g_sub, "unlink_open", mosfs_unlink(&fs, "/rb") == 0 && mosfs_lookup(&fs, "/rb", &x) == -MOS_ENOENT);
     char ob[4];
     mosfs_read_inode(&fs, r1, &in);
-    TEST("mosfs", "orphan_kept", in.mode != 0 && in.links == 0 && mosfs_read(&fs, r1, 0, ob, 4) == 4 &&
+    TEST(g_sub, "orphan_kept", in.mode != 0 && in.links == 0 && mosfs_read(&fs, r1, 0, ob, 4) == 4 &&
                                      !memcmp(ob, "AAAA", 4) && fs.sb.free_blocks == before);
     uint32_t r3;
     mosfs_create(&fs, "/rc", MOSFS_TYPE_FILE | 0644, &r3);
-    TEST("mosfs", "orphan_not_reused", r3 != r1);
+    TEST(g_sub, "orphan_not_reused", r3 != r1);
     mosfs_unlink(&fs, "/rc");
     fs.dev.in_use = 0;
-    TEST("mosfs", "orphan_release", mosfs_release(&fs, r1) == 0 && (mosfs_read_inode(&fs, r1, &in), in.mode == 0) &&
+    TEST(g_sub, "orphan_release", mosfs_release(&fs, r1) == 0 && (mosfs_read_inode(&fs, r1, &in), in.mode == 0) &&
                                         fs.sb.free_blocks == before + 1);
-    TEST("mosfs", "release_linked_noop", mosfs_release(&fs, f) == 0 && mosfs_lookup(&fs, "/hello2", &x) == 0);
-    TEST("mosfs", "check_after_orphan", mosfs_check(&fs, report, 0) == 0);
+    TEST(g_sub, "release_linked_noop", mosfs_release(&fs, f) == 0 && mosfs_lookup(&fs, "/hello2", &x) == 0);
+    TEST(g_sub, "check_after_orphan", mosfs_check(&fs, report, 0) == 0);
 
     /* offsets past the largest file are refused, not wrapped to block 0 */
-    TEST("mosfs", "write_past_max", mosfs_write(&fs, f, (uint64_t)1 << 50, "x", 1) == -MOS_EFBIG);
-    TEST("mosfs", "truncate_past_max", mosfs_truncate(&fs, f, (uint64_t)1 << 50) == -MOS_EFBIG);
+    TEST(g_sub, "write_past_max", mosfs_write(&fs, f, (uint64_t)1 << 50, "x", 1) == -MOS_EFBIG);
+    TEST(g_sub, "truncate_past_max", mosfs_truncate(&fs, f, (uint64_t)1 << 50) == -MOS_EFBIG);
 
-    TEST("mosfs", "rmdir_notempty", mosfs_rmdir(&fs, "/bin") == -MOS_ENOTEMPTY);
-    TEST("mosfs", "rename_into_self", mosfs_rename(&fs, "/bin", "/bin/sub") == -MOS_EINVAL);
+    TEST(g_sub, "rmdir_notempty", mosfs_rmdir(&fs, "/bin") == -MOS_ENOTEMPTY);
+    TEST(g_sub, "rename_into_self", mosfs_rename(&fs, "/bin", "/bin/sub") == -MOS_EINVAL);
     for (int i = 0; i < 200; i++) {
         char p[64];
         fmt(p, sizeof p, "/bin/file%03d", i);
         mosfs_unlink(&fs, p);
     }
-    TEST("mosfs", "rmdir", mosfs_rmdir(&fs, "/bin") == 0);
-    TEST("mosfs", "unlink", mosfs_unlink(&fs, "/hello2") == 0 && mosfs_unlink(&fs, "/sparse") == 0);
-    TEST("mosfs", "space_reclaimed", fs.sb.free_blocks == free0 - 0 + 0 || fs.sb.free_blocks >= free0 - 2);
-    TEST("mosfs", "check_final", mosfs_check(&fs, report, 0) == 0);
+    TEST(g_sub, "rmdir", mosfs_rmdir(&fs, "/bin") == 0);
+    TEST(g_sub, "unlink", mosfs_unlink(&fs, "/hello2") == 0 && mosfs_unlink(&fs, "/sparse") == 0);
+    TEST(g_sub, "space_reclaimed", fs.sb.free_blocks == free0 - 0 + 0 || fs.sb.free_blocks >= free0 - 2);
+    TEST(g_sub, "check_final", mosfs_check(&fs, report, 0) == 0);
 
     /* access control lists: one block per inode, counted, checked and freed with the inode */
     {
@@ -163,18 +167,18 @@ static void test_mosfs(void) {
         mosfs_create(&fs, "/acl", MOSFS_TYPE_FILE | 0600, &a);
         mosfs_write(&fs, a, 0, "secret", 6);
         mosfs_acl_entry e[2] = {{MOS_ACL_GROUP_OBJ, 0, 0}, {MOS_ACL_USER, 4, 1000}}, got[MOSFS_ACL_MAX];
-        TEST("mosfs", "acl_write", mosfs_acl_write(&fs, a, 0640, e, 2) == 0 && mosfs_read_inode(&fs, a, &in) == 0 &&
+        TEST(g_sub, "acl_write", mosfs_acl_write(&fs, a, 0640, e, 2) == 0 && mosfs_read_inode(&fs, a, &in) == 0 &&
                                        in.acl != 0 && in.blocks == 2 && (in.mode & 0777) == 0640);
-        TEST("mosfs", "acl_read", mosfs_acl_read(&fs, &in, got, MOSFS_ACL_MAX) == 2 && got[1].tag == MOS_ACL_USER &&
+        TEST(g_sub, "acl_read", mosfs_acl_read(&fs, &in, got, MOSFS_ACL_MAX) == 2 && got[1].tag == MOS_ACL_USER &&
                                       got[1].perm == 4 && got[1].id == 1000);
-        TEST("mosfs", "acl_read_range", mosfs_acl_read(&fs, &in, got, 1) == -MOS_ERANGE);
-        TEST("mosfs", "acl_check", mosfs_check(&fs, report, 0) == 0);
-        TEST("mosfs", "acl_truncate_keeps", mosfs_truncate(&fs, a, 0) == 0 && mosfs_read_inode(&fs, a, &in) == 0 &&
+        TEST(g_sub, "acl_read_range", mosfs_acl_read(&fs, &in, got, 1) == -MOS_ERANGE);
+        TEST(g_sub, "acl_check", mosfs_check(&fs, report, 0) == 0);
+        TEST(g_sub, "acl_truncate_keeps", mosfs_truncate(&fs, a, 0) == 0 && mosfs_read_inode(&fs, a, &in) == 0 &&
                                                 in.acl != 0 && in.blocks == 1 && mosfs_check(&fs, report, 0) == 0);
-        TEST("mosfs", "acl_remove", mosfs_acl_write(&fs, a, 0600, 0, 0) == 0 && mosfs_read_inode(&fs, a, &in) == 0 &&
+        TEST(g_sub, "acl_remove", mosfs_acl_write(&fs, a, 0600, 0, 0) == 0 && mosfs_read_inode(&fs, a, &in) == 0 &&
                                         in.acl == 0 && in.blocks == 0 && mosfs_check(&fs, report, 0) == 0);
         mosfs_acl_write(&fs, a, 0640, e, 2);
-        TEST("mosfs", "acl_freed_on_unlink", mosfs_unlink(&fs, "/acl") == 0 && fs.sb.free_blocks == fb &&
+        TEST(g_sub, "acl_freed_on_unlink", mosfs_unlink(&fs, "/acl") == 0 && fs.sb.free_blocks == fb &&
                                                  mosfs_check(&fs, report, 0) == 0);
     }
 
@@ -184,16 +188,200 @@ static void test_mosfs(void) {
     mosfs_unmount(&fs);
     mosfs fs2;
     char buf[8] = {0};
-    TEST("mosfs", "remount_persist", mosfs_mount(&fs2, &g_dev) == 0 && mosfs_lookup(&fs2, "/persist", &x) == 0 &&
+    TEST(g_sub, "remount_persist", mosfs_mount(&fs2, &g_dev) == 0 && mosfs_lookup(&fs2, "/persist", &x) == 0 &&
                                          mosfs_read(&fs2, x, 0, buf, 8) == 4 && !strcmp(buf, "MOS!"));
 
     /* corruption is detected */
     mosfs_read_inode(&fs2, x, &in);
     in.blocks = 99;
     mosfs_write_inode(&fs2, x, &in);
-    TEST("mosfs", "check_detects_corruption", mosfs_check(&fs2, 0, 0) > 0);
+    TEST(g_sub, "check_detects_corruption", mosfs_check(&fs2, 0, 0) > 0);
     free(data);
     free(back);
+    free(g_disk);
+}
+
+
+/* ---- extent trees and read-ahead */
+static uint32_t ra_calls, ra_blocks, ra_last_end;
+static int ra_contiguous = 1;
+static void ram_readahead(void* c, uint32_t b, uint32_t n) {
+    (void)c;
+    if (ra_calls && b < ra_last_end) ra_contiguous = 0; /* never asked twice for the same blocks */
+    ra_calls++;
+    ra_blocks += n;
+    ra_last_end = b + n;
+}
+
+static uint8_t xpat(uint32_t file, uint32_t blk, uint32_t i) { return (uint8_t)(file * 31 + blk * 7 + i); }
+
+static int ext_root(mosfs* fs, uint32_t ino, mosfs_ext_header* h) {
+    mosfs_inode in;
+    if (mosfs_read_inode(fs, ino, &in)) return 0;
+    memcpy(h, in.direct, sizeof *h);
+    return (in.flags & MOSFS_INODE_EXTENTS) != 0;
+}
+
+/* do file blocks [0, n) of ino hold xpat(file, blk, i)? */
+static int check_blocks(mosfs* fs, uint32_t ino, uint32_t file, uint32_t n) {
+    uint8_t* b = malloc(MOSFS_BLOCK_SIZE);
+    int ok = 1;
+    for (uint32_t k = 0; k < n && ok; k++) {
+        if (mosfs_read(fs, ino, (uint64_t)k * MOSFS_BLOCK_SIZE, b, MOSFS_BLOCK_SIZE) != MOSFS_BLOCK_SIZE) ok = 0;
+        for (uint32_t i = 0; i < MOSFS_BLOCK_SIZE && ok; i++)
+            if (b[i] != xpat(file, k, i)) ok = 0;
+    }
+    free(b);
+    return ok;
+}
+
+static int write_block(mosfs* fs, uint32_t ino, uint32_t file, uint32_t k) {
+    uint8_t* b = malloc(MOSFS_BLOCK_SIZE);
+    for (uint32_t i = 0; i < MOSFS_BLOCK_SIZE; i++) b[i] = xpat(file, k, i);
+    int64_t r = mosfs_write(fs, ino, (uint64_t)k * MOSFS_BLOCK_SIZE, b, MOSFS_BLOCK_SIZE);
+    free(b);
+    return r == MOSFS_BLOCK_SIZE;
+}
+
+static void test_extents(void) {
+    g_blocks = 16384; /* 64 MiB */
+    g_disk = calloc(g_blocks, MOSFS_BLOCK_SIZE);
+    mosfs fs;
+    mosfs_inode in;
+    mosfs_ext_header h;
+    TEST("extents", "format", mosfs_format(&g_dev, g_blocks, 0, "ext") == 0 && mosfs_mount(&fs, &g_dev) == 0 &&
+                                  (fs.sb.features & MOSFS_FEATURE_EXTENTS));
+    uint32_t free0 = fs.sb.free_blocks;
+
+    /* a file written in order is one extent */
+    uint32_t seq;
+    size_t big = 2048 * (size_t)MOSFS_BLOCK_SIZE;
+    uint8_t* data = malloc(big);
+    for (uint32_t k = 0; k < 2048; k++)
+        for (uint32_t i = 0; i < MOSFS_BLOCK_SIZE; i++) data[(size_t)k * MOSFS_BLOCK_SIZE + i] = xpat(1, k, i);
+    mosfs_create(&fs, "/seq", MOSFS_TYPE_FILE | 0644, &seq);
+    int ok = 1;
+    for (size_t off = 0; off < big; off += 65536)
+        if (mosfs_write(&fs, seq, off, data + off, 65536) != 65536) ok = 0;
+    mosfs_read_inode(&fs, seq, &in);
+    TEST("extents", "sequential_one_extent", ok && ext_root(&fs, seq, &h) && h.depth == 0 && h.count == 1 &&
+                                                 in.blocks == 2048);
+    TEST("extents", "sequential_read", check_blocks(&fs, seq, 1, 2048));
+
+    /* two files growing in turn: every block is its own extent, the trees grow two levels */
+    uint32_t a, b;
+    mosfs_create(&fs, "/a", MOSFS_TYPE_FILE | 0644, &a);
+    mosfs_create(&fs, "/b", MOSFS_TYPE_FILE | 0644, &b);
+    ok = 1;
+    for (uint32_t k = 0; k < 1500 && ok; k++) ok = write_block(&fs, a, 2, k) && write_block(&fs, b, 3, k);
+    mosfs_read_inode(&fs, a, &in);
+    TEST("extents", "interleaved_tree", ok && ext_root(&fs, a, &h) && h.depth == 2 && in.blocks > 1500);
+    TEST("extents", "interleaved_read", check_blocks(&fs, a, 2, 1500) && check_blocks(&fs, b, 3, 1500));
+    TEST("extents", "interleaved_check", mosfs_check(&fs, report, 0) == 0);
+
+    /* blocks written back to front: inserts at the start of every node */
+    uint32_t r;
+    mosfs_create(&fs, "/rev", MOSFS_TYPE_FILE | 0644, &r);
+    ok = 1;
+    for (uint32_t k = 1200; k-- > 0 && ok;) ok = write_block(&fs, r, 4, k) && (k % 2 || write_block(&fs, b, 3, 1500 + k));
+    TEST("extents", "reverse_write", ok && check_blocks(&fs, r, 4, 1200) && mosfs_check(&fs, report, 0) == 0);
+
+    /* holes read as zeros and get filled */
+    uint32_t sp;
+    mosfs_create(&fs, "/sparse", MOSFS_TYPE_FILE | 0644, &sp);
+    uint8_t z[8];
+    ok = write_block(&fs, sp, 5, 100) && write_block(&fs, sp, 5, 10) && mosfs_read(&fs, sp, 50 * 4096, z, 8) == 8 &&
+         z[0] == 0 && z[7] == 0;
+    for (uint32_t k = 0; k < 101 && ok; k++)
+        if (k != 10 && k != 100) ok = write_block(&fs, sp, 5, k);
+    TEST("extents", "holes", ok && check_blocks(&fs, sp, 5, 101) && mosfs_check(&fs, report, 0) == 0);
+
+    /* truncation frees mappings and nodes, and the tree shrinks back into the inode */
+    TEST("extents", "truncate_partial", mosfs_truncate(&fs, a, 700 * 4096 + 5) == 0 && check_blocks(&fs, a, 2, 700) &&
+                                            mosfs_check(&fs, report, 0) == 0);
+    mosfs_read_inode(&fs, a, &in);
+    TEST("extents", "truncate_blocks", in.blocks >= 701 && in.blocks < 720);
+    TEST("extents", "truncate_zero", mosfs_truncate(&fs, a, 0) == 0 && (mosfs_read_inode(&fs, a, &in), in.blocks == 0) &&
+                                         ext_root(&fs, a, &h) && h.depth == 0 && h.count == 0);
+    TEST("extents", "regrow", write_block(&fs, a, 6, 0) && write_block(&fs, a, 6, 1) && check_blocks(&fs, a, 6, 2) &&
+                                  mosfs_check(&fs, report, 0) == 0);
+
+    /* read-ahead: a sequential reader asks for each block once, in large runs */
+    mosfs_unmount(&fs);
+    mosfs_dev rdev = g_dev;
+    rdev.readahead = ram_readahead;
+    mosfs_mount(&fs, &rdev);
+    mosfs_lookup(&fs, "/seq", &seq);
+    uint8_t* back = malloc(big);
+    ok = 1;
+    for (size_t off = 0; off < big; off += 4096)
+        if (mosfs_read(&fs, seq, off, back + off, 4096) != 4096) ok = 0;
+    printf("  read-ahead: %u requests for %u blocks\n", ra_calls, ra_blocks);
+    TEST("extents", "readahead_sequential", ok && !memcmp(back, data, big) && ra_blocks >= 2040 && ra_blocks <= 2048 && ra_contiguous &&
+                                                ra_calls <= 2048 / 16 + 2);
+    ra_calls = ra_blocks = 0;
+    ra_contiguous = 1;
+    ok = 1;
+    for (int i = 0; i < 64; i++) /* scattered small reads get no window */
+        if (mosfs_read(&fs, seq, (uint64_t)((i * 997) % 2048) * 4096 + 100, back, 100) != 100) ok = 0;
+    TEST("extents", "readahead_random", ok && ra_blocks <= 64);
+    ra_calls = ra_blocks = 0;
+    ok = mosfs_read(&fs, seq, 0, back, big) == (int64_t)big && !memcmp(back, data, big);
+    TEST("extents", "readahead_large_read", ok && ra_blocks >= 2040 && ra_blocks <= 2048 && ra_calls <= 2048 / 64 + 1);
+
+    /* corruption of a tree node is detected */
+    mosfs_unmount(&fs);
+    mosfs_mount(&fs, &g_dev);
+    mosfs_lookup(&fs, "/b", &b);
+    mosfs_read_inode(&fs, b, &in);
+    mosfs_extent root[MOSFS_EXT_ROOT];
+    memcpy(root, (uint8_t*)in.direct + sizeof(mosfs_ext_header), sizeof root);
+    uint8_t save[MOSFS_BLOCK_SIZE];
+    memcpy(save, g_disk + (size_t)root[0].pblock * MOSFS_BLOCK_SIZE, MOSFS_BLOCK_SIZE);
+    g_disk[(size_t)root[0].pblock * MOSFS_BLOCK_SIZE] ^= 0xFF;
+    TEST("extents", "check_detects_bad_node", mosfs_check(&fs, 0, 0) > 0);
+    memcpy(g_disk + (size_t)root[0].pblock * MOSFS_BLOCK_SIZE, save, MOSFS_BLOCK_SIZE);
+
+    /* everything comes back */
+    ok = !mosfs_unlink(&fs, "/seq") && !mosfs_unlink(&fs, "/a") && !mosfs_unlink(&fs, "/b") &&
+         !mosfs_unlink(&fs, "/rev") && !mosfs_unlink(&fs, "/sparse");
+    mosfs_sync(&fs, 0);
+    TEST("extents", "all_freed", ok && fs.sb.free_blocks == free0 && mosfs_check(&fs, report, 0) == 0);
+    mosfs_unmount(&fs);
+
+    /* a full disk fails cleanly, also while the tree is split */
+    g_blocks = 600;
+    memset(g_disk, 0, (size_t)g_blocks * MOSFS_BLOCK_SIZE);
+    mosfs_format(&g_dev, g_blocks, 0, "full");
+    mosfs_mount(&fs, &g_dev);
+    mosfs_create(&fs, "/a", MOSFS_TYPE_FILE | 0644, &a);
+    mosfs_create(&fs, "/b", MOSFS_TYPE_FILE | 0644, &b);
+    uint32_t k = 0;
+    while (write_block(&fs, a, 2, k) && write_block(&fs, b, 3, k)) k++;
+    TEST("extents", "full_disk", k > 100 && mosfs_check(&fs, report, 0) == 0 && check_blocks(&fs, a, 2, k));
+    mosfs_unmount(&fs);
+
+    /* files with block pointers keep working after a volume gains extents */
+    g_blocks = 4096;
+    memset(g_disk, 0, (size_t)g_blocks * MOSFS_BLOCK_SIZE);
+    uint32_t old, nw;
+    ok = mosfs_format_opts(&g_dev, g_blocks, 0, "old", 0, 0) == 0 && mosfs_mount(&fs, &g_dev) == 0 &&
+         mosfs_create(&fs, "/old", MOSFS_TYPE_FILE | 0644, &old) == 0;
+    for (uint32_t j = 0; j < 40 && ok; j++) ok = write_block(&fs, old, 7, j);
+    mosfs_read_inode(&fs, old, &in);
+    ok = ok && !(in.flags & MOSFS_INODE_EXTENTS);
+    fs.sb.features |= MOSFS_FEATURE_EXTENTS;
+    mosfs_write_inode(&fs, old, &in); /* any change writes the superblock with the inode table */
+    mosfs_sync(&fs, 0);
+    mosfs_unmount(&fs);
+    ok = ok && mosfs_mount(&fs, &g_dev) == 0 && (fs.sb.features & MOSFS_FEATURE_EXTENTS) &&
+         mosfs_create(&fs, "/new", MOSFS_TYPE_FILE | 0644, &nw) == 0 && write_block(&fs, nw, 8, 0) &&
+         ext_root(&fs, nw, &h) && write_block(&fs, old, 7, 40);
+    TEST("extents", "mixed_volume", ok && check_blocks(&fs, old, 7, 41) && check_blocks(&fs, nw, 8, 1) &&
+                                        mosfs_check(&fs, report, 0) == 0);
+    mosfs_unmount(&fs);
+    free(back);
+    free(data);
     free(g_disk);
 }
 
@@ -246,8 +434,8 @@ static int c_sync(void* c) {
         c_dirty[best] = 0;
     }
 }
-static mosfs_dev c_dev_wt = {0, c_read, c_write, ram_now, malloc, free, 0, 0, 0};
-static mosfs_dev c_dev_wb = {0, c_read, c_write, ram_now, malloc, free, c_write_data, c_sync, 0};
+static mosfs_dev c_dev_wt = {0, c_read, c_write, ram_now, malloc, free, 0, 0, 0, 0};
+static mosfs_dev c_dev_wb = {0, c_read, c_write, ram_now, malloc, free, c_write_data, c_sync, 0, 0};
 static int r_read(void* c, uint32_t b, void* buf) {
     (void)c;
     memcpy(buf, c_disk + (size_t)b * MOSFS_BLOCK_SIZE, MOSFS_BLOCK_SIZE);
@@ -258,7 +446,7 @@ static int r_write(void* c, uint32_t b, const void* buf) {
     memcpy(c_disk + (size_t)b * MOSFS_BLOCK_SIZE, buf, MOSFS_BLOCK_SIZE);
     return 0;
 }
-static mosfs_dev r_dev = {0, r_read, r_write, ram_now, malloc, free, 0, 0, 0};
+static mosfs_dev r_dev = {0, r_read, r_write, ram_now, malloc, free, 0, 0, 0, 0};
 
 static uint8_t pat(int file, size_t i) { return (uint8_t)(file * 37 + i * 11 + (i >> 12)); }
 static size_t pat_len(int file) { return 3000 + (size_t)file * 2711; }
@@ -528,6 +716,10 @@ int main(void) {
     test_crypt();
     test_ttf();
     test_mosfs();
+    g_sub = "mosfs_ptr";
+    g_features = 0;
+    test_mosfs();
+    test_extents();
     test_journal_basics();
     test_crash(0);
     test_crash(1);

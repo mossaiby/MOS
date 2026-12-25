@@ -113,7 +113,8 @@ This list is kept up to date as features land; limitations and plans are in
 - Disk drivers: IDE (with bus-master DMA), AHCI (NCQ), NVMe, virtio-blk, USB mass storage,
   SD cards (SDHCI) on the Pi, RAM disk. Zero-copy DMA and several requests in flight.
 - MOSFS, MOS's own file system: metadata journal with ordered data, write-back cache,
-  crash-tested replay; a host tool (`mosfs`) to build and check images.
+  crash-tested replay, extent trees with contiguous allocation, sequential read-ahead;
+  a host tool (`mosfs`) to build and check images.
 - Read and write support for FAT12/16/32, ext2/3/4 (extents, htree directories, checksums)
   and NTFS (including reading compressed and sparse files), mounted automatically at
   `/mnt/<device>`. All written from the on-disk formats.

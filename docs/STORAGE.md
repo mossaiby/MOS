@@ -27,14 +27,30 @@ Defined in `include/mos/mosfs.h`. Block size 4096.
 | block bitmap | one bit per block (metadata blocks marked used) |
 | inode table | 128-byte inodes (32 per block): mode (type + 12 permission bits incl. setuid/setgid/sticky), owner uid/gid, ...; inode 1 is the root directory |
 | journal | `features & MOSFS_FEATURE_JOURNAL`: header block + log (default 1/64 of the volume, 64..2048 blocks) |
-| data | file data, directory data, indirect blocks |
+| data | file data, directory data, indirect blocks, extent tree nodes |
 
 Inode: mode (type + rwx bits), links, uid/gid, size, m/c/a time, block count,
-12 direct + single + double + triple indirect pointers (max file size ≈ 4 TiB
-of addressing, limited to 32-bit block numbers), generation, the access control
-list block (0: none), reserved words.
+either block pointers (12 direct + single + double + triple indirect; max file
+size ≈ 4 TiB of addressing, limited to 32-bit block numbers) or an extent tree
+(below), generation, flags, the access control list block (0: none), reserved words.
 Directories are files of 64-byte entries (inode, type, name length, name ≤ 57
 bytes). Holes read as zeros; new blocks are zeroed on allocation.
+
+**Extents** (`features & MOSFS_FEATURE_EXTENTS`, on by default since phase 23): a
+regular file created on such a volume maps its blocks with extents {first file
+block, first disk block, length} and has `MOSFS_INODE_EXTENTS` in its flags.
+The 60 bytes of pointer space in the inode hold the tree's root: a header
+(magic, count, max, depth) and up to 4 entries. Deeper trees use one block per
+node: a header and up to 340 entries; index entries hold {first file block,
+child block}. Leaves are sorted and never overlap; adjacent extents merge, and
+full nodes split (the root moves into a new block when it splits, so the tree
+grows from the top, at most 4 levels). New blocks are placed right after the
+file's previous block when that block is free, so a file written in order is one
+extent no matter how long. Truncation frees whole extents and empty nodes and
+pulls the root back into the inode. Directories and files from older volumes keep
+block pointers; both kinds live side by side. `mosfs_check` walks the trees
+(ordering, overlap, ranges, node headers) like the pointer blocks. `mosfs mkfs`
+formats with extents; `mosfs_format_opts(..., 0)` makes a volume without them.
 
 **Access control lists**: a file with named users or groups has one ACL block
 (journaled like other metadata and counted in the inode's block count): magic
@@ -93,6 +109,16 @@ journal checkpoints, when no clean block is left for eviction, every 5 s in the
 also marks the superblock clean). Consecutive blocks are merged into device
 writes of up to 64 KiB. A crash loses at most the last few seconds of work,
 never consistency.
+
+**Read-ahead**: the core tracks one sequential reader per volume. When a read
+continues where the previous one on the same file stopped (or starts at offset 0),
+it asks the device layer, through the optional `readahead(block, count)` hook,
+to fetch the blocks up to 32 file blocks ahead, in disk runs coalesced from the
+extent tree, at most 64 blocks per request; the window is renewed when the
+reader gets within half a window of its end. Scattered reads get no read-ahead.
+The kernel's hook reads missing blocks straight into the cache in device reads
+of up to 32 blocks (128 KiB), skipping blocks already cached (which may be newer
+than the disk) and using at most half the cache.
 
 ## Host tool
 

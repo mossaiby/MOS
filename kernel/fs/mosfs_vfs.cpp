@@ -26,6 +26,7 @@ namespace fs {
 static constexpr int CACHE_BLOCKS = 1024; // 4 MiB per volume
 static constexpr int HASH = 256;
 static constexpr int MERGE_BLOCKS = 16;   // up to 64 KiB per device write
+static constexpr int RA_BLOCKS = 32;      // up to 128 KiB per read-ahead device read
 static constexpr uint64_t FLUSH_INTERVAL_MS = 5000;
 
 struct CacheEntry {
@@ -47,9 +48,10 @@ struct Volume {
     List lru; // front = most recent
     CacheEntry** sortbuf;   // flush order scratch
     uint8_t* mergebuf;
+    uint8_t* rabuf;
     uint64_t clock;
     int dirty;
-    uint64_t hits, misses, flushes, block_writes, device_writes;
+    uint64_t hits, misses, flushes, block_writes, device_writes, readaheads, readahead_blocks;
     // open inodes with their open counts: an open file keeps its inode after unlink
     struct OpenIno { uint32_t ino, count; };
     OpenIno* open;
@@ -183,6 +185,36 @@ static int vol_read(void* ctx, uint32_t b, void* buf) {
     cache_insert(v, e, b);
     memcpy(buf, e->data, MOSFS_BLOCK_SIZE);
     return 0;
+}
+
+// Read blocks the cache does not hold in requests of up to RA_BLOCKS; cached blocks (which may
+// be newer than the disk) are left alone. At most half the cache is used, so read-ahead
+// never pushes out what the reader is working on.
+static void vol_readahead(void* ctx, uint32_t b, uint32_t count) {
+    Volume* v = (Volume*)ctx;
+    if (count > CACHE_BLOCKS / 2) count = CACHE_BLOCKS / 2;
+    if (b >= v->fs.sb.total_blocks) return;
+    if (count > v->fs.sb.total_blocks - b) count = v->fs.sb.total_blocks - b;
+    while (count) {
+        while (count && cache_lookup(v, b)) {
+            b++;
+            count--;
+        }
+        uint32_t n = 0;
+        while (n < count && n < (uint32_t)RA_BLOCKS && !cache_lookup(v, b + n)) n++;
+        if (!n) break;
+        if (dev::block_read(v->bd, (uint64_t)b * 8, 8 * n, v->rabuf)) return; // just a hint
+        for (uint32_t k = 0; k < n; k++) {
+            CacheEntry* e = cache_victim(v);
+            if (!e) return;
+            memcpy(e->data, v->rabuf + (size_t)k * MOSFS_BLOCK_SIZE, MOSFS_BLOCK_SIZE);
+            cache_insert(v, e, b + k);
+        }
+        v->readaheads++;
+        v->readahead_blocks += n;
+        b += n;
+        count -= n;
+    }
 }
 
 static int cache_write(Volume* v, uint32_t b, const void* buf, bool data) {
@@ -612,6 +644,8 @@ int mosfs_cache_info(int i, mosfs_cache_stats* out) {
     out->checkpoints = v->fs.checkpoints;
     out->replayed = v->fs.replayed;
     out->journal = v->fs.journal;
+    out->readaheads = v->readaheads;
+    out->readahead_blocks = v->readahead_blocks;
     return 0;
 }
 
@@ -718,8 +752,10 @@ int mosfs_mount_device(const char* prefix, const char* blockdev) {
     }
     v->sortbuf = (CacheEntry**)mm::kcalloc(CACHE_BLOCKS, sizeof(CacheEntry*));
     v->mergebuf = (uint8_t*)mm::kmalloc_aligned(MERGE_BLOCKS * MOSFS_BLOCK_SIZE, 16);
-    if (!v->sortbuf || !v->mergebuf) return -MOS_ENOMEM;
-    mosfs_dev d = {v, vol_read, vol_write, vol_now, mm::kmalloc, mm::kfree, vol_write_data, vol_sync, vol_in_use};
+    v->rabuf = (uint8_t*)mm::kmalloc_aligned(RA_BLOCKS * MOSFS_BLOCK_SIZE, 16);
+    if (!v->sortbuf || !v->mergebuf || !v->rabuf) return -MOS_ENOMEM;
+    mosfs_dev d = {v,        vol_read,   vol_write,    vol_now, mm::kmalloc, mm::kfree, vol_write_data,
+                   vol_sync, vol_in_use, vol_readahead};
     bool was_clean;
     {
         mosfs_super sb;
@@ -763,7 +799,7 @@ uint64_t raw_now(void*) { return 0; }
 // Is `path` present with `len` bytes of `data` in what is on the disk right now (no cache)?
 int on_disk(const char* path, const void* data, size_t len) {
     mosfs view;
-    mosfs_dev d = {nullptr, raw_read, raw_drop, raw_now, mm::kmalloc, mm::kfree, nullptr, nullptr, nullptr};
+    mosfs_dev d = {nullptr, raw_read, raw_drop, raw_now, mm::kmalloc, mm::kfree, nullptr, nullptr, nullptr, nullptr};
     if (mosfs_mount(&view, &d)) return -1;
     uint32_t ino;
     int r = mosfs_lookup(&view, path, &ino);
@@ -815,5 +851,47 @@ KTEST("late", mosfs_writeback_and_journal) {
                   s2.device_writes, s2.checkpoints);
     KEXPECT(fs::unlink("/tmp/wb.dat") == 0);
     g_flush_paused = false;
+    return true;
+}
+
+namespace fs {
+// Test helper: forget every clean cached block, as if the volume had just been mounted.
+static void drop_clean(Volume* v) {
+    for (int i = 0; i < CACHE_BLOCKS; i++)
+        if (v->entries[i].valid && !v->entries[i].dirty) cache_unhash(v, &v->entries[i]);
+}
+} // namespace fs
+
+KTEST("late", mosfs_readahead) {
+    if (!fs::g_nvolumes) return true;
+    fs::Volume* v = fs::g_volumes[0];
+    const size_t len = 1 << 20; // 256 blocks
+    uint8_t* data = (uint8_t*)mm::kmalloc(len);
+    uint8_t* back = (uint8_t*)mm::kmalloc(len);
+    KEXPECT(data && back);
+    if (!data || !back) return false;
+    for (size_t i = 0; i < len; i++) data[i] = (uint8_t)(i * 29 + (i >> 12));
+    KEXPECT(fs::write_whole_file("/tmp/ra.dat", data, len) == 0);
+    fs::sync_all();
+    {
+        sched::MutexGuard g(v->lock);
+        fs::drop_clean(v);
+    }
+    fs::mosfs_cache_stats s0, s1;
+    KEXPECT(fs::mosfs_cache_info(0, &s0) == 0);
+    fs::File* f = nullptr;
+    bool ok = fs::open("/tmp/ra.dat", MOS_O_RDONLY, 0, &f) == 0;
+    for (size_t off = 0; ok && off < len; off += 4096) // the reader asks for one block at a time
+        ok = f->ops->read(f, back + off, 4096) == 4096;
+    if (f) fs::file_unref(f);
+    KEXPECT(ok && !memcmp(back, data, len));
+    KEXPECT(fs::mosfs_cache_info(0, &s1) == 0);
+    uint64_t reqs = s1.readaheads - s0.readaheads, blocks = s1.readahead_blocks - s0.readahead_blocks;
+    uint64_t misses = s1.misses - s0.misses;
+    kern::kprintf("  read-ahead: %lu device reads for %lu blocks, %lu misses\n", reqs, blocks, misses);
+    KEXPECT(blocks >= 240 && reqs <= 16 && misses < 16);
+    KEXPECT(fs::unlink("/tmp/ra.dat") == 0);
+    mm::kfree(data);
+    mm::kfree(back);
     return true;
 }

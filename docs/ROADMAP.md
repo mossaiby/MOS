@@ -30,11 +30,12 @@ documented limitations; **planned** = not implemented.
 | 20 Compositor alpha blending | windows with per-pixel alpha (premultiplied ARGB, `MOS_WIN_ALPHA`) and a per-window opacity (`mgui_set_opacity`, decoration included), soft drop shadows under decorated windows, a translucent task bar; blending only where needed (opaque windows still hide what is below without drawing it) | done |
 | 21 Security 2 | login lock-out after repeated failures (`/etc/faillock.conf`: deny, unlock_time; `faillock` to list and reset; console and graphical login, `su`, `passwd`); POSIX-style ACLs on MOSFS (named users and groups with a mask, stored in one block per inode and checked by fsck; `getfacl`, `setfacl`, `ls -l` marks them) | done |
 | 22 Kernel 2 | per-CPU scheduler locks (one lock per run queue; the global lock only for wait queues, sleepers and thread state changes); KASLR on x86_64 and AArch64 (the kernel moves to a random 2 MiB-aligned address at boot, using a relocation table built from `--emit-relocs`) | done |
-| 23 Memory and storage 3 | coherent `MAP_SHARED` (one page cache shared by mappings and `read`/`write`); MOSFS read-ahead and extents | planned |
-| 24 Networking 4 | TCP selective acknowledgements (SACK) and window scaling | planned |
-| 25 USB 2 | hot-plug (attach and detach while running); EHCI | planned |
-| 26 Tools 2 | `make -j` (parallel jobs) | planned |
-| 27 C++ on MOS | a cross-built GCC (`cc1plus`, libstdc++, binutils) running on MOS; see the assessment below | planned |
+| 23 Storage 3 | MOSFS extent trees (root in the inode, 340-entry node blocks, splits and merges, up to 4 levels; on by default, old pointer-mapped files keep working; checked by fsck) with contiguous allocation (a file written in order is one extent); sequential read-ahead (a per-volume window of 32 blocks, coalesced device reads of up to 128 KiB straight into the block cache) | done |
+| 24 Memory 3 | coherent `MAP_SHARED` (one page cache shared by mappings and `read`/`write`) | planned |
+| 25 Networking 4 | TCP selective acknowledgements (SACK) and window scaling | planned |
+| 26 USB 2 | hot-plug (attach and detach while running); EHCI | planned |
+| 27 Tools 2 | `make -j` (parallel jobs) | planned |
+| 28 C++ on MOS | a cross-built GCC (`cc1plus`, libstdc++, binutils) running on MOS; see the assessment below | planned |
 
 ## Definition-of-success checklist
 
