@@ -92,8 +92,9 @@ This list is kept up to date as features land; limitations and plans are in
 - Preemptive priority scheduler with per-CPU run queues and load balancing, kernel and
   user threads, futexes, mutexes, semaphores and condition variables.
 - Memory: physical bitmap allocator using all RAM, 4-level paging, per-process address
-  spaces, copy-on-write `fork`, demand-paged stacks, file-backed `mmap` with `msync`,
-  an out-of-memory killer.
+  spaces, copy-on-write `fork`, demand paging (stacks and `mmap` memory, file pages read
+  on first touch), file-backed `mmap` with `msync`, `mprotect`, `madvise`, an
+  out-of-memory killer.
 - Hardening: SMEP/SMAP on x86, PAN on AArch64, ASLR for stacks and mappings, validated
   user pointers.
 - POSIX processes: `fork`, `execve` (also from threaded processes), `waitpid`, signals with
