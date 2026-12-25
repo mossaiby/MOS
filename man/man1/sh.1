@@ -35,8 +35,29 @@ SYNTAX
        'single quotes' keep everything literal; "double quotes" keep
        spaces but expand variables. $NAME expands an environment variable,
        $? the exit status of the last command, and a leading ~ the home
-       directory. There is no globbing (* is an ordinary character), no
-       subshells or grouping, and no NAME=VALUE prefix: use export.
+       directory. There are no subshells or grouping, no
+       backquotes, no $((arithmetic)) and no NAME=VALUE prefix: use export.
+
+EXPANSION
+       Words are expanded from left to right, in this order:
+
+       ~               a leading ~ becomes $HOME
+       $NAME ${NAME}   the variable; unset or empty and unquoted, it
+                       makes no word at all
+       $(COMMAND)      the standard output of COMMAND, run by a child
+                       sh, without trailing newlines; $? becomes its
+                       exit status. Unquoted, the output is split into
+                       words at blanks and newlines; in double quotes it
+                       stays one word. A pipeline skipped by && or ||
+                       runs none of its substitutions.
+       * ? [...]       an unquoted word with these wildcards becomes the
+                       sorted list of matching paths (see glob(3)); with
+                       no match it stays as it is. Names starting with .
+                       match only a pattern starting with . Quoted or
+                       escaped (\*) wildcards are ordinary characters,
+                       as are those that come from a variable or $(...).
+
+       A command has up to 255 arguments.
 
 LINE EDITING
        Backspace     delete the character before the cursor
@@ -87,6 +108,8 @@ EXAMPLES
        export T=/usr/share/tcc/tests; tcc $T/hello.c -o hello; ./hello
        sleep 30 &
        man sh > /tmp/sh.txt
+       tcc *.c -o prog && ./prog || echo "failed: $?"
+       echo "$(ps | wc -l) lines" ; rm /tmp/*.log
 
 SEE ALSO
-       login(1), fileutils(1), mos(7)
+       glob(3), login(1), fileutils(1), mos(7)

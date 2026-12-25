@@ -872,10 +872,21 @@ def run_shell_session(plat, results):
         ("true && echo and-$? || echo bad-$?", "$?\nand-0\n"),
         ("false && echo bad-$? || echo or-$?", "$?\nor-1\n"),
         ("unset S; true || export S=a; false && export S=b; echo S=${S}.", "S=."),
-        ("grep zz /proc/version | wc -l > /dev/null && grep zz /proc/version || echo grep-$?", "grep-1"),
+        ("grep zz /proc/version | grep -c zz > /dev/null || grep zz /proc/version || echo grep-$?", "grep-1"),
         ("cd /nonexistent && echo bad || cd /tmp && pwd; cd", "directory\n/tmp\n"),
         ("echo x &&", "syntax error"),
         ("|| echo x; echo st=$?", "syntax error"),
+        # wildcards: sorted matches, quoted or escaped ones literal, no match keeps the word
+        ("mkdir /tmp/gs; cd /tmp/gs; touch b.txt a.txt c.log .h.txt; echo g: *.txt; cd", "g: a.txt b.txt\n"),
+        ("echo r: /tmp/gs/[ab]* /tmp/gs/?.log", "r: /tmp/gs/a.txt /tmp/gs/b.txt /tmp/gs/c.log\n"),
+        ("echo q: '/tmp/gs/*.txt' \"/tmp/gs/*\" /tmp/gs/\\*", "q: /tmp/gs/*.txt /tmp/gs/* /tmp/gs/*\n"),
+        ("echo n: /tmp/gs/*.zz", "zz\nn: /tmp/gs/*.zz\n"),
+        # command substitution: split into words unless quoted; nests; sets $?
+        ("echo s: $(echo 'one   two') \"$(echo 'three   four')\" x$(echo)y", "s: one two three   four xy\n"),
+        ("echo n=$(echo $(echo deep)) $(false) st=$?", "n=deep st=1\n"),
+        ("cat $(echo /proc/version /proc/version) | grep -c MOS", "\n2\n"),
+        ("false && echo $(echo X > /tmp/gs/sk); cat /tmp/gs/sk", "No such file"),
+        ("echo $(echo", "syntax error"),
         # job control: ^Z stops the foreground job; jobs, bg, fg, kill %N, wait
         ("sleep 300", "Stopped", (b"\x1a", 1.0)),
         ("echo status=$?; ps | grep sleep", "stopped"),

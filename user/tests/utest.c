@@ -8,6 +8,10 @@
 #include <setjmp.h>
 #include <math.h>
 #include <mos/mos.h>
+#include <fnmatch.h>
+#include <glob.h>
+#include <fcntl.h>
+#include <sys/stat.h>
 
 static int g_fail;
 #define CHECK(name, cond)                                         \
@@ -178,6 +182,47 @@ int main(int argc, char** argv) {
         CHECK("sysinfo", mos_get_sysinfo(&si) == 0 && si.cpus >= 1 && si.free_mem > 0 && si.total_mem >= si.free_mem);
         CHECK("uname", mos_uname(&u) == 0 && !strcmp(u.sysname, "MOS"));
         printf("utest: %u CPU(s), %lu MiB free, vendor %s\n", si.cpus, (unsigned long)(si.free_mem >> 20), si.cpu_vendor);
+    }
+
+    /* fnmatch and glob */
+    {
+        CHECK("fnmatch", !fnmatch("*.c", "a.c", 0) && fnmatch("*.c", "a.h", 0) &&
+                         !fnmatch("a?c", "abc", 0) && !fnmatch("[a-c]x", "bx", 0) &&
+                         fnmatch("[!a-c]x", "bx", 0) && !fnmatch("\\*", "*", 0) &&
+                         fnmatch("\\*", "x", 0) && fnmatch("*", ".hidden", FNM_PERIOD) &&
+                         !fnmatch(".*", ".hidden", FNM_PERIOD) && fnmatch("a*b", "a/b", FNM_PATHNAME) &&
+                         !fnmatch("a*b", "a/b", 0) && !fnmatch("[]]", "]", 0) &&
+                         !fnmatch("A*", "abc", FNM_CASEFOLD) && !fnmatch("[", "[", 0));
+        mkdir("/tmp/gt", 0755);
+        mkdir("/tmp/gt/d1", 0755);
+        mkdir("/tmp/gt/d2", 0755);
+        const char* files[] = {"/tmp/gt/b.c", "/tmp/gt/a.c", "/tmp/gt/c.h", "/tmp/gt/.h.c",
+                               "/tmp/gt/d1/x.c", "/tmp/gt/d2/y.c", "/tmp/gt/d2/z.h"};
+        for (int i = 0; i < 7; i++) close(open(files[i], O_WRONLY | O_CREAT, 0644));
+        glob_t g;
+        int r = glob("/tmp/gt/*.c", 0, 0, &g);
+        CHECK("glob", r == 0 && g.gl_pathc == 2 && !strcmp(g.gl_pathv[0], "/tmp/gt/a.c") &&
+                      !strcmp(g.gl_pathv[1], "/tmp/gt/b.c") && !g.gl_pathv[2]);
+        globfree(&g);
+        r = glob("/tmp/gt/d*/*.c", GLOB_MARK, 0, &g);
+        int ok = r == 0 && g.gl_pathc == 2 && !strcmp(g.gl_pathv[0], "/tmp/gt/d1/x.c") &&
+                 !strcmp(g.gl_pathv[1], "/tmp/gt/d2/y.c");
+        globfree(&g);
+        r = glob("/tmp/gt/d?", GLOB_MARK, 0, &g);
+        ok = ok && r == 0 && g.gl_pathc == 2 && !strcmp(g.gl_pathv[1], "/tmp/gt/d2/");
+        globfree(&g);
+        r = glob("/tmp/gt/*.x", 0, 0, &g);
+        ok = ok && r == GLOB_NOMATCH;
+        r = glob("/tmp/gt/*.x", GLOB_NOCHECK, 0, &g);
+        ok = ok && r == 0 && g.gl_pathc == 1 && !strcmp(g.gl_pathv[0], "/tmp/gt/*.x");
+        globfree(&g);
+        g.gl_offs = 1;
+        r = glob("/tmp/gt/*.h", GLOB_DOOFFS, 0, &g);
+        r |= glob("/tmp/gt/.*", GLOB_DOOFFS | GLOB_APPEND, 0, &g);
+        ok = ok && r == 0 && g.gl_pathc == 2 && !g.gl_pathv[0] && !strcmp(g.gl_pathv[1], "/tmp/gt/c.h") &&
+             !strcmp(g.gl_pathv[2], "/tmp/gt/.h.c") && !g.gl_pathv[3];
+        globfree(&g);
+        CHECK("glob_dirs", ok);
     }
 
     printf("UTEST-DONE fail=%d\n", g_fail);

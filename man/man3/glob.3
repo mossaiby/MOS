@@ -1,0 +1,67 @@
+NAME
+       glob, globfree, fnmatch - shell-style wildcard patterns
+
+SYNOPSIS
+       #include <fnmatch.h>
+       #include <glob.h>
+
+       int fnmatch(const char* pattern, const char* string, int flags);
+       int glob(const char* pattern, int flags,
+                int (*errfunc)(const char* path, int err), glob_t* g);
+       void globfree(glob_t* g);
+
+DESCRIPTION
+       A pattern matches a string character by character, except for:
+
+       *          any run of characters, also none
+       ?          any one character
+       [abc]      one of the listed characters; [a-z] a range; [!a-z] or
+                  [^a-z] any character not listed. A ] right after [ or [!
+                  is listed, not the end. An unclosed [ is an ordinary [.
+       \c         the character c itself (unless FNM_NOESCAPE or
+                  GLOB_NOESCAPE)
+
+       fnmatch returns 0 if string matches pattern, else FNM_NOMATCH.
+       Flags: FNM_PATHNAME (a / is matched only by a / in the pattern),
+       FNM_PERIOD (a leading ., also after a / with FNM_PATHNAME, is
+       matched only by a . in the pattern), FNM_NOESCAPE, FNM_CASEFOLD.
+
+       glob finds the existing paths that match pattern, one directory
+       level per / separated part, and stores them in g: g->gl_pathc
+       paths in g->gl_pathv, sorted, followed by a null pointer. Names
+       starting with . match only a pattern part starting with .; . and
+       .. are never listed. Flags:
+
+       GLOB_MARK      append / to each directory
+       GLOB_NOSORT    leave the paths in directory order
+       GLOB_NOCHECK   no match: return the pattern itself
+       GLOB_APPEND    add to the paths of an earlier call on g
+       GLOB_DOOFFS    leave g->gl_offs null pointers at the start of
+                      gl_pathv (for execv argument lists)
+       GLOB_ERR       stop at a directory that cannot be read
+       GLOB_NOESCAPE  backslash is an ordinary character
+
+       errfunc, if not null, is called with a directory that cannot be
+       read and errno; a nonzero result stops the search.
+
+       globfree frees the paths of g.
+
+RETURN VALUE
+       glob returns 0, GLOB_NOMATCH (nothing matched), GLOB_ABORTED (a
+       directory could not be read and GLOB_ERR or errfunc asked to stop)
+       or GLOB_NOSPACE (out of memory).
+
+NOTES
+       Paths are limited to 1023 bytes and each pattern part to 255.
+       There are no character classes ([:alpha:]) and no ~ or {a,b}
+       expansion: sh(1) does ~ itself.
+
+EXAMPLE
+       glob_t g;
+       if (glob("/usr/include/*.h", 0, 0, &g) == 0) {
+           for (size_t i = 0; i < g.gl_pathc; i++) puts(g.gl_pathv[i]);
+           globfree(&g);
+       }
+
+SEE ALSO
+       sh(1), fs(3), string(3)

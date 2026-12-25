@@ -142,8 +142,9 @@ This list is kept up to date as features land; limitations and plans are in
   system information, graphics demo.
 
 **Shell and tools**
-- `/bin/sh` with history, pipes, redirection, `&&` and `||` lists, background jobs,
-  environment variables and scripts; about 50 utilities (`ls`, `cp`, `grep`, `ps`, `kill`,
+- `/bin/sh` with history, pipes, redirection, `&&` and `||` lists, wildcards (`*`, `?`,
+  `[...]`), `$(command)` substitution, background jobs, environment variables and scripts;
+  about 50 utilities (`ls`, `cp`, `grep`, `ps`, `kill`,
   `free`, `dmesg`, `stty`, `su`, `passwd`, ...).
 - Native development on MOS: the TinyCC C compiler (x86_64 and AArch64, rebuilds itself),
   `make` (POSIX with common GNU extensions), `ar`, `edit` (a full-screen console editor) and
@@ -152,7 +153,7 @@ This list is kept up to date as features land; limitations and plans are in
   `more` pager.
 
 **Libraries and SDK**
-- MOS libc (stdio, stdlib, string, math, pthreads, sockets, DNS, time, signals) and MOS
+- MOS libc (stdio, stdlib, string, math, pthreads, sockets, DNS, time, signals, `glob`) and MOS
   libc++ (containers, strings, iostream, threads, exceptions, RTTI).
 - libmosgui for windows, drawing, TrueType text and images.
 - An SDK for Linux hosts: `moscc` and `mosc++` cross-compile C and C++ programs for any

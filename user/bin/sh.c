@@ -1,5 +1,5 @@
-/* MOS shell: line editing with history, quoting, $VAR expansion, pipes (|),
- * redirection (< > >>), command lists (; && ||), builtins and scripts. Interactive shells run
+/* MOS shell: line editing with history, quoting, $VAR and $(command) expansion, wildcards
+ * (* ? [...]), pipes (|), redirection (< > >>), command lists (; && ||), builtins and scripts. Interactive shells run
  * every pipeline as a job in its own process group: & ^Z jobs fg bg wait kill %N.
  *   sh              interactive
  *   sh -c "cmd"     run one command line
@@ -15,10 +15,11 @@
 #include <sys/wait.h>
 #include <pwd.h>
 #include <signal.h>
+#include <glob.h>
 #include <mos/mos.h>
 
 #define MAX_LINE 1024
-#define MAX_ARGS 64
+#define MAX_ARGS 256
 #define MAX_CMDS 8
 #define HIST 32
 
@@ -127,12 +128,29 @@ typedef struct {
 
 enum { OP_SEQ, OP_AND, OP_OR };
 
-static char g_store[MAX_LINE * 4];
+static char g_store[MAX_LINE * 32];
 static size_t g_store_pos;
+static char g_pat[MAX_LINE * 2]; /* the current word as a glob pattern, quoted characters escaped */
+static size_t g_pat_pos;
+static int g_glob;      /* the current word has an unquoted * ? or [ */
+static int g_noexec;    /* parsing a pipeline that will not run: no command substitution */
+static int g_parse_err; /* e.g. an unclosed $( */
 
 static char* store_begin(void) { return g_store + g_store_pos; }
+static void pat_char(char c) {
+    if (g_pat_pos < sizeof g_pat - 1) g_pat[g_pat_pos++] = c;
+}
+/* A character that came from quotes, an escape or an expansion: never a wildcard. */
 static void store_char(char c) {
     if (g_store_pos < sizeof g_store - 1) g_store[g_store_pos++] = c;
+    if (c == '*' || c == '?' || c == '[' || c == '\\') pat_char('\\');
+    pat_char(c);
+}
+/* An unquoted character typed on the line: * ? [ are wildcards. */
+static void store_glob(char c) {
+    if (g_store_pos < sizeof g_store - 1) g_store[g_store_pos++] = c;
+    if (c == '*' || c == '?' || c == '[') g_glob = 1;
+    pat_char(c);
 }
 
 static void expand_var(const char** p) {
@@ -157,7 +175,66 @@ static void expand_var(const char** p) {
     *p = s;
 }
 
+/* p points just after "$(": returns the matching ')', skipping quotes and nested
+ * parentheses, or 0 if there is none. */
+static const char* subst_end(const char* p) {
+    int depth = 1;
+    for (; *p; p++) {
+        if (*p == '\\' && p[1]) p++;
+        else if (*p == '\'') { while (p[1] && p[1] != '\'') p++; if (p[1]) p++; }
+        else if (*p == '"') {
+            while (p[1] && p[1] != '"') { if (p[1] == '\\' && p[2]) p++; p++; }
+            if (p[1]) p++;
+        }
+        else if (*p == '(') depth++;
+        else if (*p == ')' && --depth == 0) return p;
+    }
+    return 0;
+}
+
+/* Runs a command line in a child shell and returns its standard output, without trailing
+ * newlines (malloc'd; "" on failure). $? becomes its exit status. */
+static char* subst_run(const char* cmd, size_t n) {
+    char* text = strndup(cmd, n);
+    char* out = malloc(1);
+    size_t len = 0;
+    if (!text || !out) { free(text); free(out); return strdup(""); }
+    int pfd[2];
+    if (pipe(pfd)) { free(text); out[0] = 0; return out; }
+    char* argv[] = {"sh", "-c", text, 0};
+    int fds[3] = {0, pfd[1], 2};
+    fflush(stdout);
+    pid_t pid = mos_spawn_group("/bin/sh", argv, environ, fds, 0, 0);
+    close(pfd[1]);
+    if (pid > 0) {
+        char buf[512];
+        ssize_t r;
+        while ((r = read(pfd[0], buf, sizeof buf)) > 0) {
+            if (len + r > MAX_LINE * 16) continue; /* keep reading so the child can finish */
+            char* o = realloc(out, len + r + 1);
+            if (!o) break;
+            out = o;
+            memcpy(out + len, buf, r);
+            len += r;
+        }
+        int st = 0;
+        if (waitpid(pid, &st, 0) > 0) g_status = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
+    } else {
+        fprintf(stderr, "sh: /bin/sh: %s\n", strerror(errno));
+        g_status = 127;
+    }
+    close(pfd[0]);
+    free(text);
+    while (len && out[len - 1] == '\n') len--;
+    out[len] = 0;
+    return out;
+}
+
+static void end_word(cmd_t* c, char*** redirect, char* word);
+
 /* Parses one pipeline from *line (stops at ';', '&', '&&', '||' or end; pl->next_op says which).
+ * Unquoted words with * ? [ become the matching file names (sorted; the word itself if none
+ * match). $(cmd) is replaced by the output of cmd, split into words unless in double quotes.
  * Returns 0 ok, 1 empty, -1 error. */
 static int parse(const char** line, pipeline_t* pl) {
     memset(pl, 0, sizeof *pl);
@@ -166,6 +243,14 @@ static int parse(const char** line, pipeline_t* pl) {
     cmd_t* c = &pl->cmds[0];
     pl->n = 1;
     char** redirect = 0;
+    g_parse_err = 0;
+    char* word = 0;
+    int have = 0; /* the word exists, even if empty ("") */
+
+    /* Starts a word, and ends one: a redirection target or one or more arguments. */
+#define BEGIN_WORD() (word = store_begin(), g_pat_pos = 0, g_glob = 0, have = 0)
+#define END_WORD() end_word(c, &redirect, word)
+
     for (;;) {
         while (*p == ' ' || *p == '\t') p++;
         if (!*p || *p == ';' || *p == '#') break;
@@ -195,50 +280,117 @@ static int parse(const char** line, pipeline_t* pl) {
             redirect = &c->out;
             continue;
         }
-        char* word = store_begin();
+        BEGIN_WORD();
         while (*p && !strchr(" \t|&;<>", *p)) {
             if (*p == '\'') {
+                have = 1;
                 p++;
                 while (*p && *p != '\'') store_char(*p++);
                 if (*p) p++;
             } else if (*p == '"') {
+                have = 1;
                 p++;
                 while (*p && *p != '"') {
                     if (*p == '\\' && p[1]) { p++; store_char(*p++); }
+                    else if (*p == '$' && p[1] == '(') {
+                        const char* e = subst_end(p + 2);
+                        if (!e) { g_parse_err = 1; p += strlen(p); break; }
+                        if (!g_noexec) {
+                            char* out = subst_run(p + 2, (size_t)(e - p - 2));
+                            for (char* o = out; *o; o++) store_char(*o);
+                            free(out);
+                        }
+                        p = e + 1;
+                    }
                     else if (*p == '$') expand_var(&p);
                     else store_char(*p++);
                 }
                 if (*p) p++;
             } else if (*p == '\\' && p[1]) {
+                have = 1;
                 p++;
                 store_char(*p++);
+            } else if (*p == '$' && p[1] == '(') {
+                const char* e = subst_end(p + 2);
+                if (!e) { g_parse_err = 1; p += strlen(p); break; }
+                if (!g_noexec) { /* unquoted: the output is split at blanks and newlines */
+                    char* out = subst_run(p + 2, (size_t)(e - p - 2));
+                    for (char* o = out; *o; o++) {
+                        if (*o == ' ' || *o == '\t' || *o == '\n') {
+                            if (have) { END_WORD(); BEGIN_WORD(); }
+                        } else {
+                            store_char(*o);
+                            have = 1;
+                        }
+                    }
+                    free(out);
+                }
+                p = e + 1;
             } else if (*p == '$') {
-                expand_var(&p);
+                size_t pos = g_store_pos;
+                expand_var(&p); /* unquoted and empty: no word */
+                if (g_store_pos != pos) have = 1;
             } else if (*p == '~' && word == store_begin() && (p[1] == '/' || !p[1] || p[1] == ' ')) {
                 const char* h = getenv("HOME");
                 for (h = h ? h : "/"; *h; h++) store_char(*h);
                 p++;
+                have = 1;
             } else {
-                store_char(*p++);
+                store_glob(*p++);
+                have = 1;
             }
         }
-        store_char(0);
-        if (redirect) {
-            *redirect = word;
-            redirect = 0;
-        } else if (c->argc < MAX_ARGS - 1) {
-            c->argv[c->argc++] = word;
-        }
+        if (have) END_WORD();
     }
+#undef BEGIN_WORD
+#undef END_WORD
     if (pl->next_op == OP_SEQ) pl->text_len = (int)(p - *line);
     if (*p == ';') p++;
     if (*p == '#') while (*p) p++;
     *line = p;
+    if (g_parse_err) return -1;
     if (redirect) return -1;
     if (pl->n == 1 && pl->cmds[0].argc == 0) return 1;
     for (int i = 0; i < pl->n; i++)
         if (pl->cmds[i].argc == 0) return -1;
     return 0;
+}
+
+static void add_arg(cmd_t* c, char* a) {
+    if (c->argc < MAX_ARGS - 1) c->argv[c->argc++] = a;
+    else if (g_parse_err != 2) { fputs("sh: too many arguments\n", stderr); g_parse_err = 2; }
+}
+
+/* Ends the word that starts at word: the target of a pending redirection, or arguments
+ * (several when it is a pattern that matches several files). */
+static void end_word(cmd_t* c, char*** redirect, char* word) {
+    store_char(0);
+    g_pat[g_pat_pos] = 0;
+    if (*redirect) {
+        **redirect = word;
+        *redirect = 0;
+        return;
+    }
+    if (g_glob && !g_noexec) {
+        glob_t g;
+        if (glob(g_pat, 0, 0, &g) == 0) {
+            for (size_t i = 0; i < g.gl_pathc; i++) {
+                char* a = store_begin();
+                for (const char* s = g.gl_pathv[i]; *s; s++)
+                    if (g_store_pos < sizeof g_store - 1) g_store[g_store_pos++] = *s;
+                if (g_store_pos < sizeof g_store - 1) g_store[g_store_pos++] = 0;
+                else {
+                    if (g_parse_err != 2) fputs("sh: arguments too long\n", stderr);
+                    g_parse_err = 2;
+                    break;
+                }
+                add_arg(c, a);
+            }
+            globfree(&g);
+            return;
+        }
+    }
+    add_arg(c, word);
 }
 
 /* ------------------------------------------------------------ execution */
@@ -517,7 +669,7 @@ static void help(void) {
          "  run PROG [ARGS]   start a program detached in the background\n"
          "  source FILE       run a script in this shell\n"
          "  jobs  fg [%N]  bg [%N]  wait [%N]  kill [-SIG] %N   (^Z stops the running program)\n"
-         "Syntax: cmd args | cmd > file >> file < file & ; && || 'quotes' \"$VAR\" $? ~\n"
+         "Syntax: cmd args | cmd > file >> file < file & ; && || 'quotes' \"$VAR\" $(cmd) $? ~ * ? [a-z]\n"
          "Programs in /bin: ls cat cp mv rm mkdir rmdir touch echo ps kill free meminfo cpuinfo uname\n"
          "                  sleep wc grep head env hexdump poweroff (and more: ls /bin)\n"
          "Manual: man PAGE (man sh, man ls, man printf), man -k WORD to search, man -a lists all");
@@ -693,13 +845,15 @@ static int run_line(const char* line) {
     while (*p || op != OP_SEQ) {
         pipeline_t pl;
         g_store_pos = 0;
+        int run = op == OP_SEQ || (op == OP_AND ? g_status == 0 : g_status != 0);
+        g_noexec = !run; /* a skipped pipeline runs no $(...) either */
         int r = parse(&p, &pl);
+        g_noexec = 0;
         if (r < 0 || (r == 1 && (op != OP_SEQ || pl.next_op != OP_SEQ))) {
-            fputs("sh: syntax error\n", stderr);
+            if (!(r < 0 && g_parse_err == 2)) fputs("sh: syntax error\n", stderr);
             g_status = 2;
             return 2;
         }
-        int run = op == OP_SEQ || (op == OP_AND ? g_status == 0 : g_status != 0);
         if (r == 0 && run) execute(&pl);
         op = pl.next_op;
     }
