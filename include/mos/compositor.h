@@ -14,6 +14,16 @@
 
 #define MOS_COMPOSITOR_PORT "compositor"
 
+/* Window surfaces: w*h 32-bit pixels (stride w) in shared memory, followed at
+ * MOS_SURFACE_LOCK_OFFSET by a 32-bit lock word (0 free, 1 held). The client draws into a
+ * private buffer and copies finished frames into the surface while holding the lock; the
+ * compositor holds it while it reads the surface. So the screen only ever shows complete
+ * frames, never a half-redrawn window. Either side holds the lock only for one copy, and the
+ * compositor gives up waiting after a while (a client that died holding it). A surface too
+ * small to hold the lock word is read without locking. */
+#define MOS_SURFACE_LOCK_OFFSET(w, h) (((uint64_t)(w) * (uint64_t)(h) * 4 + 63) & ~(uint64_t)63)
+#define MOS_SURFACE_SIZE(w, h) (MOS_SURFACE_LOCK_OFFSET(w, h) + 64)
+
 enum {
     /* client -> compositor */
     CMSG_HELLO = 1,     /* port: the client's port. Reply SMSG_WELCOME */

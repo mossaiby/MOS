@@ -1,7 +1,9 @@
 /* libmosgui: MOS GUI client library (windows, events, 2D drawing, bitmap and TrueType text).
  * Windows live in the user-space compositor (/bin/compositor); this library speaks its
  * port protocol (mos/compositor.h) and keeps surfaces in shared memory.
- * Single-threaded: call it from one thread (other threads may draw into surfaces).
+ * Single-threaded: call it from one thread (other threads may draw into a window's buffer).
+ * Windows are double-buffered: drawing goes to a private buffer and mgui_present /
+ * mgui_present_rect copy it to the screen, so a redraw in progress is never visible.
  * Link: automatically included by moscc / mosc++. Header: <mos/mosgui.h> */
 #ifndef MOS_MOSGUI_H
 #define MOS_MOSGUI_H
@@ -18,8 +20,10 @@ extern "C" {
 typedef struct {
     int wid;
     int w, h;
-    uint32_t* px;
+    uint32_t* px;               /* draw here (private back buffer; mgui_present shows it) */
     unsigned flags;
+    uint32_t* surface;          /* the shared surface the compositor reads */
+    uint32_t* lock;             /* its lock word (mos/compositor.h) */
 } mgui_window;
 
 typedef struct {
@@ -61,6 +65,8 @@ void mgui_circle(mgui_canvas* c, int cx, int cy, int r, uint32_t color);
 void mgui_fill_circle(mgui_canvas* c, int cx, int cy, int r, uint32_t color);
 void mgui_gradient(mgui_canvas* c, int x, int y, int w, int h, uint32_t top, uint32_t bottom);
 void mgui_blit(mgui_canvas* c, int x, int y, const uint32_t* src, int w, int h, int src_stride);
+/* Move the pixels of a rectangle by dy rows (negative = up); rows uncovered keep old content. */
+void mgui_scroll(mgui_canvas* c, int x, int y, int w, int h, int dy);
 /* text: 8x16 system font. Returns the width drawn. */
 int mgui_text(mgui_canvas* c, int x, int y, const char* s, uint32_t color);
 int mgui_text_bg(mgui_canvas* c, int x, int y, const char* s, uint32_t fg, uint32_t bg);

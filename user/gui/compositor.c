@@ -4,8 +4,12 @@
  * arrive as port messages) and the port "compositor" that clients talk to (protocol:
  * mos/compositor.h). Window surfaces are shared-memory objects created by the clients.
  * One thread: every message is handled in order, then all damaged rectangles are
- * composed bottom-to-top into a back buffer (decorations, client surfaces, cursor) and
- * copied to the framebuffer.
+ * composed into a back buffer (decorations, client surfaces, cursor), starting from the
+ * topmost window that covers a rectangle completely (nothing below it can show), and only
+ * then copied to the framebuffer, all rectangles in one pass. The framebuffer is never read
+ * and never shows a partly composed frame. Clients copy finished frames into their surfaces
+ * under a lock (mos/compositor.h) that is also held while a surface is read, so a window is
+ * never shown half redrawn.
  *
  * Window management: focus follows clicks, Alt+Tab cycles, Alt+F4 closes; title bars
  * drag, minimise/maximise/close buttons, resize grip; desktop windows stay at the bottom,
@@ -44,6 +48,7 @@ typedef struct {
     unsigned flags;
     int x, y, w, h;          /* client area */
     uint32_t* surface;       /* our mapping of the client's shared memory */
+    uint32_t* lock;          /* the surface's lock word, or NULL (surface too small for one) */
     int minimized, maximized;
     int rx, ry, rw, rh;      /* geometry before maximising */
     char title[64];
@@ -184,11 +189,19 @@ static mgui_canvas back_canvas(rect clip) {
     return c;
 }
 
+typedef uint64_t __attribute__((may_alias)) u64a;
+
 static void fill(rect clip, rect r, uint32_t col) {
     r = rinter(r, clip);
+    if (rempty(r)) return;
+    uint64_t v = (uint64_t)col << 32 | col;
     for (int y = r.y0; y < r.y1; y++) {
-        uint32_t* p = g_back + (long)y * g_w;
-        for (int x = r.x0; x < r.x1; x++) p[x] = col;
+        uint32_t* p = g_back + (long)y * g_w + r.x0;
+        int n = r.x1 - r.x0;
+        if ((uintptr_t)p & 7) { *p++ = col; n--; }
+        u64a* q = (u64a*)p;
+        for (int i = 0; i < n >> 1; i++) q[i] = v;
+        if (n & 1) p[n - 1] = col;
     }
 }
 
@@ -252,9 +265,18 @@ static void draw_client(rect clip, const window* w) {
     /* The damage can touch only the decoration (border, title bar): then the intersection is
      * inverted (x1 < x0) and the row width would be negative. */
     if (rempty(r)) return;
+    /* Wait for the client to finish copying a frame in; a client that died (or hangs)
+     * holding the lock is read anyway after a short while. */
+    int locked = 0;
+    if (w->lock)
+        for (int tries = 0; tries < 200; tries++) {
+            if (!__atomic_exchange_n(w->lock, 1, __ATOMIC_ACQUIRE)) { locked = 1; break; }
+            if (tries > 16) mos_yield();
+        }
     for (int y = r.y0; y < r.y1; y++)
         memcpy(g_back + (long)y * g_w + r.x0, w->surface + (long)(y - w->y) * w->w + (r.x0 - w->x),
                (size_t)(r.x1 - r.x0) * 4);
+    if (locked) __atomic_store_n(w->lock, 0, __ATOMIC_RELEASE);
 }
 
 static const char* const k_cursor[19] = {
@@ -273,12 +295,21 @@ static void draw_cursor(rect clip) {
         }
 }
 
+static int rcovers(rect outer_r, rect inner) {
+    return inner.x0 >= outer_r.x0 && inner.y0 >= outer_r.y0 && inner.x1 <= outer_r.x1 && inner.y1 <= outer_r.y1;
+}
+
+/* Compose one rectangle into the back buffer. Surfaces are opaque, so drawing starts at the
+ * topmost window whose client area covers the whole rectangle. */
 static void compose(rect r) {
-    fill(r, r, 0x1E2A3A);
-    for (int i = 0; i < g_nwin; i++) {
+    int first = 0, covered = 0;
+    for (int i = g_nwin - 1; i >= 0; i--)
+        if (!g_z[i]->minimized && rcovers(client_rect(g_z[i]), r)) { first = i; covered = 1; break; }
+    if (!covered) fill(r, r, 0x1E2A3A);
+    for (int i = first; i < g_nwin; i++) {
         window* w = g_z[i];
         if (w->minimized || rempty(rinter(outer(w), r))) continue;
-        if (w->flags & MOS_WIN_DECORATED) draw_decoration(r, w);
+        if ((w->flags & MOS_WIN_DECORATED) && !(covered && i == first)) draw_decoration(r, w);
         draw_client(r, w);
     }
     if (g_drag == DRAG_RESIZE && g_drag_win) {
@@ -289,6 +320,9 @@ static void compose(rect r) {
         fill(r, a, 0xFFFFFF); fill(r, b, 0xFFFFFF); fill(r, c, 0xFFFFFF); fill(r, d, 0xFFFFFF);
     }
     draw_cursor(r);
+}
+
+static void present(rect r) {
     for (int y = r.y0; y < r.y1; y++)
         memcpy(g_fb + (long)y * g_fb_pitch + r.x0, g_back + (long)y * g_w + r.x0, (size_t)(r.x1 - r.x0) * 4);
 }
@@ -507,6 +541,10 @@ static void destroy_window(window* w) {
     notify_panels();
 }
 
+static uint32_t* surface_lock_word(uint32_t* surface, uint64_t size, int w, int h) {
+    return size >= MOS_SURFACE_SIZE(w, h) ? (uint32_t*)((char*)surface + MOS_SURFACE_LOCK_OFFSET(w, h)) : 0;
+}
+
 static void reply(int pid, mos_smsg* m) { send_to(pid, m, offsetof(mos_smsg, entries)); }
 
 static void req_create(int pid, const mos_cmsg* m) {
@@ -517,12 +555,14 @@ static void req_create(int pid, const mos_cmsg* m) {
     int w = (int)m->w, h = (int)m->h;
     unsigned flags = m->params.flags;
     uint32_t* surface = 0;
+    uint64_t surface_size = 0;
     if (g_nwin >= MAX_WINDOWS || w <= 0 || h <= 0 || w > g_w || h > g_h) r.result = -MOS_EINVAL;
     else {
         mos_map_info info;
         surface = (uint32_t*)mos_shm_map(m->shm, &info);
         if (!surface) r.result = -MOS_EACCES;
         else if (info.size < (uint64_t)w * h * 4) { mos_shm_unmap(surface); surface = 0; r.result = -MOS_EINVAL; }
+        else surface_size = info.size;
     }
     if (!surface) { reply(pid, &r); return; }
     window* win = (window*)calloc(1, sizeof *win);
@@ -532,6 +572,7 @@ static void req_create(int pid, const mos_cmsg* m) {
     win->w = w;
     win->h = h;
     win->surface = surface;
+    win->lock = surface_lock_word(surface, surface_size, w, h);
     strncpy(win->title, m->params.title, sizeof win->title - 1);
     static int cascade;
     if (flags & MOS_WIN_DESKTOP) {
@@ -578,6 +619,7 @@ static void req_attach(int pid, const mos_cmsg* m) {
             damage(outer(w));
             mos_shm_unmap(w->surface);
             w->surface = s;
+            w->lock = surface_lock_word(s, info.size, nw, nh);
             w->w = nw;
             w->h = nh;
             damage(outer(w));
@@ -811,6 +853,7 @@ int main(void) {
     static uint8_t buf[MOS_PORT_MSG_MAX];
     for (;;) {
         for (int i = 0; i < g_ndamage; i++) compose(g_damage[i]);
+        for (int i = 0; i < g_ndamage; i++) present(g_damage[i]);
         g_ndamage = 0;
         mos_port_msg_info info;
         int n = mos_port_recv(port, buf, sizeof buf, 0, &info); /* wait for work */

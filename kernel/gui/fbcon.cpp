@@ -13,32 +13,53 @@ static uint32_t g_w, g_h, g_pitch; // pitch in pixels
 static uint32_t g_cols, g_rows, g_cx, g_cy;
 static bool g_enabled;
 static constexpr uint32_t DEF_FG = 0xD0D0D0, BG = 0x101828;
-static uint32_t FG = DEF_FG;
+static constexpr uint8_t DEF_FGI = 16;  // colour index: 0..15 ANSI, 16 default
+static uint8_t g_fgi = DEF_FGI;
 static const uint32_t k_ansi[16] = {0x000000, 0xCD3131, 0x0DBC79, 0xE5E510, 0x2472C8, 0xBC3FBC, 0x11A8CD, 0xE5E5E5,
                                     0x666666, 0xF14C4C, 0x23D18B, 0xF5F543, 0x3B8EEA, 0xD670D6, 0x29B8DB, 0xFFFFFF};
 static int g_esc;            // 0 none, 1 got ESC, 2 in CSI
 static int g_params[4], g_nparams;
 
-static void draw_glyph(uint32_t col, uint32_t row, unsigned char c) {
-    const uint8_t* g = &kern::g_font[c * 16];
+// What is on screen, one cell per character (glyph | colour index << 8): scrolling redraws
+// only the cells that change and never reads the framebuffer, which is uncached or
+// write-combined memory where reads are very slow. Up to 4K screens with the 8x16 font.
+static constexpr uint32_t MAX_CELLS = 512 * 136;
+static constexpr uint16_t BLANK = ' ' | DEF_FGI << 8;
+static uint16_t g_cells[MAX_CELLS];
+
+static uint32_t colour(uint8_t idx) { return idx < 16 ? k_ansi[idx] : DEF_FG; }
+
+static void draw_cell(uint32_t col, uint32_t row, uint16_t cell) {
+    const uint8_t* g = &kern::g_font[(cell & 0xFF) * 16];
+    uint32_t fg = colour((uint8_t)(cell >> 8));
     uint32_t* p = g_fb + row * 16 * g_pitch + col * 8;
     for (int y = 0; y < 16; y++) {
         uint8_t bits = g[y];
-        for (int x = 0; x < 8; x++) p[x] = (bits & (0x80 >> x)) ? FG : BG;
+        for (int x = 0; x < 8; x++) p[x] = (bits & (0x80 >> x)) ? fg : BG;
         p += g_pitch;
     }
 }
 
+static void put_cell(uint32_t col, uint32_t row, uint16_t cell) {
+    if ((cell & 0xFF) == ' ') cell = BLANK;
+    uint16_t& old = g_cells[row * g_cols + col];
+    if (old == cell) return;
+    old = cell;
+    draw_cell(col, row, cell);
+}
+
+static void draw_glyph(uint32_t col, uint32_t row, unsigned char c) { put_cell(col, row, (uint16_t)(c | g_fgi << 8)); }
+
 static void fill_rows(uint32_t r0, uint32_t r1) {
     for (uint32_t y = r0 * 16; y < r1 * 16 && y < g_h; y++)
         for (uint32_t x = 0; x < g_w; x++) g_fb[y * g_pitch + x] = BG;
+    for (uint32_t i = r0 * g_cols; i < r1 * g_cols; i++) g_cells[i] = BLANK;
 }
 
 static void scroll() {
-    uint32_t line = 16 * g_pitch;
-    memmove(g_fb, g_fb + line, (size_t)(g_rows - 1) * line * 4);
-    uint32_t* last = g_fb + (g_rows - 1) * line;
-    for (uint32_t i = 0; i < line; i++) last[i] = BG;
+    for (uint32_t r = 0; r + 1 < g_rows; r++)
+        for (uint32_t c = 0; c < g_cols; c++) put_cell(c, r, g_cells[(r + 1) * g_cols + c]);
+    for (uint32_t c = 0; c < g_cols; c++) put_cell(c, g_rows - 1, BLANK);
     g_cy = g_rows - 1;
 }
 
@@ -59,13 +80,13 @@ static void csi(char final) {
         for (uint32_t x = g_cx; x < g_cols; x++) draw_glyph(x, g_cy, ' ');
         break;
     case 'm':
-        if (!g_nparams) FG = DEF_FG;
+        if (!g_nparams) g_fgi = DEF_FGI;
         for (int i = 0; i < g_nparams; i++) {
             int v = g_params[i];
-            if (v == 0) FG = DEF_FG;
-            else if (v >= 30 && v <= 37) FG = k_ansi[v - 30];
-            else if (v >= 90 && v <= 97) FG = k_ansi[v - 90 + 8];
-            else if (v == 39) FG = DEF_FG;
+            if (v == 0) g_fgi = DEF_FGI;
+            else if (v >= 30 && v <= 37) g_fgi = (uint8_t)(v - 30);
+            else if (v >= 90 && v <= 97) g_fgi = (uint8_t)(v - 90 + 8);
+            else if (v == 39) g_fgi = DEF_FGI;
         }
         break;
     }
@@ -117,8 +138,10 @@ void fbcon_init() {
     g_pitch = bi.fb_pitch / 4;
     g_cols = g_w / 8;
     g_rows = g_h / 16;
+    if (g_cols * g_rows > MAX_CELLS) g_rows = MAX_CELLS / g_cols; // larger than 4K: use the top part
     for (uint32_t y = 0; y < g_h; y++)
         for (uint32_t x = 0; x < g_w; x++) g_fb[y * g_pitch + x] = BG;
+    for (uint32_t i = 0; i < g_cols * g_rows; i++) g_cells[i] = BLANK;
     g_enabled = true;
     kern::log_set_sink(putc);
 }
@@ -133,7 +156,7 @@ void fbcon_resume() {
     fill_rows(0, g_rows);
     g_cx = g_cy = 0;
     g_esc = 0;
-    FG = DEF_FG;
+    g_fgi = DEF_FGI;
     g_enabled = true;
     // Show what was logged while the window system had the screen (e.g. why it went away).
     kern::log_set_sink_replay(putc, g_rows > 4 ? g_rows / 2 : 1);

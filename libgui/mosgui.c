@@ -154,9 +154,9 @@ char* mgui_clipboard_get(size_t* len, int* kind) {
     return out;
 }
 
-/* A surface: shared memory granted to the compositor. */
+/* A surface: shared memory granted to the compositor (pixels, then the lock word). */
 static uint32_t* new_surface(int w, int h, int* shm_out) {
-    int shm = mos_shm_create((unsigned long)w * h * 4);
+    int shm = mos_shm_create((unsigned long)MOS_SURFACE_SIZE(w, h));
     if (shm < 0) return 0;
     uint32_t* px = (uint32_t*)mos_shm_map(shm, 0);
     if (!px || mos_shm_grant(shm, g_server_pid)) {
@@ -173,14 +173,40 @@ static void drop_surface(uint32_t* px, int shm) {
     if (shm >= 0) mos_shm_release(shm);
 }
 
+static uint32_t* lock_of(uint32_t* surface, int w, int h) {
+    return (uint32_t*)((char*)surface + MOS_SURFACE_LOCK_OFFSET(w, h));
+}
+
+/* The compositor holds the lock only while it copies the surface into its back buffer. */
+static void surface_lock(uint32_t* l) {
+    for (int spins = 0; __atomic_exchange_n(l, 1, __ATOMIC_ACQUIRE); spins++)
+        if (spins > 64) mos_yield();
+}
+static void surface_unlock(uint32_t* l) { __atomic_store_n(l, 0, __ATOMIC_RELEASE); }
+
+/* Copy rows of the back buffer into the shared surface (clipped to the window). */
+static void publish(mgui_window* win, int x, int y, int w, int h) {
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (x + w > win->w) w = win->w - x;
+    if (y + h > win->h) h = win->h - y;
+    if (w <= 0 || h <= 0) return;
+    surface_lock(win->lock);
+    for (int row = y; row < y + h; row++)
+        memcpy(win->surface + (long)row * win->w + x, win->px + (long)row * win->w + x, (size_t)w * 4);
+    surface_unlock(win->lock);
+}
+
 mgui_window* mgui_create(const char* title, int x, int y, int w, int h, unsigned flags) {
     if (connect_server()) return 0;
     if (flags & MOS_WIN_DESKTOP) { w = (int)g_screen.width; h = (int)g_screen.height; }
     if (w <= 0 || h <= 0 || w > (int)g_screen.width || h > (int)g_screen.height) return 0;
     int shm;
-    uint32_t* px = new_surface(w, h, &shm);
-    if (!px) return 0;
-    for (long i = 0; i < (long)w * h; i++) px[i] = 0xF0F0F0;
+    uint32_t* back = (uint32_t*)malloc((size_t)w * h * 4);
+    uint32_t* px = back ? new_surface(w, h, &shm) : 0;
+    if (!px) { free(back); return 0; }
+    for (long i = 0; i < (long)w * h; i++) back[i] = 0xF0F0F0;
+    memcpy(px, back, (size_t)w * h * 4);
     mos_cmsg m;
     memset(&m, 0, sizeof m);
     m.type = CMSG_CREATE;
@@ -197,6 +223,7 @@ mgui_window* mgui_create(const char* title, int x, int y, int w, int h, unsigned
     mos_smsg r;
     if (send_msg(&m) || wait_reply(SMSG_CREATED, m.seq, &r, 5000) || r.result < 0) {
         drop_surface(px, shm);
+        free(back);
         return 0;
     }
     mos_shm_release(shm); /* the two mappings keep it alive */
@@ -204,7 +231,9 @@ mgui_window* mgui_create(const char* title, int x, int y, int w, int h, unsigned
     win->wid = r.result;
     win->w = w;
     win->h = h;
-    win->px = px;
+    win->px = back;
+    win->surface = px;
+    win->lock = lock_of(px, w, h);
     win->flags = flags;
     return win;
 }
@@ -216,7 +245,8 @@ void mgui_destroy(mgui_window* win) {
     m.type = CMSG_DESTROY;
     m.wid = win->wid;
     send_msg(&m);
-    mos_shm_unmap(win->px);
+    mos_shm_unmap(win->surface);
+    free(win->px);
     /* drop queued events of this window */
     int n = g_qcount;
     for (int i = 0; i < n; i++) {
@@ -231,10 +261,17 @@ void mgui_destroy(mgui_window* win) {
 int mgui_resize(mgui_window* win, int w, int h) {
     if (w <= 0 || h <= 0 || w > (int)g_screen.width || h > (int)g_screen.height) return -MOS_EINVAL;
     int shm;
-    uint32_t* px = new_surface(w, h, &shm);
-    if (!px) return -MOS_ENOMEM;
-    for (int y = 0; y < h; y++) /* keep the overlapping part of the old content */
-        for (int x = 0; x < w; x++) px[y * w + x] = (y < win->h && x < win->w) ? win->px[y * win->w + x] : 0xF0F0F0;
+    uint32_t* back = (uint32_t*)malloc((size_t)w * h * 4);
+    uint32_t* px = back ? new_surface(w, h, &shm) : 0;
+    if (!px) { free(back); return -MOS_ENOMEM; }
+    int keep_w = w < win->w ? w : win->w;
+    for (int y = 0; y < h; y++) { /* keep the overlapping part of the old content */
+        uint32_t* row = back + (long)y * w;
+        int from = 0;
+        if (y < win->h) { memcpy(row, win->px + (long)y * win->w, (size_t)keep_w * 4); from = keep_w; }
+        for (int x = from; x < w; x++) row[x] = 0xF0F0F0;
+    }
+    memcpy(px, back, (size_t)w * h * 4);
     mos_cmsg m;
     memset(&m, 0, sizeof m);
     m.type = CMSG_ATTACH;
@@ -246,11 +283,15 @@ int mgui_resize(mgui_window* win, int w, int h) {
     mos_smsg r;
     if (send_msg(&m) || wait_reply(SMSG_ATTACHED, m.seq, &r, 5000) || r.result < 0) {
         drop_surface(px, shm);
+        free(back);
         return -MOS_EIO;
     }
     mos_shm_release(shm);
-    mos_shm_unmap(win->px); /* the compositor already switched to the new surface */
-    win->px = px;
+    mos_shm_unmap(win->surface); /* the compositor already switched to the new surface */
+    free(win->px);
+    win->px = back;
+    win->surface = px;
+    win->lock = lock_of(px, w, h);
     win->w = w;
     win->h = h;
     return 0;
@@ -270,8 +311,14 @@ static void simple(uint32_t type, int wid, int x, int y, int w, int h) {
 }
 
 int mgui_move(mgui_window* win, int x, int y) { simple(CMSG_MOVE, win->wid, x, y, 0, 0); return 0; }
-void mgui_present(mgui_window* win) { simple(CMSG_PRESENT, win->wid, 0, 0, 0, 0); }
-void mgui_present_rect(mgui_window* win, int x, int y, int w, int h) { simple(CMSG_PRESENT, win->wid, x, y, w, h); }
+void mgui_present(mgui_window* win) {
+    publish(win, 0, 0, win->w, win->h);
+    simple(CMSG_PRESENT, win->wid, 0, 0, 0, 0);
+}
+void mgui_present_rect(mgui_window* win, int x, int y, int w, int h) {
+    publish(win, x, y, w, h);
+    simple(CMSG_PRESENT, win->wid, x, y, w, h);
+}
 int mgui_activate(int wid, int action) {
     if (connect_server()) return -1;
     simple(CMSG_ACTIVATE, wid, action, 0, 0, 0);
@@ -367,13 +414,22 @@ void mgui_pixel(mgui_canvas* c, int x, int y, uint32_t color) {
     if (x >= c->cx0 && x < c->cx1 && y >= c->cy0 && y < c->cy1) c->px[y * c->stride + x] = color;
 }
 
+/* Fill n pixels: 64-bit stores (two pixels each) once the pointer is 8-byte aligned. */
+static void fill_span(uint32_t* p, int n, uint32_t color) {
+    if (n <= 0) return;
+    if ((uintptr_t)p & 7) { *p++ = color; n--; }
+    typedef uint64_t __attribute__((may_alias)) u64a;
+    u64a* q = (u64a*)p;
+    uint64_t v = (uint64_t)color << 32 | color;
+    int pairs = n >> 1;
+    for (int i = 0; i < pairs; i++) q[i] = v;
+    if (n & 1) p[n - 1] = color;
+}
+
 void mgui_fill_rect(mgui_canvas* c, int x, int y, int w, int h, uint32_t color) {
     int x0 = x < c->cx0 ? c->cx0 : x, y0 = y < c->cy0 ? c->cy0 : y;
     int x1 = x + w > c->cx1 ? c->cx1 : x + w, y1 = y + h > c->cy1 ? c->cy1 : y + h;
-    for (int yy = y0; yy < y1; yy++) {
-        uint32_t* p = c->px + yy * c->stride;
-        for (int xx = x0; xx < x1; xx++) p[xx] = color;
-    }
+    for (int yy = y0; yy < y1; yy++) fill_span(c->px + (long)yy * c->stride + x0, x1 - x0, color);
 }
 
 void mgui_clear(mgui_canvas* c, uint32_t color) { mgui_fill_rect(c, 0, 0, c->w, c->h, color); }
@@ -430,14 +486,24 @@ void mgui_gradient(mgui_canvas* c, int x, int y, int w, int h, uint32_t top, uin
 }
 
 void mgui_blit(mgui_canvas* c, int x, int y, const uint32_t* src, int w, int h, int stride) {
-    for (int row = 0; row < h; row++) {
-        int yy = y + row;
-        if (yy < c->cy0 || yy >= c->cy1) continue;
-        for (int col = 0; col < w; col++) {
-            int xx = x + col;
-            if (xx >= c->cx0 && xx < c->cx1) c->px[yy * c->stride + xx] = src[row * stride + col];
-        }
-    }
+    int x0 = x < c->cx0 ? c->cx0 : x, x1 = x + w > c->cx1 ? c->cx1 : x + w;
+    int y0 = y < c->cy0 ? c->cy0 : y, y1 = y + h > c->cy1 ? c->cy1 : y + h;
+    if (x1 <= x0) return;
+    for (int yy = y0; yy < y1; yy++)
+        memmove(c->px + (long)yy * c->stride + x0, src + (long)(yy - y) * stride + (x0 - x), (size_t)(x1 - x0) * 4);
+}
+
+void mgui_scroll(mgui_canvas* c, int x, int y, int w, int h, int dy) {
+    int x0 = x < c->cx0 ? c->cx0 : x, x1 = x + w > c->cx1 ? c->cx1 : x + w;
+    int y0 = y < c->cy0 ? c->cy0 : y, y1 = y + h > c->cy1 ? c->cy1 : y + h;
+    if (x1 <= x0 || y1 <= y0 || dy == 0) return;
+    size_t bytes = (size_t)(x1 - x0) * 4;
+    if (dy < 0) /* content moves up: copy top to bottom */
+        for (int yy = y0; yy < y1 + dy; yy++)
+            memmove(c->px + (long)yy * c->stride + x0, c->px + (long)(yy - dy) * c->stride + x0, bytes);
+    else
+        for (int yy = y1 - 1; yy >= y0 + dy; yy--)
+            memmove(c->px + (long)yy * c->stride + x0, c->px + (long)(yy - dy) * c->stride + x0, bytes);
 }
 
 int mgui_char(mgui_canvas* c, int x, int y, unsigned char ch, uint32_t fg, uint32_t bg, int opaque) {

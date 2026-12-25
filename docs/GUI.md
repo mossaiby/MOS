@@ -18,7 +18,7 @@ primitives (`include/mos/ipc.h`, `kernel/ipc/`):
 |---|---|
 | **Ports**: message queues (byte ring, messages ≤ 1 KiB), named or anonymous, owner-only receive with timeout or `MOS_PORT_NOWAIT`, sender pid stamped by the kernel, destroyed with the owner | the `compositor` port receives client requests and kernel input; each client has a port for replies and events |
 | **Shared memory**: zeroed pages, mappable by the creator and processes it granted; freed after release + last unmap; `PTE_SHARED` (not inherited by `fork`, not freed with an address space) | window surfaces (created by the client, granted to the compositor) |
-| **Framebuffer hand-over** (`SYS_FB_ACQUIRE`): exclusive mapping of the linear framebuffer; the kernel's framebuffer console stops and comes back when the owner exits | composition target |
+| **Framebuffer hand-over** (`SYS_FB_ACQUIRE`): exclusive mapping of the linear framebuffer; the kernel's framebuffer console stops and comes back when the owner exits. The console keeps a character-cell copy of the screen, so scrolling redraws only the cells that change and never reads video memory | composition target |
 | **Input attach** (`SYS_INPUT_ATTACH`): keyboard/mouse events from the drivers become `MOS_KMSG_KEY` / `MOS_KMSG_MOUSE` messages (sent from interrupt context) | window manager input |
 | **Process watch** (`SYS_PROC_WATCH`): `MOS_KMSG_PROC_EXIT` for every exiting process | windows of crashed clients disappear |
 
@@ -32,10 +32,25 @@ kernel lost ~1000 lines of GUI code, and the IPC primitives are reusable.
 
 - One thread, one loop: wait for a message, handle it and every other queued
   message (`MOS_PORT_NOWAIT`), then compose all damaged rectangles.
-- Up to 16 damage rectangles are kept (merged when that wastes little area);
-  each is composed into a back buffer — background, windows bottom to top
+- Up to 16 damage rectangles are kept (merged when that wastes little area).
+  Each is composed into a back buffer: background, windows bottom to top
   (decorations drawn by the WM, client surfaces copied from shared memory),
-  resize outline, cursor — and copied to the framebuffer.
+  resize outline, cursor. Surfaces are opaque, so composing starts at the
+  topmost window whose client area covers the whole rectangle. A scrolling
+  window therefore costs one copy of its own pixels, not a redraw of the
+  desktop and every window under it.
+- Only after all rectangles are composed are they copied to the framebuffer,
+  in one pass. The framebuffer is write-only for the compositor (it is mapped
+  write-combining or non-cacheable, where reads are very slow), and a partly
+  composed frame never reaches the screen.
+- **No half-drawn windows.** Clients draw into a private buffer, and
+  `mgui_present` copies finished frames into the shared surface while holding
+  the surface's lock word (stored after the pixels, at
+  `MOS_SURFACE_LOCK_OFFSET`). The compositor holds the same lock while it reads
+  a surface. Before this, apps cleared their surface and redrew it in place, and
+  a compose that ran in between showed a blank or half-drawn window: the flicker
+  seen when scrolling. A client that dies holding the lock delays the
+  compositor only briefly: after about 200 tries it reads the surface anyway.
 - Clients are identified by the kernel-stamped sender pid: a process can only
   modify its own windows. Window lists and activation are open to everybody
   (the task bar needs them).
@@ -118,8 +133,10 @@ editor and tables use the 8×16 bitmap font for their character grid.
 ## libmosgui
 
 `<mos/mosgui.h>`: window creation/resize/present/events (compositor protocol),
-canvas drawing (pixels, lines, rectangles, circles, gradients, blits, bevels,
-buttons), 8×16 bitmap text (the VGA BIOS font copied by the bootloader,
+double-buffered windows (`win->px` is the private buffer, `mgui_present` /
+`mgui_present_rect` publish it), canvas drawing (pixels, lines, rectangles,
+circles, gradients, blits, in-place scrolling with `mgui_scroll`, bevels,
+buttons; fills use 64-bit stores, blits and scrolls copy whole rows), 8×16 bitmap text (the VGA BIOS font copied by the bootloader,
 `SYS_GET_FONT`) and **TrueType text**:
 
 - `libgui/ttf.c`: parser for `head`, `hhea`, `maxp`, `hmtx`, `loca`, `glyf`
@@ -164,5 +181,6 @@ corrupted copies, and it has been run under AddressSanitizer and UBSan.
 ## Limitations / plans
 
 UEFI GOP framebuffer provider, alpha-blended windows and shadows, hardware
-cursor, write-combining framebuffer mapping (PAT), EHCI, USB hot-plug, multi-threaded clients (libmosgui is single-threaded), font hinting
+cursor, vsync (no display here reports vertical blank, so a frame can still
+tear across a rectangle while it is copied), EHCI, USB hot-plug, multi-threaded clients (libmosgui is single-threaded), font hinting
 and kerning.
