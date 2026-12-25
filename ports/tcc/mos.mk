@@ -75,7 +75,7 @@ $(DEVROOT_STAMP): $(LIBC_A) $(CRT0) $(MOSGUI_A) $(LIBTCC1) $(TCC_SRCS) $(DEV_HEA
 	cp $(TCC_DIR)/*.c $(TCC_DIR)/*.h $(TCC_DIR)/*.def $(TCC_DIR)/COPYING $(TCC_DIR)/README.MOS $(DEVROOT)/usr/src/tcc/
 	# the programs the shell-session test compiles with tcc on MOS
 	mkdir -p $(DEVROOT)/usr/share/tcc/tests
-	cp tests/tcc/*.c tests/tcc/*.h $(DEVROOT)/usr/share/tcc/tests/
+	cp tests/tcc/*.c tests/tcc/*.h tests/tcc/Makefile $(DEVROOT)/usr/share/tcc/tests/
 	touch $@
 
 tcc: $(TCC_ELF) $(DEVROOT_STAMP)

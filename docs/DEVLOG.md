@@ -401,3 +401,23 @@ The laptop's 14-inch 1080p panel made the 13 px UI text look thin and soft, and 
 - **more:** a pager that lays the text out at `COLUMNS` (escape sequences take no width), pages
   forward and back, searches, and reads its keys from the terminal on stderr when the text comes
   down a pipe. `man` uses it (or `$PAGER`) when its output is a terminal.
+- **make:** `user/bin/make.c`, POSIX make with the GNU extensions most makefiles use: all variable
+  flavours, `define`, `override`/`export`, substitution references, the text and file functions,
+  `foreach`/`call`/`eval`/`shell`, pattern and static pattern rules, suffix rules, order-only
+  prerequisites, conditionals and `include`; built-in rules for tcc. Messages and exit statuses were
+  compared with GNU make on the host (an ASan build with a `posix_spawn` shim for `mos_spawn`).
+  Recipes run one line at a time through `/bin/sh -c`. A file dated in the future gets GNU make's
+  clock-skew warning: on the Pi, which has no clock, everything made there is dated 1970, so the
+  shell test copies its sources before building.
+- **ar:** tcc's built-in archiver, installed as `/bin/ar` (tcc checks its name). The shell session
+  builds a library and a program from `tests/tcc/Makefile` with make, tcc and ar.
+- **Window size:** each terminal (console or pty) keeps rows and columns; `TIOCSWINSZ` on either
+  side of a pty sets them and sends `SIGWINCH` to the foreground job; libc `<sys/ioctl.h>` with
+  `ioctl()`; `stty size|rows|cols|raw|-raw`; `more` uses the size before `LINES`/`COLUMNS`. The
+  framebuffer console and the terminal window (graphics code) still have to report theirs
+  (`dev::console::set_size`, `TIOCSWINSZ` on the master).
+- **edit:** a full-screen editor with nano-style keys (save, quit with an unsaved-changes guard,
+  find, go to line, cut and paste lines) that draws only with the escapes fbcon knows, handles
+  UTF-8 and tabs, writes files back byte for byte, and redraws on `SIGWINCH`.
+- **C++ assessment:** a native C++ compiler needs libstdc++ and binutils ported first (see the
+  roadmap's limitations); it is a phase of its own.

@@ -1,9 +1,11 @@
-/* Multi-call system utilities (argv[0] selects): ps kill free meminfo cpuinfo uname poweroff reboot env dmesg */
+/* Multi-call system utilities (argv[0] selects): ps kill free meminfo cpuinfo uname poweroff reboot env dmesg
+   stty */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <signal.h>
 #include <unistd.h>
+#include <sys/ioctl.h>
 #include <mos/mos.h>
 
 static int ps(int jobs) {
@@ -105,6 +107,46 @@ static int dmesg(void) { /* the kernel log ring: boot messages and later events 
     return 0;
 }
 
+/* stty: the terminal on standard input; size, rows N, cols N, raw, -raw (cooked, sane) */
+static int stty(int argc, char** argv) {
+    struct winsize w;
+    if (!isatty(0) || ioctl(0, TIOCGWINSZ, &w) < 0) {
+        fputs("stty: standard input is not a terminal\n", stderr);
+        return 1;
+    }
+    if (argc == 1) {
+        printf("rows %u; columns %u; %s\n", w.ws_row, w.ws_col, mos_ioctl(0, MOS_TTY_GET_RAW, 0) > 0 ? "raw" : "cooked");
+        return 0;
+    }
+    int set = 0;
+    for (int i = 1; i < argc; i++) {
+        const char* a = argv[i];
+        if (!strcmp(a, "size")) {
+            printf("%u %u\n", w.ws_row, w.ws_col);
+        } else if ((!strcmp(a, "rows") || !strcmp(a, "cols") || !strcmp(a, "columns")) && i + 1 < argc) {
+            char* end;
+            long v = strtol(argv[++i], &end, 10);
+            if (*end || v < 0 || v > 0x7fff) {
+                fprintf(stderr, "stty: invalid number '%s'\n", argv[i]);
+                return 1;
+            }
+            if (a[0] == 'r') w.ws_row = (unsigned short)v;
+            else w.ws_col = (unsigned short)v;
+            set = 1;
+        } else if (!strcmp(a, "raw") || !strcmp(a, "-raw") || !strcmp(a, "cooked") || !strcmp(a, "sane")) {
+            mos_ioctl(0, MOS_TTY_SET_RAW, !strcmp(a, "raw"));
+        } else {
+            fprintf(stderr, "stty: invalid argument '%s'\n", a);
+            return 1;
+        }
+    }
+    if (set && ioctl(0, TIOCSWINSZ, &w) < 0) {
+        perror("stty");
+        return 1;
+    }
+    return 0;
+}
+
 int main(int argc, char** argv) {
     const char* n = strrchr(argv[0], '/');
     n = n ? n + 1 : argv[0];
@@ -116,6 +158,7 @@ int main(int argc, char** argv) {
     if (!strcmp(n, "cpuinfo")) return cpuinfo();
     if (!strcmp(n, "uname")) return uname_cmd(argc, argv);
     if (!strcmp(n, "dmesg")) return dmesg();
+    if (!strcmp(n, "stty")) return stty(argc, argv);
     if (!strcmp(n, "env")) { for (char** e = environ; *e; e++) puts(*e); return 0; }
     if (!strcmp(n, "poweroff")) { fflush(stdout); return mos_poweroff(argc > 1 ? atoi(argv[1]) : 0); }
     if (!strcmp(n, "reboot")) {

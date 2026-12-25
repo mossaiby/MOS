@@ -299,6 +299,11 @@ int main(int argc, char **argv)
     char **argv0 = argv;
     FILE *ppfp = NULL;
 
+#ifdef TARGETOS_MOS
+    /* installed as /bin/ar too: "ar rcs lib.a a.o" is "tcc -ar rcs lib.a a.o" */
+    if (!strcmp(tcc_basename(argv[0]), "ar"))
+        return tcc_tool_ar(argc, argv);
+#endif
 redo:
     argc = argc0, argv = argv0;
     s = s1 = tcc_new();

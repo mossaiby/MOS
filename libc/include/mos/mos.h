@@ -71,6 +71,8 @@ int mos_net_info6(mos_netinfo6* out);
 #define MOS_TTY_GET_FG  0x5404   /* tcgetpgrp */
 #define MOS_TTY_SET_CTTY 0x5405  /* session leader without a terminal: take this one */
 #define MOS_TTY_GET_SID 0x5406
+#define MOS_TTY_GET_WINSZ 0x5407 /* -> rows << 16 | columns (0: not known) */
+#define MOS_TTY_SET_WINSZ 0x5408 /* arg: rows << 16 | columns */
 
 extern char** environ;
 

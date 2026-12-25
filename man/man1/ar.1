@@ -1,0 +1,31 @@
+NAME
+       ar - create, list and extract static libraries
+
+SYNOPSIS
+       ar [-]rcs[v] LIB.a FILE.o...
+       ar [-]t[v] LIB.a
+       ar [-]x[v] LIB.a
+
+DESCRIPTION
+       ar makes an archive (a static library) of object files, with a
+       symbol table so that tcc(1) can link with it (-lNAME finds
+       libNAME.a in the directories given with -L). It is TinyCC's
+       archiver: /bin/ar is the same program as /bin/tcc, and
+       ar ARGS is tcc -ar ARGS.
+
+OPERATIONS
+       r    create LIB.a from the files (an existing LIB.a is replaced,
+            not updated)
+       c, s accepted (the archive is always created and indexed)
+       t    list the members
+       x    extract every member into the current directory
+       v    verbose
+
+EXAMPLES
+       tcc -c a.c; tcc -c b.c
+       ar rcs libab.a a.o b.o
+       tcc main.c -L. -lab -o main
+       ar t libab.a
+
+SEE ALSO
+       tcc(1), make(1)

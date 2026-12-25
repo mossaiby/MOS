@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <unistd.h>
 
 static char* g_text;        /* all input */
@@ -280,9 +281,14 @@ static void pager(void) {
 }
 
 int main(int argc, char** argv) {
+    /* the terminal's size, else LINES and COLUMNS, else 24 x 80 */
     const char* e;
-    if ((e = getenv("LINES")) && atoi(e) > 2) g_lines = atoi(e);
-    if ((e = getenv("COLUMNS")) && atoi(e) > 10) g_cols = atoi(e);
+    struct winsize w = {0, 0, 0, 0};
+    if (ioctl(1, TIOCGWINSZ, &w) < 0) ioctl(2, TIOCGWINSZ, &w);
+    if (w.ws_row > 2) g_lines = w.ws_row;
+    else if ((e = getenv("LINES")) && atoi(e) > 2) g_lines = atoi(e);
+    if (w.ws_col > 10) g_cols = w.ws_col;
+    else if ((e = getenv("COLUMNS")) && atoi(e) > 10) g_cols = atoi(e);
     int status = 0;
     int nfiles = argc - 1;
     if (nfiles == 0) {

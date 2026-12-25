@@ -1,0 +1,104 @@
+NAME
+       make - maintain programs from a Makefile
+
+SYNOPSIS
+       make [-f FILE] [-C DIR] [-n] [-s] [-k] [-i] [-B] [-e] [-p] [-r]
+            [NAME=VALUE]... [TARGET]...
+
+DESCRIPTION
+       make reads a Makefile (GNUmakefile, makefile or Makefile in the
+       current directory, or the files named with -f) and brings each
+       TARGET up to date, or the first target in the file when none is
+       given. A target is remade when it does not exist, when one of
+       its prerequisites is newer, or when a prerequisite was remade in
+       this run. Each recipe line runs through /bin/sh -c, one line at
+       a time; make stops at the first line that fails.
+
+       It is a POSIX make with the GNU extensions most Makefiles use
+       (user/bin/make.c).
+
+OPTIONS
+       -f FILE     read FILE as the Makefile (may be repeated)
+       -C DIR      change to DIR first
+       -n          print the recipes without running them (lines
+                   starting with + still run)
+       -s          do not echo recipe lines
+       -k          keep going with other targets after an error
+       -i          ignore errors in recipes
+       -B          remake every target
+       -e          the environment overrides variables in the Makefile
+       -p          print the variables and rules
+       -r          no built-in rules
+       -j N, -w    accepted; make runs one job at a time
+       NAME=VALUE  set a variable; the Makefile cannot change it
+                   (except with override)
+
+MAKEFILES
+       Variables      NAME = VALUE (expanded when used), :=, ::=, ?=
+                      (if not set), += (append), != (shell output),
+                      define NAME ... endef, override, export,
+                      unexport.
+       References     $(NAME), ${NAME}, $X, $(NAME:.c=.o),
+                      $(NAME:%.c=%.o); $$ is a dollar sign.
+       Automatic      $@ target, $< first prerequisite, $^ all
+                      prerequisites, $? the newer ones, $* the stem;
+                      $(@D), $(@F) and the like for the directory and
+                      file parts.
+       Rules          TARGETS: PREREQUISITES [| ORDER-ONLY] [; RECIPE],
+                      recipe lines start with a tab. Pattern rules
+                      (%.o: %.c), static pattern rules
+                      (TARGETS: %.o: %.c), suffix rules (.c.o:), .PHONY,
+                      .SUFFIXES, .SILENT, .IGNORE, .DEFAULT_GOAL.
+                      A line starting with @ is not echoed, with - its
+                      errors are ignored.
+       Conditionals   ifeq (A,B), ifeq "A" "B", ifneq, ifdef, ifndef,
+                      else [if...], endif.
+       Include        include FILE..., -include (no error if missing).
+       Functions      subst, patsubst, strip, findstring, filter,
+                      filter-out, sort, word, words, wordlist,
+                      firstword, lastword, dir, notdir, suffix,
+                      basename, addprefix, addsuffix, join, wildcard,
+                      foreach, if, or, and, call, eval, shell, origin,
+                      value, error, warning, info.
+
+BUILT-IN RULES
+       %.o: %.c       $(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $<
+       %.o: %.s, %.S  $(CC) $(ASFLAGS) -c -o $@ $<
+       %: %.c         $(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) -o $@ $<
+                      $(LDLIBS)
+       %: %.o         $(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+       CC is tcc, AR is ar, ARFLAGS is rcs, RM is rm -f.
+
+DIFFERENCES FROM GNU MAKE
+       No parallel jobs, no VPATH or vpath and no archive members
+       (lib.a(x.o)).
+       Target-specific variables (target: NAME = VALUE) are set for the
+       whole Makefile. Double-colon rules are ordinary rules. Recipes
+       run in the MOS shell, sh(1), which has no if, for or &&: put
+       longer logic in a script.
+
+       A file dated in the future counts as newer, as in GNU make, with
+       a warning ("Clock skew detected"). On a machine without a clock
+       (the Raspberry Pi until the network sets the time) files made
+       there are dated 1970, so everything from the system image looks
+       newer: copy the sources first (cp gives the copies the current
+       time).
+
+EXIT STATUS
+       0 when every target is up to date, 2 on an error.
+
+EXAMPLES
+       make
+       make -f /usr/share/tcc/tests/Makefile
+       make CFLAGS=-g clean all
+
+       A Makefile for a program with two source files:
+
+              prog: main.o util.o
+                      $(CC) -o $@ $^
+              %.o: %.c util.h
+                      $(CC) $(CFLAGS) -c -o $@ $<
+
+SEE ALSO
+       tcc(1), ar(1), sh(1)

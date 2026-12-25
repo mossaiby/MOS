@@ -892,6 +892,19 @@ def run_shell_session(plat, results):
         ("tcc -c $T/calc.c; tcc -c $T/calc_main.c; tcc calc_main.o calc.o -o calc; ./calc '1 2 + 4 *'",
          "calc: 1 2 + 4 * = 12.00 (2 ops)"),
         ("tcc $T/sys.c -o sys -lm -lpthread; ./sys", "sys: 0 failed"),
+        # make (user/bin/make.c) and ar (tcc -ar) build the same program from tests/tcc/Makefile
+        # (copies of the sources: the Pi has no clock, so the image's files are dated in the future there)
+        ("cp $T/calc.c $T/calc_main.c $T/calc.h .; make -f $T/Makefile T=.; ./calc2 '1 2 + 4 *'",
+         "calc: 1 2 + 4 * = 12.00 (2 ops)"),
+        ("make -f $T/Makefile T=.", "make: 'calc2' is up to date."),
+        ("ar t libcalc.a", "calc.o"),
+        ("make -f $T/Makefile version", "built with tcc 0.9.28rc"),
+        ("make -f $T/Makefile T=. clean; make -n -f $T/Makefile T=.", "ar rcs libcalc.a calc.o"),
+        ("make -f $T/Makefile nosuch; echo rc=$?", "No rule to make target 'nosuch'.  Stop.\nrc=2"),
+        # the console's window size (stty, TIOCSWINSZ), then back to unknown for the tests after it
+        ("stty rows 30 cols 100; stty size; stty rows 0 cols 0; stty", "30 100\nrows 0; columns 0; cooked"),
+        # edit (user/bin/edit.c): type two lines, save with ^S, quit with ^Q
+        ("edit /tmp/e.txt; echo rc=$?; cat /tmp/e.txt", "rc=0\nhello\nworld", (b"hello\rworld\x13\x11", 1.0)),
         ("tcc -o tcc2 /usr/src/tcc/tcc.c; ./tcc2 -v", "tcc version", 120),
         ("./tcc2 -o tcc3 /usr/src/tcc/tcc.c; cmp tcc2 tcc3; rm tcc2 tcc3", "identical", 120),
         # the manual (man/, tools/mkman.py) and the pager

@@ -1,0 +1,47 @@
+NAME
+       ioctl - terminal control: window size and foreground group
+
+SYNOPSIS
+       #include <sys/ioctl.h>
+       int ioctl(int fd, unsigned long request, ...);
+
+       struct winsize {
+           unsigned short ws_row, ws_col;        /* 0: not known */
+           unsigned short ws_xpixel, ws_ypixel;  /* always 0 */
+       };
+
+DESCRIPTION
+       ioctl controls a terminal: the console, or either side of a
+       pseudo-terminal (mos_pty_open, see mos(3)). The requests are
+
+       TIOCGWINSZ   struct winsize*: get the window size. A terminal
+                    window sets it; on the serial console it is 0 x 0
+                    until stty(1) or TIOCSWINSZ sets it.
+       TIOCSWINSZ   const struct winsize*: set the window size. If it
+                    changed, the terminal's foreground process group gets
+                    SIGWINCH (ignored unless caught). A terminal emulator
+                    sets it on the master side of its pty.
+       TIOCGPGRP    pid_t*: the foreground process group (tcgetpgrp).
+       TIOCSPGRP    const pid_t*: set it (tcsetpgrp).
+       TIOCSCTTY    make this the controlling terminal of the calling
+                    session leader.
+
+       Any other request goes to the kernel as is, with the argument
+       as an integer: MOS_TTY_SET_RAW (1 raw, 0 cooked) and
+       MOS_TTY_GET_RAW from <mos/mos.h>, for example.
+
+       A program that adapts to the window asks the terminal first and
+       falls back to the LINES and COLUMNS environment variables, then
+       to 24 x 80:
+
+              struct winsize w;
+              int rows = 24;
+              if (ioctl(1, TIOCGWINSZ, &w) == 0 && w.ws_row) rows = w.ws_row;
+              else if (getenv("LINES")) rows = atoi(getenv("LINES"));
+
+RETURN VALUE
+       0 (or a request's result), or -1 with errno set: ENOTTY if fd is
+       not a terminal, EINVAL for a bad size.
+
+SEE ALSO
+       stty(1), process(3), signal(3), mos(3)

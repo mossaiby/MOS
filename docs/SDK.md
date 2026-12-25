@@ -90,6 +90,7 @@ program in `/bin` or a `SYS_*` call has no page; the test suite runs it on every
 | unistd.h, sys/wait.h | fork, execve/execv/execvp/execvpe/execl/execlp/execle, pause, wait/waitpid with POSIX status macros |
 | signal.h | sigaction (SA_SIGINFO, SA_NODEFER, SA_RESETHAND), signal, kill, raise, sigprocmask, pthread_sigmask, sigpending, sigsuspend, sigset operations |
 | unistd.h, sys/wait.h (jobs) | setpgid, getpgid, getpgrp, setsid, getsid, tcsetpgrp, tcgetpgrp, killpg; WUNTRACED, WCONTINUED |
+| sys/ioctl.h | `ioctl`: `TIOCGWINSZ`/`TIOCSWINSZ` (`struct winsize`; a change sends `SIGWINCH` to the foreground job), `TIOCGPGRP`/`TIOCSPGRP`, `TIOCSCTTY`; other requests go to `mos_ioctl` |
 | fcntl.h, poll.h, sys/select.h, sys/time.h | fcntl (F_DUPFD, F_GETFD/SETFD, F_GETFL/SETFL), dup, pipe2, O_CLOEXEC; poll, select; alarm, setitimer, getitimer (ITIMER_REAL) |
 | setjmp.h, errno.h, assert.h, limits.h, stdint.h, inttypes.h | setjmp/longjmp, sigsetjmp/siglongjmp |
 | sched.h, sys/random.h | sched_yield, sched_getcpu; getrandom |

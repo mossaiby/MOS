@@ -1,0 +1,46 @@
+NAME
+       edit - full-screen text editor for the console
+
+SYNOPSIS
+       edit [+LINE] [FILE]
+
+DESCRIPTION
+       edit opens FILE (a new one if it does not exist) on the whole
+       terminal: the text above and a status line at the bottom with the
+       file name, [modified] once it changed, the cursor's line and
+       column, and the main keys. Type to insert text; Enter splits the
+       line. +LINE starts on that line.
+
+       It works on the serial console, the framebuffer console and in
+       terminal windows. The size comes from the terminal (stty size,
+       TIOCGWINSZ in ioctl(3)), else from LINES and COLUMNS, else 24 x 80,
+       and edit redraws when a terminal window is resized (SIGWINCH).
+
+KEYS
+       Arrows, Home, End, PgUp, PgDn
+                 move the cursor (also ^A start of line, ^E end of line)
+       Backspace, Delete
+                 delete before or under the cursor, joining lines at the
+                 ends
+       ^S        save (^O too); a buffer without a name asks for one
+       ^Q        quit (^X too); with unsaved changes the first ^Q warns
+                 and a second one quits without saving
+       ^F        find text, forward from the cursor and around the end;
+                 an empty answer repeats the last search (^W too)
+       ^G        go to a line number
+       ^K        cut the current line; several ^K in a row collect lines
+       ^U        paste the cut lines above the cursor
+       ^L        redraw the screen
+       Esc or ^C cancels a question on the status line.
+
+       A tab shows as spaces up to the next multiple of 8. Other control
+       characters show as ?. UTF-8 text is shown and edited by character.
+       A saved file ends with a newline; otherwise it is written back
+       exactly as it was read.
+
+DIFFERENCES FROM NANO
+       No undo, no selection other than whole lines, no syntax colours,
+       no search and replace, one file at a time.
+
+SEE ALSO
+       more(1), stty(1), gui(1)

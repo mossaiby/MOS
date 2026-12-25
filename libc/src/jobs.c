@@ -1,10 +1,11 @@
-/* Process groups, sessions, timers, fcntl, poll and select. */
+/* Process groups, sessions, terminal ioctls, timers, fcntl, poll and select. */
 #include <unistd.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <errno.h>
 #include <poll.h>
+#include <sys/ioctl.h>
 #include <sys/select.h>
 #include <sys/time.h>
 #include <time.h>
@@ -21,6 +22,39 @@ pid_t setsid(void) { return (pid_t)R(mos_syscall0(SYS_SETSID)); }
 pid_t getsid(pid_t pid) { return (pid_t)R(mos_syscall1(SYS_GETSID, pid)); }
 int tcsetpgrp(int fd, pid_t pgid) { return mos_ioctl(fd, MOS_TTY_SET_FG, (unsigned long)pgid); }
 pid_t tcgetpgrp(int fd) { return mos_ioctl(fd, MOS_TTY_GET_FG, 0); }
+
+int ioctl(int fd, unsigned long req, ...) {
+    va_list ap;
+    va_start(ap, req);
+    void* argp = va_arg(ap, void*);
+    va_end(ap);
+    switch (req) {
+    case TIOCGWINSZ: {
+        int r = mos_ioctl(fd, MOS_TTY_GET_WINSZ, 0);
+        if (r < 0) return -1;
+        struct winsize* w = argp;
+        w->ws_row = (unsigned short)(r >> 16);
+        w->ws_col = (unsigned short)r;
+        w->ws_xpixel = w->ws_ypixel = 0;
+        return 0;
+    }
+    case TIOCSWINSZ: {
+        const struct winsize* w = argp;
+        if (w->ws_row > 0x7fff) { errno = EINVAL; return -1; }
+        return mos_ioctl(fd, MOS_TTY_SET_WINSZ, (unsigned long)w->ws_row << 16 | w->ws_col) < 0 ? -1 : 0;
+    }
+    case TIOCGPGRP: {
+        pid_t p = tcgetpgrp(fd);
+        if (p < 0) return -1;
+        *(pid_t*)argp = p;
+        return 0;
+    }
+    case TIOCSPGRP: return tcsetpgrp(fd, *(const pid_t*)argp);
+    case TIOCSCTTY: return mos_ioctl(fd, MOS_TTY_SET_CTTY, 0);
+    }
+    return mos_ioctl(fd, req, (unsigned long)argp);
+}
+
 int killpg(pid_t pgid, int sig) {
     if (pgid <= 1) { errno = EINVAL; return -1; }
     return kill(-pgid, sig);

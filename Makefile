@@ -285,7 +285,7 @@ include ports/tcc/mos.mk
 USER_BIN_SRC := $(wildcard user/bin/*.c)
 USER_BINS    := $(patsubst user/bin/%.c,$(OUT)/user/bin/%.elf,$(USER_BIN_SRC))
 FILEUTILS    := cat cp mv rm mkdir rmdir touch echo wc head grep hexdump sleep cmp chmod chown
-SYSUTILS     := ps kill free meminfo cpuinfo uname poweroff reboot env dmesg
+SYSUTILS     := ps kill free meminfo cpuinfo uname poweroff reboot env dmesg stty
 NETUTILS     := ifconfig ping ping6 nslookup nc udpsend
 ACCOUNTUTILS := login su passwd id whoami
 # Default passwords of the built-in accounts (change them in MOS with passwd).
@@ -315,7 +315,7 @@ $(OUT)/user/cxxtest.elf: $(OUT)/user/user/tests/cxxtest.o $(LIBCPP_A) $(LIBC_A) 
 	$(call link_user_cxx,$@,$<)
 
 # Every program lands in /bin: names must be unique (an SDK example once replaced /bin/files).
-BIN_NAMES    := $(notdir $(basename $(USER_PROGS))) tcc $(FILEUTILS) $(SYSUTILS) $(NETUTILS) $(ACCOUNTUTILS)
+BIN_NAMES    := $(notdir $(basename $(USER_PROGS))) tcc ar $(FILEUTILS) $(SYSUTILS) $(NETUTILS) $(ACCOUNTUTILS)
 BIN_CLASH    := $(filter $(BIN_NAMES),$(notdir $(basename $(EXAMPLE_PROGS))))
 $(if $(BIN_CLASH),$(error SDK examples clash with system programs in /bin: $(BIN_CLASH)))
 
@@ -341,6 +341,7 @@ $(ROOTFS): $(USER_PROGS) $(EXAMPLES_STAMP) $(MOSFS_TOOL) tools/mkshadow.py $(she
 	$(MOSFS_TOOL) import $@ $(MAN_STAGE) /
 	$(MOSFS_TOOL) mkdir $@ /bin
 	$(MOSFS_TOOL) put $@ $(TCC_ELF) /bin/tcc
+	$(MOSFS_TOOL) put $@ $(TCC_ELF) /bin/ar
 	for p in $(USER_PROGS); do $(MOSFS_TOOL) put $@ $$p /bin/$$(basename $$p .elf) || exit 1; done
 	for t in $(FILEUTILS); do $(MOSFS_TOOL) put $@ $(OUT)/user/bin/fileutils.elf /bin/$$t || exit 1; done
 	for t in $(SYSUTILS); do $(MOSFS_TOOL) put $@ $(OUT)/user/bin/sysutils.elf /bin/$$t || exit 1; done

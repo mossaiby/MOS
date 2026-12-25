@@ -38,6 +38,7 @@ struct Tty {
     size_t line_len;
     bool raw;
     int sid, fg_pgid;              // session it controls and foreground process group (0: none)
+    uint16_t rows, cols;           // window size (0: not known)
     sched::WaitQueue readers;
     bool is_console;
     // pty only
@@ -124,6 +125,31 @@ void input_char(char c) { tty_input(&g_console, c); }
 
 static bool interrupted() { return proc::interrupted(); }
 
+// Window size, on either side of a pty or on the console. A change reaches the foreground job
+// as SIGWINCH (ignored unless it is caught).
+static int set_winsz_locked(Tty* t, uint64_t arg) {
+    uint64_t rows = arg >> 16, cols = arg & 0xffff;
+    if (rows > 0x7fff) return -MOS_EINVAL;
+    bool changed = rows != t->rows || cols != t->cols;
+    t->rows = (uint16_t)rows;
+    t->cols = (uint16_t)cols;
+    if (changed && t->fg_pgid) proc::signal_group_locked(t->fg_pgid, MOS_SIGWINCH);
+    return 0;
+}
+
+static int winsz_ioctl(Tty* t, uint64_t req, uint64_t arg) {
+    uint64_t fl = sched::lock();
+    int r = req == IOCTL_TTY_GET_WINSZ ? (int)((uint32_t)t->rows << 16 | t->cols) : set_winsz_locked(t, arg);
+    sched::unlock(fl);
+    return r;
+}
+
+void set_size(unsigned rows, unsigned cols) {
+    if (rows > 0x7fff) rows = 0x7fff;
+    if (cols > 0xffff) cols = 0xffff;
+    winsz_ioctl(&g_console, IOCTL_TTY_SET_WINSZ, (uint64_t)rows << 16 | cols);
+}
+
 // ---- terminal (slave) side
 static int64_t tty_read(fs::File* f, void* buf, size_t n) {
     Tty* t = (Tty*)f->priv;
@@ -178,6 +204,7 @@ static int tty_ioctl(fs::File* f, uint64_t req, uint64_t arg) {
         return r;
     }
     switch (req) {
+    case IOCTL_TTY_GET_WINSZ: case IOCTL_TTY_SET_WINSZ: return winsz_ioctl(t, req, arg);
     case fs::IOCTL_TTY_GET_RAW: return t->raw ? 1 : 0;
     case IOCTL_TTY_GET_FG: return t->sid && t->sid == proc::current()->sid ? t->fg_pgid : -MOS_ENOTTY;
     case IOCTL_TTY_GET_SID: return t->sid ? t->sid : -MOS_ENOTTY;
@@ -313,7 +340,13 @@ static uint32_t master_poll(fs::File* f) {
     return r;
 }
 
-static const fs::FileOps g_master_ops = {master_read, master_write, nullptr, nullptr, master_stat, nullptr, master_close, master_poll};
+// The terminal emulator sets the window size on its side: the same ioctls as the terminal side.
+static int master_ioctl(fs::File* f, uint64_t req, uint64_t arg) {
+    if (req == IOCTL_TTY_GET_WINSZ || req == IOCTL_TTY_SET_WINSZ) return winsz_ioctl((Tty*)f->priv, req, arg);
+    return -MOS_ENOTTY;
+}
+
+static const fs::FileOps g_master_ops = {master_read, master_write, nullptr, nullptr, master_stat, master_ioctl, master_close, master_poll};
 
 int pty_open(fs::File** master, fs::File** slave) {
     Tty* t = (Tty*)mm::kcalloc(1, sizeof(Tty));

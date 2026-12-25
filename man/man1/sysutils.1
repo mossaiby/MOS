@@ -1,6 +1,6 @@
 NAME
        sysutils, ps, kill, free, meminfo, cpuinfo, uname, poweroff, reboot,
-       env, dmesg - system utilities
+       env, dmesg, stty - system utilities
 
 SYNOPSIS
        ps [-j]
@@ -14,6 +14,7 @@ SYNOPSIS
        reboot
        env
        dmesg
+       stty [size] [rows N] [cols N] [raw | -raw]
 
 DESCRIPTION
        One executable (/bin/sysutils) installed under each name.
@@ -49,6 +50,15 @@ DESCRIPTION
        env    Print the environment, one NAME=VALUE per line.
 
        dmesg  Print the kernel log: boot messages and later events.
+
+       stty   Show or change the terminal on standard input. With no
+              arguments it prints the window size and the input mode.
+              size prints the rows and columns; rows N and cols N set
+              them (a terminal window sets its own size, the serial
+              console's is not known until set), which sends SIGWINCH to
+              the foreground job. raw turns off echo and line editing,
+              -raw (or cooked, sane) turns them back on. Programs read
+              the size with ioctl(fd, TIOCGWINSZ), see ioctl(3).
 
 FILES
        /proc  The same information as files (meminfo, cpuinfo, version,

@@ -19,6 +19,7 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
+#include <sys/ioctl.h>
 #include <sys/un.h>
 #include <sys/epoll.h>
 #include <netinet/in.h>
@@ -494,6 +495,54 @@ static void test_terminal_jobs(void) {
     st = wait_status(pid);
     if (WIFEXITED(st)) printf("  pty session failed at step %d\n", WEXITSTATUS(st));
     CHECK("terminal_hangup_sighup", WIFSIGNALED(st) && WTERMSIG(st) == SIGHUP);
+}
+
+/* Window size: the emulator sets it on the master, the job sees SIGWINCH and reads it on its side. */
+static volatile sig_atomic_t g_winch;
+static void on_winch(int sig) { (void)sig; g_winch++; }
+
+static int winsize_session(int slave) {
+    struct winsize w;
+    char msg[32];
+    if (setsid() < 0 || mos_ioctl(slave, MOS_TTY_SET_CTTY, 0)) return 1;
+    signal(SIGWINCH, on_winch);
+    if (ioctl(slave, TIOCGWINSZ, &w) || w.ws_row || w.ws_col) return 2; /* not known yet */
+    write(slave, "ready\n", 6);
+    long end = mos_uptime_ms() + 10000;
+    while (!g_winch && mos_uptime_ms() < end) mos_sleep_ms(10);
+    if (!g_winch || ioctl(slave, TIOCGWINSZ, &w)) return 3;
+    snprintf(msg, sizeof msg, "size %ux%u\n", w.ws_row, w.ws_col);
+    write(slave, msg, strlen(msg));
+    w.ws_row = 50;  /* the same size again: no signal */
+    ioctl(slave, TIOCSWINSZ, &w);
+    ioctl(slave, TIOCSWINSZ, &w);
+    mos_sleep_ms(50);
+    return g_winch == 2 ? 0 : 4;
+}
+
+static void test_winsize(void) {
+    int fds[2], p[2];
+    struct winsize w = {30, 100, 0, 0};
+    CHECK("winsize_not_a_tty", pipe(p) == 0 && ioctl(p[0], TIOCGWINSZ, &w) == -1);
+    close(p[0]);
+    close(p[1]);
+    if (mos_pty_open(fds)) { CHECK("winsize_pty", 0); return; }
+    pid_t pid = fork();
+    if (pid == 0) {
+        close(fds[0]);
+        _exit(winsize_session(fds[1]));
+    }
+    close(fds[1]);
+    int ok = expect_output(fds[0], "ready");
+    w.ws_row = 30;
+    w.ws_col = 100;
+    ok = ok && ioctl(fds[0], TIOCSWINSZ, &w) == 0 && expect_output(fds[0], "size 30x100");
+    struct winsize m = {0, 0, 0, 0};
+    int st = wait_status(pid);
+    ok = ok && ioctl(fds[0], TIOCGWINSZ, &m) == 0 && m.ws_row == 50 && m.ws_col == 100;
+    CHECK("winsize_sigwinch", ok && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    if (!(WIFEXITED(st) && WEXITSTATUS(st) == 0)) printf("  winsize session: status %#x\n", st);
+    close(fds[0]);
 }
 
 /* ---- timers, descriptor flags, poll */
@@ -1590,6 +1639,7 @@ int main(int argc, char** argv) {
     test_stop_continue();
     test_groups();
     test_terminal_jobs();
+    test_winsize();
     test_timers();
     test_restart();
     test_descriptors();

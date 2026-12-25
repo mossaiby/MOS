@@ -52,6 +52,7 @@ int setgid(gid_t gid);
 int getgroups(int size, gid_t* list);
 int chown(const char* path, uid_t uid, gid_t gid);
 pid_t fork(void);
+extern char** environ;
 int execve(const char* path, char* const argv[], char* const envp[]);
 int execv(const char* path, char* const argv[]);
 int execvp(const char* file, char* const argv[]);
