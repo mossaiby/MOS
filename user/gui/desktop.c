@@ -431,6 +431,7 @@ int main(void) {
     g_sh = (int)si.height;
     g_desk = mgui_create("desktop", 0, 0, g_sw, g_sh, MOS_WIN_DESKTOP);
     g_panel = mgui_create("panel", 0, cfg.panel_top ? 0 : g_sh - cfg.panel_h, g_sw, cfg.panel_h, MOS_WIN_PANEL);
+    if (g_panel) mgui_set_opacity(g_panel, 220);
     if (!g_desk || !g_panel) return 1;
     load_wallpaper();
     draw_desktop();

@@ -345,6 +345,13 @@ int mgui_activate(int wid, int action) {
     return 0;
 }
 
+int mgui_set_opacity(mgui_window* win, int opacity) {
+    if (opacity < 0) opacity = 0;
+    if (opacity > 255) opacity = 255;
+    simple(CMSG_OPACITY, win->wid, opacity, 0, 0, 0);
+    return 0;
+}
+
 int mgui_set_title(mgui_window* win, const char* t) {
     mos_cmsg m;
     memset(&m, 0, sizeof m);

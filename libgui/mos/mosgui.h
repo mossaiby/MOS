@@ -40,6 +40,8 @@ int mgui_move(mgui_window* win, int x, int y);
 void mgui_present(mgui_window* win);
 void mgui_present_rect(mgui_window* win, int x, int y, int w, int h);
 int mgui_set_title(mgui_window* win, const char* title);
+/* The whole window (decoration included) blended over what is below: 255 opaque (default). */
+int mgui_set_opacity(mgui_window* win, int opacity);
 /* Wait for the next event of `win` (or of any window of this process if win is NULL).
  * timeout_ms 0 = forever. Returns 1 with an event, 0 on timeout, <0 on error. */
 int mgui_next_event(mgui_window* win, mos_event* ev, unsigned timeout_ms);

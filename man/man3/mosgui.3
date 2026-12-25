@@ -1,6 +1,7 @@
 NAME
        mosgui, libmosgui, mgui_create, mgui_destroy, mgui_resize, mgui_move,
-       mgui_present, mgui_present_rect, mgui_set_title, mgui_next_event,
+       mgui_present, mgui_present_rect, mgui_set_title, mgui_set_opacity,
+       mgui_next_event,
        mgui_screen, mgui_window_list, mgui_activate, mgui_clipboard_set,
        mgui_clipboard_get, mgui_clipboard_paste_line, mgui_canvas_of,
        mgui_canvas_sub, mgui_clear,
@@ -32,17 +33,23 @@ DESCRIPTION
               MOS_WIN_DECORATED (title bar, border, buttons),
               MOS_WIN_RESIZABLE, MOS_WIN_HIDDEN (start minimised),
               MOS_WIN_DESKTOP and MOS_WIN_PANEL (for the desktop and
-              task bar). NULL if no compositor is running.
+              task bar), MOS_WIN_ALPHA (the pixels carry alpha, see
+              below). NULL if no compositor is running.
        void mgui_destroy(mgui_window* win);
        int mgui_resize(mgui_window* win, int w, int h);
        int mgui_move(mgui_window* win, int x, int y);
        int mgui_set_title(mgui_window* win, const char* title);
+       int mgui_set_opacity(mgui_window* win, int opacity);
+              Blend the whole window, decoration included, over what is
+              below it: 0 invisible .. 255 opaque (the default).
        void mgui_present(mgui_window* win);
        void mgui_present_rect(mgui_window* win, int x, int y, int w,
                               int h);
 
        win->px is a private back buffer of win->w x win->h pixels in
-       0x00RRGGBB (MGUI_RGB(r, g, b)); nothing is visible until
+       0x00RRGGBB (MGUI_RGB(r, g, b)); with MOS_WIN_ALPHA they are
+       premultiplied 0xAARRGGBB instead (each colour already multiplied
+       by the alpha, so 0 is transparent). Nothing is visible until
        mgui_present (or _rect for a part) copies it to the screen, so a
        half-drawn frame never shows.
 

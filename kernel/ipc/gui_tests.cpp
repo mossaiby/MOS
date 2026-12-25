@@ -36,8 +36,8 @@ static bool wait_pixel(int x, int y, uint32_t color, bool equal, int ms) {
     return false;
 }
 
-static int spawn(const char* path, const char* name) {
-    const char* argv[] = {name, nullptr};
+static int spawn(const char* path, const char* name, const char* arg = nullptr) {
+    const char* argv[] = {name, arg, nullptr};
     proc::SpawnArgs a{};
     a.argv = argv;
     return proc::spawn_path(path, a);
@@ -89,6 +89,34 @@ KTEST("late", gui_user_compositor) {
     proc::kill(pid);
     proc::wait(pid, &status, 0);
     KEXPECT(wait_pixel(300, 200, 0x00FF00, false, 3000));
+    // blending: per-pixel alpha, window opacity and the drop shadow, against the plain
+    // background the compositor paints where there is no window
+    {
+        constexpr uint32_t bg = 0x1E2A3A;
+        auto d255 = [](uint32_t v) { v += 128; return (v + (v >> 8)) >> 8; };
+        auto mix = [&](uint32_t dst, uint32_t src, uint32_t a) {
+            uint32_t r = 0;
+            for (int s = 0; s < 24; s += 8)
+                r |= d255(((src >> s) & 0xFF) * a + ((dst >> s) & 0xFF) * (255 - a)) << s;
+            return r;
+        };
+        pid = spawn("/bin/gtest", "gtest", "alpha");
+        KEXPECT(pid > 0);
+        // premultiplied 50% green: src + dst * (1 - a)
+        uint32_t half = (0x80u << 8) + d255(((bg >> 16) & 0xFF) * 127) * 0x10000 +
+                        d255(((bg >> 8) & 0xFF) * 127) * 0x100 + d255((bg & 0xFF) * 127);
+        KEXPECT(wait_pixel(310, 330, half, true, 5000));
+        KEXPECT(ipc::screen_pixel(390, 330) == bg);                  // transparent half
+        KEXPECT(wait_pixel(90, 330, mix(bg, 0x00FF00, 128), true, 3000));
+        // the shadow right of the opaque window's border, at half strength (opacity 128)
+        uint32_t sh = ipc::screen_pixel(40 + 100 + MOS_WIN_BORDER + 1, 330);
+        kern::kprintf("  blended %06x, faded %06x, shadow %06x\n", ipc::screen_pixel(310, 330),
+                      ipc::screen_pixel(90, 330), sh);
+        KEXPECT(sh != bg && (sh & 0xFF) < (bg & 0xFF) && (sh & 0xFF) > (bg & 0xFF) * 3 / 4);
+        proc::kill(pid);
+        proc::wait(pid, &status, 0);
+        KEXPECT(wait_pixel(310, 330, bg, true, 3000));
+    }
     // compositor exit returns the display (and keyboard) to the kernel console, which shows
     // what was logged while the window system had the screen (the reason it went away)
     kern::kprintf("  gui test marker before the compositor exits\n");

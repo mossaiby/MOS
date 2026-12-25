@@ -35,10 +35,21 @@ kernel lost ~1000 lines of GUI code, and the IPC primitives are reusable.
 - Up to 16 damage rectangles are kept (merged when that wastes little area).
   Each is composed into a back buffer: background, windows bottom to top
   (decorations drawn by the WM, client surfaces copied from shared memory),
-  resize outline, cursor. Surfaces are opaque, so composing starts at the
-  topmost window whose client area covers the whole rectangle. A scrolling
-  window therefore costs one copy of its own pixels, not a redraw of the
-  desktop and every window under it.
+  resize outline, cursor. Composing starts at the topmost opaque window whose
+  client area covers the whole rectangle. A scrolling window therefore costs
+  one copy of its own pixels, not a redraw of the desktop and every window
+  under it.
+- **Alpha blending.** A window is opaque unless it was created with
+  `MOS_WIN_ALPHA` (premultiplied 0xAARRGGBB pixels: `src + dst * (1 - a)`) or
+  given an opacity below 255 (`CMSG_OPACITY`, `mgui_set_opacity`), which mixes
+  the whole window, decoration included, with what is below it. Such windows
+  never count as covering, so whatever is under them is composed first. A
+  translucent decoration is drawn opaque and then mixed with a saved copy of
+  the pixels below it (a second full-screen buffer).
+- **Shadows.** Decorated, non-maximised windows darken a band down and to the
+  right of their frame (`SHADOW` pixels, fading quadratically). Damage for a
+  whole window covers this extent, while hit testing still uses the frame.
+  The task bar is drawn at opacity 220 over the wallpaper.
 - Only after all rectangles are composed are they copied to the framebuffer,
   in one pass. The framebuffer is write-only for the compositor (it is mapped
   write-combining or non-cacheable, where reads are very slow), and a partly

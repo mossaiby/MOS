@@ -133,7 +133,9 @@ This list is kept up to date as features land; limitations and plans are in
 
 **Desktop**
 - A graphical login, then a user-space compositor and window manager with shared-memory
-  window surfaces, double-buffered drawing (no flicker) and occlusion culling.
+  window surfaces, double-buffered drawing (no flicker) and occlusion culling; alpha
+  blending (per-pixel alpha surfaces, window opacity), soft drop shadows and a translucent
+  task bar.
 - Decorated windows that can be moved, resized, minimised and maximised; a task bar with a
   menu and clock; desktop icons and wallpapers (PNG, JPEG, BMP, PPM), configured in
   `/etc/desktop.conf` and each user's `~/.desktop.conf`.

@@ -982,7 +982,8 @@ def run_shell_session(plat, results):
         # the display driver: its modes, and a mode change the compositor follows
         ("display", "driver:    %s" % {"pc": "bochs", "virt": "ramfb", "rpi3": "rpi"}.get(plat.machine, "?")),
         ("display -l | grep -c 640x480", "\n1\n"),
-        ("display -s 800x600; display | grep mode:", "display: 800x600\nmode:      800x600, 32 bpp"),
+        # (only the mode line: the compositor's console message may come between the two outputs)
+        ("display -s 800x600; display | grep mode:", "\nmode:      800x600, 32 bpp"),
         ("display -s 801x600", "not a mode of this display"),
         ("display -s 1024x768; dmesg | grep -c 'display: mode'", "display: 1024x768\n"),
         ("su user -c 'display -s 640x480'", "Operation not permitted"),

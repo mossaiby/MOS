@@ -39,6 +39,7 @@ enum {
     CMSG_CLIP_SET,      /* seq, shm (granted to the compositor), w = length, action = kind. Reply SMSG_CLIP */
     CMSG_CLIP_GET,      /* seq. Reply SMSG_CLIP: result = shm granted to the client (or -errno / 0 when
                            empty), w = length, x = kind; map it at once (the compositor drops it later) */
+    CMSG_OPACITY,       /* wid, action = opacity 0 (invisible) .. 255 (opaque, the default) */
     /* compositor -> client */
     SMSG_WELCOME = 100, /* width, height */
     SMSG_CREATED,       /* seq, result (wid or -errno), x, y, w, h */

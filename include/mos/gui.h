@@ -14,6 +14,8 @@
 #define MOS_WIN_DESKTOP    0x04  /* full-screen background, always at the bottom */
 #define MOS_WIN_PANEL      0x08  /* always on top, never focused by Alt+Tab (task bar) */
 #define MOS_WIN_HIDDEN     0x10  /* create minimised */
+#define MOS_WIN_ALPHA      0x20  /* the surface has per-pixel alpha: premultiplied ARGB (0xAARRGGBB,
+                                    each colour already multiplied by alpha); else alpha is ignored */
 
 /* geometry of the decoration (for apps that want to compute outer sizes) */
 #define MOS_WIN_TITLE_H 24

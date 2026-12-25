@@ -51,6 +51,7 @@ typedef struct {
     uint32_t* lock;          /* the surface's lock word, or NULL (surface too small for one) */
     int minimized, maximized;
     int rx, ry, rw, rh;      /* geometry before maximising */
+    int opacity;             /* 0..255, the whole window */
     char title[64];
 } window;
 
@@ -105,6 +106,21 @@ static rect outer(const window* w) {
     return r;
 }
 static rect client_rect(const window* w) { rect r = {w->x, w->y, w->x + w->w, w->y + w->h}; return r; }
+
+/* Decorated windows cast a soft shadow down and to the right. */
+#define SHADOW 10
+static int has_shadow(const window* w) { return (w->flags & MOS_WIN_DECORATED) && !w->maximized; }
+/* Everything a window paints: its decoration and its shadow. */
+static rect extent(const window* w) {
+    rect r = outer(w);
+    if (has_shadow(w)) {
+        rect s = {r.x0 + SHADOW / 2 - SHADOW, r.y0 + SHADOW / 2 - SHADOW, r.x1 + SHADOW / 2 + SHADOW, r.y1 + SHADOW / 2 + SHADOW};
+        r = s;   /* contains outer(w) */
+    }
+    return r;
+}
+/* Whether the window hides what is below it completely (no blending needed). */
+static int opaque(const window* w) { return w->opacity == 255 && !(w->flags & MOS_WIN_ALPHA); }
 
 static window* find_window(int wid) {
     for (int i = 0; i < g_nwin; i++) if (g_z[i]->wid == wid) return g_z[i];
@@ -165,7 +181,7 @@ static void raise_window(window* w) {
     memmove(&g_z[pos + 1], &g_z[pos], sizeof(window*) * (size_t)(g_nwin - pos));
     g_z[pos] = w;
     g_nwin++;
-    damage(outer(w));
+    damage(extent(w));
 }
 
 static void set_focus(window* w) {
@@ -173,9 +189,9 @@ static void set_focus(window* w) {
     mos_event e;
     memset(&e, 0, sizeof e);
     e.type = MOS_EV_FOCUS;
-    if (g_focus) { e.button = 0; push_event(g_focus, e); damage(outer(g_focus)); }
+    if (g_focus) { e.button = 0; push_event(g_focus, e); damage(extent(g_focus)); }
     g_focus = w;
-    if (w) { e.button = 1; push_event(w, e); damage(outer(w)); }
+    if (w) { e.button = 1; push_event(w, e); damage(extent(w)); }
     notify_panels();
 }
 
@@ -205,6 +221,57 @@ static void fill(rect clip, rect r, uint32_t col) {
         u64a* q = (u64a*)p;
         for (int i = 0; i < n >> 1; i++) q[i] = v;
         if (n & 1) p[n - 1] = col;
+    }
+}
+
+/* dst = src * a + dst * (1 - a), per channel, a in 0..255 (exact division by 255). */
+static inline uint32_t div255(uint32_t v) { v += 128; return (v + (v >> 8)) >> 8; }   /* v <= 255*255 */
+static inline uint32_t blend(uint32_t dst, uint32_t src, uint32_t a) {
+    uint32_t na = 255 - a;
+    uint32_t r = div255(((src >> 16) & 0xFF) * a + ((dst >> 16) & 0xFF) * na);
+    uint32_t g = div255(((src >> 8) & 0xFF) * a + ((dst >> 8) & 0xFF) * na);
+    uint32_t b = div255((src & 0xFF) * a + (dst & 0xFF) * na);
+    return r << 16 | g << 8 | b;
+}
+/* Premultiplied source with its own alpha, then the window's opacity on top. */
+static inline uint32_t blend_pre(uint32_t dst, uint32_t src, uint32_t opacity) {
+    uint32_t a = src >> 24;
+    if (opacity != 255) {
+        a = div255(a * opacity);
+        src = div255(((src >> 16) & 0xFF) * opacity) << 16 | div255(((src >> 8) & 0xFF) * opacity) << 8 |
+              div255((src & 0xFF) * opacity);
+    }
+    uint32_t na = 255 - a;
+    uint32_t r = ((src >> 16) & 0xFF) + div255(((dst >> 16) & 0xFF) * na);
+    uint32_t g = ((src >> 8) & 0xFF) + div255(((dst >> 8) & 0xFF) * na);
+    uint32_t b = (src & 0xFF) + div255((dst & 0xFF) * na);
+    if (r > 255) r = 255;
+    if (g > 255) g = 255;
+    if (b > 255) b = 255;
+    return r << 16 | g << 8 | b;
+}
+
+/* Darken the shadow band of `w`: strongest next to the window, fading out over SHADOW
+ * pixels, offset by SHADOW/2 so it falls down and to the right. */
+static void draw_shadow(rect clip, const window* w) {
+    rect o = outer(w);
+    int off = SHADOW / 2;
+    rect s = {o.x0 + off - SHADOW, o.y0 + off - SHADOW, o.x1 + off + SHADOW, o.y1 + off + SHADOW};
+    rect r = rinter(clip, s);
+    if (rempty(r)) return;
+    for (int y = r.y0; y < r.y1; y++) {
+        /* distance outside the shadow's core rectangle (o moved by off), 0 inside */
+        int dy = y < o.y0 + off ? o.y0 + off - y : y >= o.y1 + off ? y - (o.y1 + off) + 1 : 0;
+        uint32_t* row = g_back + (long)y * g_w;
+        for (int x = r.x0; x < r.x1; x++) {
+            if (rcontains(o, x, y)) { x = o.x1 - 1; continue; }   /* the window covers it */
+            int dx = x < o.x0 + off ? o.x0 + off - x : x >= o.x1 + off ? x - (o.x1 + off) + 1 : 0;
+            int d = dx > dy ? dx : dy;
+            if (d >= SHADOW) continue;
+            uint32_t a = (uint32_t)(SHADOW - d) * (SHADOW - d) * 96 / (SHADOW * SHADOW);   /* up to ~38% */
+            if (w->opacity != 255) a = div255(a * (uint32_t)w->opacity);
+            row[x] = blend(row[x], 0, a);
+        }
     }
 }
 
@@ -263,6 +330,20 @@ static void draw_decoration(rect clip, const window* w) {
         }
 }
 
+/* A translucent window: whatever it draws over `r` is mixed with what was there before. */
+static uint32_t* g_under;          /* saved back-buffer pixels, g_w*g_h */
+static void save_under(rect r) {
+    for (int y = r.y0; y < r.y1; y++)
+        memcpy(g_under + (long)y * g_w + r.x0, g_back + (long)y * g_w + r.x0, (size_t)(r.x1 - r.x0) * 4);
+}
+static void mix_under(rect r, int opacity) {
+    for (int y = r.y0; y < r.y1; y++) {
+        uint32_t* d = g_back + (long)y * g_w;
+        const uint32_t* u = g_under + (long)y * g_w;
+        for (int x = r.x0; x < r.x1; x++) d[x] = blend(u[x], d[x], (uint32_t)opacity);
+    }
+}
+
 static void draw_client(rect clip, const window* w) {
     rect r = rinter(clip, client_rect(w));
     /* The damage can touch only the decoration (border, title bar): then the intersection is
@@ -276,9 +357,23 @@ static void draw_client(rect clip, const window* w) {
             if (!__atomic_exchange_n(w->lock, 1, __ATOMIC_ACQUIRE)) { locked = 1; break; }
             if (tries > 16) mos_yield();
         }
-    for (int y = r.y0; y < r.y1; y++)
-        memcpy(g_back + (long)y * g_w + r.x0, w->surface + (long)(y - w->y) * w->w + (r.x0 - w->x),
-               (size_t)(r.x1 - r.x0) * 4);
+    if (w->flags & MOS_WIN_ALPHA) {
+        for (int y = r.y0; y < r.y1; y++) {
+            uint32_t* d = g_back + (long)y * g_w;
+            const uint32_t* s = w->surface + (long)(y - w->y) * w->w - w->x;
+            for (int x = r.x0; x < r.x1; x++) d[x] = blend_pre(d[x], s[x], (uint32_t)w->opacity);
+        }
+    } else if (w->opacity != 255) {
+        for (int y = r.y0; y < r.y1; y++) {
+            uint32_t* d = g_back + (long)y * g_w;
+            const uint32_t* s = w->surface + (long)(y - w->y) * w->w - w->x;
+            for (int x = r.x0; x < r.x1; x++) d[x] = blend(d[x], s[x], (uint32_t)w->opacity);
+        }
+    } else {
+        for (int y = r.y0; y < r.y1; y++)
+            memcpy(g_back + (long)y * g_w + r.x0, w->surface + (long)(y - w->y) * w->w + (r.x0 - w->x),
+                   (size_t)(r.x1 - r.x0) * 4);
+    }
     if (locked) __atomic_store_n(w->lock, 0, __ATOMIC_RELEASE);
 }
 
@@ -319,17 +414,29 @@ static int rcovers(rect outer_r, rect inner) {
     return inner.x0 >= outer_r.x0 && inner.y0 >= outer_r.y0 && inner.x1 <= outer_r.x1 && inner.y1 <= outer_r.y1;
 }
 
-/* Compose one rectangle into the back buffer. Surfaces are opaque, so drawing starts at the
- * topmost window whose client area covers the whole rectangle. */
+/* Compose one rectangle into the back buffer, bottom to top. Drawing starts at the topmost
+ * opaque window whose client area covers the whole rectangle; translucent windows, shadows
+ * and per-pixel alpha blend with what is below them. */
 static void compose(rect r) {
     int first = 0, covered = 0;
     for (int i = g_nwin - 1; i >= 0; i--)
-        if (!g_z[i]->minimized && rcovers(client_rect(g_z[i]), r)) { first = i; covered = 1; break; }
+        if (!g_z[i]->minimized && opaque(g_z[i]) && rcovers(client_rect(g_z[i]), r)) { first = i; covered = 1; break; }
     if (!covered) fill(r, r, 0x1E2A3A);
     for (int i = first; i < g_nwin; i++) {
         window* w = g_z[i];
-        if (w->minimized || rempty(rinter(outer(w), r))) continue;
-        if ((w->flags & MOS_WIN_DECORATED) && !(covered && i == first)) draw_decoration(r, w);
+        if (w->minimized || rempty(rinter(extent(w), r))) continue;
+        int base = covered && i == first;
+        if (has_shadow(w) && !base) draw_shadow(r, w);
+        if ((w->flags & MOS_WIN_DECORATED) && !base) {
+            rect d = rinter(r, outer(w));
+            if (w->opacity != 255 && g_under && !rempty(d)) {
+                save_under(d);
+                draw_decoration(r, w);
+                mix_under(d, w->opacity);
+            } else {
+                draw_decoration(r, w);
+            }
+        }
         draw_client(r, w);
     }
     if (g_drag == DRAG_RESIZE && g_drag_win) {
@@ -387,7 +494,7 @@ static void send_resize(window* w, int nw, int nh) {
 
 static void toggle_maximize(window* w) {
     if (!(w->flags & MOS_WIN_RESIZABLE)) return;
-    damage(outer(w));
+    damage(extent(w));
     if (!w->maximized) {
         w->rx = w->x; w->ry = w->y; w->rw = w->w; w->rh = w->h;
         int panel_h = 0;
@@ -403,12 +510,12 @@ static void toggle_maximize(window* w) {
         w->maximized = 0;
         send_resize(w, w->rw, w->rh);
     }
-    damage(outer(w));
+    damage(extent(w));
 }
 
 static void minimize(window* w) {
     w->minimized = 1;
-    damage(outer(w));
+    damage(extent(w));
     if (g_focus == w) focus_top();
     notify_panels();
 }
@@ -447,11 +554,11 @@ static void handle_mouse(const mos_kmsg_mouse* in) {
     int hit;
     if (moved) {
         if (g_drag == DRAG_MOVE && g_drag_win) {
-            damage(outer(g_drag_win));
+            damage(extent(g_drag_win));
             g_drag_win->x = g_mx - g_drag_dx;
             g_drag_win->y = g_my - g_drag_dy;
             if (g_drag_win->y < TITLE + BORDER) g_drag_win->y = TITLE + BORDER;
-            damage(outer(g_drag_win));
+            damage(extent(g_drag_win));
         } else if (g_drag == DRAG_RESIZE && g_drag_win) {
             window* w = g_drag_win;
             rect a = {w->x, w->y, w->x + g_resize_w + 1, w->y + g_resize_h + 1};
@@ -549,7 +656,7 @@ static void handle_key(const mos_kmsg_key* in) {
 
 /* ---------------------------------------------------------------- client requests */
 static void destroy_window(window* w) {
-    damage(outer(w));
+    damage(extent(w));
     z_remove(w);
     if (g_capture == w) g_capture = 0;
     if (g_drag_win == w) { g_drag_win = 0; g_drag = DRAG_NONE; }
@@ -589,6 +696,7 @@ static void req_create(int pid, const mos_cmsg* m) {
     win->wid = g_next_wid++;
     win->pid = pid;
     win->flags = flags;
+    win->opacity = 255;
     win->w = w;
     win->h = h;
     win->surface = surface;
@@ -636,13 +744,13 @@ static void req_attach(int pid, const mos_cmsg* m) {
             if (s) mos_shm_unmap(s);
             r.result = -MOS_EACCES;
         } else {
-            damage(outer(w));
+            damage(extent(w));
             mos_shm_unmap(w->surface);
             w->surface = s;
             w->lock = surface_lock_word(s, info.size, nw, nh);
             w->w = nw;
             w->h = nh;
-            damage(outer(w));
+            damage(extent(w));
         }
     }
     reply(pid, &r);
@@ -728,16 +836,22 @@ static void handle_client(int pid, const mos_cmsg* m) {
         if (own) {
             strncpy(w->title, m->title, sizeof w->title - 1);
             w->title[sizeof w->title - 1] = 0;
-            damage(outer(w));
+            damage(extent(w));
             notify_panels();
         }
         break;
     case CMSG_MOVE:
         if (own) {
-            damage(outer(w));
+            damage(extent(w));
             w->x = m->x;
             w->y = m->y;
-            damage(outer(w));
+            damage(extent(w));
+        }
+        break;
+    case CMSG_OPACITY:
+        if (own) {
+            int a = m->action < 0 ? 0 : m->action > 255 ? 255 : m->action;
+            if (a != w->opacity) { w->opacity = a; damage(extent(w)); }
         }
         break;
     case CMSG_ATTACH: req_attach(pid, m); break;
@@ -846,9 +960,12 @@ static void change_mode(uint32_t nw, uint32_t nh) {
         return;
     }
     uint32_t* back = (uint32_t*)malloc((size_t)fb.width * fb.height * 4);
-    if (!back) { perror("compositor: back buffer"); return; }
+    uint32_t* under = (uint32_t*)malloc((size_t)fb.width * fb.height * 4);
+    if (!back || !under) { free(back); free(under); perror("compositor: back buffer"); return; }
     free(g_back);
+    free(g_under);
     g_back = back;
+    g_under = under;
     int ow = g_w, oh = g_h;
     g_w = (int)fb.width;
     g_h = (int)fb.height;
@@ -924,6 +1041,7 @@ int main(void) {
     g_w = (int)fb.width;
     g_h = (int)fb.height;
     g_back = (uint32_t*)malloc((size_t)g_w * g_h * 4);
+    g_under = (uint32_t*)malloc((size_t)g_w * g_h * 4);   /* NULL: translucent decorations drawn opaque */
     int port = mos_port_create(MOS_COMPOSITOR_PORT, 512 * 1024);
     if (!g_back || port < 0 || mos_input_attach(port) || mos_proc_watch(port)) {
         perror("compositor: setup");
