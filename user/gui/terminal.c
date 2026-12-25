@@ -1,6 +1,7 @@
 /* MOS terminal: runs a shell on a pseudo-terminal and renders its output (VT100 subset).
  * Drag with the left button to select text (also in the scrollback); Ctrl+Shift+C or
  * Ctrl+Insert copies it, Ctrl+Shift+V or Shift+Insert pastes the clipboard. */
+#include <sys/ioctl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -320,6 +321,12 @@ static void layout(int w, int h) {
     }
 }
 
+/* Tell the programs in the terminal its size (TIOCSWINSZ on the master: SIGWINCH to the job). */
+static void report_size(void) {
+    struct winsize w = {(unsigned short)g_rows, (unsigned short)g_cols, 0, 0};
+    ioctl(g_master, TIOCSWINSZ, &w);
+}
+
 int main(int argc, char** argv) {
     for (int r = 0; r < MAXR; r++) clear_row(g_screen[r]);
     g_font = mgui_font_open(MGUI_FONT_MONO, MONO_PX);
@@ -333,6 +340,7 @@ int main(int argc, char** argv) {
     int fds[2];
     if (mos_pty_open(fds)) { perror("pty"); return 1; }
     g_master = fds[0];
+    report_size();
     char* sh_argv[] = {"sh", 0};
     char** cmd = argc > 1 ? argv + 1 : sh_argv;
     int stdio_fds[3] = {fds[1], fds[1], fds[1]};
@@ -360,6 +368,7 @@ int main(int argc, char** argv) {
             case MOS_EV_RESIZE:
                 mgui_resize(g_win, (int)ev.w, (int)ev.h);
                 layout((int)ev.w, (int)ev.h);
+                report_size();
                 g_dirty = 1;
                 break;
             case MOS_EV_CLOSE:

@@ -287,7 +287,7 @@ USER_BINS    := $(patsubst user/bin/%.c,$(OUT)/user/bin/%.elf,$(USER_BIN_SRC))
 FILEUTILS    := cat cp mv rm mkdir rmdir touch echo wc head grep hexdump sleep cmp chmod chown
 SYSUTILS     := ps kill free meminfo cpuinfo uname poweroff reboot env dmesg stty
 NETUTILS     := ifconfig ping ping6 nslookup nc udpsend
-ACCOUNTUTILS := login su passwd id whoami
+ACCOUNTUTILS := login su passwd id whoami useradd userdel groupadd groupdel
 # Default passwords of the built-in accounts (change them in MOS with passwd).
 ROOT_PASSWORD ?= root
 USER_PASSWORD ?= user

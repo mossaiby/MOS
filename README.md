@@ -102,7 +102,8 @@ This list is kept up to date as features land; limitations and plans are in
   `poll`, `epoll`, pipes, PTYs, `/proc`.
 - `ptrace` with breakpoints and single-stepping on both architectures.
 - Users and groups: `/etc/passwd`, `/etc/group`, `/etc/shadow` (PBKDF2-HMAC-SHA256), Unix
-  permissions with setuid/setgid and the sticky bit.
+  permissions with setuid/setgid and the sticky bit; `useradd`, `userdel`, `groupadd`,
+  `groupdel`, `passwd`, `su`.
 - ACPI power-off, reboot and power button on x86.
 
 **Storage and file systems**
@@ -138,7 +139,7 @@ This list is kept up to date as features land; limitations and plans are in
   `/etc/desktop.conf` and each user's `~/.desktop.conf`.
 - TrueType text with anti-aliasing (DejaVu Sans), and image decoders for PNG, JPEG, BMP and
   Netpbm, all written for MOS.
-- Applications: terminal, file manager, text editor, image viewer (can set the wallpaper),
+- Applications: terminal (its window size reaches the programs in it), file manager, text editor, image viewer (can set the wallpaper),
   system information, graphics demo.
 - A shared clipboard: copy and paste text between the terminal (mouse selection), the
   editor and the file manager's fields, copy and paste files in the file manager, and

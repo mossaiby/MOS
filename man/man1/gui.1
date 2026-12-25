@@ -37,7 +37,10 @@ DESCRIPTION
        terminal
               A terminal window running a shell (or PROGRAM) on a
               pseudo-terminal, with a VT100 subset: cursor movement,
-              erasing, colours and bold. PgUp/PgDn and
+              erasing, colours and bold. It sets the pseudo-terminal's
+              window size from its own and updates it when the window is
+              resized (SIGWINCH to the foreground job), so stty size,
+              edit and more fit the window. PgUp/PgDn and
               the wheel scroll back through 300 lines. Drag with the
               left button to select text, also in the scrollback;
               Ctrl+Shift+C (or Ctrl+Insert) copies it, Ctrl+Shift+V (or

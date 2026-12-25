@@ -1,5 +1,6 @@
 NAME
-       accounts, login, su, passwd, id, whoami - user accounts
+       accounts, login, su, passwd, id, whoami, useradd, userdel, groupadd,
+       groupdel - user accounts
 
 SYNOPSIS
        login
@@ -7,6 +8,11 @@ SYNOPSIS
        passwd [USER]
        id [USER]
        whoami
+       useradd [-m] [-d HOME] [-s SHELL] [-g GROUP] [-G GROUP,...]
+               [-c COMMENT] [-u UID] NAME
+       userdel [-r] NAME
+       groupadd [-g GID] NAME
+       groupdel NAME
 
 DESCRIPTION
        One executable (/bin/accounts) installed under each name.
@@ -30,6 +36,36 @@ DESCRIPTION
               USER or of the caller.
 
        whoami Print the effective user name.
+
+       useradd
+              Add the account NAME to /etc/passwd with the next free user
+              id from 1000 (or -u UID), the primary group users (or -g
+              GROUP, a name or a number), home directory /home/NAME (or
+              -d HOME), shell /bin/sh (or -s SHELL) and comment -c
+              COMMENT. -G adds it to the listed groups in /etc/group. The
+              account has no password (/etc/shadow holds "!") until root
+              sets one with passwd NAME; root can still use it with su.
+              -m creates the home directory (mode 0750, owned by the new
+              user). Names start with a lower-case letter or '_' and use
+              lower-case letters, digits, '_' and '-' (up to 31).
+
+       userdel
+              Remove the account NAME from /etc/passwd and /etc/shadow
+              and from the member lists in /etc/group. -r also removes
+              its home directory and everything in it. The superuser
+              (user id 0) cannot be removed.
+
+       groupadd
+              Add the group NAME with the next free group id from 1000
+              (or -g GID).
+
+       groupdel
+              Remove the group NAME. A group that is some account's
+              primary group is not removed.
+
+       useradd, userdel, groupadd and groupdel are for root only. They
+       write each file through a temporary file (FILE.new) renamed over
+       it, keeping its mode.
 
 FILES
        /etc/passwd    users: name:x:uid:gid:comment:home:shell

@@ -25,6 +25,7 @@ documented limitations; **planned** = not implemented.
 | 15 Networking 3 | IPv4 fragmentation and reassembly, IPv6 Fragment headers (UDP datagrams up to 65507/65527 bytes), out-of-order TCP reception (up to 8 ranges held in the receive ring, early FIN), non-blocking `connect` (`EINPROGRESS`, `EALREADY`, writable or `POLLERR` when done, `SO_ERROR`), AAAA lookups (`getaddrinfo` lists A and AAAA results, DNS server over IPv6 from RDNSS), `nslookup` showing both | done on every platform; next: path MTU discovery, SACK and window scaling |
 | 16 Memory 2 | demand paging: `mmap` memory reserved as regions and filled on first touch (zeros, or file pages read lazily), several threads faulting on one page get one frame, `MAP_POPULATE`, no reservation beyond all memory for private mappings; `mprotect` (read-only, `PROT_NONE`, executable for generated code, region splits, `EACCES` on read-only shared files); `madvise`/`posix_madvise` (`WILLNEED`, `DONTNEED`); `/proc/<pid>/maps` lists each region with its present pages; `ptrace` reads untouched pages | done on every platform; next: swap, shared page cache for `MAP_SHARED` |
 | 17 Usability | shell: `&&` and `\|\|` lists, wildcards (`*`, `?`, `[...]`, sorted, dot files only by `.`), `$(command)` substitution (split into words unless quoted, skipped with its pipeline), `true`/`false`/`:`; libc `glob`, `globfree`, `fnmatch`; terminal text selection with copy (Ctrl+Shift+C) and paste, paste into the editor's and file manager's fields (`mgui_clipboard_paste_line`), `clip` for the clipboard from the shell, the clipboard emptied at logout | done |
+| 18 Accounts and terminal size | `useradd` (`-m`, `-d`, `-s`, `-g`, `-G`, `-c`, `-u`; next free id from 1000; no password until `passwd`), `userdel` (`-r` removes the home directory; group memberships dropped), `groupadd` (`-g`), `groupdel` (not a primary group); `/etc/passwd`, `/etc/group` and `/etc/shadow` rewritten through a temporary file with their modes kept; the terminal window sets its pseudo-terminal's size and updates it on resize (SIGWINCH), so `stty size`, `edit` and `more` fit the window | done |
 
 ## Definition-of-success checklist
 
@@ -63,8 +64,8 @@ documented limitations; **planned** = not implemented.
 - Native tools: tcc, `make`, `ar`, `edit` and `db` (no C++ compiler on MOS); no `-run`; `db` has
   no watchpoints or conditional breakpoints and reads line information only from tcc's stabs;
   `make` runs one job at a time (no `-j`, VPATH or archive members); man pages are plain text (no
-  roff); the framebuffer console and terminal windows do not report their size yet (`stty rows N
-  cols M` sets it).
+  roff); the console (shared by the screen and the serial line) does not report its size
+  (`stty rows N cols M` sets it); terminal windows do.
 - C++ on MOS (assessed in phase 12): MOS libc++ is a subset (no `std::list`, `deque`, locales or
   iostream formatting), so no C++ compiler builds against it. The path is a cross-built GCC:
   (1) wide characters and a "C" locale in libc; (2) GCC's libstdc++ built for MOS, next to or in
@@ -82,7 +83,7 @@ documented limitations; **planned** = not implemented.
 2. ~~Copy-on-write, `fork`/`exec`, POSIX signals~~ done; ~~process groups and job control, `alarm`/timers, close-on-exec, `poll`~~ done; ~~`sigaltstack`~~ done; ~~terminal window size (SIGWINCH)~~ done; ~~exec from multi-threaded processes~~ done.
 3. ~~MOSFS journal (metadata write-ahead log) and write-back cache with periodic sync~~ done; ~~`fsync`~~ done; next: extents, delayed allocation.
 4. ~~Per-CPU run queues with load balancing; SMEP/SMAP; ASLR~~ done; next: per-CPU scheduler locks, PIE executables, KASLR.
-5. ~~User-space compositor with shared-memory surfaces; TrueType font rendering~~ done; ~~PAT write-combining~~ done; next: alpha blending, clipboard.
+5. ~~User-space compositor with shared-memory surfaces; TrueType font rendering~~ done; ~~PAT write-combining~~ done; ~~clipboard~~ done; next: alpha blending.
 6. ~~xHCI + hub support; UEFI loader producing the same `BootInfo`~~ done; ~~USB mass storage~~ done; next: USB hot-plug, EHCI, Secure Boot signing.
-7. ~~Login/user accounts and file permission enforcement~~ done; next: `useradd`, lock-out after failures, per-file ACLs.
+7. ~~Login/user accounts and file permission enforcement~~ done; ~~`useradd`, `userdel`, `groupadd`, `groupdel`~~ done; next: lock-out after failures, per-file ACLs.
 8. ~~Adapt a Linux driver (e1000e, 82574L) with a minimal compatibility layer~~ done; next: the ich8lan/I219 path, RTL8169.
