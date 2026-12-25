@@ -5,6 +5,8 @@ NAME
        mos_port_destroy, mos_port_lookup, mos_port_send, mos_port_recv,
        mos_shm_create, mos_shm_map, mos_shm_unmap, mos_shm_grant,
        mos_shm_release, mos_fb_acquire, mos_input_attach, mos_proc_watch,
+       mos_display_get_info, mos_display_set_mode, mos_display_flush,
+       mos_display_cursor,
        mos_set_affinity, mos_get_affinity, mos_get_affinity_mask,
        mos_futex_wait, mos_futex_wake, mos_mmap, mos_munmap, mos_ioctl,
        mos_readdir, mos_debug_log, mos_poweroff, mos_reboot, mos_klog,
@@ -115,6 +117,20 @@ DESCRIPTION
               process (the compositor) holds it.
        int mos_input_attach(int port);
               Receive keyboard and mouse events as port messages.
+       int mos_display_get_info(mos_display_info* info);
+              The display driver's name, mode, MOS_DISPLAY_* flags and
+              the modes it can set.
+       int mos_display_set_mode(unsigned w, unsigned h, mos_map_info* fb);
+              Change the resolution (root only). The framebuffer holder
+              gets its new mapping in fb; anyone else gets 1 and the
+              compositor is told (MOS_KMSG_DISPLAY) to make the change.
+       int mos_display_flush(const mos_rect* r, int n);
+              Show the changed rectangles, on displays that need it
+              (MOS_DISPLAY_FLUSH; virtio-gpu). Framebuffer holder only.
+       int mos_display_cursor(int op, long a, long b, long c);
+              The hardware pointer (MOS_DISPLAY_HW_CURSOR):
+              MOS_CURSOR_SET with a 64x64 ARGB image and its hot spot,
+              MOS_CURSOR_MOVE to x, y, MOS_CURSOR_HIDE.
 
    Terminals and files
        int mos_ioctl(int fd, unsigned long req, unsigned long arg);

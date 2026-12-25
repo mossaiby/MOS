@@ -8,6 +8,7 @@
 #include "drivers/console.h"
 #include "core/kernel.h"
 #include "mm/mm.h"
+#include "drivers/display.h"
 #include "mos_common.h"
 #include <mos/gui.h>
 
@@ -103,6 +104,38 @@ static int64_t sys_fb_acquire(uint64_t uinfo, uint64_t, uint64_t, uint64_t, uint
     return copy_to_user((void*)uinfo, &info, sizeof info);
 }
 
+static int64_t sys_display_info(uint64_t uinfo, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+    mos_display_info info;
+    dev::display::info(&info);
+    if (!dev::display::present()) return -MOS_ENODEV;
+    return copy_to_user((void*)uinfo, &info, sizeof info);
+}
+
+static int64_t sys_display_set_mode(uint64_t w, uint64_t h, uint64_t uinfo, uint64_t, uint64_t, uint64_t) {
+    if (w > 0xFFFF || h > 0xFFFF) return -MOS_EINVAL;
+    mos_map_info info{};
+    int r = ipc::display_set_mode(proc::current(), (uint32_t)w, (uint32_t)h, &info);
+    if (uinfo && info.addr && copy_to_user((void*)uinfo, &info, sizeof info) < 0) return -MOS_EFAULT;
+    return r;
+}
+
+static int64_t sys_display_flush(uint64_t urects, uint64_t n, uint64_t, uint64_t, uint64_t, uint64_t) {
+    mos_rect r[32];
+    if (n > 32) return -MOS_EINVAL;
+    if (copy_from_user(r, (const void*)urects, n * sizeof r[0]) < 0) return -MOS_EFAULT;
+    return ipc::display_flush(proc::current(), r, (int)n);
+}
+
+static int64_t sys_display_cursor(uint64_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t, uint64_t) {
+    if (op == MOS_CURSOR_SET) {
+        if (ipc::display_owner() != proc::current()->pid) return -MOS_EPERM;
+        static uint32_t img[MOS_CURSOR_SIZE * MOS_CURSOR_SIZE];   // the owner is one process
+        if (copy_from_user(img, (const void*)a, sizeof img) < 0) return -MOS_EFAULT;
+        return ipc::display_cursor(proc::current(), (int)op, img, (int)b, (int)c);
+    }
+    return ipc::display_cursor(proc::current(), (int)op, nullptr, (int)a, (int)b);
+}
+
 static int64_t sys_input_attach(uint64_t port, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
     return ipc::input_attach(proc::current(), (int)port);
 }
@@ -148,6 +181,10 @@ void register_gui_syscalls() {
     register_syscall(SYS_SHM_RELEASE, sys_shm_release);
     register_syscall(SYS_FB_ACQUIRE, sys_fb_acquire);
     register_syscall(SYS_INPUT_ATTACH, sys_input_attach);
+    register_syscall(SYS_DISPLAY_INFO, sys_display_info);
+    register_syscall(SYS_DISPLAY_SET_MODE, sys_display_set_mode);
+    register_syscall(SYS_DISPLAY_FLUSH, sys_display_flush);
+    register_syscall(SYS_DISPLAY_CURSOR, sys_display_cursor);
     register_syscall(SYS_PROC_WATCH, sys_proc_watch);
 }
 

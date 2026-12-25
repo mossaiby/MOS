@@ -7,6 +7,7 @@ namespace kern {
 
 static IrqSpinlock g_log_lock;
 static void (*g_sink)(char) = nullptr;
+static void (*g_sink_flush)() = nullptr;
 static volatile bool g_panicking = false;
 
 // Everything written to the log or console is also kept in a ring, so that output produced
@@ -16,7 +17,16 @@ static char g_ring[RING];
 static uint64_t g_ring_pos;             // characters written so far
 
 void log_init() { dev::serial::init(); }
-void log_set_sink(void (*sink)(char)) { g_sink = sink; }
+// Under the log lock: once it returns, the old sink is not drawing anything.
+void log_set_sink(void (*sink)(char)) {
+    if (g_panicking) { g_sink = sink; return; }
+    IrqLockGuard g(g_log_lock);
+    g_sink = sink;
+}
+void log_set_sink_flush(void (*fn)()) { g_sink_flush = fn; }
+static void flush_sink() {
+    if (g_sink && g_sink_flush) g_sink_flush();
+}
 
 static void out_char(char c, void*) {
     dev::serial::putc(c);
@@ -42,6 +52,7 @@ void log_set_sink_replay(void (*sink)(char c), uint32_t max_lines) {
     }
     for (; p < g_ring_pos; p++) sink(g_ring[p & (RING - 1)]);
     g_sink = sink;
+    flush_sink();
 }
 
 uint64_t log_read(uint64_t from, char* buf, uint64_t n, uint64_t* next) {
@@ -58,12 +69,15 @@ uint64_t log_read(uint64_t from, char* buf, uint64_t n, uint64_t* next) {
 int vkprintf(const char* fmt, va_list ap) {
     if (g_panicking) return mos_vformat(out_char, nullptr, fmt, ap);
     IrqLockGuard g(g_log_lock);
-    return mos_vformat(out_char, nullptr, fmt, ap);
+    int n = mos_vformat(out_char, nullptr, fmt, ap);
+    flush_sink();
+    return n;
 }
 
 void console_write(const char* s, size_t n) {
     IrqLockGuard g(g_log_lock);
     for (size_t i = 0; i < n; i++) out_char(s[i], nullptr);
+    flush_sink();
 }
 
 int kprintf(const char* fmt, ...) {

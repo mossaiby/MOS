@@ -66,6 +66,9 @@ static int g_fb_pitch;             /* pixels */
 static uint32_t* g_back;
 static int g_w, g_h;
 static mgui_font* g_title_font;
+static int g_hwcursor;             /* the display draws the pointer */
+static int g_cursor_moved;
+static int g_needs_flush;          /* the display shows changed pixels only when told */
 static rect g_damage[MAX_DAMAGE];
 static int g_ndamage;
 
@@ -284,9 +287,26 @@ static const char* const k_cursor[19] = {
     "X.....X     ", "X......X    ", "X.......X   ", "X........X  ", "X.........X ", "X......XXXXX",
     "X...X..X    ", "X..XX..X    ", "X.X  X..X   ", "XX   X..X   ", "X     X..X  ", "      X..X  ",
     "       XX   "};
-static rect cursor_rect(void) { rect r = {g_mx, g_my, g_mx + 12, g_my + 19}; return r; }
+static rect cursor_rect(void) {
+    rect r = {g_mx, g_my, g_mx + 12, g_my + 19};
+    if (g_hwcursor) r.x1 = r.x0;   /* nothing to repaint */
+    return r;
+}
+
+/* Hand the pointer to the display hardware, if it has a cursor plane. */
+static void hwcursor_init(void) {
+    static uint32_t img[MOS_CURSOR_SIZE * MOS_CURSOR_SIZE];
+    for (int r = 0; r < 19; r++)
+        for (int c = 0; c < 12; c++) {
+            char ch = k_cursor[r][c];
+            img[r * MOS_CURSOR_SIZE + c] = ch == 'X' ? 0xFF000000u : ch == '.' ? 0xFFFFFFFFu : 0;
+        }
+    g_hwcursor = mos_display_cursor(MOS_CURSOR_SET, (long)(uintptr_t)img, 0, 0) == 0;
+    if (g_hwcursor) mos_display_cursor(MOS_CURSOR_MOVE, g_mx, g_my, 0);
+}
 
 static void draw_cursor(rect clip) {
+    if (g_hwcursor) return;
     for (int r = 0; r < 19; r++)
         for (int c = 0; c < 12; c++) {
             char ch = k_cursor[r][c];
@@ -421,7 +441,7 @@ static void handle_mouse(const mos_kmsg_mouse* in) {
     if (g_my >= g_h) g_my = g_h - 1;
     g_mods = in->mods;
     int moved = g_mx != ox || g_my != oy;
-    if (moved) { damage(old_cursor); damage(cursor_rect()); }
+    if (moved) { damage(old_cursor); damage(cursor_rect()); g_cursor_moved = 1; }
     uint32_t pressed = in->buttons & ~g_buttons, released = g_buttons & ~in->buttons;
     g_buttons = in->buttons;
     int hit;
@@ -810,12 +830,77 @@ static void client_exited(int pid) {
     if (c) c->pid = c->port = 0;
 }
 
+/* A new screen size (the `display` tool, or the host window was resized). Windows keep
+ * their places where they still fit; maximised ones, the desktop and the panels follow. */
+static void change_mode(uint32_t nw, uint32_t nh) {
+    mos_map_info fb;
+    memset(&fb, 0, sizeof fb);
+    int r = mos_display_set_mode(nw, nh, &fb);
+    if (fb.addr) {   /* the old mapping is gone either way */
+        g_fb = (uint32_t*)(uintptr_t)fb.addr;
+        g_fb_pitch = (int)(fb.pitch / 4);
+    }
+    if (r < 0 || !fb.addr || ((int)fb.width == g_w && (int)fb.height == g_h)) {
+        rect all = {0, 0, g_w, g_h};
+        damage(all);
+        return;
+    }
+    uint32_t* back = (uint32_t*)malloc((size_t)fb.width * fb.height * 4);
+    if (!back) { perror("compositor: back buffer"); return; }
+    free(g_back);
+    g_back = back;
+    int ow = g_w, oh = g_h;
+    g_w = (int)fb.width;
+    g_h = (int)fb.height;
+    for (int i = 0; i < g_nwin; i++) {
+        window* w = g_z[i];
+        if (w->flags & MOS_WIN_DESKTOP) {
+            w->x = w->y = 0;
+            send_resize(w, g_w, g_h);
+        } else if (w->flags & MOS_WIN_PANEL) {
+            if (w->y > oh / 2) w->y = g_h - w->h;
+            send_resize(w, g_w, w->h);
+        }
+    }
+    int panel_h = 0;
+    for (int i = 0; i < g_nwin; i++)
+        if ((g_z[i]->flags & MOS_WIN_PANEL) && g_z[i]->y > g_h / 2) panel_h = g_h - g_z[i]->y;
+    for (int i = 0; i < g_nwin; i++) {
+        window* w = g_z[i];
+        if (w->flags & (MOS_WIN_DESKTOP | MOS_WIN_PANEL)) continue;
+        if (w->maximized) {
+            send_resize(w, g_w - 2 * BORDER, g_h - panel_h - TITLE - 2 * BORDER);
+            continue;
+        }
+        if (w->x + 40 > g_w) w->x = g_w - 40 > BORDER ? g_w - 40 : BORDER;
+        if (w->y + 8 > g_h - panel_h) w->y = g_h - panel_h - 8 > TITLE + BORDER ? g_h - panel_h - 8 : TITLE + BORDER;
+        if (w->w > g_w || w->h > g_h) {
+            int cw = w->w > g_w - 2 * BORDER ? g_w - 2 * BORDER : w->w;
+            int ch = w->h > g_h - panel_h - TITLE - 2 * BORDER ? g_h - panel_h - TITLE - 2 * BORDER : w->h;
+            w->x = BORDER;
+            w->y = TITLE + BORDER;
+            send_resize(w, cw, ch);
+        }
+    }
+    g_mx = g_mx * g_w / ow;
+    g_my = g_my * g_h / oh;
+    g_cursor_moved = 1;
+    rect all = {0, 0, g_w, g_h};
+    g_ndamage = 0;
+    damage(all);
+    printf("compositor: %dx%d\n", g_w, g_h);
+}
+
 static void handle_message(const void* buf, int len, int sender) {
     if (sender == 0) { /* kernel: input and process exits */
         uint32_t type = *(const uint32_t*)buf;
         if (type == MOS_KMSG_KEY && len >= (int)sizeof(mos_kmsg_key)) handle_key((const mos_kmsg_key*)buf);
         else if (type == MOS_KMSG_MOUSE && len >= (int)sizeof(mos_kmsg_mouse)) handle_mouse((const mos_kmsg_mouse*)buf);
         else if (type == MOS_KMSG_PROC_EXIT) client_exited(((const mos_kmsg_exit*)buf)->pid);
+        else if (type == MOS_KMSG_DISPLAY && len >= (int)sizeof(mos_kmsg_display)) {
+            const mos_kmsg_display* d = (const mos_kmsg_display*)buf;
+            change_mode(d->width, d->height);
+        }
         return;
     }
     if (len >= (int)offsetof(mos_cmsg, params)) {
@@ -847,14 +932,32 @@ int main(void) {
     g_title_font = mgui_font_ui_bold();
     g_mx = g_w / 2;
     g_my = g_h / 2;
+    mos_display_info di;
+    if (mos_display_get_info(&di) == 0) {
+        g_needs_flush = (di.flags & MOS_DISPLAY_FLUSH) != 0;
+        if (di.flags & MOS_DISPLAY_HW_CURSOR) hwcursor_init();
+    }
     rect all = {0, 0, g_w, g_h};
     damage(all);
-    printf("compositor: %dx%d, port %d, %s titles\n", g_w, g_h, port, g_title_font ? "TrueType" : "bitmap");
+    printf("compositor: %dx%d, port %d, %s titles%s\n", g_w, g_h, port, g_title_font ? "TrueType" : "bitmap",
+           g_hwcursor ? ", hardware cursor" : "");
     static uint8_t buf[MOS_PORT_MSG_MAX];
     for (;;) {
         for (int i = 0; i < g_ndamage; i++) compose(g_damage[i]);
         for (int i = 0; i < g_ndamage; i++) present(g_damage[i]);
+        if (g_needs_flush && g_ndamage) {
+            mos_rect fr[MAX_DAMAGE];
+            for (int i = 0; i < g_ndamage; i++) {
+                fr[i].x = g_damage[i].x0;
+                fr[i].y = g_damage[i].y0;
+                fr[i].w = (uint32_t)(g_damage[i].x1 - g_damage[i].x0);
+                fr[i].h = (uint32_t)(g_damage[i].y1 - g_damage[i].y0);
+            }
+            mos_display_flush(fr, g_ndamage);
+        }
         g_ndamage = 0;
+        if (g_hwcursor && g_cursor_moved) mos_display_cursor(MOS_CURSOR_MOVE, g_mx, g_my, 0);
+        g_cursor_moved = 0;
         mos_port_msg_info info;
         int n = mos_port_recv(port, buf, sizeof buf, 0, &info); /* wait for work */
         while (n >= 0) {

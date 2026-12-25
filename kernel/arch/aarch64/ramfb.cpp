@@ -7,6 +7,7 @@
 #include "arch/aarch64/fdt.h"
 #include "arch/aarch64/platform.h"
 #include "mm/mm.h"
+#include "drivers/display.h"
 #include "mos_common.h"
 
 namespace arch {
@@ -26,6 +27,10 @@ struct [[gnu::packed]] RamfbCfg {
 };
 
 volatile uint8_t* g_fw;
+uint64_t g_fw_phys;      // fw_cfg registers, for the runtime mapping
+uint16_t g_key;          // "etc/ramfb"
+uint64_t g_buf_phys;     // the buffer from mode changes (the boot one is never freed)
+size_t g_buf_pages;
 
 uint16_t be16(uint16_t v) { return __builtin_bswap16(v); }
 uint32_t be32(uint32_t v) { return __builtin_bswap32(v); }
@@ -114,6 +119,42 @@ bool ramfb_boot_info(mos_bootinfo* bi) {
     bi->fb_height = h;
     bi->fb_pitch = stride;
     bi->fb_bpp = 32;
+    g_fw_phys = base;
+    g_key = key;
+    return true;
+}
+
+bool ramfb_present() { return g_key != 0; }
+
+// A new buffer of the new size, announced like the first one. QEMU (and OVMF's ramfb driver,
+// which changes modes the same way) take a new RAMFBCfg at any time.
+bool ramfb_set_mode(uint32_t w, uint32_t h, dev::display::Mode* out) {
+    if (!g_key) return false;
+    g_fw = (volatile uint8_t*)mm::map_mmio(g_fw_phys, 0x1000);
+    uint32_t stride = w * 4;
+    size_t pages = mm::align_up((uint64_t)stride * h, mm::PAGE_SIZE) / mm::PAGE_SIZE;
+    uint64_t fb = mm::alloc_pages(pages);
+    if (!fb) return false;
+    static RamfbCfg cfg;
+    cfg.addr = be64(fb);
+    cfg.fourcc = be32(0x34325258);
+    cfg.flags = 0;
+    cfg.width = be32(w);
+    cfg.height = be32(h);
+    cfg.stride = be32(stride);
+    if (!dma_write(g_key, &cfg, sizeof cfg)) {
+        mm::free_pages(fb, pages);
+        return false;
+    }
+    if (g_buf_phys) mm::free_pages(g_buf_phys, g_buf_pages);
+    g_buf_phys = fb;
+    g_buf_pages = pages;
+    out->phys = fb;
+    out->width = w;
+    out->height = h;
+    out->pitch = stride;
+    out->cache_bits = 0;   // ordinary RAM, like the kernel's direct map of it
+    out->kernel = mm::phys_to_virt<uint32_t>(fb);
     return true;
 }
 

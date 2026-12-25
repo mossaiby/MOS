@@ -9,6 +9,8 @@ namespace kern {
 void log_init();
 // Optional extra sink (e.g. the graphical console); called for every character.
 void log_set_sink(void (*sink)(char c));
+// Called after each write to the sink (displays that need changed pixels pushed out).
+void log_set_sink_flush(void (*fn)());
 // Attach a sink after feeding it the last max_lines lines of the log ring (atomically, so no
 // output is lost or doubled in between).
 void log_set_sink_replay(void (*sink)(char c), uint32_t max_lines);

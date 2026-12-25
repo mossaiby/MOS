@@ -2,6 +2,8 @@
 #include "drivers/devices.h"
 #include "arch/arch.h"
 #include "drivers/block.h"
+#include "drivers/display.h"
+#include "gui/fbcon.h"
 #include "drivers/pci.h"
 #include "drivers/usb.h"
 #include "drivers/virtio.h"
@@ -21,6 +23,7 @@ void probe_storage() {
 
 void probe_late() {
     pci::enumerate();
+    if (display::probe()) gui::fbcon_display_changed();   // a better display driver
     arch::probe_late();        // platform input (PC PS/2)
     virtio_input_init();
     usb::init();

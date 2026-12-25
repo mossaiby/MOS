@@ -35,6 +35,10 @@ int proc_watch(proc::Process* p, int port);
 void screen_size(uint32_t* w, uint32_t* h);
 uint32_t screen_pixel(uint32_t x, uint32_t y);   // tests: read the framebuffer
 int display_owner();                             // pid owning the framebuffer, 0 = none
+int display_set_mode(proc::Process* p, uint32_t w, uint32_t h, mos_map_info* out);
+int display_flush(proc::Process* p, const mos_rect* r, int n);
+bool display_owned();   // a process (the compositor) holds the framebuffer
+int display_cursor(proc::Process* p, int op, const uint32_t* image, int a, int b);
 
 // Process teardown: ports, mappings, handles, framebuffer/input ownership. Also used by
 // exec for the old image (exiting = false keeps ports and handles, drops mappings).

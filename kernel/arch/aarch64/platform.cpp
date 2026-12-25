@@ -1,4 +1,5 @@
 // Board detection and the board-specific pieces of boot (console, boot info).
+#include "drivers/display.h"
 #include "arch/aarch64/platform.h"
 #include "arch/aarch64/fdt.h"
 #include "arch/arch.h"
@@ -60,6 +61,19 @@ void platform_detect() {
 }
 
 void rpi_boot_info(mos_bootinfo* bi);
+bool rpi_set_mode(uint32_t w, uint32_t h, dev::display::Mode* out);
+bool ramfb_present();
+bool ramfb_set_mode(uint32_t w, uint32_t h, dev::display::Mode* out);
+
+const char* firmware_display_name() {
+    if (g_board == Board::RaspberryPi3) return "rpi";
+    return ramfb_present() ? "ramfb" : nullptr;
+}
+
+bool firmware_set_mode(uint32_t w, uint32_t h, dev::display::Mode* out) {
+    if (g_board == Board::RaspberryPi3) return rpi_set_mode(w, h, out);
+    return ramfb_set_mode(w, h, out);
+}
 
 void platform_boot_info(mos_bootinfo* bi) {
     bi->font_addr = (uint64_t)mos_font8x16;

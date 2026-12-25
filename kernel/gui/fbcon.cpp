@@ -4,6 +4,7 @@
 #include "core/kernel.h"
 #include "core/log.h"
 #include "mm/mm.h"
+#include "drivers/display.h"
 #include "mos_common.h"
 
 namespace gui {
@@ -12,6 +13,8 @@ static uint32_t* g_fb;
 static uint32_t g_w, g_h, g_pitch; // pitch in pixels
 static uint32_t g_cols, g_rows, g_cx, g_cy;
 static bool g_enabled;
+static bool g_fb_seen;   // the console has had a screen (an owner may have it now)
+static uint32_t g_dirty0 = ~0u, g_dirty1;   // pixel rows changed since the last flush
 static constexpr uint32_t DEF_FG = 0xD0D0D0, BG = 0x101828;
 static constexpr uint8_t DEF_FGI = 16;  // colour index: 0..15 ANSI, 16 default
 static uint8_t g_fgi = DEF_FGI;
@@ -33,6 +36,8 @@ static void draw_cell(uint32_t col, uint32_t row, uint16_t cell) {
     const uint8_t* g = &kern::g_font[(cell & 0xFF) * 16];
     uint32_t fg = colour((uint8_t)(cell >> 8));
     uint32_t* p = g_fb + row * 16 * g_pitch + col * 8;
+    if (row * 16 < g_dirty0) g_dirty0 = row * 16;
+    if (row * 16 + 16 > g_dirty1) g_dirty1 = row * 16 + 16;
     for (int y = 0; y < 16; y++) {
         uint8_t bits = g[y];
         for (int x = 0; x < 8; x++) p[x] = (bits & (0x80 >> x)) ? fg : BG;
@@ -51,6 +56,8 @@ static void put_cell(uint32_t col, uint32_t row, uint16_t cell) {
 static void draw_glyph(uint32_t col, uint32_t row, unsigned char c) { put_cell(col, row, (uint16_t)(c | g_fgi << 8)); }
 
 static void fill_rows(uint32_t r0, uint32_t r1) {
+    if (r0 * 16 < g_dirty0) g_dirty0 = r0 * 16;
+    if (r1 * 16 > g_dirty1) g_dirty1 = r1 * 16 < g_h ? r1 * 16 : g_h;
     for (uint32_t y = r0 * 16; y < r1 * 16 && y < g_h; y++)
         for (uint32_t x = 0; x < g_w; x++) g_fb[y * g_pitch + x] = BG;
     for (uint32_t i = r0 * g_cols; i < r1 * g_cols; i++) g_cells[i] = BLANK;
@@ -129,21 +136,59 @@ static void putc(char c) {
     }
 }
 
-void fbcon_init() {
-    auto& bi = kern::g_bootinfo;
-    if (!bi.fb_addr || bi.fb_bpp != 32) return;
-    g_fb = (uint32_t*)mm::map_framebuffer(bi.fb_addr, (uint64_t)bi.fb_pitch * bi.fb_height);
-    g_w = bi.fb_width;
-    g_h = bi.fb_height;
-    g_pitch = bi.fb_pitch / 4;
+static void flush() {
+    if (!g_enabled || g_dirty0 >= g_dirty1) return;
+    dev::display::flush(0, g_dirty0, g_w, g_dirty1 - g_dirty0);
+    g_dirty0 = ~0u;
+    g_dirty1 = 0;
+}
+
+// Take the display's current mode; false if there is no screen.
+static bool attach() {
+    if (!dev::display::present()) return false;
+    auto& m = dev::display::mode();
+    g_fb = m.kernel;
+    g_w = m.width;
+    g_h = m.height;
+    g_pitch = m.pitch / 4;
     g_cols = g_w / 8;
     g_rows = g_h / 16;
     if (g_cols * g_rows > MAX_CELLS) g_rows = MAX_CELLS / g_cols; // larger than 4K: use the top part
+    if (g_cy >= g_rows) g_cy = g_rows - 1;
+    return true;
+}
+
+void fbcon_init() {
+    dev::display::init_firmware();
+    if (!attach()) return;
     for (uint32_t y = 0; y < g_h; y++)
         for (uint32_t x = 0; x < g_w; x++) g_fb[y * g_pitch + x] = BG;
     for (uint32_t i = 0; i < g_cols * g_rows; i++) g_cells[i] = BLANK;
     g_enabled = true;
+    g_fb_seen = true;
+    kern::log_set_sink_flush(flush);
     kern::log_set_sink(putc);
+}
+
+static bool g_was_enabled;   // across fbcon_display_changing .. changed
+
+void fbcon_display_changing() {
+    g_was_enabled |= g_enabled;
+    kern::log_set_sink(nullptr);   // under the log lock: no character is being drawn after this
+    g_enabled = false;
+}
+
+void fbcon_display_changed() {
+    bool was = g_enabled || g_was_enabled;
+    g_was_enabled = false;
+    kern::log_set_sink(nullptr);
+    g_enabled = false;
+    if (!attach()) return;
+    kern::log_set_sink_flush(flush);
+    // Off while a compositor owns the screen; on (or now, if the machine booted without a
+    // firmware framebuffer) otherwise.
+    if (was || !g_fb_seen) fbcon_resume();
+    g_fb_seen = true;
 }
 
 void fbcon_disable() {

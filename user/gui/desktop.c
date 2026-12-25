@@ -464,6 +464,22 @@ int main(void) {
             last_clock = now;
         }
         if (r <= 0) continue;
+        if (ev.type == MOS_EV_RESIZE && (ev.wid == g_desk->wid || ev.wid == g_panel->wid)) {
+            /* the screen changed size */
+            close_menu();
+            if (ev.wid == g_desk->wid) {
+                g_sw = (int)ev.w;
+                g_sh = (int)ev.h;
+                if (mgui_resize(g_desk, g_sw, g_sh) == 0) {
+                    g_wp_loaded[0] = 0;   /* scale it again */
+                    load_wallpaper();
+                    draw_desktop();
+                }
+            } else if (mgui_resize(g_panel, (int)ev.w, (int)ev.h) == 0) {
+                draw_panel();
+            }
+            continue;
+        }
         if (ev.wid == g_desk->wid && ev.type == MOS_EV_MOUSE_DOWN) {
             close_menu();
             int i = icon_at(ev.x, ev.y);

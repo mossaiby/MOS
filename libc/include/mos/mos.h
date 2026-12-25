@@ -39,6 +39,13 @@ int mos_shm_unmap(void* addr);
 int mos_shm_grant(int shm, int pid);
 int mos_shm_release(int shm);
 int mos_fb_acquire(mos_map_info* info);
+/* Display driver: mode list, resolution changes, flushes and the hardware cursor (mos/ipc.h). */
+int mos_display_get_info(mos_display_info* info);
+/* Root. The screen's owner (the compositor) gets its new mapping in *info, the old one is gone;
+   anyone else asks the owner to change it (returns 1). */
+int mos_display_set_mode(unsigned w, unsigned h, mos_map_info* info);
+int mos_display_flush(const mos_rect* rects, int n);
+int mos_display_cursor(int op, long a, long b, long c);
 int mos_input_attach(int port);
 int mos_proc_watch(int port);
 /* CPU affinity of a thread of this process (tid 0 = caller); bit n = CPU n */

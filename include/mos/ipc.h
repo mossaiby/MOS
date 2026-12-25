@@ -35,6 +35,7 @@ typedef struct {
 #define MOS_KMSG_KEY        0x4B4D0001u
 #define MOS_KMSG_MOUSE      0x4B4D0002u
 #define MOS_KMSG_PROC_EXIT  0x4B4D0003u
+#define MOS_KMSG_DISPLAY    0x4B4D0004u   /* a new display mode was asked for: mos_display_set_mode */
 
 typedef struct {
     uint32_t type;           /* MOS_KMSG_KEY */
@@ -58,5 +59,38 @@ typedef struct {
     uint32_t type;           /* MOS_KMSG_PROC_EXIT */
     int32_t pid;
 } mos_kmsg_exit;
+
+typedef struct {
+    uint32_t type;           /* MOS_KMSG_DISPLAY */
+    uint32_t width, height;  /* the mode asked for (by `display`, or the host window's new size) */
+} mos_kmsg_display;
+
+/* Display driver (SYS_DISPLAY_*). */
+#define MOS_DISPLAY_MAX_MODES 32
+#define MOS_DISPLAY_HW_CURSOR 1u   /* the hardware draws the mouse pointer (SYS_DISPLAY_CURSOR) */
+#define MOS_DISPLAY_FLUSH     2u   /* changed pixels reach the screen only through SYS_DISPLAY_FLUSH */
+#define MOS_DISPLAY_MODESET   4u   /* the resolution can be changed */
+#define MOS_CURSOR_SIZE 64         /* hardware cursor images: 64x64 ARGB, alpha in the top byte */
+#define MOS_CURSOR_SET  0          /* SYS_DISPLAY_CURSOR(op, const uint32_t* image, hot_x, hot_y) */
+#define MOS_CURSOR_MOVE 1          /* (op, x, y) */
+#define MOS_CURSOR_HIDE 2          /* (op) */
+
+typedef struct {
+    uint16_t width, height;
+} mos_display_mode;
+
+typedef struct {
+    char driver[16];             /* "virtio-gpu", "bochs", "ramfb", "rpi", "gop", "vbe" */
+    uint32_t width, height, pitch;
+    uint32_t flags;              /* MOS_DISPLAY_* */
+    uint32_t preferred_w, preferred_h;   /* the monitor's or host window's size; 0 if unknown */
+    uint32_t nmodes;
+    mos_display_mode modes[MOS_DISPLAY_MAX_MODES];
+} mos_display_info;
+
+typedef struct {
+    int32_t x, y;
+    uint32_t w, h;
+} mos_rect;
 
 #endif

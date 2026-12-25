@@ -251,6 +251,10 @@ int mos_shm_unmap(void* addr) { return (int)R(mos_syscall1(SYS_SHM_UNMAP, addr))
 int mos_shm_grant(int shm, int pid) { return (int)R(mos_syscall2(SYS_SHM_GRANT, shm, pid)); }
 int mos_shm_release(int shm) { return (int)R(mos_syscall1(SYS_SHM_RELEASE, shm)); }
 int mos_fb_acquire(mos_map_info* info) { return (int)R(mos_syscall1(SYS_FB_ACQUIRE, info)); }
+int mos_display_get_info(mos_display_info* info) { return (int)R(mos_syscall1(SYS_DISPLAY_INFO, info)); }
+int mos_display_set_mode(unsigned w, unsigned h, mos_map_info* info) { return (int)R(mos_syscall3(SYS_DISPLAY_SET_MODE, w, h, info)); }
+int mos_display_flush(const mos_rect* rects, int n) { return (int)R(mos_syscall2(SYS_DISPLAY_FLUSH, rects, n)); }
+int mos_display_cursor(int op, long a, long b, long c) { return (int)R(mos_syscall4(SYS_DISPLAY_CURSOR, op, a, b, c)); }
 int mos_input_attach(int port) { return (int)R(mos_syscall1(SYS_INPUT_ATTACH, port)); }
 int mos_proc_watch(int port) { return (int)R(mos_syscall1(SYS_PROC_WATCH, port)); }
 int mos_set_affinity(int tid, unsigned long mask) { return (int)R(mos_syscall2(SYS_SET_AFFINITY, tid, mask)); }

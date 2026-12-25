@@ -14,7 +14,7 @@ devices to device-independent layers:
 | block (`drivers/block.h`) | `read/write(lba, count, buf)`, MBR partitions | ATA (PIO + bus-master DMA), AHCI, virtio-blk |
 | input (`drivers/input.h`) | `key(...)`, `mouse_relative/absolute(...)` | PS/2, USB HID (UHCI, xHCI) |
 | network (`net/net.h`) | `NetIf::transmit`, optional `NetIf::poll`, `net::receive()` | e1000, e1000e (Linux-derived), virtio-net |
-| display | framebuffer descriptor from the boot protocol | VBE (bootloader) |
+| display (`drivers/display.h`) | `set_mode(w, h)`, optional `flush`, optional hardware cursor; one linear 32 bpp mode | Bochs dispi, virtio-gpu, firmware framebuffer (GOP, VBE, ramfb, Pi mailbox) |
 | bus | `dev::pci` enumeration, BARs, bus mastering, capability list, shared INTx (`register_irq`) | PCI |
 | VirtIO (`drivers/virtio.h`) | modern PCI transport, feature negotiation, split virtqueues | virtio-blk, virtio-net |
 
@@ -50,6 +50,30 @@ and several devices may share one line through `dev::pci::register_irq`.
 All disk drivers are probed after PCI enumeration and before the root mount; the first
 partition of type 0x4D on any of them becomes `/`. Tested machines: QEMU `pc` with IDE,
 virtio-blk or a PCI AHCI controller, and QEMU `q35` (ICH9 built-in AHCI).
+
+### Display
+
+`init_firmware()` takes the framebuffer the loader or firmware left (boot protocol) as the
+first driver, so the console works from the start. After PCI enumeration `probe()` looks
+for a device it can program and hands the screen over:
+
+- **Bochs dispi** (`display_bochs.cpp`, PCI 1234:1111: QEMU std VGA and bochs-display):
+  registers through the MMIO BAR, video memory in BAR0. It takes over when the firmware
+  framebuffer lies in its BAR0, or when no other driver claims the screen (bochs-display
+  next to ramfb on AArch64). Modes up to 2560x1600, as far as video memory allows.
+- **virtio-gpu** (`display_virtio_gpu.cpp`): a 2D resource backed by guest memory,
+  scanout 0; changed rectangles are copied to the host and shown on `flush`. A 64x64
+  cursor resource on the cursor queue is the hardware mouse pointer. The starting size is
+  the host's preferred one; a display-change event (the host window resized) asks the
+  compositor for a new mode (not yet tested). Tested on x86 with `-vga virtio`; on AArch64
+  the tests boot `virtio-gpu-device` (virtio-mmio) when QEMU has its virtio-gpu module,
+  which `scripts/toolchain.sh` fetches (`qemu-system-common`).
+- **Firmware framebuffers**: fixed size on x86 (GOP, VBE); on AArch64 QEMU ramfb is
+  re-programmed through fw_cfg and the Raspberry Pi through the mailbox.
+
+Mode changes go through the compositor while it holds the screen (`MOS_KMSG_DISPLAY`), so
+it can unmap the old framebuffer, take the new mapping and lay the desktop out again.
+Otherwise the kernel console is redrawn in the new mode.
 
 ## USB (`kernel/drivers/usb/`)
 

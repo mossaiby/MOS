@@ -133,7 +133,13 @@
 #define SYS_PTRACE        122  /* (MOS_PTRACE_*, pid, addr, data): debugging, see below */
 #define SYS_MPROTECT      123  /* (addr, len, MOS_PROT_*): change an mmap range's protection */
 #define SYS_MADVISE       124  /* (addr, len, MOS_MADV_*) */
-#define SYS_COUNT         128
+#define SYS_DISPLAY_INFO  125  /* (mos_display_info*): driver, mode, modes */
+#define SYS_DISPLAY_SET_MODE 126 /* (w, h, mos_map_info*): root. The framebuffer's owner gets its new
+                                    mapping in *info (the old one is gone); anyone else: the owner is
+                                    sent MOS_KMSG_DISPLAY and 1 is returned */
+#define SYS_DISPLAY_FLUSH 127  /* (const mos_rect*, n): owner; show these changed areas */
+#define SYS_DISPLAY_CURSOR 128 /* (MOS_CURSOR_*, a, b, c): owner; hardware mouse pointer */
+#define SYS_COUNT         136
 
 /* error codes (returned negated) */
 #define MOS_EPERM    1

@@ -26,6 +26,15 @@ documented limitations; **planned** = not implemented.
 | 16 Memory 2 | demand paging: `mmap` memory reserved as regions and filled on first touch (zeros, or file pages read lazily), several threads faulting on one page get one frame, `MAP_POPULATE`, no reservation beyond all memory for private mappings; `mprotect` (read-only, `PROT_NONE`, executable for generated code, region splits, `EACCES` on read-only shared files); `madvise`/`posix_madvise` (`WILLNEED`, `DONTNEED`); `/proc/<pid>/maps` lists each region with its present pages; `ptrace` reads untouched pages | done on every platform; next: swap, shared page cache for `MAP_SHARED` |
 | 17 Usability | shell: `&&` and `\|\|` lists, wildcards (`*`, `?`, `[...]`, sorted, dot files only by `.`), `$(command)` substitution (split into words unless quoted, skipped with its pipeline), `true`/`false`/`:`; libc `glob`, `globfree`, `fnmatch`; terminal text selection with copy (Ctrl+Shift+C) and paste, paste into the editor's and file manager's fields (`mgui_clipboard_paste_line`), `clip` for the clipboard from the shell, the clipboard emptied at logout | done |
 | 18 Accounts and terminal size | `useradd` (`-m`, `-d`, `-s`, `-g`, `-G`, `-c`, `-u`; next free id from 1000; no password until `passwd`), `userdel` (`-r` removes the home directory; group memberships dropped), `groupadd` (`-g`), `groupdel` (not a primary group); `/etc/passwd`, `/etc/group` and `/etc/shadow` rewritten through a temporary file with their modes kept; the terminal window sets its pseudo-terminal's size and updates it on resize (SIGWINCH), so `stty size`, `edit` and `more` fit the window | done |
+| 19 Display drivers | a display layer in the kernel with mode setting: the Bochs/QEMU "dispi" interface (std VGA, bochs-display), virtio-gpu (2D resources, flushed updates, hardware cursor plane, the host's preferred size), mode changes for the firmware framebuffers on AArch64 (QEMU ramfb, the Raspberry Pi mailbox); `video=WxH` on the kernel command line; system calls for display information, mode setting, flushing and the cursor; the compositor flushes its damage, uses the hardware cursor and follows a mode change (windows, desktop, panel and wallpaper re-laid out); `display` to list and set modes | done on every platform |
+| 20 Compositor alpha blending | per-pixel alpha for windows (shadows, translucent menus and panel) | planned |
+| 21 Security 2 | login lock-out after repeated failures; per-file ACLs on MOSFS (`getfacl`, `setfacl`) | planned |
+| 22 Kernel 2 | per-CPU scheduler locks; position-independent kernel with KASLR | planned |
+| 23 Memory and storage 3 | coherent `MAP_SHARED` (one page cache shared by mappings and `read`/`write`); MOSFS read-ahead and extents | planned |
+| 24 Networking 4 | TCP selective acknowledgements (SACK) and window scaling | planned |
+| 25 USB 2 | hot-plug (attach and detach while running); EHCI | planned |
+| 26 Tools 2 | `make -j` (parallel jobs) | planned |
+| 27 C++ on MOS | a cross-built GCC (`cc1plus`, libstdc++, binutils) running on MOS; see the assessment below | planned |
 
 ## Definition-of-success checklist
 
@@ -57,7 +66,7 @@ documented limitations; **planned** = not implemented.
   per-user quotas); default passwords must be changed; SMEP/SMAP when the CPU has
   them; ASLR for stack, mmap and thread stacks but not for the (static) program image.
 - Storage: up to 8 requests in flight on virtio-blk and AHCI (NCQ), one per IDE channel; zero-copy DMA with bounce-buffer fallback; the MOSFS cache still issues its I/O synchronously from one thread at a time (no read-ahead); metadata journal with ordered data, 5 s write-back; `fsync` checkpoints the whole volume (no per-file flush).
-- GUI: user-space compositor without alpha blending or hardware cursor; TrueType without hinting/kerning; libmosgui single-threaded.
+- GUI: user-space compositor without alpha blending; display drivers for QEMU's std VGA/bochs-display and virtio-gpu (2D only, no 3D acceleration) and the firmware framebuffers, no drivers for real GPUs (Intel, AMD, NVIDIA), one screen; TrueType without hinting/kerning; libmosgui single-threaded.
 - USB: UHCI and xHCI (several controllers) with hubs; HID and mass storage (bulk-only, xHCI only); no hot-plug, polling, no EHCI.
 - Network: e1000e without offloads/jumbo frames; TCP without SACK, window scaling or path MTU discovery; IPv6 without extension headers other than Fragment; Unix sockets report peer credentials (`SO_PEERCRED`) but do not pass them as messages (`SCM_CREDENTIALS`); `EPOLLET` approximate.
 - Memory: `MAP_SHARED` pages reach the file only at `msync`/`munmap`/exit (two processes share a file's data only through the file) and a `fork` child gets a private copy of a shared mapping; no swap; the OOM killer acts on page faults (system calls get `ENOMEM`); `madvise` read-ahead hints do nothing.

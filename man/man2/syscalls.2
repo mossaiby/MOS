@@ -171,6 +171,15 @@ SYSTEM CALLS
                         process
        45  SCREEN_INFO  (mos_screen_info*): framebuffer size
        46  GET_FONT     (buf, 4096): the built-in 8x16 font
+      125  DISPLAY_INFO (mos_display_info*): driver, mode, flags and the
+                        modes it can set
+      126  DISPLAY_SET_MODE (width, height, mos_map_info* or 0): root
+                        only; the framebuffer holder gets its new mapping,
+                        others get 1 while the compositor changes it
+      127  DISPLAY_FLUSH (const mos_rect*, n <= 32): show changed pixels
+                        on displays with MOS_DISPLAY_FLUSH
+      128  DISPLAY_CURSOR (MOS_CURSOR_SET|MOVE|HIDE, a, b, c): the
+                        hardware pointer (SET: 64x64 ARGB image, hot x, y)
 
    System
        27  UPTIME_MS    () -> milliseconds since boot

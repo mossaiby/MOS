@@ -1,0 +1,39 @@
+NAME
+       display - show or change the screen resolution
+
+SYNOPSIS
+       display
+       display -l
+       display -s WIDTHxHEIGHT
+
+DESCRIPTION
+       Without options display prints the display driver, the current
+       mode, what the driver can do and the modes it can set:
+
+         driver     bochs (QEMU std VGA, bochs-display), virtio-gpu,
+                    ramfb, rpi (the VideoCore firmware), or gop, vbe, fb
+                    for a firmware framebuffer that cannot change
+         features   mode setting; hardware-cursor (the pointer is a
+                    hardware plane); flushed (changed pixels are copied
+                    to the screen on request)
+         preferred  the size the host or monitor asks for, if known
+
+       -l     The modes only, one per line, smallest first.
+
+       -s WIDTHxHEIGHT
+              Change the resolution. Only root may. The width must be a
+              multiple of 8. While the window system runs, the
+              compositor makes the change: windows keep their places
+              where they fit, maximised windows, the desktop and the
+              panel follow the new size, and the wallpaper is scaled
+              again. Without it the text console is redrawn.
+
+       The starting mode can be chosen with video=WIDTHxHEIGHT on the
+       kernel command line (cmdline.txt on the Raspberry Pi).
+
+EXAMPLES
+       display -s 1280x800
+       display -l | grep 1920
+
+SEE ALSO
+       gui(1), mos(3)

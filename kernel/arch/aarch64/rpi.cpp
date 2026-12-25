@@ -13,6 +13,7 @@
 #include "core/log.h"
 #include "core/spinlock.h"
 #include "mm/mm.h"
+#include "drivers/display.h"
 #include "mos_common.h"
 
 namespace arch {
@@ -242,6 +243,32 @@ void rpi_boot_info(mos_bootinfo* bi) {
     bi->fb_height = m[6];
     bi->fb_pitch = m[33];
     bi->fb_bpp = 32;
+}
+
+// A new mode at run time: the firmware gives the old buffer back and allocates one of the
+// new size (the mailbox may move it).
+bool rpi_set_mode(uint32_t w, uint32_t h, dev::display::Mode* out) {
+    alignas(16) uint32_t rel[6] = {6 * 4, 0, 0x48001, 0, 0, 0};   // release buffer
+    rpi_mailbox_property(rel, sizeof rel);
+    alignas(16) uint32_t m[35] = {
+        35 * 4, 0,
+        0x48003, 8, 0, w, h,
+        0x48004, 8, 0, w, h,
+        0x48009, 8, 0, 0, 0,
+        0x48005, 4, 0, 32,
+        0x48006, 4, 0, 1,
+        0x40001, 8, 0, 4096, 0,
+        0x40008, 4, 0, 0,
+        0,
+    };
+    if (!rpi_mailbox_property(m, sizeof m) || m[20] != 32 || !m[28] || !m[33]) return false;
+    out->phys = m[28] & 0x3FFFFFFFu;
+    out->width = m[5];
+    out->height = m[6];
+    out->pitch = m[33];
+    out->cache_bits = mm::framebuffer_cache_bits();
+    out->kernel = (uint32_t*)mm::map_framebuffer(out->phys, (uint64_t)out->pitch * out->height);
+    return out->width == w && out->height == h;
 }
 
 // ---------------------------------------------------------------- GPIO

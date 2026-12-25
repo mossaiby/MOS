@@ -164,8 +164,8 @@ def usb_input_injector(log_path, qmp_path, deadline):
 
 def run_qemu(image, smp, mem, timeout, log_path, extra, results, label, variant=None, cpu="qemu64,+apic"):
     virtio = variant is not None
-    if variant == "virtio":   # VirtIO disk + NIC instead of IDE + e1000 (no USB controller)
-        devices = ["-drive", "file=%s,format=raw,if=virtio" % image,
+    if variant == "virtio":   # VirtIO disk, NIC and GPU instead of IDE, e1000 and std VGA (no USB controller)
+        devices = ["-drive", "file=%s,format=raw,if=virtio" % image, "-vga", "virtio",
                    "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"]
     elif variant == "ahci":   # SATA disk on an ICH9 AHCI controller, no IDE disk
         devices = ["-device", "ahci,id=ahci", "-drive", "id=d0,file=%s,if=none,format=raw" % image,
@@ -288,6 +288,10 @@ def run_qemu(image, smp, mem, timeout, log_path, extra, results, label, variant=
         ok = ok and "[smp] %d CPU(s) online" % BIG_CPUS in log
     if variant == "ramdisk":
         ok = ok and "root file system on rd0" in log
+    if variant == "virtio":
+        ok = ok and "[display] virtio-gpu, 1280x800, flushed, hardware cursor" in log
+    if variant is None:
+        ok = ok and "[display] bochs, 1024x768" in log
     detail = "%.1fs" % dt
     if timed_out:
         detail += ", timeout"
@@ -501,6 +505,12 @@ class Platform:
         self.test_image = os.path.join(self.pout, "mos-test.img")
         self.build_type = build_type
         self.qemu = tool_qemu("qemu-system-" + self.arch)
+        # QEMU from ~/mos-tools loads its display modules (GTK, virtio-gpu) from there
+        moddir = os.path.expanduser("~/mos-tools/root/usr/lib/x86_64-linux-gnu/qemu")
+        tools = bool(self.qemu) and self.qemu.startswith(os.path.expanduser("~/mos-tools/"))
+        self.qemu_env = ["env", "QEMU_MODULE_DIR=" + moddir] if tools and os.path.isdir(moddir) else []
+        # virtio-gpu is a module: scripts/toolchain.sh fetches it (qemu-system-common)
+        self.virtio_gpu = not tools or os.path.exists(os.path.join(moddir, "hw-display-virtio-gpu.so"))
         self.hostfwd = HOSTFWD_PORT + index          # each platform's own host port
         self.slow = {"x86_64-pc": 1, "aarch64-virt": 2, "aarch64-rpi3": 3}.get(name, 2)   # TCG speed
         self.smp = 4 if self.machine == "rpi3" else 2   # the Pi always has 4 cores
@@ -517,20 +527,33 @@ class Platform:
                                "BUILD=" + self.build_type, "image", "test-image"],
                               cwd=ROOT, capture_output=True, text=True)
 
+    def variant(self, name):
+        """VIRT_VARIANTS[name], without the virtio-gpu device when this QEMU lacks it."""
+        devices, nic, expect = self.VIRT_VARIANTS[name]
+        if not self.virtio_gpu and "virtio-gpu-device" in devices:
+            i = devices.index("virtio-gpu-device")
+            devices = devices[:i - 1] + devices[i + 1:]
+            expect = [w for w in expect if "virtio-gpu" not in w]
+        return devices, nic, expect
+
     # aarch64-virt variant boots: the disk, NIC and USB controller on PCIe instead of virtio-mmio
     VIRT_VARIANTS = {
         # AHCI disk (the root), ICH9 AHCI + Intel e1000 + xHCI with a hub, keyboard and tablet,
         # and a blank NVMe disk next to it
         "pcie-ahci": (["-device", "ahci,id=ahci", "-device", "ide-hd,drive=d0,bus=ahci.0",
                        "-device", "qemu-xhci,id=xhci", "-device", "usb-hub,bus=xhci.0,port=1",
-                       "-device", "usb-kbd,bus=xhci.0,port=1.1,id=ukbd", "-device", "usb-tablet,bus=xhci.0,port=2,id=utab"],
-                      "e1000", ["root file system on sda", "USB-INPUT-READY", "nvme0n1: 16 MiB"]),
+                       "-device", "usb-kbd,bus=xhci.0,port=1.1,id=ukbd", "-device", "usb-tablet,bus=xhci.0,port=2,id=utab",
+                       "-device", "virtio-gpu-device"],
+                      "e1000", ["root file system on sda", "USB-INPUT-READY", "nvme0n1: 16 MiB",
+                                "[display] virtio-gpu, 1280x800, flushed, hardware cursor"]),
         # NVMe disk (the root), the Linux-derived e1000e driver, and UHCI (port I/O through the
         # PCIe I/O window) with a hub, keyboard and tablet
         "pcie-nvme": (["-device", "nvme,drive=d0,serial=MOSNVME0",
                        "-device", "piix3-usb-uhci,id=uhci", "-device", "usb-hub,bus=uhci.0,port=1",
-                       "-device", "usb-kbd,bus=uhci.0,port=1.1,id=ukbd", "-device", "usb-tablet,bus=uhci.0,port=2,id=utab"],
-                      "e1000e", ["root file system on nvme0n1", "USB-INPUT-READY", "nvme0: shut down"]),
+                       "-device", "usb-kbd,bus=uhci.0,port=1.1,id=ukbd", "-device", "usb-tablet,bus=uhci.0,port=2,id=utab",
+                       "-device", "bochs-display"],
+                      "e1000e", ["root file system on nvme0n1", "USB-INPUT-READY", "nvme0: shut down",
+                                 "[display] bochs, 1024x768"]),
         # UEFI firmware (AAVMF) runs BOOTAA64.EFI from the image's ESP instead of QEMU loading
         # the kernel; the default virtio-mmio devices
         "uefi": (["-device", "virtio-blk-device,drive=d0",
@@ -565,7 +588,7 @@ class Platform:
             else:
                 cmd += ["-kernel", self.kernel]
             if variant:
-                devices, nic, _ = self.VIRT_VARIANTS[variant]
+                devices, nic, _ = self.variant(variant)
                 cmd += devices
             else:
                 cmd += ["-device", "virtio-blk-device,drive=d0",
@@ -589,7 +612,7 @@ class Platform:
             cmd += ["-nic", "none"]
         if qmp:
             cmd += ["-qmp", "unix:%s,server,nowait" % qmp]
-        return cmd + list(extra)
+        return self.qemu_env + cmd + list(extra)
 
 
 def qmp_command(path, command):
@@ -656,7 +679,7 @@ def run_test_boot(plat, results, smp=4, mem="1024M", variant=None, img=None):
     ok = code == plat.exit_status(0) and "KTEST-DONE" in text and not panic
     missing = []
     if variant:
-        missing = [w for w in plat.VIRT_VARIANTS[variant][2] if w not in text]
+        missing = [w for w in plat.variant(variant)[2] if w not in text]
         ok = ok and not missing
     stages = ", ".join(re.findall(r"KTEST-STAGE (\S+ pass=\d+ fail=\d+)", text))
     detail = "%.1fs, exit %s; %s" % (time.time() - t0, code, stages)
@@ -956,6 +979,13 @@ def run_shell_session(plat, results):
         ("make -f $T/Makefile version", "built with tcc 0.9.28rc"),
         ("make -f $T/Makefile T=. clean; make -n -f $T/Makefile T=.", "ar rcs libcalc.a calc.o"),
         ("make -f $T/Makefile nosuch; echo rc=$?", "No rule to make target 'nosuch'.  Stop.\nrc=2"),
+        # the display driver: its modes, and a mode change the compositor follows
+        ("display", "driver:    %s" % {"pc": "bochs", "virt": "ramfb", "rpi3": "rpi"}.get(plat.machine, "?")),
+        ("display -l | grep -c 640x480", "\n1\n"),
+        ("display -s 800x600; display | grep mode:", "display: 800x600\nmode:      800x600, 32 bpp"),
+        ("display -s 801x600", "not a mode of this display"),
+        ("display -s 1024x768; dmesg | grep -c 'display: mode'", "display: 1024x768\n"),
+        ("su user -c 'display -s 640x480'", "Operation not permitted"),
         # the console's window size (stty, TIOCSWINSZ), then back to unknown for the tests after it
         ("stty rows 30 cols 100; stty size; stty rows 0 cols 0; stty", "30 100\nrows 0; columns 0; cooked"),
         # edit (user/bin/edit.c): type two lines, save with ^S, quit with ^Q

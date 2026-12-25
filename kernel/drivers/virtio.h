@@ -102,6 +102,7 @@ public:
     // Device-specific configuration space
     uint8_t cfg8(uint32_t off) const { return m_device[off]; }
     void cfg_write8(uint32_t off, uint8_t v) { m_device[off] = v; }
+    void cfg_write32(uint32_t off, uint32_t v) { *(volatile uint32_t*)(m_device + off) = v; }
     uint16_t cfg16(uint32_t off) const { return *(volatile uint16_t*)(m_device + off); }
     uint32_t cfg32(uint32_t off) const { return *(volatile uint32_t*)(m_device + off); }
     uint64_t cfg64(uint32_t off) const;
