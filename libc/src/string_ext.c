@@ -124,6 +124,8 @@ char* strerror(int e) {
     case ETIMEDOUT: return "Timed out";
     case ECONNREFUSED: return "Connection refused";
     case EHOSTUNREACH: return "Host unreachable";
+    case EALREADY: return "Operation already in progress";
+    case EINPROGRESS: return "Operation in progress";
     }
     return "Unknown error";
 }

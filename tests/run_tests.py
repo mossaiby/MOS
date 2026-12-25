@@ -371,9 +371,13 @@ def start_host_servers():
             qend = i + 5
             name = ".".join(labels)
             hdr = q[:2] + b"\x81\x80" + q[4:6]
-            if name == "mos.test":
-                ans = b"\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x3c\x00\x04" + bytes([10, 1, 2, 3])
+            qtype = q[i + 1] << 8 | q[i + 2]
+            if name == "mos.test" and qtype in (1, 28):   # A 10.1.2.3, AAAA fd00::1:2:3
+                rdata = bytes([10, 1, 2, 3]) if qtype == 1 else socket.inet_pton(socket.AF_INET6, "fd00::1:2:3")
+                ans = b"\xc0\x0c" + bytes([0, qtype]) + b"\x00\x01\x00\x00\x00\x3c" + bytes([0, len(rdata)]) + rdata
                 r = hdr + b"\x00\x01\x00\x00\x00\x00" + q[12:qend] + ans
+            elif name == "mos.test":   # the name exists, without records of that type
+                r = hdr + b"\x00\x00\x00\x00\x00\x00" + q[12:qend]
             else:
                 r = q[:2] + b"\x81\x83" + q[4:6] + b"\x00\x00\x00\x00\x00\x00" + q[12:qend]
             s.sendto(r, a)
@@ -942,6 +946,7 @@ def run_shell_session(plat, results):
             ("ifconfig", "scope global (autoconf)"),
             ("ping6 -c 2 fec0::2", "2 received"),
             ("nslookup mos.test 10.0.2.2:%d" % DNS_PORT, "Address: 10.1.2.3"),
+            ("nslookup mos.test 10.0.2.2:%d" % DNS_PORT, "Address: fd00::1:2:3"),
             ("echo hello-tcp | nc 10.0.2.2 %d" % TCP_ECHO_PORT, "hello-tcp"),
             ("udpsend 10.0.2.2 %d hi-udp" % UDP_ECHO_PORT, "hi-udp"),
             ("tcp_client 10.0.2.2 %d sdk-tcp" % TCP_ECHO_PORT, "sdk-tcp"),

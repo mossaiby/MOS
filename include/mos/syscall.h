@@ -182,6 +182,8 @@
 #define MOS_ETIMEDOUT 110
 #define MOS_ECONNREFUSED 111
 #define MOS_EHOSTUNREACH 113
+#define MOS_EALREADY 114
+#define MOS_EINPROGRESS 115
 
 /* open flags */
 #define MOS_O_RDONLY  0x0

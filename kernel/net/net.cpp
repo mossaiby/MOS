@@ -50,7 +50,11 @@ int ip_send_any(const Addr& dst, uint8_t proto, const void* payload, size_t len,
 }
 
 size_t ip_payload_max(const Addr& dst) {
-    return dst.is_v4() ? MTU - 20 : ip6_payload_max(dst.b);
+    return dst.is_v4() ? 65535 - 20 : 65535;   // IPv6: a payload length up to 65535
+}
+
+size_t ip_mtu_payload(const Addr& dst) {
+    return dst.is_v4() ? MTU - 20 : ip6_mtu_payload(dst.b);
 }
 
 bool source_address(const Addr& dst, Addr* src) {
@@ -139,6 +143,8 @@ int eth_send(NetIf* nif, const uint8_t dst[6], uint16_t type, const void* payloa
 }
 
 // ---------------------------------------------------------------- ARP
+// Packets held per unresolved neighbour: room for every fragment of a 64 KiB datagram.
+constexpr int ARP_PENDING = 48;
 struct Pending {
     uint8_t* data;
     size_t len;
@@ -149,7 +155,7 @@ struct ArpEntry {
     bool valid;
     uint64_t updated, last_request;
     int requests;
-    Pending pending[8];
+    Pending pending[ARP_PENDING];
     int npending;
 };
 static ArpEntry g_arp[32];
@@ -244,28 +250,9 @@ static void arp_timer(uint64_t now) {
 // ---------------------------------------------------------------- IPv4
 static uint16_t g_ip_id = 1;
 
-int ip_send(ip4 dst, uint8_t proto, const void* payload, size_t len, ip4 src) {
-    bool local = is_local(dst);
-    NetIf* nif = local ? &g_lo : default_if();
-    if (!nif || !nif->up) return -MOS_ENETUNREACH;
-    if (!src) src = local_source(dst);
-    if (len + sizeof(IpHdr) > MTU) return -MOS_EINVAL;
-    uint8_t* pkt = (uint8_t*)mm::kmalloc(sizeof(IpHdr) + len);
-    if (!pkt) return -MOS_ENOMEM;
-    IpHdr* h = (IpHdr*)pkt;
-    h->ver_ihl = 0x45;
-    h->tos = 0;
-    h->len = htons((uint16_t)(sizeof(IpHdr) + len));
-    h->id = htons(g_ip_id++);
-    h->frag = htons(0x4000); // don't fragment
-    h->ttl = 64;
-    h->proto = proto;
-    h->csum = 0;
-    h->src = htonl(src);
-    h->dst = htonl(dst);
-    h->csum = checksum(h, sizeof(IpHdr));
-    memcpy(pkt + sizeof(IpHdr), payload, len);
-    size_t total = sizeof(IpHdr) + len;
+// Hand one built packet (at most MTU bytes; ownership passes) to the link: loopback,
+// broadcast, or the next hop once ARP has resolved it.
+static int ip_deliver(NetIf* nif, bool local, ip4 dst, uint8_t* pkt, size_t total) {
     int r = 0;
     if (local) {
         r = eth_send(nif, nif->mac, ETH_IP, pkt, total);
@@ -284,7 +271,7 @@ int ip_send(ip4 dst, uint8_t proto, const void* payload, size_t len, ip4 src) {
         mm::kfree(pkt);
         return r;
     }
-    if (e->npending < 8) {
+    if (e->npending < ARP_PENDING) {
         e->pending[e->npending++] = {pkt, total};
     } else {
         mm::kfree(pkt);
@@ -296,6 +283,43 @@ int ip_send(ip4 dst, uint8_t proto, const void* payload, size_t len, ip4 src) {
         arp_request(nif, hop);
     }
     return 0;
+}
+
+// Send a packet; one larger than the MTU goes as fragments of (MTU - 20) & ~7 bytes.
+int ip_send(ip4 dst, uint8_t proto, const void* payload, size_t len, ip4 src) {
+    bool local = is_local(dst);
+    NetIf* nif = local ? &g_lo : default_if();
+    if (!nif || !nif->up) return -MOS_ENETUNREACH;
+    if (!src) src = local_source(dst);
+    if (len + sizeof(IpHdr) > 65535) return -MOS_EMSGSIZE;
+    bool fragment = len + sizeof(IpHdr) > MTU;
+    size_t chunk = fragment ? (MTU - sizeof(IpHdr)) & ~(size_t)7 : len;
+    uint16_t id = g_ip_id++;
+    int result = 0;
+    for (size_t off = 0; off < len || off == 0; off += chunk) {
+        size_t n = len - off < chunk ? len - off : chunk;
+        bool more = off + n < len;
+        uint8_t* pkt = (uint8_t*)mm::kmalloc(sizeof(IpHdr) + n);
+        if (!pkt) return -MOS_ENOMEM;
+        IpHdr* h = (IpHdr*)pkt;
+        h->ver_ihl = 0x45;
+        h->tos = 0;
+        h->len = htons((uint16_t)(sizeof(IpHdr) + n));
+        h->id = htons(id);
+        // a whole packet goes with "don't fragment"; fragments carry their offset in 8-byte units
+        h->frag = htons(fragment ? (uint16_t)((off / 8) | (more ? 0x2000 : 0)) : 0x4000);
+        h->ttl = 64;
+        h->proto = proto;
+        h->csum = 0;
+        h->src = htonl(src);
+        h->dst = htonl(dst);
+        h->csum = checksum(h, sizeof(IpHdr));
+        memcpy(pkt + sizeof(IpHdr), (const uint8_t*)payload + off, n);
+        int r = ip_deliver(nif, local, dst, pkt, sizeof(IpHdr) + n);
+        if (r && !result) result = r;
+        if (!more) break;
+    }
+    return result;
 }
 
 // ---------------------------------------------------------------- ICMP
@@ -373,11 +397,36 @@ static void ip_input(NetIf* nif, const uint8_t* data, size_t len) {
     if ((h->ver_ihl >> 4) != 4 || ihl < 20 || len < ihl || checksum(h, ihl) != 0) return;
     size_t total = ntohs(h->len);
     if (total < ihl || total > len) return;
-    if (ntohs(h->frag) & 0x3FFF) return; // fragments not supported
     ip4 src = ntohl(h->src), dst = ntohl(h->dst);
     if (nif == &g_lo) {
         if (!is_local(dst)) return;
     } else if (nif->ip && dst != nif->ip && dst != BROADCAST && (dst | nif->mask) != BROADCAST) {
+        return;
+    }
+    uint16_t frag = ntohs(h->frag);
+    if (frag & 0x3FFF) {   // a fragment: collect it, and go on with the whole packet once complete
+        size_t whole_len;
+        uint8_t* whole = reasm_add(Addr::v4(src), Addr::v4(dst), ntohs(h->id), h->proto, (size_t)(frag & 0x1FFF) * 8,
+                                   frag & 0x2000, data + ihl, total - ihl, &whole_len);
+        if (!whole) return;
+        if (whole_len + sizeof(IpHdr) <= 65535) {
+            uint8_t* pkt = (uint8_t*)mm::kmalloc(sizeof(IpHdr) + whole_len);
+            if (pkt) {
+                IpHdr* w = (IpHdr*)pkt;
+                memcpy(w, h, sizeof(IpHdr));
+                w->ver_ihl = 0x45;
+                w->len = htons((uint16_t)(sizeof(IpHdr) + whole_len));
+                w->frag = 0;
+                w->csum = 0;
+                w->csum = checksum(w, sizeof(IpHdr));
+                memcpy(pkt + sizeof(IpHdr), whole, whole_len);
+                mm::kfree(whole);
+                ip_input(nif, pkt, sizeof(IpHdr) + whole_len);
+                mm::kfree(pkt);
+                return;
+            }
+        }
+        mm::kfree(whole);
         return;
     }
     const uint8_t* payload = data + ihl;
@@ -465,6 +514,7 @@ static void net_thread(void*) {
             arp_timer(now);
             tcp_timer(now);
             ipv6_timer(now);
+            reasm_timer(now);
         }
         unix_gc_poll(); // without g_lock: collecting may close TCP sockets
     }

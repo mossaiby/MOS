@@ -4,7 +4,7 @@ NAME
        setsockopt, getsockopt, htons, htonl, ntohs, ntohl, inet_addr,
        inet_aton, inet_ntoa, inet_pton, inet_ntop, in6addr_any,
        in6addr_loopback, gethostbyname, getaddrinfo, freeaddrinfo,
-       gai_strerror, mos_dns_resolve, mos_recvfrom_timeout
+       gai_strerror, mos_dns_resolve, mos_dns_query, mos_recvfrom_timeout
        - sockets and network addresses
 
 SYNOPSIS
@@ -55,6 +55,9 @@ SYNOPSIS
        int mos_dns_resolve(const char* name, uint32_t server_be,
                        uint16_t port, uint32_t* out_be,
                        unsigned timeout_ms);
+       int mos_dns_query(const char* name, int type,
+                       const struct sockaddr* server, socklen_t slen,
+                       void* out, int max, unsigned timeout_ms);
 
 DESCRIPTION
    Domains and types
@@ -79,6 +82,17 @@ DESCRIPTION
        and ports in sockaddr_in are in network byte order (htons,
        htonl; INADDR_ANY, INADDR_LOOPBACK). Sockets are descriptors:
        read, write, close, poll and epoll work on them.
+
+       connect on a non-blocking socket starts the TCP handshake and
+       fails with EINPROGRESS. The socket becomes writable (POLLOUT)
+       once connected, or reports POLLERR and POLLHUP if the attempt
+       failed; SO_ERROR then gives the result. Another connect
+       meanwhile fails with EALREADY; afterwards it returns 0 or the
+       error.
+
+       UDP datagrams larger than the link MTU are fragmented and
+       reassembled: up to 65507 bytes over IPv4 and 65527 over IPv6;
+       larger ones fail with EMSGSIZE.
 
        Flags: MSG_DONTWAIT (do not wait), MSG_PEEK (leave the data
        queued), MSG_NOSIGNAL (no SIGPIPE). shutdown how: SHUT_RD,
@@ -126,19 +140,27 @@ DESCRIPTION
        inet_addr, inet_aton and inet_ntoa only IPv4.
 
        gethostbyname and getaddrinfo accept dotted IPv4 addresses and
-       look other names up over DNS (A records; there is no hosts
-       file). getaddrinfo also takes IPv6 text ("::1"). With ai_family
-       AF_INET6 an IPv4 result comes back IPv4-mapped; AI_NUMERICHOST
-       skips DNS; with no node, AI_PASSIVE gives the wildcard address,
-       otherwise the loopback one.
-       getaddrinfo returns one result, to free with freeaddrinfo; errors
-       are EAI_NONAME, EAI_FAMILY, EAI_AGAIN, EAI_FAIL and EAI_MEMORY,
-       described by gai_strerror. mos_dns_resolve asks a given DNS
-       server directly.
+       look other names up over DNS (there is no hosts file);
+       gethostbyname asks for A records only. getaddrinfo also takes
+       IPv6 text ("::1") and asks for A and AAAA records: with AF_UNSPEC
+       it lists the IPv4 addresses, then the IPv6 ones (follow
+       ai_next); with AF_INET6 it uses AAAA records, or the A records as
+       IPv4-mapped addresses when there are none. AI_NUMERICHOST skips
+       DNS; with no node, AI_PASSIVE gives the wildcard address,
+       otherwise the loopback one. Free the list with freeaddrinfo;
+       errors are EAI_NONAME, EAI_FAMILY, EAI_AGAIN, EAI_FAIL and
+       EAI_MEMORY, described by gai_strerror.
+
+       mos_dns_resolve asks a given IPv4 DNS server for one A record.
+       mos_dns_query asks server (IPv4 or IPv6) for records of type 1
+       (A) or 28 (AAAA) and stores up to max addresses of 4 or 16 bytes
+       in out; it returns how many, -ENOENT if the name has none, or
+       another -errno.
 
 ENVIRONMENT
-       MOS_DNS   DNS server, "a.b.c.d" or "a.b.c.d:port"; otherwise the
-                 one from the network configuration (DHCP).
+       MOS_DNS   DNS server: "a.b.c.d", "a.b.c.d:port", an IPv6 address
+                 or "[address]:port"; otherwise the one from DHCP, else
+                 one an IPv6 router advertised.
 
 EXAMPLE
        int fd = socket(AF_INET, SOCK_STREAM, 0);

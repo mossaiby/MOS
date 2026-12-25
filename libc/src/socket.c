@@ -231,10 +231,14 @@ static int skip_name(const uint8_t* msg, int len, int o) {
     return -1;
 }
 
-int mos_dns_resolve(const char* name, uint32_t server_be, uint16_t port, uint32_t* out_be, unsigned timeout_ms) {
+/* Ask `server` for records of `type` (1: A, 28: AAAA) of `name`; up to `max` addresses
+   (4 or 16 bytes each) go to out. Returns how many, or -errno (-ENOENT: none). */
+int mos_dns_query(const char* name, int type, const struct sockaddr* server, socklen_t slen, void* out, int max,
+                  unsigned timeout_ms) {
     uint8_t q[512];
     static uint16_t id = 0x1234;
     id++;
+    int alen = type == 28 ? 16 : 4;
     memset(q, 0, 12);
     q[0] = (uint8_t)(id >> 8);
     q[1] = (uint8_t)id;
@@ -243,60 +247,106 @@ int mos_dns_resolve(const char* name, uint32_t server_be, uint16_t port, uint32_
     int n = put_name(q + 12, name);
     if (n < 0) return -EINVAL;
     n += 12;
-    q[n++] = 0; q[n++] = 1; /* type A */
+    q[n++] = (uint8_t)(type >> 8); q[n++] = (uint8_t)type;
     q[n++] = 0; q[n++] = 1; /* class IN */
-    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    int fd = socket(server->sa_family, SOCK_DGRAM, 0);
     if (fd < 0) return -errno;
-    struct sockaddr_in sa;
-    memset(&sa, 0, sizeof sa);
-    sa.sin_family = AF_INET;
-    sa.sin_port = htons(port ? port : 53);
-    sa.sin_addr.s_addr = server_be;
     int result = -ETIMEDOUT;
     for (int attempt = 0; attempt < 3 && result == -ETIMEDOUT; attempt++) {
-        if (sendto(fd, q, (size_t)n, 0, (struct sockaddr*)&sa, sizeof sa) < 0) { result = -errno; break; }
+        if (sendto(fd, q, (size_t)n, 0, server, slen) < 0) { result = -errno; break; }
         uint8_t r[512];
         ssize_t rl = mos_recvfrom_timeout(fd, r, sizeof r, 0, timeout_ms / 3 + 1);
         if (rl < 0) { if (errno != ETIMEDOUT) result = -errno; continue; }
         if (rl < 12 || r[0] != q[0] || r[1] != q[1] || !(r[2] & 0x80)) continue;
         if ((r[3] & 0x0F) == 3) { result = -ENOENT; break; } /* NXDOMAIN */
         int qd = r[4] << 8 | r[5], an = r[6] << 8 | r[7];
-        int o = 12;
+        int o = 12, found = 0;
         for (int i = 0; i < qd && o > 0; i++) { o = skip_name(r, (int)rl, o); o += 4; }
-        result = -ENOENT;
-        for (int i = 0; i < an && o > 0 && o + 10 <= rl; i++) {
+        for (int i = 0; i < an && o > 0 && o + 10 <= rl && found < max; i++) {
             o = skip_name(r, (int)rl, o);
             if (o < 0 || o + 10 > rl) break;
-            int type = r[o] << 8 | r[o + 1], rdlen = r[o + 8] << 8 | r[o + 9];
+            int rtype = r[o] << 8 | r[o + 1], rdlen = r[o + 8] << 8 | r[o + 9];
             o += 10;
-            if (type == 1 && rdlen == 4 && o + 4 <= rl) {
-                memcpy(out_be, r + o, 4);
-                result = 0;
-                break;
-            }
+            if (rtype == type && rdlen == alen && o + alen <= rl) memcpy((uint8_t*)out + alen * found++, r + o, (size_t)alen);
             o += rdlen;
         }
+        result = found ? found : -ENOENT;
     }
     close(fd);
     return result;
 }
 
-static int dns_server(uint32_t* ip_be, uint16_t* port) {
+int mos_dns_resolve(const char* name, uint32_t server_be, uint16_t port, uint32_t* out_be, unsigned timeout_ms) {
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons(port ? port : 53);
+    sa.sin_addr.s_addr = server_be;
+    int r = mos_dns_query(name, 1, (struct sockaddr*)&sa, sizeof sa, out_be, 1, timeout_ms);
+    return r < 0 ? r : 0;
+}
+
+/* The DNS server: $MOS_DNS ("a.b.c.d[:port]", "v6addr" or "[v6addr]:port"), else the
+   interface's (DHCP) server, else one a router advertised over IPv6. */
+static int dns_server_addr(struct sockaddr_storage* ss, socklen_t* len) {
     const char* env = getenv("MOS_DNS");
-    *port = 53;
+    memset(ss, 0, sizeof *ss);
+    struct sockaddr_in* s4 = (struct sockaddr_in*)ss;
+    struct sockaddr_in6* s6 = (struct sockaddr_in6*)ss;
     if (env) {
+        char buf[64];
+        const char* port = 0;
+        strncpy(buf, env, sizeof buf - 1);
+        buf[sizeof buf - 1] = 0;
+        char* host = buf;
+        if (*host == '[') {
+            char* e = strchr(++host, ']');
+            if (e) { *e = 0; if (e[1] == ':') port = e + 2; }
+        } else if (strchr(host, ':') == strrchr(host, ':') && strchr(host, ':')) {   /* one colon: v4:port */
+            char* c = strchr(host, ':');
+            *c = 0;
+            port = c + 1;
+        }
         struct in_addr a;
-        if (inet_aton(env, &a)) {
-            *ip_be = a.s_addr;
-            const char* c = strchr(env, ':');
-            if (c) *port = (uint16_t)atoi(c + 1);
+        if (pton6(host, s6->sin6_addr.s6_addr) == 1) {
+            s6->sin6_family = AF_INET6;
+            s6->sin6_port = htons(port ? (uint16_t)atoi(port) : 53);
+            *len = sizeof *s6;
+            return 0;
+        }
+        if (inet_aton(host, &a)) {
+            s4->sin_family = AF_INET;
+            s4->sin_port = htons(port ? (uint16_t)atoi(port) : 53);
+            s4->sin_addr = a;
+            *len = sizeof *s4;
             return 0;
         }
     }
     mos_netinfo ni;
-    if (mos_net_info(&ni) < 0 || !ni.dns) return -1;
-    *ip_be = ni.dns;
-    return 0;
+    if (mos_net_info(&ni) == 0 && ni.dns) {
+        s4->sin_family = AF_INET;
+        s4->sin_port = htons(53);
+        s4->sin_addr.s_addr = ni.dns;
+        *len = sizeof *s4;
+        return 0;
+    }
+    mos_netinfo6 n6;
+    if (mos_net_info6(&n6) == 0 && (n6.flags & MOS_IN6_DNS)) {
+        s6->sin6_family = AF_INET6;
+        s6->sin6_port = htons(53);
+        memcpy(s6->sin6_addr.s6_addr, n6.dns, 16);
+        *len = sizeof *s6;
+        return 0;
+    }
+    return -1;
+}
+
+/* Look up `name` (type 1 or 28) with the configured server. */
+static int lookup(const char* name, int type, void* out, int max) {
+    struct sockaddr_storage ss;
+    socklen_t sl;
+    if (dns_server_addr(&ss, &sl) < 0) return -1;
+    return mos_dns_query(name, type, (struct sockaddr*)&ss, sl, out, max, 3000);
 }
 
 struct hostent* gethostbyname(const char* name) {
@@ -307,10 +357,8 @@ struct hostent* gethostbyname(const char* name) {
     struct in_addr a;
     if (inet_aton(name, &a)) {
         addr = a.s_addr;
-    } else {
-        uint32_t server;
-        uint16_t port;
-        if (dns_server(&server, &port) < 0 || mos_dns_resolve(name, server, port, &addr, 3000) < 0) return 0;
+    } else if (lookup(name, 1, &addr, 1) < 1) {
+        return 0;
     }
     strncpy(hname, name, sizeof hname - 1);
     addrs[0] = (char*)&addr;
@@ -326,62 +374,84 @@ struct hostent* gethostbyname(const char* name) {
 const struct in6_addr in6addr_any = IN6ADDR_ANY_INIT;
 const struct in6_addr in6addr_loopback = IN6ADDR_LOOPBACK_INIT;
 
-int getaddrinfo(const char* node, const char* service, const struct addrinfo* hints, struct addrinfo** res) {
-    int family = hints ? hints->ai_family : AF_UNSPEC;
-    int flags = hints ? hints->ai_flags : 0;
-    if (family != AF_UNSPEC && family != AF_INET && family != AF_INET6) return EAI_FAMILY;
-    uint8_t a6[16];
-    uint32_t ip = 0;
-    int is6 = 0;
-    if (node && pton6(node, a6) == 1) {
-        if (family == AF_INET) return EAI_NONAME;
-        is6 = 1;
-    } else if (node) {
-        struct in_addr a;
-        if (inet_aton(node, &a)) {
-            ip = a.s_addr;
-        } else {
-            if (flags & AI_NUMERICHOST) return EAI_NONAME;
-            struct hostent* he = gethostbyname(node);
-            if (!he) return EAI_NONAME;
-            memcpy(&ip, he->h_addr_list[0], 4);
-        }
-        if (family == AF_INET6) {   /* IPv4-mapped */
-            memset(a6, 0, 16);
-            a6[10] = a6[11] = 0xFF;
-            memcpy(a6 + 12, &ip, 4);
-            is6 = 1;
-        }
-    } else {   /* no node: the passive "any" address, or loopback */
-        is6 = family == AF_INET6;
-        if (is6) memcpy(a6, flags & AI_PASSIVE ? &in6addr_any : &in6addr_loopback, 16);
-        else ip = flags & AI_PASSIVE ? 0 : htonl(INADDR_LOOPBACK);
-    }
-    uint16_t port = htons(service ? (uint16_t)atoi(service) : 0);
+/* One result: an IPv4 (4 bytes, network order) or IPv6 (16 bytes) address. */
+static struct addrinfo* make_ai(int is6, const void* addr, uint16_t port_be, const struct addrinfo* hints) {
     size_t salen = is6 ? sizeof(struct sockaddr_in6) : sizeof(struct sockaddr_in);
     struct addrinfo* ai = calloc(1, sizeof(struct addrinfo) + salen);
-    if (!ai) return EAI_MEMORY;
+    if (!ai) return 0;
     if (is6) {
         struct sockaddr_in6* sa = (struct sockaddr_in6*)(ai + 1);
         sa->sin6_family = AF_INET6;
-        sa->sin6_port = port;
-        memcpy(sa->sin6_addr.s6_addr, a6, 16);
+        sa->sin6_port = port_be;
+        memcpy(sa->sin6_addr.s6_addr, addr, 16);
     } else {
         struct sockaddr_in* sa = (struct sockaddr_in*)(ai + 1);
         sa->sin_family = AF_INET;
-        sa->sin_port = port;
-        sa->sin_addr.s_addr = ip;
+        sa->sin_port = port_be;
+        memcpy(&sa->sin_addr.s_addr, addr, 4);
     }
     ai->ai_family = is6 ? AF_INET6 : AF_INET;
     ai->ai_socktype = hints && hints->ai_socktype ? hints->ai_socktype : SOCK_STREAM;
     ai->ai_protocol = hints ? hints->ai_protocol : 0;
     ai->ai_addrlen = (socklen_t)salen;
     ai->ai_addr = (struct sockaddr*)(ai + 1);
-    *res = ai;
+    return ai;
+}
+
+#define GAI_MAX 4   /* addresses of each family taken from an answer */
+
+int getaddrinfo(const char* node, const char* service, const struct addrinfo* hints, struct addrinfo** res) {
+    int family = hints ? hints->ai_family : AF_UNSPEC;
+    int flags = hints ? hints->ai_flags : 0;
+    if (family != AF_UNSPEC && family != AF_INET && family != AF_INET6) return EAI_FAMILY;
+    uint16_t port = htons(service ? (uint16_t)atoi(service) : 0);
+    uint8_t v6[GAI_MAX][16];
+    uint32_t v4[GAI_MAX];
+    int n4 = 0, n6 = 0;
+    if (node && pton6(node, v6[0]) == 1) {
+        if (family == AF_INET) return EAI_NONAME;
+        n6 = 1;
+    } else if (node && inet_aton(node, (struct in_addr*)&v4[0])) {
+        n4 = 1;
+    } else if (node) {
+        if (flags & AI_NUMERICHOST) return EAI_NONAME;
+        if (family != AF_INET) { n6 = lookup(node, 28, v6, GAI_MAX); if (n6 < 0) n6 = 0; }
+        if (family != AF_INET6 || !n6) { n4 = lookup(node, 1, v4, GAI_MAX); if (n4 < 0) n4 = 0; }
+        if (!n4 && !n6) return EAI_NONAME;
+    } else if (family == AF_INET6) {   /* no node: the passive "any" address, or loopback */
+        memcpy(v6[0], flags & AI_PASSIVE ? &in6addr_any : &in6addr_loopback, 16);
+        n6 = 1;
+    } else {
+        v4[0] = flags & AI_PASSIVE ? 0 : htonl(INADDR_LOOPBACK);
+        n4 = 1;
+    }
+    if (family == AF_INET6) {   /* IPv4 results become IPv4-mapped addresses */
+        for (int i = 0; i < n4 && n6 < GAI_MAX; i++, n6++) {
+            memset(v6[n6], 0, 16);
+            v6[n6][10] = v6[n6][11] = 0xFF;
+            memcpy(v6[n6] + 12, &v4[i], 4);
+        }
+        n4 = 0;
+    }
+    /* IPv4 first, then IPv6 */
+    struct addrinfo *head = 0, **tail = &head;
+    for (int i = 0; i < n4 + n6; i++) {
+        struct addrinfo* ai = i < n4 ? make_ai(0, &v4[i], port, hints) : make_ai(1, v6[i - n4], port, hints);
+        if (!ai) { freeaddrinfo(head); return EAI_MEMORY; }
+        *tail = ai;
+        tail = &ai->ai_next;
+    }
+    *res = head;
     return 0;
 }
 
-void freeaddrinfo(struct addrinfo* ai) { free(ai); }
+void freeaddrinfo(struct addrinfo* ai) {
+    while (ai) {
+        struct addrinfo* next = ai->ai_next;
+        free(ai);
+        ai = next;
+    }
+}
 const char* gai_strerror(int err) {
     switch (err) {
     case EAI_NONAME: return "name not found";

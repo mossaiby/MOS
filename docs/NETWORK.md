@@ -6,7 +6,8 @@
 user: socket/bind/connect/listen/accept/send/recv/sendto/recvfrom (libc), DNS resolver (libc)
 syscalls (net/socket.cpp): sockets are File objects; SYS_NET_INFO / NET_CONFIG / PING
 TCP (tcp.cpp)   UDP (udp.cpp)   ICMP   DHCP client (dhcp.cpp)   ICMPv6, NDP, SLAAC (ipv6.cpp)
-IPv4 (routing: local subnet or default gateway; no fragmentation)   IPv6 (link-local + one SLAAC address)
+IPv4 (routing: local subnet or default gateway)   IPv6 (link-local + one SLAAC address)
+fragmentation and reassembly of both (frag.cpp)
 ARP (cache, request retries, per-entry queue of pending packets)    neighbour cache
 Ethernet  ← net::NetIf ← e1000, e1000e, virtio-net drivers;  lo (loopback, no driver)
 Unix domain sockets (unix.cpp) live beside the stack and never touch a NIC.
@@ -36,8 +37,35 @@ probes, RFC 6298 RTO (SRTT/RTTVAR, Karn's rule, exponential backoff, abort
 after 8 retries), RFC 5681 slow start / congestion avoidance, fast retransmit
 on three duplicate ACKs, go-back-N retransmission, RST handling, listen
 backlog, graceful close in the background after `close()`.
-Not implemented: out-of-order reassembly (segments are dropped and re-sent),
-window scaling, SACK, timestamps, Nagle, urgent data.
+Segments that arrive ahead of a gap are kept: their bytes go straight to their place in
+the receive ring and up to 8 ranges beyond `rcv_nxt` are remembered (overlapping or
+touching ranges merge); when the gap fills, `rcv_nxt` jumps over everything that is now
+contiguous. A FIN that arrives early waits until the data before it is in. Duplicate ACKs
+for the gap make the peer fast-retransmit it.
+`connect` on a non-blocking socket returns `EINPROGRESS`; the socket becomes writable
+(`POLLOUT`, `EPOLLOUT`) when the handshake completes, or reports `POLLERR`/`POLLHUP` when
+it fails, and `SO_ERROR` then gives the error (`ECONNREFUSED`, `ETIMEDOUT`). Calling
+`connect` again meanwhile gives `EALREADY`, afterwards 0 or the error.
+Not implemented: window scaling, SACK, timestamps, Nagle, urgent data.
+
+## Fragmentation (`kernel/net/frag.cpp`)
+
+An IPv4 datagram larger than the interface MTU is sent as fragments of at most
+`MTU - 20` bytes (a multiple of 8), sharing one identification; a datagram that fits goes
+with Don't Fragment set. IPv6 does the same with a Fragment extension header (next header
+44, 32-bit identification) below the path MTU (the link MTU from the router advertisement;
+1500 on `lo`). The largest datagram is 65535 bytes of IP packet, so UDP carries up to
+65507 bytes over IPv4 and 65527 over IPv6 (more: `EMSGSIZE`). Each fragment goes through
+ARP or neighbour discovery on its own; the pending queues hold 48 packets so a whole
+datagram can wait for one resolution.
+
+Received fragments of both families share a reassembler: 8 datagrams at a time, keyed by
+source, destination, identification and protocol, each with a 64 KiB buffer and a bitmap
+of 8-byte blocks. A fragment that overlaps one already held drops the whole datagram
+(RFC 5722), a datagram not complete after 30 seconds is discarded, and when all 8 slots
+are busy the oldest gives way. The whole datagram then goes through IPv4 or IPv6 input
+again as if it had arrived in one piece. TCP never fragments: its MSS comes from the
+unfragmented room (`ip_mtu_payload`).
 
 ## UDP, ICMP, DHCP, DNS
 
@@ -47,8 +75,11 @@ window scaling, SACK, timestamps, Nagle, urgent data.
   falls back to QEMU's 10.0.2.15/24 defaults. `ifconfig dhcp` re-runs it,
   `ifconfig IP MASK GW [DNS]` sets a static configuration.
 - DNS is a user-space stub resolver in libc (`gethostbyname`, `getaddrinfo`,
-  `mos_dns_resolve`) for A records over UDP; `$MOS_DNS=ip[:port]` overrides
-  the DHCP-provided server.
+  `mos_dns_resolve`, `mos_dns_query`) for A and AAAA records over UDP.
+  `getaddrinfo` with `AF_UNSPEC` returns every address of the name, IPv4 first, then
+  IPv6; `AF_INET6` asks for AAAA records and falls back to the A records as IPv4-mapped
+  addresses. The server is `$MOS_DNS` (`a.b.c.d[:port]`, an IPv6 address or
+  `[v6]:port`), else the DHCP-provided one, else one a router advertised (RDNSS).
 
 ## IPv6 (`kernel/net/ipv6.cpp`)
 
@@ -77,7 +108,7 @@ of the path MTU minus 60 (IPv6) or 40 (IPv4). A UDP datagram over IPv6 must carr
 checksum (zero: dropped). An `AF_INET6` socket is dual-stack unless `IPV6_V6ONLY` is set:
 it sends to and accepts IPv4 peers, which it reports as `::ffff:a.b.c.d`; a TCP listener
 on `::` accepts both families, an `AF_INET` one only IPv4. Not implemented:
-extension headers (such packets are dropped), fragmentation, MLD (the NICs receive all
+extension headers other than Fragment (such packets are dropped), MLD (the NICs receive all
 multicast instead of joining groups), DHCPv6, privacy addresses, neighbour
 unreachability detection and address lifetimes (an address stays until a router
 withdraws its prefix).
@@ -151,14 +182,18 @@ responder on the host and drives MOS through its shell: DHCP lease, ping to
 the gateway, DNS lookup, TCP and UDP exchanges, a byte-identical bulk TCP
 transfer of `/bin/sh`, the SDK examples, and an inbound connection from the
 host to `nc -l 7 -e` through a QEMU port forward, then `ping6` to the router's
-host. `ptest` covers loopback ICMP/UDP/TCP (on every platform, NIC or not), Unix sockets,
+host, and an AAAA lookup. `ptest` covers loopback ICMP/UDP/TCP (on every platform, NIC or not), Unix sockets,
 `SCM_RIGHTS` and `sendmsg`/`recvmsg`, epoll, IPv6 address text forms, the link-local
 and SLAAC addresses and ICMPv6 echo on every boot with a NIC, and on every boot UDP and TCP
 over `::1`, a dual-stack listener reached by an IPv4 client, `IPV6_V6ONLY`, the socket
 options, `SO_PEERCRED`, numeric IPv6 `getaddrinfo` and the collector freeing socket cycles
-(and leaving a reachable in-flight socket alone).
+(and leaving a reachable in-flight socket alone), fragmented and largest UDP datagrams over
+both loopbacks with `EMSGSIZE` one byte beyond, and non-blocking `connect` (`EINPROGRESS`,
+`poll` and `epoll`, `SO_ERROR`, refused). Kernel tests feed the reassembler fragments out of
+order, overlapping and malformed, and feed a TCP connection segments out of order with an
+early FIN.
 
 ## Limitations / plans
 
-IP fragmentation (both families), IPv6 extension headers, AAAA lookups in the
-resolver, multiple interfaces/routes.
+IPv6 extension headers other than Fragment, path MTU discovery (ICMP "too big" is
+ignored), multiple interfaces/routes.

@@ -26,15 +26,21 @@ struct addrinfo {
 #define EAI_AGAIN -3
 #define EAI_FAIL -4
 #define EAI_MEMORY -10
-/* getaddrinfo: numeric IPv4 and IPv6 addresses, and names (IPv4 A records); AF_INET6 hints
-   with an IPv4 result give an IPv4-mapped address. */
-/* DNS server: $MOS_DNS ("a.b.c.d" or "a.b.c.d:port") overrides the interface's DNS server. */
+/* getaddrinfo: numeric IPv4 and IPv6 addresses, and names: A and AAAA records. AF_UNSPEC
+   lists the IPv4 addresses first, then the IPv6 ones; AF_INET6 falls back to the A records
+   as IPv4-mapped addresses when a name has no AAAA record. */
+/* DNS server: $MOS_DNS ("a.b.c.d[:port]", an IPv6 address or "[v6]:port") overrides the
+   interface's DNS server (from DHCP, else one an IPv6 router advertised). */
 struct hostent* gethostbyname(const char* name);
 int getaddrinfo(const char* node, const char* service, const struct addrinfo* hints, struct addrinfo** res);
 void freeaddrinfo(struct addrinfo* ai);
 const char* gai_strerror(int err);
 /* MOS: resolve an IPv4 address (network order) with an explicit server; returns 0 or -errno */
 int mos_dns_resolve(const char* name, uint32_t server_be, uint16_t port, uint32_t* out_be, unsigned timeout_ms);
+/* MOS: ask `server` for `type` records (1: A, 28: AAAA); up to `max` addresses of 4 or 16
+   bytes go to out. Returns how many, or -errno (-ENOENT: the name has none) */
+int mos_dns_query(const char* name, int type, const struct sockaddr* server, socklen_t slen, void* out, int max,
+                  unsigned timeout_ms);
 #ifdef __cplusplus
 }
 #endif

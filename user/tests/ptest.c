@@ -1516,7 +1516,7 @@ static void test_ipv6_sockets(void) {
     sa6(&a, "::1", 5314);
     int r = c >= 0 ? connect(c, (struct sockaddr*)&a, sizeof a) : 0;
     struct pollfd pfd = {c, POLLOUT, 0};
-    if (r < 0 && errno == EAGAIN) poll(&pfd, 1, 2000); /* non-blocking connect: EAGAIN */
+    if (r < 0 && errno == EINPROGRESS) poll(&pfd, 1, 2000); /* non-blocking connect: EINPROGRESS */
     int err = 0;
     socklen_t el = sizeof err;
     CHECK("sockopt_so_error", c >= 0 && (r == -1 && (errno == ECONNREFUSED ||
@@ -1545,6 +1545,106 @@ static void test_ipv6_sockets(void) {
     hints.ai_family = AF_UNIX;
     ok = ok && getaddrinfo("::1", 0, &hints, &res) == EAI_FAMILY;
     CHECK("getaddrinfo_ipv6_numeric", ok);
+}
+
+/* ---- networking 3: fragmented datagrams, non-blocking connect */
+static int big_datagram(int family, size_t len) {
+    struct sockaddr_storage ss;
+    socklen_t sl;
+    memset(&ss, 0, sizeof ss);
+    if (family == AF_INET6) {
+        sa6((struct sockaddr_in6*)&ss, "::1", 5321);
+        sl = sizeof(struct sockaddr_in6);
+    } else {
+        struct sockaddr_in* a = (struct sockaddr_in*)&ss;
+        a->sin_family = AF_INET;
+        a->sin_port = htons(5322);
+        a->sin_addr.s_addr = htonl(0x7F000001);
+        sl = sizeof *a;
+    }
+    char* out = malloc(len);
+    char* in = malloc(len + 16);
+    int u1 = socket(family, SOCK_DGRAM, 0), u2 = socket(family, SOCK_DGRAM, 0);
+    int ok = out && in && u1 >= 0 && u2 >= 0 && bind(u1, (struct sockaddr*)&ss, sl) == 0;
+    for (size_t i = 0; ok && i < len; i++) out[i] = (char)(i * 7 + i / 251);
+    ok = ok && sendto(u2, out, len, 0, (struct sockaddr*)&ss, sl) == (ssize_t)len &&
+         mos_recvfrom_timeout(u1, in, len + 16, 0, 3000) == (ssize_t)len && !memcmp(in, out, len);
+    if (u1 >= 0) close(u1);
+    if (u2 >= 0) close(u2);
+    free(out);
+    free(in);
+    return ok;
+}
+
+static int too_big(int family, size_t len) {
+    struct sockaddr_in6 a6;
+    struct sockaddr_in a4;
+    sa6(&a6, "::1", 5323);
+    memset(&a4, 0, sizeof a4);
+    a4.sin_family = AF_INET;
+    a4.sin_port = htons(5323);
+    a4.sin_addr.s_addr = htonl(0x7F000001);
+    char* b = calloc(1, len);
+    int u = socket(family, SOCK_DGRAM, 0);
+    int ok = b && u >= 0 &&
+             sendto(u, b, len, 0, family == AF_INET6 ? (struct sockaddr*)&a6 : (struct sockaddr*)&a4,
+                    family == AF_INET6 ? sizeof a6 : sizeof a4) == -1 && errno == EMSGSIZE;
+    if (u >= 0) close(u);
+    free(b);
+    return ok;
+}
+
+static void test_net3(void) {
+    CHECK("ipv4_udp_fragmented", big_datagram(AF_INET, 4000) && big_datagram(AF_INET, 30001));
+    CHECK("ipv4_udp_largest", big_datagram(AF_INET, 65507) && too_big(AF_INET, 65508));
+    CHECK("ipv6_udp_fragmented", big_datagram(AF_INET6, 4000) && big_datagram(AF_INET6, 30001));
+    CHECK("ipv6_udp_largest", big_datagram(AF_INET6, 65527) && too_big(AF_INET6, 65528));
+
+    /* non-blocking connect: EINPROGRESS, then writable with SO_ERROR 0 */
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_port = htons(5324);
+    a.sin_addr.s_addr = htonl(0x7F000001);
+    int l = socket(AF_INET, SOCK_STREAM, 0);
+    int ok = l >= 0 && bind(l, (struct sockaddr*)&a, sizeof a) == 0 && listen(l, 4) == 0;
+    int c = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    int r = c >= 0 ? connect(c, (struct sockaddr*)&a, sizeof a) : 0;
+    int e1 = errno;
+    int again = c >= 0 ? connect(c, (struct sockaddr*)&a, sizeof a) : 0;   /* still connecting, or done */
+    int e2 = errno;
+    struct pollfd pfd = {c, POLLOUT, 0};
+    int pr = poll(&pfd, 1, 3000);
+    int err = -1;
+    socklen_t el = sizeof err;
+    ok = ok && c >= 0 && r == -1 && e1 == EINPROGRESS && (again == 0 || e2 == EALREADY) && pr == 1 &&
+         (pfd.revents & POLLOUT) && getsockopt(c, SOL_SOCKET, SO_ERROR, &err, &el) == 0 && err == 0 &&
+         connect(c, (struct sockaddr*)&a, sizeof a) == 0 && send(c, "nb", 2, 0) == 2;
+    int s = ok ? accept(l, 0, 0) : -1;
+    char buf[8] = {0};
+    ok = ok && s >= 0 && recv(s, buf, sizeof buf, 0) == 2 && !memcmp(buf, "nb", 2);
+    CHECK("tcp_nonblocking_connect", ok);
+    if (s >= 0) close(s);
+    if (c >= 0) close(c);
+    if (l >= 0) close(l);
+
+    /* the same through epoll, to a port nobody listens on: EPOLLOUT/EPOLLERR and ECONNREFUSED */
+    c = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    a.sin_port = htons(5325);
+    r = c >= 0 ? connect(c, (struct sockaddr*)&a, sizeof a) : 0;
+    e1 = errno;
+    int ep = epoll_create1(0);
+    struct epoll_event ev = {EPOLLOUT, {0}}, got;
+    ev.data.fd = c;
+    int n = ep >= 0 && epoll_ctl(ep, EPOLL_CTL_ADD, c, &ev) == 0 ? epoll_wait(ep, &got, 1, 3000) : -1;
+    err = 0;
+    el = sizeof err;
+    CHECK("tcp_nonblocking_connect_refused",
+          c >= 0 && r == -1 && e1 == EINPROGRESS && n == 1 && (got.events & (EPOLLERR | EPOLLHUP)) &&
+              getsockopt(c, SOL_SOCKET, SO_ERROR, &err, &el) == 0 && err == ECONNREFUSED &&
+              connect(c, (struct sockaddr*)&a, sizeof a) == -1 && errno == ECONNREFUSED);
+    if (ep >= 0) close(ep);
+    if (c >= 0) close(c);
 }
 
 /* ---- SO_PEERCRED and the in-flight socket collector */
@@ -2073,6 +2173,7 @@ int main(int argc, char** argv) {
     test_ipv6();
     test_loopback();
     test_ipv6_sockets();
+    test_net3();
     test_peercred_gc();
     test_exec_threads();
     test_ptrace();

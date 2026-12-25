@@ -468,3 +468,33 @@ The laptop's 14-inch 1080p panel made the 13 px UI text look thin and soft, and 
   recursive call does not end them early. Commands come from `-ex` and standard input, so the
   shell-session test drives it on a `tcc -g` program.
 - **Tests:** 21 new `ptest` checks and 10 shell-session checks, on every platform.
+
+### Phase 15: networking 3
+
+- **Fragmentation:** `ip_send` splits a datagram larger than the MTU into fragments of
+  `(MTU - 20) & ~7` bytes with one identification and sends the rest with DF; `ip6_send`
+  does the same behind a Fragment header. Each fragment takes the normal ARP or neighbour
+  path, so their pending queues grew from 8 and 4 packets to 48: a 64 KiB datagram waiting
+  for one resolution must not lose its tail. `ip_payload_max` now means the fragmented
+  limit; the new `ip_mtu_payload` is the unfragmented room, which TCP's MSS uses.
+- **Reassembly** (`frag.cpp`) is shared by both families: 8 slots keyed by
+  (source, destination, id, protocol), a 64 KiB buffer and a bitmap of 8-byte blocks each,
+  overlap drops the datagram (RFC 5722), 30-second timeout from the net thread's timer,
+  oldest slot evicted when full. A finished datagram goes back through `ip_input` or
+  `ipv6_input` with a rebuilt header; a reassembled IPv6 packet whose next header is
+  Fragment again is dropped rather than recursed into.
+- **Out-of-order TCP:** segments ahead of `rcv_nxt` are written into the receive ring at
+  their offset and their ranges kept (8 at most, merged as they touch). When the gap fills,
+  `ooo_merge` advances `rcv_nxt` across them. The FIN is remembered (`fin_pending`,
+  `fin_seq`) and acted on only once `rcv_nxt` reaches it.
+- **Non-blocking connect** now returns `EINPROGRESS` and a repeat call `EALREADY`, the
+  POSIX errors; `poll` already reported `POLLOUT` or `POLLERR`, and `SO_ERROR` the result.
+- **AAAA:** libc's resolver became `mos_dns_query` (any type, IPv4 or IPv6 server);
+  `getaddrinfo` returns a list (A then AAAA for `AF_UNSPEC`, AAAA with an IPv4-mapped
+  fallback for `AF_INET6`) and `freeaddrinfo` walks it. Without `$MOS_DNS` or a DHCP
+  server it asks the router-advertised RDNSS server over IPv6.
+- **Tests:** 2 kernel tests (reassembly order, overlap, malformed fragments, keys; a TCP
+  connection fed segments out of order with an early FIN), 6 new `ptest` checks (UDP of
+  4000, 30001 and the largest size over 127.0.0.1 and ::1, `EMSGSIZE` beyond, non-blocking
+  connect with `poll` and with `epoll` to a closed port) and an AAAA shell check against
+  the host DNS peer.

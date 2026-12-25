@@ -1,7 +1,8 @@
 // TCP (RFC 793 state machine, RFC 6298 retransmission timer, RFC 5681 slow start /
-// congestion avoidance / fast retransmit). In-order reception only: out-of-order
-// segments are dropped and re-requested with duplicate ACKs. No window scaling,
-// SACK or timestamps. All functions run with net::g_lock held.
+// congestion avoidance / fast retransmit). Segments that arrive out of order are kept in
+// the receive ring at their place (up to TCP_OOO separate ranges) and become readable once
+// the hole before them is filled; each one is answered with a duplicate ACK. No window
+// scaling, SACK or timestamps. All functions run with net::g_lock held.
 #include "net/socket.h"
 #include "fs/file.h"
 #include "arch/arch.h"
@@ -50,7 +51,7 @@ static int send_segment(Tcb* t, uint32_t seq, uint16_t flags, const uint8_t* dat
     if (opt) { // MSS option
         pkt[sizeof(TcpHdr)] = 2;
         pkt[sizeof(TcpHdr) + 1] = 4;
-        uint32_t mss = (uint32_t)ip_payload_max(t->rip) - sizeof(TcpHdr);
+        uint32_t mss = (uint32_t)ip_mtu_payload(t->rip) - sizeof(TcpHdr);
         pkt[sizeof(TcpHdr) + 2] = (uint8_t)(mss >> 8);
         pkt[sizeof(TcpHdr) + 3] = (uint8_t)mss;
     }
@@ -62,7 +63,7 @@ static int send_segment(Tcb* t, uint32_t seq, uint16_t flags, const uint8_t* dat
 
 // The largest segment payload to `to`: the peer's MSS option, within our path MTU.
 static uint32_t clamp_mss(uint32_t peer, const Addr& to) {
-    uint32_t cap = (uint32_t)ip_payload_max(to) - sizeof(TcpHdr);
+    uint32_t cap = (uint32_t)ip_mtu_payload(to) - sizeof(TcpHdr);
     return peer > cap ? cap : peer;
 }
 
@@ -318,6 +319,34 @@ static uint32_t parse_mss(const TcpHdr* h, size_t hlen) {
     return 536;
 }
 
+// Record [start, end) as received out of order, absorbing the ranges it touches. False if
+// there is no room for another range (the segment is then dropped and comes again).
+static bool ooo_add(Tcb* t, uint32_t start, uint32_t end) {
+    for (int i = 0; i < t->nooo;) {
+        if (seq_lt(end, t->ooo[i].start) || seq_lt(t->ooo[i].end, start)) { i++; continue; }
+        if (seq_lt(t->ooo[i].start, start)) start = t->ooo[i].start;
+        if (seq_lt(end, t->ooo[i].end)) end = t->ooo[i].end;
+        t->ooo[i] = t->ooo[--t->nooo];
+    }
+    if (t->nooo == TCP_OOO) return false;
+    t->ooo[t->nooo++] = {start, end};
+    return true;
+}
+
+// rcv_nxt has moved: take in the ranges it reached (their bytes are already in the ring).
+static void ooo_merge(Tcb* t) {
+    for (int i = 0; i < t->nooo;) {
+        if (seq_lt(t->rcv_nxt, t->ooo[i].start)) { i++; continue; }
+        if (seq_lt(t->rcv_nxt, t->ooo[i].end)) {
+            uint32_t n = t->ooo[i].end - t->rcv_nxt;
+            t->rlen += n;
+            t->rcv_nxt += n;
+        }
+        t->ooo[i] = t->ooo[--t->nooo];
+        i = 0;   // the new rcv_nxt may reach a range already looked at
+    }
+}
+
 void tcp_input(NetIf*, const Addr& src, const Addr& dst, const uint8_t* data, size_t len) {
     if (len < sizeof(TcpHdr)) return;
     const TcpHdr* h = (const TcpHdr*)data;
@@ -438,20 +467,43 @@ void tcp_input(NetIf*, const Addr& src, const Addr& dst, const uint8_t* data, si
     process_ack(t, ack, wnd);
 
     bool need_ack = false;
-    bool truncated = false; // payload did not fit: a FIN behind it is not in sequence yet
-    if (plen) {
-        if (seq == t->rcv_nxt && (t->state == TcpState::Established || t->state == TcpState::FinWait1 ||
-                                  t->state == TcpState::FinWait2)) {
-            size_t n = plen < rbuf_free(t) ? plen : rbuf_free(t);
-            for (size_t i = 0; i < n; i++) t->rbuf[(t->rhead + t->rlen + i) % TCP_BUF] = payload[i];
-            t->rlen += n;
-            t->rcv_nxt += (uint32_t)n;
-            if (n) t->cv.broadcast(), fs::poll_notify();
-            if (n < plen) truncated = true; // rest will be retransmitted
+    bool accepting = t->state == TcpState::Established || t->state == TcpState::FinWait1 ||
+                     t->state == TcpState::FinWait2;
+    bool stored_all = !plen;   // every payload byte is in the ring, now or from before
+    if (plen && accepting) {
+        need_ack = true;
+        int32_t rel = (int32_t)(seq - t->rcv_nxt);
+        size_t skip = rel < 0 ? (size_t)-(int64_t)rel : 0;   // bytes we already have
+        if (rel < 0) rel = 0;
+        size_t room = rbuf_free(t);
+        if (skip >= plen) {
+            stored_all = true;
+        } else if ((size_t)rel < room) {
+            size_t n = plen - skip;
+            if (n > room - rel) n = room - rel;   // the rest is retransmitted later
+            bool fits = rel == 0 || ooo_add(t, t->rcv_nxt + rel, t->rcv_nxt + rel + (uint32_t)n);
+            if (fits) {
+                size_t at = t->rhead + t->rlen + rel;
+                for (size_t i = 0; i < n; i++) t->rbuf[(at + i) % TCP_BUF] = payload[skip + i];
+                stored_all = skip + n == plen;
+            }
+            if (rel == 0) {
+                t->rlen += n;
+                t->rcv_nxt += (uint32_t)n;
+                ooo_merge(t);
+                t->cv.broadcast(), fs::poll_notify();
+            }
         }
+    } else if (plen) {
         need_ack = true;
     }
-    if ((flags & FIN) && !truncated && seq + plen == t->rcv_nxt && !t->fin_rcvd) {
+    // a FIN is in sequence once everything before it has arrived (perhaps out of order)
+    if ((flags & FIN) && stored_all && !t->fin_rcvd && !seq_lt(seq + (uint32_t)plen, t->rcv_nxt)) {
+        t->fin_pending = true;
+        t->fin_seq = seq + (uint32_t)plen;
+        need_ack = true;
+    }
+    if (t->fin_pending && t->fin_seq == t->rcv_nxt && !t->fin_rcvd) {
         t->rcv_nxt++;
         t->fin_rcvd = true;
         need_ack = true;
@@ -490,12 +542,13 @@ int tcp_connect(Tcb* t, const Addr& dst, uint16_t port, uint16_t lport, bool non
     t->error = 0;
     send_segment(t, t->iss, SYN, nullptr, 0);
     arm_rtx(t);
-    return tcp_connect_wait(t, nonblock);
+    if (nonblock) return -MOS_EINPROGRESS;   // poll for POLLOUT, then read SO_ERROR
+    return tcp_connect_wait(t, false);
 }
 
 int tcp_connect_wait(Tcb* t, bool nonblock) {
     while (t->state == TcpState::SynSent) {
-        if (nonblock) return -MOS_EAGAIN;
+        if (nonblock) return -MOS_EALREADY;
         t->cv.wait(g_lock);
         if (interrupted()) return -MOS_EINTR;
     }

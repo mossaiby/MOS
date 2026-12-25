@@ -90,8 +90,16 @@ uint32_t pseudo_sum(const Addr& src, const Addr& dst, uint8_t proto, uint32_t le
 int ip_send_any(const Addr& dst, uint8_t proto, const void* payload, size_t len, const Addr& src);
 // The source address for packets to dst; false if there is no route (or no IPv6 address).
 bool source_address(const Addr& dst, Addr* src);
-// Bytes of TCP/UDP payload room per packet to dst (MTU less the IP header).
+// The largest TCP/UDP payload to dst: what fragmentation can carry (64 KiB less headers).
 size_t ip_payload_max(const Addr& dst);
+// Payload room in one unfragmented packet to dst (the path MTU less the IP header).
+size_t ip_mtu_payload(const Addr& dst);
+// Fragment reassembly (frag.cpp, g_lock held). Adds one fragment's data at byte `off` of
+// the packet keyed by src, dst, id and proto; returns the whole payload (kmalloc'd; the
+// caller frees it) with its length in *out_len once every fragment is in, else null.
+uint8_t* reasm_add(const Addr& src, const Addr& dst, uint32_t id, uint8_t proto, size_t off, bool more,
+                   const uint8_t* data, size_t len, size_t* out_len);
+void reasm_timer(uint64_t now_ms);   // drops packets not complete in 30 s
 // Send an IPv4 packet (g_lock held). Resolves the next hop with ARP, queueing if needed.
 int ip_send(ip4 dst, uint8_t proto, const void* payload, size_t len, ip4 src = 0);
 constexpr ip4 LOOPBACK = 0x7F000001;           // 127.0.0.1
@@ -110,7 +118,7 @@ void ipv6_input(NetIf* nif, const uint8_t* data, size_t len);
 int ip6_send(const uint8_t* dst, uint8_t next, const void* payload, size_t len, const uint8_t* src = nullptr);
 const uint8_t* ip6_source(const uint8_t* dst);  // source for dst, or null
 bool ip6_is_local(const uint8_t* a);           // ::1 or an address of this machine
-size_t ip6_payload_max(const uint8_t* dst);    // path MTU less the IPv6 header
+size_t ip6_mtu_payload(const uint8_t* dst);    // path MTU less the IPv6 header
 void ipv6_timer(uint64_t now_ms);              // also starts IPv6 once the link is up
 int ping6(const uint8_t dst[16], uint16_t seq, uint32_t timeout_ms, uint32_t* rtt_ms);
 void ipv6_info(mos_netinfo6* out);

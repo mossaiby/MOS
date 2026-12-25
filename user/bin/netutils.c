@@ -141,11 +141,18 @@ static int ping(int argc, char** argv) {
 static int nslookup(int argc, char** argv) {
     if (argc < 2) { fputs("usage: nslookup NAME [SERVER[:PORT]]\n", stderr); return 2; }
     if (argc > 2) setenv("MOS_DNS", argv[2], 1);
-    uint32_t ip;
-    struct hostent* he = gethostbyname(argv[1]);
-    if (!he) { printf("%s: not found\n", argv[1]); return 1; }
-    memcpy(&ip, he->h_addr_list[0], 4);
-    printf("Name: %s\nAddress: %s\n", argv[1], ip_str(ip));
+    struct addrinfo hints, *res;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_socktype = SOCK_DGRAM;
+    if (getaddrinfo(argv[1], 0, &hints, &res)) { printf("%s: not found\n", argv[1]); return 1; }
+    printf("Name: %s\n", argv[1]);
+    for (struct addrinfo* ai = res; ai; ai = ai->ai_next) {   /* A records, then AAAA */
+        char b[INET6_ADDRSTRLEN];
+        const void* a = ai->ai_family == AF_INET6 ? (const void*)&((struct sockaddr_in6*)ai->ai_addr)->sin6_addr
+                                                  : (const void*)&((struct sockaddr_in*)ai->ai_addr)->sin_addr;
+        printf("Address: %s\n", inet_ntop(ai->ai_family, a, b, sizeof b) ? b : "?");
+    }
+    freeaddrinfo(res);
     return 0;
 }
 

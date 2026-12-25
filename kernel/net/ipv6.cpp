@@ -5,11 +5,14 @@
 // network layer for UDP and TCP over IPv6. ::1 and the machine's own addresses are reached
 // through the loopback interface "lo", also when there is no network card.
 //
-// Not done: extension headers (packets that carry any are dropped),
-// fragmentation, MLD reports (the NICs receive all multicast instead), privacy addresses,
+// Fragmentation: packets larger than the path MTU go out as fragments (a Fragment header,
+// next header 44), and fragments received are reassembled (frag.cpp).
+//
+// Not done: other extension headers (packets that carry any are dropped), MLD reports (the NICs receive all multicast instead), privacy addresses,
 // DHCPv6, neighbour unreachability detection and address lifetimes (an address lasts until
 // a router withdraws it with a zero valid lifetime).
 #include "net/net.h"
+#include "arch/arch.h"
 #include "core/log.h"
 #include "core/time.h"
 #include "mm/mm.h"
@@ -18,7 +21,7 @@
 namespace net {
 
 constexpr uint16_t ETH_IP6 = 0x86DD;
-constexpr uint8_t NH_ICMP6 = 58;
+constexpr uint8_t NH_ICMP6 = 58, NH_FRAG = 44;
 constexpr uint8_t ICMP6_ECHO_REQ = 128, ICMP6_ECHO_REP = 129, ND_RS = 133, ND_RA = 134, ND_NS = 135,
                   ND_NA = 136;
 
@@ -79,7 +82,7 @@ struct Neighbor {
     bool valid;
     int requests;
     uint64_t updated, last_request;
-    struct { uint8_t* data; size_t len; } pending[4];
+    struct { uint8_t* data; size_t len; } pending[48];   // every fragment of a 64 KiB packet
     int npending;
 };
 static Neighbor g_nc[16];
@@ -203,13 +206,14 @@ const uint8_t* ip6_source(const uint8_t* dst) {
     return source_for(dst);
 }
 
-size_t ip6_payload_max(const uint8_t* dst) {
+size_t ip6_mtu_payload(const uint8_t* dst) {
     if (ip6_is_local(dst) || !g6.mtu) return MTU - sizeof(Ip6Hdr);
     return g6.mtu - sizeof(Ip6Hdr);
 }
 
-// Send to `dst`, resolving the next hop through the neighbour cache (g_lock held).
-int ip6_send(const uint8_t* dst, uint8_t next, const void* payload, size_t len, const uint8_t* src) {
+// Send one packet of at most the MTU to `dst`, resolving the next hop through the
+// neighbour cache (g_lock held).
+static int ip6_send_one(const uint8_t* dst, uint8_t next, const void* payload, size_t len, const uint8_t* src) {
     if (ip6_is_local(dst)) {   // loopback: through "lo", back into the receive queue
         if (!src) src = dst;
         return ip6_xmit(loopback_if(), loopback_if()->mac, src, dst, next, 64, payload, len);
@@ -229,7 +233,7 @@ int ip6_send(const uint8_t* dst, uint8_t next, const void* payload, size_t len, 
     Neighbor* n = nc_slot(hop);
     if (n->valid) return ip6_xmit(nif, n->mac, src, dst, next, 64, payload, len);
     // queue the packet until the neighbour answers
-    if (n->npending < 4) {
+    if (n->npending < (int)(sizeof n->pending / sizeof n->pending[0])) {
         size_t total = sizeof(Ip6Hdr) + len;
         uint8_t* pkt = (uint8_t*)mm::kmalloc(total);
         if (!pkt) return -MOS_ENOMEM;
@@ -249,6 +253,42 @@ int ip6_send(const uint8_t* dst, uint8_t next, const void* payload, size_t len, 
         send_ns(nif, hop, false);
     }
     return 0;
+}
+
+static uint32_t g_frag_id;
+
+// Send to `dst`; a packet larger than the path MTU goes as fragments, each with a Fragment
+// header and (MTU - 48) & ~7 bytes of the payload.
+int ip6_send(const uint8_t* dst, uint8_t next, const void* payload, size_t len, const uint8_t* src) {
+    size_t room = ip6_is_local(dst) || !g6.mtu ? MTU - sizeof(Ip6Hdr) : g6.mtu - sizeof(Ip6Hdr);
+    if (len <= room) return ip6_send_one(dst, next, payload, len, src);
+    if (len > 65535) return -MOS_EMSGSIZE;   // the reassembled payload length (RFC 8200 4.5)
+    if (!src) {
+        src = ip6_source(dst);
+        if (!src) return ip6_is_local(dst) || (g6.nif && g6.nif->up) ? -MOS_EADDRNOTAVAIL : -MOS_ENETUNREACH;
+    }
+    if (!g_frag_id) g_frag_id = (uint32_t)(arch::cycle_counter() >> 8) | 1;
+    uint32_t id = g_frag_id++;
+    size_t chunk = (room - 8) & ~(size_t)7;
+    uint8_t frag[MTU];
+    int result = 0;
+    for (size_t off = 0; off < len; off += chunk) {
+        size_t n = len - off < chunk ? len - off : chunk;
+        bool more = off + n < len;
+        frag[0] = next;
+        frag[1] = 0;
+        uint16_t offlg = (uint16_t)(off | (more ? 1 : 0));   // offset in 8-byte units, shifted by 3
+        frag[2] = (uint8_t)(offlg >> 8);
+        frag[3] = (uint8_t)offlg;
+        frag[4] = (uint8_t)(id >> 24);
+        frag[5] = (uint8_t)(id >> 16);
+        frag[6] = (uint8_t)(id >> 8);
+        frag[7] = (uint8_t)id;
+        memcpy(frag + 8, (const uint8_t*)payload + off, n);
+        int r = ip6_send_one(dst, NH_FRAG, frag, 8 + n, src);
+        if (r && !result) result = r;
+    }
+    return result;
 }
 
 static void nc_learn(NetIf* nif, const uint8_t* ip, const uint8_t* mac, bool create) {
@@ -434,6 +474,28 @@ void ipv6_input(NetIf* nif, const uint8_t* data, size_t len) {
     if (plen > len - sizeof(Ip6Hdr) || is_multicast(h->src)) return;
     if (lo ? !ip6_is_local(h->dst) : !for_us(h->dst)) return;
     if (eq(h->dst, k_loopback) && !lo) return;      // ::1 never arrives from the wire
+    if (h->next == NH_FRAG) {   // a fragment: collect it, and go on with the whole packet once complete
+        if (plen < 8) return;
+        const uint8_t* f = data + sizeof(Ip6Hdr);
+        uint16_t offlg = (uint16_t)(f[2] << 8 | f[3]);
+        uint32_t id = (uint32_t)f[4] << 24 | (uint32_t)f[5] << 16 | (uint32_t)f[6] << 8 | f[7];
+        size_t whole_len;
+        uint8_t* whole = reasm_add(Addr::v6(h->src), Addr::v6(h->dst), id, f[0], offlg & 0xFFF8, offlg & 1, f + 8,
+                                   plen - 8, &whole_len);
+        if (!whole) return;
+        uint8_t* pkt = f[0] == NH_FRAG ? nullptr : (uint8_t*)mm::kmalloc(sizeof(Ip6Hdr) + whole_len);
+        if (pkt) {   // a fragment inside a fragment is dropped, so this nests at most once
+            Ip6Hdr* w = (Ip6Hdr*)pkt;
+            memcpy(w, h, sizeof(Ip6Hdr));
+            w->next = f[0];
+            w->plen = htons((uint16_t)whole_len);
+            memcpy(pkt + sizeof(Ip6Hdr), whole, whole_len);
+            ipv6_input(nif, pkt, sizeof(Ip6Hdr) + whole_len);
+            mm::kfree(pkt);
+        }
+        mm::kfree(whole);
+        return;
+    }
     if (h->next == PROTO_UDP || h->next == PROTO_TCP) {   // no extension headers
         if (is_multicast(h->dst) || is_unspec(h->src)) return;
         Addr src = Addr::v6(h->src), dst = Addr::v6(h->dst);
@@ -448,7 +510,7 @@ void ipv6_input(NetIf* nif, const uint8_t* data, size_t len) {
     if (type >= ND_RS && type <= ND_NA && (lo || h->hop != 255 || m[1] != 0)) return;   // ND must be link-local
     switch (type) {
     case ICMP6_ECHO_REQ: {
-        if (is_unspec(h->src) || plen > ip6_payload_max(h->src)) return;
+        if (is_unspec(h->src)) return;
         uint8_t* r = (uint8_t*)mm::kmalloc(plen);
         if (!r) return;
         memcpy(r, m, plen);

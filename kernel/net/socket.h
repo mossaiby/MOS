@@ -23,6 +23,10 @@ struct Tcb {
     uint8_t* rbuf;           // ring
     size_t rhead, rlen;
     bool fin_rcvd;
+    bool fin_pending;        // a FIN arrived at fin_seq, ahead of data still missing
+    uint32_t fin_seq;
+    struct { uint32_t start, end; } ooo[8];   // ranges received out of order, in the ring
+    int nooo;
     // congestion control / timers
     uint32_t mss, cwnd, ssthresh;
     int dupacks;
@@ -45,12 +49,15 @@ struct Tcb {
 };
 
 constexpr size_t TCP_BUF = 65536;
+constexpr int TCP_OOO = 8;       // out-of-order ranges kept per connection
 constexpr uint8_t FAM_V4 = 1, FAM_V6 = 2;
 inline uint8_t family_bit(const Addr& a) { return a.is_v4() ? FAM_V4 : FAM_V6; }
 
 Tcb* tcp_create();
+// Start a connection: 0 once established, -EINPROGRESS at once when nonblock.
 int tcp_connect(Tcb* t, const Addr& dst, uint16_t port, uint16_t lport, bool nonblock);
-// Wait for a connection under way. Returns 0, the connection error, -EAGAIN or -EINTR.
+// Wait for a connection under way. Returns 0, the connection error, -EALREADY (nonblock,
+// still connecting) or -EINTR.
 int tcp_connect_wait(Tcb* t, bool nonblock);
 uint32_t tcp_poll(Tcb* t);   // ready MOS_POLL* bits
 int tcp_listen(Tcb* t, uint16_t port, int backlog, uint8_t families);
