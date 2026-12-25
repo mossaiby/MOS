@@ -32,6 +32,14 @@ SECTIONS
     .data : {
         *(.data .data.*)
     }
+    /* KASLR relocation table, filled in after the link by tools/kaslr_relocs.py */
+    . = ALIGN(16);
+    .kaslr : {
+        __kaslr_start = .;
+        BYTE(0)
+        . = __kaslr_start + 0x1000;    /* 4 KiB: about 1.4 KiB used */
+        __kaslr_end = .;
+    }
     . = ALIGN(4096);
     __image_end = .;           /* end of the file (Image) */
 

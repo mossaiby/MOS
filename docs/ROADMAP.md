@@ -29,7 +29,7 @@ documented limitations; **planned** = not implemented.
 | 19 Display drivers | a display layer in the kernel with mode setting: the Bochs/QEMU "dispi" interface (std VGA, bochs-display), virtio-gpu (2D resources, flushed updates, hardware cursor plane, the host's preferred size), mode changes for the firmware framebuffers on AArch64 (QEMU ramfb, the Raspberry Pi mailbox); `video=WxH` on the kernel command line; system calls for display information, mode setting, flushing and the cursor; the compositor flushes its damage, uses the hardware cursor and follows a mode change (windows, desktop, panel and wallpaper re-laid out); `display` to list and set modes | done on every platform |
 | 20 Compositor alpha blending | windows with per-pixel alpha (premultiplied ARGB, `MOS_WIN_ALPHA`) and a per-window opacity (`mgui_set_opacity`, decoration included), soft drop shadows under decorated windows, a translucent task bar; blending only where needed (opaque windows still hide what is below without drawing it) | done |
 | 21 Security 2 | login lock-out after repeated failures (`/etc/faillock.conf`: deny, unlock_time; `faillock` to list and reset; console and graphical login, `su`, `passwd`); POSIX-style ACLs on MOSFS (named users and groups with a mask, stored in one block per inode and checked by fsck; `getfacl`, `setfacl`, `ls -l` marks them) | done |
-| 22 Kernel 2 | per-CPU scheduler locks; position-independent kernel with KASLR | planned |
+| 22 Kernel 2 | per-CPU scheduler locks (one lock per run queue; the global lock only for wait queues, sleepers and thread state changes); KASLR on x86_64 and AArch64 (the kernel moves to a random 2 MiB-aligned address at boot, using a relocation table built from `--emit-relocs`) | done |
 | 23 Memory and storage 3 | coherent `MAP_SHARED` (one page cache shared by mappings and `read`/`write`); MOSFS read-ahead and extents | planned |
 | 24 Networking 4 | TCP selective acknowledgements (SACK) and window scaling | planned |
 | 25 USB 2 | hot-plug (attach and detach while running); EHCI | planned |
@@ -60,8 +60,8 @@ documented limitations; **planned** = not implemented.
 ## Known limitations (selected)
 
 - Kernel: no swapping; no queued
-  real-time signals; per-CPU run queues but one global
-  scheduler lock; kernel stacks' virtual range is not recycled.
+  real-time signals; kernel stacks' virtual range is not recycled; KASLR has about
+  nine bits of entropy (2 MiB slots in one GiB).
 - Security: Unix users/groups, file permissions and ACLs on MOSFS (no capabilities, no
   per-user quotas; ACLs are not copied by `cp` and not supported on FAT/ext/NTFS); default passwords must be changed; SMEP/SMAP when the CPU has
   them; ASLR for stack, mmap and thread stacks but not for the (static) program image.
@@ -91,7 +91,7 @@ documented limitations; **planned** = not implemented.
 1. ~~VirtIO-blk and VirtIO-net drivers, ATA bus-master DMA, AHCI~~ done; ~~multiple outstanding requests (AHCI NCQ, virtqueue depth) and zero-copy DMA~~ done; next: read-ahead and concurrent I/O from the MOSFS cache, MSI-X.
 2. ~~Copy-on-write, `fork`/`exec`, POSIX signals~~ done; ~~process groups and job control, `alarm`/timers, close-on-exec, `poll`~~ done; ~~`sigaltstack`~~ done; ~~terminal window size (SIGWINCH)~~ done; ~~exec from multi-threaded processes~~ done.
 3. ~~MOSFS journal (metadata write-ahead log) and write-back cache with periodic sync~~ done; ~~`fsync`~~ done; next: extents, delayed allocation.
-4. ~~Per-CPU run queues with load balancing; SMEP/SMAP; ASLR~~ done; next: per-CPU scheduler locks, PIE executables, KASLR.
+4. ~~Per-CPU run queues with load balancing; SMEP/SMAP; ASLR~~ done; ~~per-CPU scheduler locks, KASLR~~ done; next: PIE executables.
 5. ~~User-space compositor with shared-memory surfaces; TrueType font rendering~~ done; ~~PAT write-combining~~ done; ~~clipboard~~ done; ~~alpha blending~~ done.
 6. ~~xHCI + hub support; UEFI loader producing the same `BootInfo`~~ done; ~~USB mass storage~~ done; next: USB hot-plug, EHCI, Secure Boot signing.
 7. ~~Login/user accounts and file permission enforcement~~ done; ~~`useradd`, `userdel`, `groupadd`, `groupdel`~~ done; ~~lock-out after failures, per-file ACLs~~ done.

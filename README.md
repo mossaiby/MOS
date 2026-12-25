@@ -89,14 +89,14 @@ This list is kept up to date as features land; limitations and plans are in
   `kernel/arch/aarch64`).
 - SMP (tested with 4 CPUs): LAPIC/IOAPIC, x2APIC and MSI on x86; GICv2 with MSI on `virt`,
   the BCM2836/BCM2835 interrupt controllers on the Pi.
-- Preemptive priority scheduler with per-CPU run queues and load balancing, kernel and
-  user threads, futexes, mutexes, semaphores and condition variables.
+- Preemptive priority scheduler with per-CPU run queues, a lock per run queue and load
+  balancing, kernel and user threads, futexes, mutexes, semaphores and condition variables.
 - Memory: physical bitmap allocator using all RAM, 4-level paging, per-process address
   spaces, copy-on-write `fork`, demand paging (stacks and `mmap` memory, file pages read
   on first touch), file-backed `mmap` with `msync`, `mprotect`, `madvise`, an
   out-of-memory killer.
-- Hardening: SMEP/SMAP on x86, PAN on AArch64, ASLR for stacks and mappings, validated
-  user pointers.
+- Hardening: SMEP/SMAP on x86, PAN on AArch64, ASLR for stacks and mappings, KASLR (the
+  kernel moves to a random address at every boot), validated user pointers.
 - POSIX processes: `fork`, `execve` (also from threaded processes), `waitpid`, signals with
   `sigaction` and `sigaltstack`, process groups and job control, `alarm` and interval timers,
   `poll`, `epoll`, pipes, PTYs, `/proc`.

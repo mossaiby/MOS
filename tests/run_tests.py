@@ -162,6 +162,21 @@ def usb_input_injector(log_path, qmp_path, deadline):
         pass
 
 
+def kaslr_ok(log, arch):
+    """The boot log's kernel address is a randomized one: x86_64 links the kernel at
+    0xffffffff80100000 and moves it into the top GiB, aarch64 links it at 0xffffffff80000000
+    and moves it 2 MiB or more within that GiB (2 MiB-aligned either way)."""
+    m = re.search(r"^\[kaslr\] kernel at ([0-9a-f]+) \(slide ([0-9a-f]+)\)", log, re.M)
+    if not m:
+        return False
+    addr, slide = int(m.group(1), 16), int(m.group(2), 16)
+    if slide == 0 or slide % 0x200000:
+        return False
+    if arch == "x86_64":
+        return addr == 0xffffffff80100000 + slide and addr >= 0xffffffffc0100000
+    return addr == 0xffffffff80000000 + slide and addr < 0xffffffffc0000000
+
+
 def run_qemu(image, smp, mem, timeout, log_path, extra, results, label, variant=None, cpu="qemu64,+apic"):
     virtio = variant is not None
     if variant == "virtio":   # VirtIO disk, NIC and GPU instead of IDE, e1000 and std VGA (no USB controller)
@@ -278,6 +293,8 @@ def run_qemu(image, smp, mem, timeout, log_path, extra, results, label, variant=
                               "" if m.group(2) == "PASS" else "see build log %s" % os.path.basename(log_path)))
     panic = re.search(r"KERNEL PANIC: (.*)", log)
     ok = (code == 1) and "KTEST-DONE" in log and not panic
+    randomized = kaslr_ok(log, "x86_64")
+    ok = ok and randomized
     if variant in ("uefi", "laptop", "ramdisk", "nvme"):   # really started by the UEFI loader, not by the BIOS path
         ok = ok and "MOS uefi: loader started" in log and "] UEFI boot" in log
     if variant == "laptop":
@@ -297,6 +314,8 @@ def run_qemu(image, smp, mem, timeout, log_path, extra, results, label, variant=
         detail += ", timeout"
     if panic:
         detail += ", panic: " + panic.group(1).strip()
+    if not randomized:
+        detail += ", kernel not randomized (no kaslr line)"
     if code not in (1, None):
         detail += ", qemu exit %s" % code
         err = (errors or "").strip().splitlines()
@@ -677,6 +696,8 @@ def run_test_boot(plat, results, smp=4, mem="1024M", variant=None, img=None):
                               "" if m.group(3) == "PASS" else where))
     panic = re.search(r"KERNEL PANIC: (.*)", text)
     ok = code == plat.exit_status(0) and "KTEST-DONE" in text and not panic
+    randomized = kaslr_ok(text, "aarch64")
+    ok = ok and randomized
     missing = []
     if variant:
         missing = [w for w in plat.variant(variant)[2] if w not in text]
@@ -685,6 +706,8 @@ def run_test_boot(plat, results, smp=4, mem="1024M", variant=None, img=None):
     detail = "%.1fs, exit %s; %s" % (time.time() - t0, code, stages)
     if missing:
         detail += "; missing: " + ", ".join(missing)
+    if not randomized:
+        detail += "; kernel not randomized (no kaslr line)"
     if panic:
         detail += ", panic: " + panic.group(1).strip()
     results.append(Result("boot-" + (variant or "test"), "boot", ok, detail))

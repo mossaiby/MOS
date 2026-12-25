@@ -8,9 +8,13 @@
 #include "core/spinlock.h"
 #include "mos_common.h"
 
+extern "C" char _start[];
+
 namespace mm {
 
 void pmm_relocate_bitmap();
+
+uint64_t g_kernel_slide asm("g_kernel_slide"); // set by entry.asm (KASLR) before kmain
 
 static AddressSpace g_kernel_space;
 static kern::IrqSpinlock g_vmm_lock;  // protects kernel-half page-table updates
@@ -87,14 +91,28 @@ void vmm_init() {
         if (pa >= 0xC0000000ull && pa < 0x100000000ull && !is_ram(pa, 0x200000)) fl |= PTE_PCD | PTE_PWT;
         pd[(va >> 21) & 0x1FF] = pa | fl;
     }
-    // Kernel image: 0xFFFFFFFF80000000 -> phys 0 (first GiB), 2 MiB pages.
+    // The loaders' window: 0xFFFFFFFF80000000 -> phys 0 (first GiB), 2 MiB pages. Once the
+    // kernel runs at a randomized address (entry.asm) nothing executes here: no-execute.
     {
         uint64_t va = KERNEL_VMA;
         uint64_t* pdpt = table(p4[511]);
         uint64_t pd = alloc_page();
+        if (!pd) kern::panic("vmm: out of memory");
         pdpt[(va >> 30) & 0x1FF] = pd | PTE_PRESENT | PTE_WRITE;
         uint64_t* pdv = table(pd);
-        for (int i = 0; i < 512; i++) pdv[i] = ((uint64_t)i << 21) | PTE_PRESENT | PTE_WRITE | PTE_HUGE | PTE_GLOBAL;
+        uint64_t nx = g_kernel_slide ? (uint64_t)PTE_NX : 0;
+        for (int i = 0; i < 512; i++) pdv[i] = ((uint64_t)i << 21) | PTE_PRESENT | PTE_WRITE | PTE_HUGE | PTE_GLOBAL | nx;
+    }
+    // Kernel image at KERNEL_VMA + slide (in the top GiB): 2 MiB slot k maps phys 0 onward.
+    if (g_kernel_slide) {
+        uint64_t* pdpt = table(p4[511]);
+        uint64_t pd = alloc_page();
+        if (!pd) kern::panic("vmm: out of memory");
+        pdpt[511] = pd | PTE_PRESENT | PTE_WRITE;
+        uint64_t* pdv = table(pd);
+        int k = (int)((g_kernel_slide >> 21) - 512);
+        for (int j = k; j < 512; j++)
+            pdv[j] = ((uint64_t)(j - k) << 21) | PTE_PRESENT | PTE_WRITE | PTE_HUGE | PTE_GLOBAL;
     }
     g_kernel_space.pml4_phys = pml4;
     // Enable global pages and write-protect in ring 0.
@@ -103,6 +121,8 @@ void vmm_init() {
     arch::write_cr3(pml4);
     pmm_relocate_bitmap();
     LOG("vmm", "kernel page tables active, direct map %lu MiB", top >> 20);
+    if (g_kernel_slide) LOG("kaslr", "kernel at %lx (slide %lx)", (uint64_t)_start, g_kernel_slide);
+    else LOG("kaslr", "off: kernel at its link address %lx", (uint64_t)_start);
 }
 
 AddressSpace* kernel_space() { return &g_kernel_space; }

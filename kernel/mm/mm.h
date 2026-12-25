@@ -20,17 +20,28 @@ inline uint64_t align_down(uint64_t v, uint64_t a) { return v & ~(a - 1); }
 template <typename T = void>
 inline T* phys_to_virt(uint64_t p) { return reinterpret_cast<T*>(p + DIRECT_MAP_BASE); }
 inline uint64_t virt_to_phys_direct(const void* v) { return (uint64_t)v - DIRECT_MAP_BASE; }
+// KASLR: how far the running kernel is from its link address (0 if not moved); set by the
+// entry code before any C++ runs
+extern uint64_t g_kernel_slide asm("g_kernel_slide");
 #if defined(__aarch64__)
 // The kernel image runs wherever the firmware loaded it; boot.S maps RAM from the 1 GiB-aligned
 // base below it into the direct map before the C++ code starts.
 extern uint64_t g_kernel_phys asm("g_kernel_phys");    // physical address of KERNEL_VMA
 extern uint64_t g_boot_map_end asm("g_boot_map_end");   // physical end of the boot direct map
-inline uint64_t kernel_virt_to_phys(const void* v) { return (uint64_t)v - KERNEL_VMA + g_kernel_phys; }
+// KASLR (boot.S): the image runs at KERNEL_VMA + g_kernel_slide
+inline uint64_t kernel_virt_to_phys(const void* v) {
+    return (uint64_t)v - KERNEL_VMA - g_kernel_slide + g_kernel_phys;
+}
 template <typename T = void>
 inline T* boot_phys_to_virt(uint64_t p) { return reinterpret_cast<T*>(p + DIRECT_MAP_BASE); }
 inline uint64_t boot_map_end() { return g_boot_map_end; }
 #else
-inline uint64_t kernel_virt_to_phys(const void* v) { return (uint64_t)v - KERNEL_VMA; }
+// KASLR (entry.asm): the image runs at KERNEL_VMA + g_kernel_slide (1 GiB or more above), the
+// loaders' window below it still maps the first GiB at KERNEL_VMA
+inline uint64_t kernel_virt_to_phys(const void* v) {
+    uint64_t a = (uint64_t)v - KERNEL_VMA;
+    return g_kernel_slide && a >= g_kernel_slide ? a - g_kernel_slide : a;
+}
 // Before vmm_init, both loaders map the first GiB of physical memory at KERNEL_VMA.
 template <typename T = void>
 inline T* boot_phys_to_virt(uint64_t p) { return reinterpret_cast<T*>(p + KERNEL_VMA); }

@@ -32,6 +32,15 @@ SECTIONS
         *(.data .data.*)
     }
 
+    /* KASLR relocation table, filled in after the link by tools/kaslr_relocs.py */
+    . = ALIGN(16);
+    .kaslr : AT(ADDR(.kaslr) - KERNEL_VMA) {
+        __kaslr_start = .;
+        BYTE(0)
+        . = __kaslr_start + 0x5000;    /* 20 KiB: about 15.5 KiB used */
+        __kaslr_end = .;
+    }
+
     . = ALIGN(4096);
     __bss_start = .;
     .bss : AT(ADDR(.bss) - KERNEL_VMA) {

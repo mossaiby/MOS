@@ -27,7 +27,7 @@ Cpu g_cpus[MAX_CPUS];
 int g_cpu_count = 1;
 const IrqChip* g_irqchip;
 Board g_board = Board::Unknown;
-bool (*user_fault_hook)(InterruptFrame*) = nullptr;
+bool (*user_fault_hook)(InterruptFrame*, uint64_t) = nullptr;
 bool (*page_fault_hook)(InterruptFrame*, uint64_t) = nullptr;
 void (*user_return_hook)(InterruptFrame*) = nullptr;
 
@@ -119,10 +119,13 @@ void dump_frame(const InterruptFrame* f) {
         kprintf("\n");
     }
     if (!frame_from_user(f)) {
-        kprintf("  backtrace: %lx", f->elr);
+        // at link addresses (for addr2line on kernel.elf)
+        uint64_t slide = mm::g_kernel_slide;
+        if (slide) kprintf("  kaslr slide %lx: elr at link address %016lx\n", slide, f->elr - slide);
+        kprintf("  backtrace: %lx", f->elr - slide);
         uint64_t* fp = (uint64_t*)f->x[29];
         for (int i = 0; i < 12 && fp && (uint64_t)fp >= 0xFFFF800000000000ull && !((uint64_t)fp & 7); i++) {
-            kprintf(" %lx", fp[1]);
+            kprintf(" %lx", fp[1] - slide);
             fp = (uint64_t*)fp[0];
         }
         kprintf("\n");
@@ -171,7 +174,7 @@ static bool handle_sync(InterruptFrame* f) {
             kern::panic("PAN violation: kernel accessed user address %lx at pc %lx outside a user copy", far, f->elr);
         if (page_fault_hook && page_fault_hook(f, far)) return true;
     }
-    if (user && user_fault_hook && user_fault_hook(f)) return true;
+    if (user && user_fault_hook && user_fault_hook(f, frame_fault_addr(f))) return true;
     if (!user && frame_is_page_fault(f) && f->far < USER_HALF_END) {
         if (uint64_t resume = user_copy_fixup(f->elr)) {
             f->elr = resume;

@@ -43,9 +43,10 @@ $(OUT)/kernel/arch/x86_64/ap_blob.asm.o: kernel/arch/x86_64/ap_blob.asm $(OUT)/k
 
 # kernel link (rules in the Makefile): ELF for debugging, then a flat binary loaded at 1 MiB
 # by the BIOS and UEFI loaders
-KERNEL_LINK_ELF = $(LD) -nostdlib -z max-page-size=0x1000 -T $(KERNEL_LD) -o $@ $(KERNEL_OBJ)
-KERNEL_IMG_DEPS = $(OUT)/kernel.elf
-KERNEL_LINK_IMG = $(OBJCOPY) -O binary $(OUT)/kernel.elf $@
+KERNEL_LINK_ELF = $(LD) -nostdlib -z max-page-size=0x1000 --emit-relocs -T $(KERNEL_LD) -o $@ $(KERNEL_OBJ)
+KERNEL_IMG_DEPS = $(OUT)/kernel.elf tools/kaslr_relocs.py
+# the flat image gets the KASLR relocation table (kernel.elf keeps --emit-relocs for it)
+KERNEL_LINK_IMG = $(OBJCOPY) -O binary $(OUT)/kernel.elf $@ && python3 tools/kaslr_relocs.py $(OUT)/kernel.elf $@
 
 # ---------------------------------------------------------------- boot loaders
 # BIOS: stage 1 (MBR) and stage 2 (real mode -> long mode)

@@ -300,11 +300,10 @@ static int fault_signal(const arch::InterruptFrame* fr) {
 }
 
 // CPU exception in user mode: deliver the synchronous signal or terminate.
-static bool user_fault(arch::InterruptFrame* fr) {
+static bool user_fault(arch::InterruptFrame* fr, uint64_t addr) {
     Process* p = current();
     if (!p) return false;
     int sig = fault_signal(fr);
-    uint64_t addr = arch::frame_fault_addr(fr);
     arch::sti();
     sched::Thread* t = sched::current();
     {

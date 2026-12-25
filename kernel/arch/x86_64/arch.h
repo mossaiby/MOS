@@ -65,7 +65,6 @@ const char* frame_fault_name(const InterruptFrame* f);
 // x86 page-fault error code bits; other architectures translate their syndrome to these.
 constexpr uint64_t PF_PRESENT = 1, PF_WRITE = 2, PF_USER = 4, PF_FETCH = 16;
 inline uint64_t frame_fault_code(const InterruptFrame* f) { return f->error; }
-inline uint64_t frame_fault_addr(const InterruptFrame* f) { return f->vector == 14 ? read_cr2() : f->rip; }
 // Registers worth printing when a user program dies of a fault.
 void dump_user_regs(const InterruptFrame* f);
 

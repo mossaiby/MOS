@@ -27,7 +27,8 @@ void idt_init();   // build the shared IDT (BSP)
 void idt_load();   // load it on the current CPU
 void set_handler(int vector, InterruptHandler h);
 // Called for user-mode faults; returns true if handled (e.g. process killed).
-extern bool (*user_fault_hook)(InterruptFrame* f);
+// fault_addr: CR2 for page faults (read before anything can enable interrupts), else rip
+extern bool (*user_fault_hook)(InterruptFrame* f, uint64_t fault_addr);
 // Called for page faults before panicking; returns true if resolved.
 extern bool (*page_fault_hook)(InterruptFrame* f, uint64_t addr);
 // Called (interrupts disabled) before every return to user mode from an interrupt or

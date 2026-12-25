@@ -54,9 +54,11 @@ $(OUT)/kernel/arch/aarch64/platform.o: KCXXFLAGS += -I$(UEFI_DIR)
 
 # kernel link (rules in the Makefile): ELF for debugging, and the Linux arm64 Image format
 # (header in boot.S) that UEFI, QEMU -kernel and the Pi firmware load
-KERNEL_LINK_ELF = $(LD) -nostdlib -static -T $(KERNEL_LD) -o $@ $(KERNEL_OBJ)
-KERNEL_IMG_DEPS = $(KERNEL_OBJ) $(KERNEL_LD)
-KERNEL_LINK_IMG = $(LD) -nostdlib -static -T $(KERNEL_LD) --oformat binary -o $@ $(KERNEL_OBJ)
+KERNEL_LINK_ELF = $(LD) -nostdlib -static --emit-relocs -T $(KERNEL_LD) -o $@ $(KERNEL_OBJ)
+# KASLR: the relocations kept in kernel.elf give the table boot.S uses to move the image
+KERNEL_IMG_DEPS = $(KERNEL_OBJ) $(KERNEL_LD) $(OUT)/kernel.elf tools/kaslr_relocs.py
+KERNEL_LINK_IMG = $(LD) -nostdlib -static -T $(KERNEL_LD) --oformat binary -o $@ $(KERNEL_OBJ) && \
+                  python3 tools/kaslr_relocs.py $(OUT)/kernel.elf $@
 
 # ---------------------------------------------------------------- boot loader
 # UEFI: BOOTAA64.EFI. clang emits COFF objects for aarch64-unknown-windows (AAPCS64, as UEFI

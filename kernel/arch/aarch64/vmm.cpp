@@ -20,6 +20,7 @@ namespace mm {
 
 uint64_t g_kernel_phys;
 uint64_t g_boot_map_end;
+uint64_t g_kernel_slide;   // set by boot.S (KASLR) before arm_start
 
 void pmm_relocate_bitmap();
 
@@ -203,10 +204,10 @@ void vmm_init() {
         direct_map_range(root, e.base, e.base + e.length);
         mapped += e.length;
     }
-    // Kernel image at KERNEL_VMA, 4 KiB pages.
+    // Kernel image where boot.S put it (KERNEL_VMA + the KASLR slide), 4 KiB pages.
     uint64_t ksize = align_up((uint64_t)(__kernel_end - __kernel_start), PAGE_SIZE);
     for (uint64_t off = 0; off < ksize; off += PAGE_SIZE) {
-        uint64_t* pte = walk(root, KERNEL_VMA + off, true);
+        uint64_t* pte = walk(root, KERNEL_VMA + g_kernel_slide + off, true);
         if (!pte) kern::panic("vmm: out of memory");
         *pte = to_hw(g_kernel_phys + off, PTE_WRITE | PTE_GLOBAL, true);
     }
@@ -221,6 +222,8 @@ void vmm_init() {
                  : "memory");
     pmm_relocate_bitmap();
     LOG("vmm", "kernel page tables active, direct map %lu MiB", mapped >> 20);
+    if (g_kernel_slide) LOG("kaslr", "kernel at %lx (slide %lx)", (uint64_t)__kernel_start, g_kernel_slide);
+    else LOG("kaslr", "off: kernel at its link address %lx", (uint64_t)__kernel_start);
 }
 
 AddressSpace* kernel_space() { return &g_kernel_space; }

@@ -79,7 +79,7 @@ table of `tests/run_tests.py`.
 | Network | e1000, e1000e, virtio-net; loopback | e1000, e1000e, virtio-net; loopback | loopback only (no NIC driver yet) |
 | Power off, reboot | ACPI S5, reset | PSCI | PM watchdog |
 | Power button | ACPI fixed event | GPIO key (PL061) | none (no button on the board) |
-| Kernel hardening | NX, SMEP, SMAP, KASLR-free fixed map | XN/PXN, PAN | XN/PXN, PAN |
+| Kernel hardening | NX, SMEP, SMAP, KASLR | XN/PXN, PAN, KASLR | XN/PXN, PAN, KASLR |
 | C, C++ programs, SDK | yes | yes | yes |
 
 The tests check the same user-visible behaviour on every platform: kernel and user self-tests,

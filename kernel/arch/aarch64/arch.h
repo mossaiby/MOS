@@ -123,7 +123,7 @@ void irq_enable(int irq);            // unmask at the interrupt controller (this
 bool request_irq(int irq, void (*fn)(void* ctx), void* ctx);
 // i-th "virtio,mmio" transport window from the device tree; false past the last one.
 bool virtio_mmio_window(int i, uint64_t* phys, int* irq);
-extern bool (*user_fault_hook)(InterruptFrame* f);
+extern bool (*user_fault_hook)(InterruptFrame* f, uint64_t fault_addr);
 extern bool (*page_fault_hook)(InterruptFrame* f, uint64_t addr);
 extern void (*user_return_hook)(InterruptFrame* f);
 void dump_frame(const InterruptFrame* f);

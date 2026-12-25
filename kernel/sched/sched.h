@@ -30,6 +30,7 @@ struct Thread {
     bool user;                    // has a ring-3 context
     int cpu;                      // last CPU
     int rq_cpu = -1;              // run queue the thread is on while Ready
+    bool on_cpu = false;          // context live on a CPU (not yet saved by switch_context)
     uint64_t affinity = ~0ull;    // CPUs the thread may run on (bit n = CPU n)
     int slice;
     uint64_t wake_tick;

@@ -3,6 +3,7 @@
 #include "arch/x86_64/cpu.h"
 #include "arch/x86_64/apic.h"
 #include "core/log.h"
+#include "mm/mm.h"
 
 extern "C" uint64_t isr_stub_table[256];
 
@@ -20,7 +21,7 @@ struct __attribute__((packed)) IdtEntry {
 
 static IdtEntry g_idt[256];
 static InterruptHandler g_handlers[256];
-bool (*user_fault_hook)(InterruptFrame*) = nullptr;
+bool (*user_fault_hook)(InterruptFrame*, uint64_t) = nullptr;
 bool (*page_fault_hook)(InterruptFrame*, uint64_t) = nullptr;
 void (*user_return_hook)(InterruptFrame*) = nullptr;
 
@@ -70,12 +71,14 @@ void dump_frame(const InterruptFrame* f) {
     kprintf("  rsi %016lx rdi %016lx rbp %016lx r8  %016lx\n", f->rsi, f->rdi, f->rbp, f->r8);
     kprintf("  r9  %016lx r10 %016lx r11 %016lx r12 %016lx\n", f->r9, f->r10, f->r11, f->r12);
     kprintf("  r13 %016lx r14 %016lx r15 %016lx\n", f->r13, f->r14, f->r15);
-    // frame-pointer backtrace (kernel only)
+    // frame-pointer backtrace (kernel only), at link addresses (for addr2line on kernel.elf)
     if ((f->cs & 3) == 0) {
+        uint64_t slide = mm::g_kernel_slide;
+        if (slide) kprintf("  kaslr slide %lx: rip at link address %016lx\n", slide, f->rip - slide);
         kprintf("  backtrace:");
         uint64_t* bp = (uint64_t*)f->rbp;
         for (int i = 0; i < 12 && bp && (uint64_t)bp >= 0xFFFF800000000000ull; i++) {
-            kprintf(" %lx", bp[1]);
+            kprintf(" %lx", bp[1] - slide);
             bp = (uint64_t*)bp[0];
         }
         kprintf("\n");
@@ -107,10 +110,13 @@ extern "C" void interrupt_dispatch(arch::InterruptFrame* f) {
         }
     }
     if (v < 32) {
-        bool handled = (v == 14 && page_fault_hook && page_fault_hook(f, read_cr2())) ||
-                       ((f->cs & 3) && user_fault_hook && user_fault_hook(f));
+        // CR2 once, now: the hooks may enable interrupts, and a preemption or a move to another
+        // CPU (whose CR2 belongs to some other fault) would leave a later read stale
+        uint64_t fault_addr = v == 14 ? read_cr2() : f->rip;
+        bool handled = (v == 14 && page_fault_hook && page_fault_hook(f, fault_addr)) ||
+                       ((f->cs & 3) && user_fault_hook && user_fault_hook(f, fault_addr));
         // a kernel copy from or to user memory that hit an unusable page fails with EFAULT
-        if (!handled && v == 14 && !(f->cs & 3) && read_cr2() < 0x800000000000ull) {
+        if (!handled && v == 14 && !(f->cs & 3) && fault_addr < 0x800000000000ull) {
             if (uint64_t resume = user_copy_fixup(f->rip)) {
                 f->rip = resume;
                 handled = true;

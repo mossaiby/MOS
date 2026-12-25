@@ -91,15 +91,38 @@ Per-CPU run queues, each with four strict priority levels (round robin,
 - **Idle**: the idle loop checks its queue with interrupts disabled and halts
   with `sti; hlt`, so work queued by an interrupt handler is picked up at once.
 
-One scheduler lock still protects all queues, wait queues and the sleep list;
-it is held across `switch_context` and released by the next thread, so a
-thread can never run on two CPUs. Splitting it per CPU is future work. Sleeping
+**Locking**: each run queue has its own lock, so CPUs pick, preempt and
+switch threads without touching a shared lock. The global scheduler lock is
+left for wait queues, the sleep list, the thread list and the transitions to
+blocked, sleeping and dead. The order is global lock before a run-queue lock;
+a CPU holds at most its own run-queue lock and only tries (never waits for)
+another CPU's when it steals or balances. A CPU switches with its own
+run-queue lock held, and the next thread releases it (`finish_switch`). A
+thread's `on_cpu` flag stays set until its context is saved, and no other CPU
+takes a thread whose flag is set, so a thread woken or preempted onto another
+queue never runs on two CPUs at once. The timer tick takes the global lock
+only when a sleeper or a process timer is due. Sleeping
 (sorted timer list), wait queues with timeouts, kernel mutex / semaphore /
 condition variable (with timed wait), futexes for user space, a reaper thread
 that frees dead threads' stacks. FPU/SSE state is saved with `fxsave` for user
 threads; the kernel itself is compiled without SSE.
 
 ## Hardening
+
+- **KASLR**: the kernel runs at a random 2 MiB-aligned address chosen at every
+  boot. It is linked once with `--emit-relocs`; `tools/kaslr_relocs.py` keeps
+  the absolute relocations that point into the image (x86_64 `R_X86_64_64` and
+  `R_X86_64_32S`, AArch64 `R_AARCH64_ABS64`) and stores their offsets in the
+  image's `.kaslr` section. Before anything else runs, the entry code adds the
+  slide to each of those words and moves to the new address. On x86_64
+  (`entry.asm`) the image moves into the top GiB (about 500 slots; entropy from
+  RDRAND when the CPU has it, mixed with the TSC), and the loaders' window at
+  the link address becomes no-execute. On AArch64 (`boot.S`) it moves within its
+  GiB (502 slots; RNDR when present, mixed with the counter). The log line
+  `[kaslr] kernel at ... (slide ...)` gives the address; panic backtraces print
+  link addresses, so `addr2line -e kernel.elf` works unchanged. About nine bits
+  of entropy: this hides the kernel from guessing, not from a kernel address
+  leak.
 
 - **SMEP** (CR4.20) and **SMAP** (CR4.21) are enabled on every CPU that has
   them. All kernel accesses to user memory go through `copy_from_user`,

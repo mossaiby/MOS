@@ -14,6 +14,9 @@
 // SCTLR_EL1: RES1 | M | C | I | DZE | UCT | nTWI | nTWE
 #define SCTLR_VALUE     0x0000000030D5D805
 #define SCTLR_MMU_OFF   0x0000000030D00800
+// KASLR slots: a slide of (k+1) * 2 MiB keeps the 8 boot L3 tables (L2 entries k+1..k+8)
+// below entry 511, which the early console uses
+#define KASLR_SLOTS     502
 
     .section .text.entry, "ax"
     .globl _start
@@ -54,6 +57,52 @@ primary_entry:
     add     x1, x1, :lo12:g_boot_map_end
     str     x2, [x1]
 
+    // KASLR: pick a 2 MiB-aligned slide (x22, 2 MiB..1004 MiB) for the image inside its GiB,
+    // then add it to every absolute image address recorded in .kaslr
+    // (tools/kaslr_relocs.py). The MMU is still off: the words are written straight to
+    // memory, and any stale cache line over them is invalidated afterwards.
+    mov     x22, #0
+    adrp    x10, __kaslr_start
+    add     x10, x10, :lo12:__kaslr_start
+    ldr     w11, [x10]
+    movz    w12, #0x524B
+    movk    w12, #0x434C, lsl #16      // 'KRLC'
+    cmp     w11, w12
+    b.ne    6f
+    mrs     x11, cntpct_el0
+    mrs     x12, id_aa64isar0_el1
+    lsr     x12, x12, #60               // RNDR
+    cbz     x12, 5f
+    mrs     x12, s3_3_c2_c4_0           // RNDR (fails with Z set and 0: then just the counter)
+    eor     x11, x11, x12
+5:  eor     x11, x11, x11, lsr #29
+    ldr     x12, =0x9E3779B97F4A7C15
+    mul     x11, x11, x12
+    lsr     x11, x11, #32
+    mov     x12, #KASLR_SLOTS
+    udiv    x13, x11, x12
+    msub    x11, x13, x12, x11          // k = hash mod slots
+    add     x11, x11, #1                // never 0: the slide always moves the image
+    lsl     x22, x11, #21
+    ldr     w11, [x10, #4]              // 64-bit words
+    add     x12, x10, #16
+    cbz     w11, 8f
+7:  ldr     w13, [x12], #4
+    add     x13, x20, x13
+    ldr     x14, [x13]
+    add     x14, x14, x22
+    str     x14, [x13]
+    dc      ivac, x13
+    subs    w11, w11, #1
+    b.ne    7b
+8:  dsb     sy
+    adrp    x1, g_kernel_slide
+    add     x1, x1, :lo12:g_kernel_slide
+    str     x22, [x1]
+    dc      ivac, x1
+    dsb     sy
+6:
+
     // Identity map of that GiB (TTBR0) so the MMU can be switched on under our feet.
     adrp    x1, boot_l0_id
     adrp    x2, boot_l1_id
@@ -75,13 +124,15 @@ primary_entry:
     and     x3, x3, #0x1FF
     orr     x4, x21, x5
     str     x4, [x2, x3, lsl #3]
-    // ... and the image at KERNEL_VMA (L0 511, L1 510) in 4 KiB pages: 8 L3 tables = 16 MiB.
+    // ... and the image at KERNEL_VMA + slide (L0 511, L1 510, L2 slide/2MiB) in 4 KiB pages:
+    // 8 L3 tables = 16 MiB.
     adrp    x2, boot_l1_k
     orr     x4, x2, #DESC_TABLE
     str     x4, [x1, #511 * 8]
     adrp    x3, boot_l2_k
     orr     x4, x3, #DESC_TABLE
     str     x4, [x2, #510 * 8]
+    add     x3, x3, x22, lsr #18    // first L2 entry: slide / 2 MiB
     adrp    x6, boot_l3_k
     mov     x7, #0
 2:  add     x4, x6, x7, lsl #12
