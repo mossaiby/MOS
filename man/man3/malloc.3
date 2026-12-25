@@ -1,0 +1,33 @@
+NAME
+       malloc, calloc, realloc, free, aligned_alloc, posix_memalign -
+       memory allocation
+
+SYNOPSIS
+       #include <stdlib.h>
+
+       void* malloc(size_t n);
+       void* calloc(size_t n, size_t size);
+       void* realloc(void* p, size_t n);
+       void free(void* p);
+       void* aligned_alloc(size_t align, size_t n);
+       int posix_memalign(void** out, size_t align, size_t n);
+
+DESCRIPTION
+       malloc returns n bytes aligned to 16, or NULL with errno = ENOMEM.
+       calloc returns zeroed memory for n elements and checks the
+       multiplication for overflow. realloc resizes p, moving it when
+       needed (realloc(NULL, n) is malloc(n)). free(NULL) does nothing.
+
+       aligned_alloc and posix_memalign return memory aligned to align,
+       a power of two. posix_memalign returns 0 or an error number
+       instead of setting errno.
+
+       The allocator keeps boundary-tagged blocks with a free list in
+       1 MiB regions obtained with mmap; requests of 256 KiB or more get
+       their own mapping, which free returns to the system. It is thread-safe.
+       free checks the block header: a double free or a pointer malloc
+       did not return prints "free(): invalid pointer or double free"
+       and aborts the program.
+
+SEE ALSO
+       stdlib(3), fs(3) (mmap)

@@ -1,0 +1,74 @@
+NAME
+       io, open, close, read, write, lseek, dup, dup2, pipe, pipe2, fcntl,
+       readv, writev, fsync, fdatasync, sync, truncate, isatty - file
+       descriptor input and output
+
+SYNOPSIS
+       #include <fcntl.h>
+       int open(const char* path, int flags, ... /* mode_t mode */);
+       int fcntl(int fd, int cmd, ... /* int arg */);
+
+       #include <unistd.h>
+       ssize_t read(int fd, void* buf, size_t n);
+       ssize_t write(int fd, const void* buf, size_t n);
+       int close(int fd);
+       off_t lseek(int fd, off_t offset, int whence);
+       int dup(int fd);
+       int dup2(int oldfd, int newfd);
+       int pipe(int fds[2]);
+       int pipe2(int fds[2], int flags);
+       int fsync(int fd);  int fdatasync(int fd);  void sync(void);
+       int truncate(const char* path, off_t length);
+       int isatty(int fd);
+
+       #include <sys/uio.h>
+       ssize_t readv(int fd, const struct iovec* iov, int iovcnt);
+       ssize_t writev(int fd, const struct iovec* iov, int iovcnt);
+
+DESCRIPTION
+       A file descriptor is a small integer naming an open file, pipe,
+       socket, terminal, device or epoll instance. 0, 1 and 2 are
+       standard input, output and error.
+
+       open flags: one of O_RDONLY, O_WRONLY, O_RDWR, combined with
+       O_CREAT (mode gives the permissions, masked by the umask), O_EXCL
+       (fail if it exists), O_TRUNC, O_APPEND, O_NONBLOCK, O_DIRECTORY
+       (fail unless a directory) and O_CLOEXEC (close on exec).
+
+       read and write transfer up to n bytes and return how many, 0 at
+       end of file. On a pipe or socket with O_NONBLOCK they fail with
+       EAGAIN instead of waiting. Writing to a pipe without readers
+       raises SIGPIPE and fails with EPIPE. A signal handler interrupts
+       a waiting read with EINTR.
+
+       lseek whence: SEEK_SET, SEEK_CUR, SEEK_END. Pipes, sockets and
+       terminals fail with ESPIPE.
+
+       dup returns the lowest free descriptor for the same open file;
+       dup2 makes newfd one (closing it first). Both share the offset
+       and status flags, not FD_CLOEXEC.
+
+       pipe creates a pipe: fds[0] reads, fds[1] writes. pipe2 takes
+       O_CLOEXEC and O_NONBLOCK.
+
+       fcntl commands: F_DUPFD and F_DUPFD_CLOEXEC (lowest descriptor
+       >= arg), F_GETFD and F_SETFD (FD_CLOEXEC), F_GETFL and F_SETFL
+       (only O_NONBLOCK and O_APPEND can change).
+
+       readv and writev transfer several buffers in one call.
+
+       fsync writes the file's data and metadata to the disk; fdatasync
+       only what is needed to read the data back. sync writes all file
+       systems. truncate sets a file's length.
+
+       isatty returns 1 if fd is a terminal (the console, or the slave
+       side of a pseudo-terminal), else 0 with errno = ENOTTY.
+
+RETURN VALUE
+       -1 with errno set on failure; see errno(3).
+
+FILES
+       /dev/null, /dev/zero, /dev/console
+
+SEE ALSO
+       fs(3), poll(3), socket(3), stdio(3), mos(3) (terminal ioctls)

@@ -1,0 +1,61 @@
+NAME
+       string, memcpy, memmove, memset, memcmp, memchr, strlen, strnlen,
+       strcmp, strncmp, strcoll, strcpy, strncpy, strlcpy, strlcat, strcat,
+       strncat, strchr, strrchr, strstr, strdup, strndup, strtok, strtok_r,
+       strspn, strcspn, strpbrk, strerror, strcasecmp, strncasecmp - string
+       and memory functions
+
+SYNOPSIS
+       #include <string.h>          (<strings.h> for strcasecmp)
+
+       void* memcpy(void* d, const void* s, size_t n);
+       void* memmove(void* d, const void* s, size_t n);
+       void* memset(void* d, int c, size_t n);
+       int memcmp(const void* a, const void* b, size_t n);
+       void* memchr(const void* s, int c, size_t n);
+       size_t strlen(const char* s);
+       size_t strnlen(const char* s, size_t max);
+       int strcmp(const char* a, const char* b);
+       int strncmp(const char* a, const char* b, size_t n);
+       int strcoll(const char* a, const char* b);
+       int strcasecmp(const char* a, const char* b);
+       int strncasecmp(const char* a, const char* b, size_t n);
+       char* strcpy(char* d, const char* s);
+       char* strncpy(char* d, const char* s, size_t n);
+       size_t strlcpy(char* d, const char* s, size_t size);
+       size_t strlcat(char* d, const char* s, size_t size);
+       char* strcat(char* d, const char* s);
+       char* strncat(char* d, const char* s, size_t n);
+       char* strchr(const char* s, int c);
+       char* strrchr(const char* s, int c);
+       char* strstr(const char* haystack, const char* needle);
+       char* strpbrk(const char* s, const char* accept);
+       size_t strspn(const char* s, const char* accept);
+       size_t strcspn(const char* s, const char* reject);
+       char* strdup(const char* s);
+       char* strndup(const char* s, size_t n);
+       char* strtok(char* s, const char* delim);
+       char* strtok_r(char* s, const char* delim, char** save);
+       char* strerror(int err);
+
+DESCRIPTION
+       The usual ISO C and POSIX functions. Notes:
+
+       memmove allows overlapping buffers; memcpy does not.
+
+       strncpy pads with NULs and does not terminate a string that fills
+       the buffer. strlcpy and strlcat always terminate (when size > 0)
+       and return the length they tried to create, so a result >= size
+       means the text was cut.
+
+       strcoll compares like strcmp (only the C locale exists).
+
+       strdup and strndup return memory from malloc; free it.
+
+       strtok keeps its position in static storage; strtok_r keeps it in
+       *save and is safe in threads.
+
+       strerror returns a description of an errno value, see errno(3).
+
+SEE ALSO
+       ctype(3), stdlib(3)

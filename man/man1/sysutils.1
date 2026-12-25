@@ -1,0 +1,58 @@
+NAME
+       sysutils, ps, kill, free, meminfo, cpuinfo, uname, poweroff, reboot,
+       env, dmesg - system utilities
+
+SYNOPSIS
+       ps [-j]
+       kill [-SIGNAL] PID...
+       kill -l
+       free
+       meminfo
+       cpuinfo
+       uname [-asrvm]
+       poweroff [CODE]
+       reboot
+       env
+       dmesg
+
+DESCRIPTION
+       One executable (/bin/sysutils) installed under each name.
+
+       ps     List processes: PID, parent, threads, state (running,
+              zombie, stopped), CPU time in milliseconds and name. -j adds
+              the process group and session.
+
+       kill   Send a signal (default SIGTERM) to processes. SIGNAL is a
+              number or a name with or without SIG (kill -KILL 12,
+              kill -9 12). kill -l lists the signals. The shell's kill
+              builtin also takes job numbers (%N).
+
+       free   Total, used and free memory in KiB.
+
+       meminfo
+              Memory, kernel heap, number of processes and uptime.
+
+       cpuinfo
+              Number of CPUs, vendor and model.
+
+       uname  System information: -s system name (default), -r release,
+              -v version, -m machine, -a all of them.
+
+       poweroff
+              Write cached data to disk and turn the machine off. Under
+              QEMU, CODE becomes the emulator's exit status (used by the
+              test harness). Root or members of the wheel group only.
+
+       reboot Write cached data to disk and reset the machine. Root or
+              members of the wheel group only.
+
+       env    Print the environment, one NAME=VALUE per line.
+
+       dmesg  Print the kernel log: boot messages and later events.
+
+FILES
+       /proc  The same information as files (meminfo, cpuinfo, version,
+              PID/status, PID/maps).
+
+SEE ALSO
+       signal(3), mos(3), mos(7)

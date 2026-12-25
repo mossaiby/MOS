@@ -1,0 +1,53 @@
+NAME
+       poll, select, epoll_create, epoll_create1, epoll_ctl, epoll_wait -
+       wait for descriptors
+
+SYNOPSIS
+       #include <poll.h>
+       int poll(struct pollfd* fds, nfds_t n, int timeout_ms);
+
+       #include <sys/select.h>
+       int select(int n, fd_set* rd, fd_set* wr, fd_set* ex,
+                  struct timeval* timeout);
+       FD_ZERO(fd_set* s);  FD_SET(fd, s);  FD_CLR(fd, s);
+       FD_ISSET(fd, s);
+
+       #include <sys/epoll.h>
+       int epoll_create(int size);
+       int epoll_create1(int flags);
+       int epoll_ctl(int epfd, int op, int fd, struct epoll_event* ev);
+       int epoll_wait(int epfd, struct epoll_event* events, int max,
+                      int timeout_ms);
+
+DESCRIPTION
+       All three wait until a file, pipe, socket or terminal is ready or
+       the timeout expires (in milliseconds; negative waits forever, 0
+       only checks). A caught signal ends the wait with EINTR.
+
+   poll
+       struct pollfd { int fd; short events; short revents; }. events
+       asks for POLLIN (data to read, or a connection to accept), POLLOUT
+       (room to write) or POLLPRI; revents reports those plus POLLERR,
+       POLLHUP (peer closed) and POLLNVAL (fd not open). Entries with a
+       negative fd are skipped. At most 256 entries. Returns the number
+       of entries with revents set.
+
+   select
+       Descriptor sets for reading, writing and exceptions (FD_SETSIZE =
+       256); n is the highest descriptor plus one. On return the sets
+       hold the ready descriptors and the result is their number.
+       timeout NULL waits forever.
+
+   epoll
+       An epoll instance is a descriptor holding a set of watched files.
+       epoll_create1 takes EPOLL_CLOEXEC (epoll_create ignores size).
+       epoll_ctl op: EPOLL_CTL_ADD, EPOLL_CTL_MOD, EPOLL_CTL_DEL.
+       struct epoll_event { uint32_t events; epoll_data_t data; } where
+       events is EPOLLIN, EPOLLOUT, EPOLLPRI, EPOLLRDHUP, plus
+       EPOLLET (edge-triggered: report a change once) and EPOLLONESHOT
+       (disable after one report until EPOLL_CTL_MOD). EPOLLERR and
+       EPOLLHUP are always reported. epoll_wait stores up to max ready
+       events with their data and returns how many.
+
+SEE ALSO
+       io(3), socket(3)

@@ -1,0 +1,77 @@
+NAME
+       errno, perror, strerror - error codes
+
+SYNOPSIS
+       #include <errno.h>
+       errno                      /* a per-thread int lvalue */
+
+       #include <stdio.h>
+       void perror(const char* s);
+
+       #include <string.h>
+       char* strerror(int err);
+
+DESCRIPTION
+       When a library function fails it returns -1 (or NULL) and stores
+       a code in errno, which belongs to the calling thread. errno is
+       left alone on success, so test the return value first.
+
+       perror prints s, a colon and strerror(errno) on stderr. strerror
+       returns a description of err ("Unknown error" for others).
+
+       System calls return the code negated, see syscalls(2). The values
+       are the Linux ones.
+
+CODES
+         1 EPERM          operation not permitted
+         2 ENOENT         no such file or directory
+         3 ESRCH          no such process
+         4 EINTR          interrupted by a signal
+         5 EIO            input/output error
+         8 ENOEXEC        not an executable
+         9 EBADF          bad file descriptor
+        10 ECHILD         no child processes
+        11 EAGAIN         try again (also EWOULDBLOCK)
+        12 ENOMEM         out of memory
+        13 EACCES         permission denied
+        14 EFAULT         bad address
+        16 EBUSY          device or resource busy
+        17 EEXIST         file exists
+        18 EXDEV          cross-device rename
+        19 ENODEV         no such device
+        20 ENOTDIR        not a directory
+        21 EISDIR         is a directory
+        22 EINVAL         invalid argument
+        23 ENFILE         too many open files in the system
+        24 EMFILE         too many open files (64 per process)
+        25 ENOTTY         not a terminal
+        27 EFBIG          file too large
+        28 ENOSPC         no space left on device
+        29 ESPIPE         illegal seek
+        30 EROFS          read-only file system
+        32 EPIPE          broken pipe
+        33 EDOM           argument out of domain
+        34 ERANGE         result out of range
+        36 ENAMETOOLONG   file name too long
+        38 ENOSYS         function not implemented
+        39 ENOTEMPTY      directory not empty
+        75 EOVERFLOW      value too large
+        84 EILSEQ         illegal byte sequence
+        88 ENOTSOCK       not a socket
+        90 EMSGSIZE       message too long
+        91 EPROTOTYPE     wrong protocol type for socket
+        95 EOPNOTSUPP     operation not supported (also ENOTSUP)
+        97 EAFNOSUPPORT   address family not supported
+        98 EADDRINUSE     address in use
+        99 EADDRNOTAVAIL  address not available
+       101 ENETUNREACH    network unreachable
+       104 ECONNRESET     connection reset by peer
+       106 EISCONN        already connected
+       107 ENOTCONN       not connected
+       109 ETOOMANYREFS   too many references (descriptors in flight)
+       110 ETIMEDOUT      timed out
+       111 ECONNREFUSED   connection refused
+       113 EHOSTUNREACH   no route to host
+
+SEE ALSO
+       intro(3), syscalls(2)

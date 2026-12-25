@@ -1,0 +1,67 @@
+NAME
+       intro, libc - the MOS C library
+
+SYNOPSIS
+       tcc prog.c -o prog           (on MOS)
+       moscc prog.c -o prog         (on the development machine)
+
+DESCRIPTION
+       MOS libc is the system's own C library, written for MOS. It
+       provides most of ISO C and the parts of POSIX that MOS supports,
+       plus MOS functions for the kernel's own facilities (ports, shared
+       memory, the framebuffer, CPU affinity, ...). Programs are linked
+       statically: everything is in /usr/lib/libc.a, and libm.a and
+       libpthread.a exist only so that -lm and -lpthread work.
+
+       Functions report errors the POSIX way: they return -1 (or NULL)
+       and set errno; see errno(3). Threads have their own errno.
+
+   Pages
+       stdio(3)     streams, printf and scanf
+       string(3)    strings and memory
+       ctype(3)     character classes
+       stdlib(3)    conversions, environment, exit, sorting, random
+       malloc(3)    memory allocation
+       math(3)      floating-point functions
+       io(3)        descriptors: open, read, write, pipe, fcntl
+       fs(3)        files and directories: stat, mkdir, opendir, mmap
+       process(3)   fork, exec, wait, process groups, sleep
+       users(3)     user and group ids, passwd and group files
+       signal(3)    POSIX signals
+       setjmp(3)    non-local jumps
+       socket(3)    sockets, addresses and name lookup
+       poll(3)      poll, select and epoll
+       pthread(3)   threads, mutexes, conditions, semaphores
+       time(3)      clocks, timers and dates
+       errno(3)     error codes
+       crypt(3)     SHA-256, PBKDF2 and password hashing
+       mos(3)       MOS facilities: spawn, ports, shared memory, ...
+       mosgui(3)    the GUI library, libmosgui
+       syscalls(2)  the raw system calls
+
+HEADERS
+       <assert.h> <ctype.h> <dirent.h> <errno.h> <fcntl.h> <grp.h>
+       <inttypes.h> <limits.h> <math.h> <netdb.h> <poll.h> <pthread.h>
+       <pwd.h> <sched.h> <semaphore.h> <setjmp.h> <shadow.h> <signal.h>
+       <stdint.h> <stdio.h> <stdlib.h> <string.h> <strings.h> <time.h>
+       <unistd.h> <crypt.h> <arpa/inet.h> <netinet/in.h> <sys/epoll.h>
+       <sys/mman.h> <sys/random.h> <sys/select.h> <sys/socket.h>
+       <sys/stat.h> <sys/time.h> <sys/types.h> <sys/uio.h> <sys/un.h>
+       <sys/wait.h> <mos/mos.h> <mos/crypt.h> <mos/syscall.h>
+       <mos/usys.h> <mos/mosgui.h>
+
+       The compiler supplies <stdarg.h>, <stddef.h>, <stdbool.h> and
+       <float.h>.
+
+PROGRAM START
+       crt0.o sets up the stack, TLS, the heap, stdio and the
+       environment, then calls main(argc, argv, envp). Returning from
+       main calls exit() with its value.
+
+NOT AVAILABLE
+       Shared libraries and dlopen, locales (only the C locale), wide
+       characters, termios (use the MOS_TTY_* ioctls, mos(3)), and
+       file-system links.
+
+SEE ALSO
+       tcc(1), sdk(7), mos(7)

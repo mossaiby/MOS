@@ -1,0 +1,77 @@
+NAME
+       process, fork, execve, execv, execvp, execvpe, execl, execlp, execle,
+       wait, waitpid, getpid, getppid, setpgid, getpgid, getpgrp, setsid,
+       getsid, tcsetpgrp, tcgetpgrp, sleep, usleep, alarm, pause, _exit,
+       environ - processes
+
+SYNOPSIS
+       #include <unistd.h>
+       extern char** environ;
+
+       pid_t fork(void);
+       int execve(const char* path, char* const argv[], char* const envp[]);
+       int execv(const char* path, char* const argv[]);
+       int execvp(const char* file, char* const argv[]);
+       int execvpe(const char* file, char* const argv[],
+                   char* const envp[]);
+       int execl(const char* path, const char* arg0, ... /* NULL */);
+       int execlp(const char* file, const char* arg0, ... /* NULL */);
+       int execle(const char* path, const char* arg0, ...
+                  /* NULL, char* const envp[] */);
+       pid_t getpid(void);  pid_t getppid(void);
+       int setpgid(pid_t pid, pid_t pgid);
+       pid_t getpgid(pid_t pid);  pid_t getpgrp(void);
+       pid_t setsid(void);  pid_t getsid(pid_t pid);
+       int tcsetpgrp(int fd, pid_t pgid);  pid_t tcgetpgrp(int fd);
+       unsigned sleep(unsigned seconds);
+       int usleep(unsigned long microseconds);
+       unsigned alarm(unsigned seconds);
+       int pause(void);
+       void _exit(int status);
+
+       #include <sys/wait.h>
+       pid_t wait(int* status);
+       pid_t waitpid(pid_t pid, int* status, int options);
+
+DESCRIPTION
+   Creating processes
+       fork creates a copy of the calling process. Memory is shared
+       copy-on-write; descriptors are duplicated. Only the calling
+       thread exists in the child. fork returns the child's pid in the
+       parent and 0 in the child.
+
+       The exec functions replace the process image with the program at
+       path and its arguments; descriptors without FD_CLOEXEC stay open,
+       caught signals are reset to their default. The p variants look a
+       name without a slash up in $PATH. The calling process must have
+       a single thread.
+
+       mos_spawn(3) starts a new program in one step, which is cheaper
+       than fork and exec; see mos(3).
+
+   Waiting
+       waitpid waits for the child pid (-1: any child, 0: any in the
+       caller's group, < -1: any in group -pid). Options: WNOHANG (do
+       not wait), WUNTRACED (report stopped children), WCONTINUED. The
+       status is decoded with WIFEXITED / WEXITSTATUS, WIFSIGNALED /
+       WTERMSIG, WIFSTOPPED / WSTOPSIG and WIFCONTINUED. wait(s) is
+       waitpid(-1, s, 0).
+
+   Groups and sessions
+       Every process belongs to a process group and a session, used for
+       job control. setsid makes the caller the leader of a new session
+       and group without a terminal. setpgid(0, 0) puts the caller into
+       a new group. tcsetpgrp gives the terminal fd to a group: only
+       that group may read it; others are stopped with SIGTTIN.
+
+   Time
+       sleep returns the seconds left when a signal interrupted it.
+       alarm sends SIGALRM after the given seconds (0 cancels it) and
+       returns the seconds left on the previous alarm. pause waits for
+       a signal that runs a handler.
+
+       _exit ends the process at once with status & 0xff, without
+       flushing stdio; exit(3) is described in stdlib(3).
+
+SEE ALSO
+       signal(3), mos(3), stdlib(3), sh(1)

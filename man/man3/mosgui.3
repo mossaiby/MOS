@@ -1,0 +1,139 @@
+NAME
+       mosgui, libmosgui, mgui_create, mgui_destroy, mgui_resize, mgui_move,
+       mgui_present, mgui_present_rect, mgui_set_title, mgui_next_event,
+       mgui_screen, mgui_window_list, mgui_activate, mgui_clipboard_set,
+       mgui_clipboard_get, mgui_canvas_of, mgui_canvas_sub, mgui_clear,
+       mgui_pixel, mgui_fill_rect, mgui_rect, mgui_line, mgui_circle,
+       mgui_fill_circle, mgui_gradient, mgui_blit, mgui_scroll, mgui_text,
+       mgui_text_bg, mgui_char, mgui_font_open, mgui_font_ui,
+       mgui_font_ui_bold, mgui_font_height, mgui_font_ascent,
+       mgui_text_width, mgui_draw_text, mgui_draw_text_alpha, mgui_icon,
+       mgui_icon_letter, mgui_icon_by_name, mgui_icon_for_file,
+       mgui_image_load, mgui_image_decode, mgui_image_scale,
+       mgui_image_error, mgui_set_wallpaper, mgui_button, mgui_bevel
+       - MOS GUI client library
+
+SYNOPSIS
+       #include <mos/mosgui.h>
+       Link with -lmosgui (moscc and mosc++ add it).
+
+DESCRIPTION
+       libmosgui opens windows on the desktop, delivers their input
+       events and draws into them. Windows live in the compositor
+       (/bin/compositor), which this library talks to over a message
+       port; each window's pixels are in shared memory. Call it from
+       one thread (other threads may draw into a window's buffer).
+
+   Windows
+       mgui_window* mgui_create(const char* title, int x, int y,
+                                int w, int h, unsigned flags);
+              Open a window with a w x h client area at x, y. flags:
+              MOS_WIN_DECORATED (title bar, border, buttons),
+              MOS_WIN_RESIZABLE, MOS_WIN_HIDDEN (start minimised),
+              MOS_WIN_DESKTOP and MOS_WIN_PANEL (for the desktop and
+              task bar). NULL if no compositor is running.
+       void mgui_destroy(mgui_window* win);
+       int mgui_resize(mgui_window* win, int w, int h);
+       int mgui_move(mgui_window* win, int x, int y);
+       int mgui_set_title(mgui_window* win, const char* title);
+       void mgui_present(mgui_window* win);
+       void mgui_present_rect(mgui_window* win, int x, int y, int w,
+                              int h);
+
+       win->px is a private back buffer of win->w x win->h pixels in
+       0x00RRGGBB (MGUI_RGB(r, g, b)); nothing is visible until
+       mgui_present (or _rect for a part) copies it to the screen, so a
+       half-drawn frame never shows.
+
+   Events
+       int mgui_next_event(mgui_window* win, mos_event* ev,
+                           unsigned timeout_ms);
+              Wait for an event of win (NULL: any window of the
+              process); timeout 0 waits forever. Returns 1 with an
+              event, 0 on timeout, negative on error.
+
+       ev->type is one of MOS_EV_KEY_DOWN, MOS_EV_KEY_UP (key: ASCII
+       or MOS_KEY_UP, _DOWN, _LEFT, _RIGHT, _HOME, _END, _PGUP, _PGDN,
+       _INSERT, _DELETE, _F1.._F12 ...; ch: the typed character; mods:
+       MOS_MOD_SHIFT, _CTRL, _ALT), MOS_EV_MOUSE_MOVE, MOS_EV_MOUSE_DOWN,
+       MOS_EV_MOUSE_UP (x, y in the client area; button: MOS_BTN_LEFT,
+       _RIGHT, _MIDDLE), MOS_EV_MOUSE_WHEEL (wheel), MOS_EV_RESIZE (the
+       user resized the frame: call mgui_resize with ev->w, ev->h and
+       redraw), MOS_EV_CLOSE (close button) and MOS_EV_FOCUS (button 1
+       gained, 0 lost).
+
+   Desktop
+       int mgui_screen(mos_screen_info* out);
+       int mgui_window_list(mos_win_entry* out, int max);
+       int mgui_activate(int wid, int action);
+              action MOS_ACT_RAISE, MOS_ACT_MINIMIZE or MOS_ACT_TOGGLE.
+       int mgui_clipboard_set(const char* data, size_t len, int kind);
+       char* mgui_clipboard_get(size_t* len, int* kind);
+              kind MOS_CLIP_TEXT (UTF-8) or MOS_CLIP_FILES (paths, one
+              per line); get returns a malloc'd copy.
+       int mgui_set_wallpaper(const char* path, const char* mode);
+              mode fill, fit, stretch, center or tile.
+
+   Drawing
+       A canvas is a pixel buffer with a clip rectangle; all drawing is
+       clipped to it.
+
+       mgui_canvas mgui_canvas_of(mgui_window* win);
+       mgui_canvas mgui_canvas_sub(const mgui_canvas* c, int x, int y,
+                                   int w, int h);
+       void mgui_clear(c, color);  void mgui_pixel(c, x, y, color);
+       void mgui_fill_rect(c, x, y, w, h, color);
+       void mgui_rect(c, x, y, w, h, color);
+       void mgui_line(c, x0, y0, x1, y1, color);
+       void mgui_circle(c, cx, cy, r, color);
+       void mgui_fill_circle(c, cx, cy, r, color);
+       void mgui_gradient(c, x, y, w, h, top, bottom);
+       void mgui_blit(c, x, y, const uint32_t* src, w, h, src_stride);
+       void mgui_scroll(c, x, y, w, h, dy);
+       void mgui_button(c, x, y, w, h, label, pressed);
+       void mgui_bevel(c, x, y, w, h, sunken);
+
+       Theme colours: MGUI_BG, MGUI_FG, MGUI_ACCENT, MGUI_SELECT.
+
+   Text
+       mgui_text, mgui_text_bg and mgui_char draw with the 8x16 bitmap
+       font (MGUI_FONT_W, MGUI_FONT_H) and return the width drawn.
+
+       mgui_font* mgui_font_open(const char* path, int pixel_size);
+       mgui_font* mgui_font_ui(void);  mgui_font* mgui_font_ui_bold(void);
+       int mgui_font_height(f);  int mgui_font_ascent(f);
+       int mgui_text_width(f, const char* utf8);
+       int mgui_draw_text(c, f, x, y, const char* utf8, color);
+       int mgui_draw_text_alpha(c, f, x, y, utf8, color, opacity);
+              Anti-aliased TrueType text: MGUI_FONT_SANS,
+              MGUI_FONT_SANS_BOLD, MGUI_FONT_MONO (DejaVu, in
+              /usr/share/fonts). y is the top of the line; the result is
+              the advance. A NULL font uses the bitmap font.
+
+   Icons and images
+       void mgui_icon(c, x, y, size, int icon);   /* MGUI_ICON_* */
+       void mgui_icon_letter(c, x, y, size, name, color);
+       int mgui_icon_by_name(const char* name);
+       int mgui_icon_for_file(name, is_dir, is_exec, is_link);
+       uint32_t* mgui_image_load(const char* path, int* w, int* h);
+       uint32_t* mgui_image_decode(const void* data, size_t len,
+                                   int* w, int* h);
+       uint32_t* mgui_image_scale(src, sw, sh, dw, dh);
+       const char* mgui_image_error(void);
+              PNG, JPEG, BMP and PPM files to 0xAARRGGBB pixels; free()
+              the result. On NULL, mgui_image_error says why.
+
+EXAMPLE
+       mgui_window* w = mgui_create("Hello", 100, 100, 320, 200,
+                                    MOS_WIN_DECORATED);
+       mgui_canvas c = mgui_canvas_of(w);
+       mgui_clear(&c, MGUI_BG);
+       mgui_draw_text(&c, mgui_font_ui(), 20, 20, "Hello, MOS", MGUI_FG);
+       mgui_present(w);
+       mos_event ev;
+       while (mgui_next_event(w, &ev, 0) > 0 && ev.type != MOS_EV_CLOSE)
+           ;
+       mgui_destroy(w);
+
+SEE ALSO
+       gui(1), sdk(7), mos(3)

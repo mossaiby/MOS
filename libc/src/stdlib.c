@@ -4,6 +4,9 @@
 #include <ctype.h>
 #include <errno.h>
 #include <limits.h>
+#include <math.h>
+#include <unistd.h>
+#include <sys/stat.h>
 #include <mos/mos.h>
 #include "libc_internal.h"
 
@@ -60,42 +63,159 @@ int atoi(const char* s) { return (int)strtol(s, 0, 10); }
 long atol(const char* s) { return strtol(s, 0, 10); }
 long long atoll(const char* s) { return strtoll(s, 0, 10); }
 
-double strtod(const char* s, char** end) {
+/* Decimal and hexadecimal floating point.  Up to 19 significant digits are
+   kept exactly in an integer; the result is formed with a single correctly
+   rounded operation when it is exact (the classic fast path), otherwise in
+   long double, which has 11 (x86_64) or 60 (aarch64) bits more than double. */
+struct fparse {
+    unsigned long long m;   /* significant digits */
+    int exp;                /* power of 10 (decimal) or 2 (hex) */
+    int hex, neg, special;  /* special: 1 inf, 2 nan */
+    int inexact;            /* nonzero digits were dropped */
+    const char* end;
+};
+
+static int fp_parse(const char* s, struct fparse* f) {
     const char* p = s;
+    memset(f, 0, sizeof *f);
+    f->end = s;
     while (isspace((unsigned char)*p)) p++;
-    int neg = 0;
-    if (*p == '-' || *p == '+') neg = *p++ == '-';
+    if (*p == '-' || *p == '+') f->neg = *p++ == '-';
     if (!strncasecmp(p, "inf", 3)) {
-        if (end) *end = (char*)(p + (strncasecmp(p, "infinity", 8) ? 3 : 8));
-        return neg ? -__builtin_inf() : __builtin_inf();
+        f->special = 1;
+        f->end = p + (strncasecmp(p, "infinity", 8) ? 3 : 8);
+        return 1;
     }
     if (!strncasecmp(p, "nan", 3)) {
-        if (end) *end = (char*)(p + 3);
-        return __builtin_nan("");
+        f->special = 2;
+        p += 3;
+        if (*p == '(') {
+            const char* q = p + 1;
+            while (isalnum((unsigned char)*q) || *q == '_') q++;
+            if (*q == ')') p = q + 1;
+        }
+        f->end = p;
+        return 1;
     }
-    double v = 0;
-    int any = 0;
-    while (isdigit((unsigned char)*p)) { v = v * 10 + (*p++ - '0'); any = 1; }
-    if (*p == '.') {
-        p++;
-        double scale = 0.1;
-        while (isdigit((unsigned char)*p)) { v += (*p++ - '0') * scale; scale *= 0.1; any = 1; }
+    int any = 0, seen_point = 0;
+    if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X') &&
+        (isxdigit((unsigned char)p[2]) || (p[2] == '.' && isxdigit((unsigned char)p[3])))) {
+        f->hex = 1;
+        p += 2;
+        for (;; p++) {
+            int d;
+            if (*p == '.' && !seen_point) { seen_point = 1; continue; }
+            if (isdigit((unsigned char)*p)) d = *p - '0';
+            else if (isxdigit((unsigned char)*p)) d = (*p | 0x20) - 'a' + 10;
+            else break;
+            any = 1;
+            if (f->m >> 60) {           /* 16 hex digits kept */
+                if (d) f->inexact = 1;
+                if (!seen_point) f->exp += 4;
+            } else {
+                f->m = f->m * 16 + (unsigned)d;
+                if (seen_point) f->exp -= 4;
+            }
+        }
+        if (!any) return 0;
+        if (*p == 'p' || *p == 'P') {
+            const char* q = p + 1;
+            int eneg = 0;
+            long e = 0;
+            if (*q == '-' || *q == '+') eneg = *q++ == '-';
+            if (isdigit((unsigned char)*q)) {
+                while (isdigit((unsigned char)*q)) { if (e < 100000) e = e * 10 + (*q - '0'); q++; }
+                f->exp += (int)(eneg ? -e : e);
+                p = q;
+            }
+        }
+        f->end = p;
+        return 1;
     }
-    if (any && (*p == 'e' || *p == 'E')) {
+    int digits = 0;
+    for (;; p++) {
+        if (*p == '.' && !seen_point) { seen_point = 1; continue; }
+        if (!isdigit((unsigned char)*p)) break;
+        any = 1;
+        int d = *p - '0';
+        if (digits < 19) {
+            if (f->m || d) digits++;
+            f->m = f->m * 10 + (unsigned)d;
+            if (seen_point) f->exp--;
+        } else {
+            if (d) f->inexact = 1;
+            if (!seen_point) f->exp++;
+        }
+    }
+    if (!any) return 0;
+    if (*p == 'e' || *p == 'E') {
         const char* q = p + 1;
-        int eneg = 0, e = 0;
+        int eneg = 0;
+        long e = 0;
         if (*q == '-' || *q == '+') eneg = *q++ == '-';
         if (isdigit((unsigned char)*q)) {
-            while (isdigit((unsigned char)*q)) e = e * 10 + (*q++ - '0');
-            double f = 1;
-            double b = 10;
-            while (e) { if (e & 1) f *= b; b *= b; e >>= 1; }
-            v = eneg ? v / f : v * f;
+            while (isdigit((unsigned char)*q)) { if (e < 100000) e = e * 10 + (*q - '0'); q++; }
+            f->exp += (int)(eneg ? -e : e);
             p = q;
         }
     }
-    if (end) *end = (char*)(any ? p : s);
-    return neg ? -v : v;
+    f->end = p;
+    return 1;
+}
+
+static long double pow10l_(int n) {
+    long double r = 1, b = 10;
+    while (n) {
+        if (n & 1) r *= b;
+        b *= b;
+        n >>= 1;
+    }
+    return r;
+}
+
+static long double fp_value(const struct fparse* f) {
+    long double v = (long double)f->m;
+    if (f->inexact && f->m) v += 0.5L;   /* sticky: break ties upward */
+    if (f->m == 0) return 0;
+    if (f->hex) return ldexpl(v, f->exp);
+    int e = f->exp;
+    if (e > 5000) return v * 1e4000L * 1e4000L;
+    if (e < -5100) return 0;
+    if (e >= 0) return v * pow10l_(e);
+    while (e < -4000) { v /= 1e4000L; e += 4000; }
+    return v / pow10l_(-e);
+}
+
+static const double g_pow10d[] = {
+    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11,
+    1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
+};
+
+long double strtold(const char* s, char** end) {
+    struct fparse f;
+    int ok = fp_parse(s, &f);
+    if (end) *end = (char*)f.end;
+    if (!ok) return 0;
+    long double v = f.special == 1 ? (long double)__builtin_inf()
+                  : f.special == 2 ? (long double)__builtin_nan("") : fp_value(&f);
+    if (!f.special && f.m && (v == 0 || v - v != 0)) errno = ERANGE;
+    return f.neg ? -v : v;
+}
+
+double strtod(const char* s, char** end) {
+    struct fparse f;
+    int ok = fp_parse(s, &f);
+    if (end) *end = (char*)f.end;
+    if (!ok) return 0;
+    double v;
+    if (f.special == 1) v = __builtin_inf();
+    else if (f.special == 2) v = __builtin_nan("");
+    else if (!f.hex && !f.inexact && f.m < (1ull << 53) && f.exp >= -22 && f.exp <= 22)
+        v = f.exp >= 0 ? (double)f.m * g_pow10d[f.exp] : (double)f.m / g_pow10d[-f.exp];
+    else
+        v = (double)fp_value(&f);
+    if (!f.special && f.m && (v == 0 || v - v != 0)) errno = ERANGE;
+    return f.neg ? -v : v;
 }
 float strtof(const char* s, char** end) { return (float)strtod(s, end); }
 double atof(const char* s) { return strtod(s, 0); }
@@ -260,4 +380,44 @@ int system(const char* cmd) {
     int st = 0;
     waitpid(pid, &st, 0);
     return st;
+}
+
+/* MOS has no symbolic links, so the canonical name is the absolute path with
+   ".", ".." and repeated slashes removed; the file must exist. */
+char* realpath(const char* path, char* resolved) {
+    char buf[PATH_MAX];
+    if (!path) { errno = EINVAL; return 0; }
+    if (!*path) { errno = ENOENT; return 0; }
+    size_t n = 0;
+    if (*path != '/') {
+        if (!getcwd(buf, sizeof buf)) return 0;
+        n = strlen(buf);
+        if (n == 1) n = 0;           /* "/" */
+    }
+    const char* p = path;
+    while (*p) {
+        while (*p == '/') p++;
+        const char* q = p;
+        while (*q && *q != '/') q++;
+        size_t len = (size_t)(q - p);
+        if (len == 0) break;
+        if (len == 1 && p[0] == '.') {
+        } else if (len == 2 && p[0] == '.' && p[1] == '.') {
+            while (n > 0 && buf[n - 1] != '/') n--;
+            if (n > 0) n--;
+        } else {
+            if (n + 1 + len >= sizeof buf) { errno = ENAMETOOLONG; return 0; }
+            buf[n++] = '/';
+            memcpy(buf + n, p, len);
+            n += len;
+        }
+        p = q;
+    }
+    if (n == 0) buf[n++] = '/';
+    buf[n] = 0;
+    struct stat st;
+    if (stat(buf, &st) < 0) return 0;
+    if (!resolved && !(resolved = malloc(PATH_MAX))) { errno = ENOMEM; return 0; }
+    memcpy(resolved, buf, n + 1);
+    return resolved;
 }

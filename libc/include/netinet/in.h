@@ -35,10 +35,17 @@ struct sockaddr_in6 {      /* address type only: MOS has no IPv6 sockets yet */
 };
 #define IN6ADDR_ANY_INIT {{0}}
 #define IN6ADDR_LOOPBACK_INIT {{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}}
+#ifdef __TINYC__   /* no __builtin_bswap* */
+static inline uint16_t htons(uint16_t v) { return (uint16_t)(v << 8 | v >> 8); }
+static inline uint32_t htonl(uint32_t v) {
+    return v << 24 | (v & 0xff00) << 8 | (v >> 8 & 0xff00) | v >> 24;
+}
+#else
 static inline uint16_t htons(uint16_t v) { return __builtin_bswap16(v); }
-static inline uint16_t ntohs(uint16_t v) { return __builtin_bswap16(v); }
 static inline uint32_t htonl(uint32_t v) { return __builtin_bswap32(v); }
-static inline uint32_t ntohl(uint32_t v) { return __builtin_bswap32(v); }
+#endif
+static inline uint16_t ntohs(uint16_t v) { return htons(v); }
+static inline uint32_t ntohl(uint32_t v) { return htonl(v); }
 #ifdef __cplusplus
 }
 #endif

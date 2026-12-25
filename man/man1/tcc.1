@@ -1,0 +1,64 @@
+NAME
+       tcc - Tiny C Compiler
+
+SYNOPSIS
+       tcc [OPTIONS] FILE... [-o OUTPUT]
+       tcc -c FILE.c [-o FILE.o]
+       tcc -ar rcs LIB.a FILE.o...
+
+DESCRIPTION
+       tcc compiles C (C99 with many C11 and GNU extensions) and links
+       static MOS executables, on MOS itself. It is TinyCC 0.9.28rc
+       (LGPL 2.1), ported in ports/tcc; its sources are installed in
+       /usr/src/tcc, and tcc can compile itself:
+
+              tcc -o tcc2 /usr/src/tcc/tcc.c
+
+       Programs are linked against MOS libc (/usr/lib/libc.a), its start
+       file /usr/lib/crt0.o and tcc's own helper library
+       /usr/lib/tcc/libtcc1.a. Output is always a static ELF executable;
+       there are no shared libraries on MOS.
+
+COMMON OPTIONS
+       -o FILE        output file (default a.out, or FILE.o with -c)
+       -c             compile only, to an object file
+       -E             preprocess only
+       -IDIR          add a header directory
+       -DNAME[=VAL]   define a macro; -UNAME undefines it
+       -LDIR          add a library directory
+       -lNAME         link libNAME.a (-lm and -lpthread are accepted;
+                      everything is in libc.a; -lmosgui links the
+                      GUI library, mosgui(3))
+       -g             debug information
+       -Wall          more warnings; -Werror makes them errors
+       -O             accepted; tcc does not optimise much
+       -v             version; -vv also shows search paths
+       -ar            archive tool (tcc -ar rcs libfoo.a a.o b.o)
+
+       tcc -h shows all options.
+
+PREDEFINED MACROS
+       __MOS__, __unix__, __TINYC__, __x86_64__ or __aarch64__.
+
+DIFFERENCES ON MOS
+       -run, -b (bounds checking) and -bt (backtraces) are not available.
+       Inline assembly works for both x86_64 and AArch64, including
+       the system call wrappers of <mos/usys.h>.
+
+FILES
+       /bin/tcc                  the compiler
+       /usr/include              MOS libc headers
+       /usr/lib/tcc/include      tcc's headers (stdarg.h, stddef.h, ...)
+       /usr/lib                  libc.a, crt0.o, libmosgui.a, libm.a,
+                                 libpthread.a
+       /usr/lib/tcc/libtcc1.a    compiler support routines
+       /usr/src/tcc              tcc's sources
+       /usr/share/tcc/tests      example programs
+
+EXAMPLES
+       tcc hello.c -o hello; ./hello
+       tcc -c a.c; tcc -c b.c; tcc a.o b.o -o prog
+       tcc net.c -o net -lm
+
+SEE ALSO
+       intro(3), sdk(7), moscc(1)

@@ -1,0 +1,79 @@
+NAME
+       fs, stat, fstat, mkdir, rmdir, unlink, chdir, getcwd, access, chmod,
+       chown, umask, opendir, readdir, closedir, mmap, munmap, msync - files
+       and directories
+
+SYNOPSIS
+       #include <sys/stat.h>
+       int stat(const char* path, struct stat* st);
+       int fstat(int fd, struct stat* st);
+       int mkdir(const char* path, mode_t mode);
+       int chmod(const char* path, mode_t mode);
+       mode_t umask(mode_t mask);
+
+       #include <unistd.h>
+       int rmdir(const char* path);
+       int unlink(const char* path);
+       int chdir(const char* path);
+       char* getcwd(char* buf, size_t size);
+       int access(const char* path, int mode);
+       int chown(const char* path, uid_t uid, gid_t gid);
+
+       #include <dirent.h>
+       DIR* opendir(const char* path);
+       struct dirent* readdir(DIR* d);
+       int closedir(DIR* d);
+
+       #include <sys/mman.h>
+       void* mmap(void* addr, size_t len, int prot, int flags, int fd,
+                  off_t offset);
+       int munmap(void* addr, size_t len);
+       int msync(void* addr, size_t len, int flags);
+
+       rename(3) and remove(3) are in <stdio.h>, see stdio(3).
+
+DESCRIPTION
+   Files
+       struct stat has st_dev, st_ino, st_mode, st_nlink, st_uid,
+       st_gid, st_size, st_mtime, st_ctime and st_atime. The file type
+       in st_mode is tested with S_ISREG, S_ISDIR, S_ISCHR and S_ISFIFO;
+       permission bits are S_IRUSR ... S_IXOTH, plus S_ISUID, S_ISGID
+       and S_ISVTX (sticky: only owners may delete in the directory).
+
+       chmod and chown follow the POSIX rules: only the owner (or root)
+       changes the mode, only root changes the owner, -1 keeps a value.
+       umask sets the bits removed from the mode of new files and
+       returns the old mask (default 022).
+
+       access checks R_OK, W_OK, X_OK or (F_OK) existence with the real
+       user and group ids.
+
+       getcwd fails with ERANGE if size is too small.
+
+   Directories
+       readdir returns the next entry (d_name, d_ino and d_type: DT_REG,
+       DT_DIR or DT_CHR) or NULL at the end. "." and ".." are included.
+       mkdir creates a directory, rmdir removes an empty one.
+
+   Memory mappings
+       mmap with MAP_ANONYMOUS (fd -1) gives zeroed memory. With a file
+       it maps the file: MAP_PRIVATE sees a copy-on-write image,
+       MAP_SHARED writes back to the file (at msync with MS_SYNC or
+       MS_ASYNC, munmap or exit). prot is PROT_READ, PROT_WRITE,
+       PROT_EXEC or PROT_NONE. MAP_FIXED places the mapping at addr.
+       mmap returns MAP_FAILED on failure.
+
+FILE SYSTEMS
+       /         MOSFS on the system disk (journal, write-back cache,
+                 Unix permissions); a RAM disk when there is no disk
+       /dev      devices: console, null, zero
+       /proc     process and system information: meminfo, cpuinfo,
+                 uptime, version, mounts, stat, PID/status, PID/maps,
+                 self
+       /mnt/DEV  other partitions, mounted at boot: FAT12/16/32, ext2/3/4
+                 and NTFS
+
+       Names are up to 255 bytes. MOSFS has no links.
+
+SEE ALSO
+       io(3), stdio(3), users(3)

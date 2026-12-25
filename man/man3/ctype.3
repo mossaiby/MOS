@@ -1,0 +1,27 @@
+NAME
+       ctype, isalnum, isalpha, isdigit, isxdigit, isspace, isupper,
+       islower, isprint, isgraph, ispunct, iscntrl, isblank, toupper,
+       tolower - character classes
+
+SYNOPSIS
+       #include <ctype.h>
+
+       int isalnum(int c);   int isalpha(int c);   int isdigit(int c);
+       int isxdigit(int c);  int isspace(int c);   int isupper(int c);
+       int islower(int c);   int isprint(int c);   int isgraph(int c);
+       int ispunct(int c);   int iscntrl(int c);   int isblank(int c);
+       int toupper(int c);   int tolower(int c);
+
+DESCRIPTION
+       Classify ASCII characters (the C locale): the functions return
+       non-zero if c is in the class. c must be EOF or a value of
+       unsigned char; bytes 128-255 belong to no class.
+
+       isspace: space, \t \n \v \f \r. isblank: space and tab. isprint:
+       32-126. isgraph: 33-126. ispunct: graphic but not alphanumeric.
+
+       toupper and tolower convert letters and return anything else
+       unchanged.
+
+SEE ALSO
+       string(3)

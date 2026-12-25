@@ -1,0 +1,52 @@
+NAME
+       math, fabs, fabsf, sqrt, sqrtf, floor, ceil, round, trunc, floorf,
+       ceilf, roundf, fmod, fmodf, sin, cos, tan, sinf, cosf, sincos,
+       sincosf, asin, acos, atan, atan2, atan2f, exp, log, log10, log2,
+       pow, powf, hypot, fmin, fmax, ldexp, ldexpf, ldexpl, frexp, modf -
+       mathematical functions
+
+SYNOPSIS
+       #include <math.h>
+
+       double fabs(double x);    float fabsf(float x);
+       double sqrt(double x);    float sqrtf(float x);
+       double floor(double x);   double ceil(double x);
+       double round(double x);   double trunc(double x);
+       float floorf(float x);    float ceilf(float x);
+       float roundf(float x);
+       double fmod(double x, double y);  float fmodf(float x, float y);
+       double sin(double x);  double cos(double x);  double tan(double x);
+       float sinf(float x);   float cosf(float x);
+       void sincos(double x, double* s, double* c);
+       void sincosf(float x, float* s, float* c);
+       double asin(double x);  double acos(double x);
+       double atan(double x);  double atan2(double y, double x);
+       float atan2f(float y, float x);
+       double exp(double x);    double log(double x);
+       double log10(double x);  double log2(double x);
+       double pow(double x, double y);  float powf(float x, float y);
+       double hypot(double x, double y);
+       double fmin(double a, double b);  double fmax(double a, double b);
+       double ldexp(double x, int e);  float ldexpf(float x, int e);
+       long double ldexpl(long double x, int e);
+       double frexp(double x, int* e);
+       double modf(double x, double* ip);
+
+       Macros: M_PI, M_E, HUGE_VAL, INFINITY, NAN, isnan(x), isinf(x),
+       isfinite(x), signbit(x).
+
+DESCRIPTION
+       The usual C functions on IEEE 754 doubles and floats. Results are
+       accurate to a few units in the last place; sqrt is exact. Domain
+       errors return NaN (sqrt(-1), log(-1)), poles return -HUGE_VAL
+       (log(0)). errno is not set.
+
+       round rounds halfway cases away from zero. fmod returns x - n*y
+       with n = trunc(x/y). frexp splits x into a fraction in [0.5, 1)
+       and a power of two; ldexp multiplies by 2^e. modf splits x into
+       integer and fractional parts with the sign of x.
+
+       All functions are in libc.a; -lm is accepted for portability.
+
+SEE ALSO
+       stdlib(3)

@@ -1,0 +1,43 @@
+NAME
+       moscc, mosc++, mosinstall, mosfs - MOS SDK host tools
+
+SYNOPSIS
+       moscc [--arch=ARCH] [CC-OPTIONS] FILE... -o OUTPUT
+       mosc++ [--arch=ARCH] [CC-OPTIONS] FILE... -o OUTPUT
+       mosinstall IMAGE HOSTFILE [MOS-PATH]
+       mosinstall IMAGE --ls [DIR]
+       mosfs [--offset N] COMMAND IMAGE ...
+
+DESCRIPTION
+       These programs run on the development machine (Linux or WSL), not
+       on MOS. They are part of the SDK in sdk/ of the source tree; see
+       sdk(7).
+
+       moscc  Compile and link C programs for MOS with the host compiler
+              (gcc for x86_64, clang for aarch64): MOS headers, crt0.o,
+              libc.a and the MOS linker script, static output. ARCH is
+              x86_64 or aarch64 (default: $MOS_ARCH, else x86_64). -c
+              compiles only.
+
+       mosc++ The same for C++, with the MOS C++ runtime (exceptions,
+              RTTI, the standard containers, threads).
+
+       mosinstall
+              Copy HOSTFILE into the MOS disk image IMAGE (default
+              destination /bin/NAME), or list a directory of the image.
+
+       mosfs  Create, inspect and change MOSFS file systems in disk
+              images. COMMAND is mkfs, info, ls, cat, put, get, mkdir, rm,
+              import, check, chmod or chown; --offset gives the byte
+              offset of the partition.
+
+ENVIRONMENT
+       MOS_ARCH   default target architecture.
+
+EXAMPLES
+       sdk/bin/moscc hello.c -o hello
+       sdk/bin/moscc --arch=aarch64 hello.c -o hello
+       sdk/bin/mosinstall build/x86_64-pc/disk.img hello
+
+SEE ALSO
+       sdk(7), tcc(1)

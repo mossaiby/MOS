@@ -818,7 +818,9 @@ def run_shell_session(plat, results):
             ("rpi3_usb_storage", "[block] usb0p1" in boot_log, "USB stick partitions read through DWC2 bulk transfers"),
         ]:
             results.append(Result(name, "hardware", booted and ok, detail))
-    # (command, expected substring in the output that follows)
+    # (command, expected substring in the output that follows[, extra]); extra is a list of
+    # (prompt, answer) pairs, a float (seconds before ^C), a (key, seconds) pair or an int
+    # (seconds to wait instead of 30)
     script = [
         ("echo hello-from-mos", "hello-from-mos"),
         ("cd /tmp; pwd", "/tmp"),
@@ -846,7 +848,7 @@ def run_shell_session(plat, results):
         ("grep PPid /proc/1/status", "PPid:\t0"),
         ("export MOS_TEST=1; utest hello > /tmp/u.log; grep -c FAIL /tmp/u.log", "\n0\n"),
         # process model: fork/exec/signals run as a child of the shell; ^C sends SIGINT
-        ("ptest > /tmp/p.log; grep -c FAIL /tmp/p.log", "\n0\n"),
+        ("ptest > /tmp/p.log; grep -c FAIL /tmp/p.log", "\n0\n", 60),   # ~90 s on the emulated Pi (its OOM test)
         ("cxxtest > /tmp/x.log; grep -c FAIL /tmp/x.log", "\n0\n"),
         ("kill -l", "15 SIGTERM"),
         # users and permissions (root shell; passwords typed at the prompts, not echoed)
@@ -883,6 +885,24 @@ def run_shell_session(plat, results):
         ("process", "said: message from child"),
         ("fileio", "fileio demo done"),
         ("memory", "mapped 8 MiB"),
+        # TinyCC on MOS (ports/tcc): compile and run C programs (tests/tcc), and tcc itself
+        ("tcc -v", "tcc version 0.9.28rc (%s MOS)" % ("AArch64" if plat.arch == "aarch64" else "x86_64")),
+        ("export T=/usr/share/tcc/tests; tcc $T/hello.c -o hello; ./hello a b",
+         "hello from tcc on MOS, argc=3"),
+        ("tcc -c $T/calc.c; tcc -c $T/calc_main.c; tcc calc_main.o calc.o -o calc; ./calc '1 2 + 4 *'",
+         "calc: 1 2 + 4 * = 12.00 (2 ops)"),
+        ("tcc $T/sys.c -o sys -lm -lpthread; ./sys", "sys: 0 failed"),
+        ("tcc -o tcc2 /usr/src/tcc/tcc.c; ./tcc2 -v", "tcc version", 120),
+        ("./tcc2 -o tcc3 /usr/src/tcc/tcc.c; cmp tcc2 tcc3; rm tcc2 tcc3", "identical", 120),
+        # the manual (man/, tools/mkman.py) and the pager
+        ("man -w printf", "/usr/share/man/man3/stdio.3"),
+        ("man printf | head -n 1", "STDIO(3)"),
+        ("man -k socket", "socket(3)"),
+        ("man -f malloc", "malloc(3)"),
+        ("man 2 syscall | grep SPAWN", "15  SPAWN"),
+        ("man nosuchpage; echo rc=$?", "rc=1"),
+        ("man ls", "--More--", (b"q", 1.0)),
+        ("man sh | more", "--More--", (b"q", 1.0)),
         # the root file system keeps what is written to it
         ("echo persist-%s > /root/p.txt; cat /root/p.txt" % plat.name, "persist-" + plat.name),
     ]
@@ -907,6 +927,7 @@ def run_shell_session(plat, results):
         extra = step[2] if len(step) > 2 else None
         key, interrupt_after = extra if isinstance(extra, tuple) else (b"\x03", extra if isinstance(extra, float) else None)
         answers = extra if isinstance(extra, list) else []
+        limit = extra if isinstance(extra, int) else 30   # seconds (times plat.slow)
         if not booted:
             break
         mark = len(text())
@@ -924,7 +945,7 @@ def run_shell_session(plat, results):
             send_line(answer)
             while len(text()) == mark2 and time.time() - t1 < 15 * slow:   # let the program read it
                 time.sleep(0.05)
-        while time.time() - t0 < (10 if interrupt_after is not None else 30) * slow:
+        while time.time() - t0 < (10 if interrupt_after is not None else limit) * slow:
             out = text()[mark:]
             # kernel log lines ("[net] ...") can land after the prompt; ignore them
             tail = "\n".join(l for l in out.rstrip().split("\n") if not l.startswith("[")).rstrip()
@@ -1015,6 +1036,10 @@ def main():
         elif not plat.qemu:
             failed_builds.append(plat.name)
             pre.append(Result("qemu@" + plat.name, "build", False, "qemu-system-%s missing" % plat.arch))
+        # every libc / libmosgui function, program and system call has a man page (tools/mkman.py)
+        r = subprocess.run(["make", "-s", "ARCH=" + plat.arch, "MACHINE=" + plat.machine,
+                            "BUILD=" + plat.build_type, "man-check"], cwd=ROOT, capture_output=True, text=True)
+        pre.append(Result("man_coverage@" + plat.name, "man", r.returncode == 0, (r.stdout + r.stderr)[-600:]))
 
     cpus = CpuBudget(min(12, max(2, (os.cpu_count() or 2) * 3 // 4)))
     parts = []   # (part, platform or None, function, CPUs)

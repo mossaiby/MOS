@@ -1,0 +1,41 @@
+NAME
+       accounts, login, su, passwd, id, whoami - user accounts
+
+SYNOPSIS
+       login
+       su [-] [USER] [-c COMMAND]
+       passwd [USER]
+       id [USER]
+       whoami
+
+DESCRIPTION
+       One executable (/bin/accounts) installed under each name.
+
+       login  Ask for a user name and password on the console, then become
+              that user (supplementary groups, group id, user id), change
+              to the home directory, set HOME, USER, LOGNAME, SHELL and
+              PATH, print /etc/motd and run the user's shell. Failed
+              attempts wait a second.
+
+       su     Run a shell, or COMMAND with -c, as USER (default root).
+              Users other than root must type USER's password. With - or
+              -l the environment is set up as by login. su is setuid
+              root.
+
+       passwd Change a password. Users type their old password first;
+              root may change any user's password without it. passwd is
+              setuid root.
+
+       id     Print the user id, group id and supplementary groups of
+              USER or of the caller.
+
+       whoami Print the effective user name.
+
+FILES
+       /etc/passwd    users: name:x:uid:gid:comment:home:shell
+       /etc/group     groups: name:x:gid:member,member
+       /etc/shadow    password hashes (PBKDF2-HMAC-SHA256, mode 0600)
+       /etc/motd      message shown after login
+
+SEE ALSO
+       users(3), crypt(3), init(8)

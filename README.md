@@ -60,6 +60,9 @@ sdk/bin/mosinstall build/x86_64-debug/pc/mos.img hello.mos   # copy into the ima
 
 See [docs/SDK.md](docs/SDK.md) and the examples in [sdk/examples](sdk/examples).
 
+On MOS itself, `tcc hello.c -o hello` compiles C natively (TinyCC, in `ports/tcc`), and
+`man` documents the commands, system calls and libraries (`man printf`, `man -k socket`).
+
 ## What works
 
 | Area | Status |
@@ -71,7 +74,8 @@ See [docs/SDK.md](docs/SDK.md) and the examples in [sdk/examples](sdk/examples).
 | Syscalls | SYSCALL/SYSRET-style entry (iretq return) + `int 0x80`, validated user pointers |
 | Storage | ATA PIO (LBA48), MBR partitions, block cache, MOSFS (journal-ready format), host `mosfs` tool |
 | Libraries | MOS libc (stdio, stdlib, string, math, pthreads, sockets, DNS), MOS libc++ (containers, iostream, threads) |
-| Shell | `/bin/sh` with history, pipes, redirection, env vars, scripts; ~40 utilities |
+| Shell | `/bin/sh` with history, pipes, redirection, env vars, scripts; ~40 utilities; `man` and the `more` pager |
+| Native tools | TinyCC C compiler on MOS (x86_64 and AArch64, rebuilds itself), manual pages in `/usr/share/man` |
 | Users | accounts in `/etc/passwd`, `/etc/group`, `/etc/shadow` (PBKDF2-HMAC-SHA256), graphical and console login, `su`, `passwd`, `id`, `chmod`, `chown`; Unix permissions enforced (owner/group/other, setuid/setgid, sticky `/tmp`) |
 | GUI | User-space compositor + window manager (ports, shared-memory surfaces), TrueType text (DejaVu Sans), decorated movable/resizable windows, desktop and task bar from `/etc/desktop.conf` and `~/.desktop.conf`, wallpaper images (PNG, JPEG, BMP, PPM decoders in libgui), terminal, files, editor, image viewer, system info, demo |
 | Input | PS/2 keyboard and mouse (wheel), USB (UHCI and xHCI, external hubs) with HID keyboard / mouse / tablet |
@@ -91,6 +95,8 @@ include/mos/ kernel <-> user ABI headers (syscalls, boot info, MOSFS, GUI, netwo
 libc/        MOS C library        libcpp/  MOS C++ library        libgui/  GUI client library
 user/        bin/ (shell, utilities), gui/ (desktop apps), tests/ (test programs)
 sdk/         moscc, mosc++, mosinstall, examples
+ports/       third-party programs ported to MOS (tcc: TinyCC, LGPL-2.1)
+man/         manual pages (man1, man2, man3, man7, man8)
 tools/       mkimage.py, mosfs host tool        tests/  test runner, host unit tests
 sysroot/     files copied into the root file system (/etc/desktop.conf, /etc/init.conf, ...)
 docs/        design documents, development log, test report

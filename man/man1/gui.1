@@ -1,0 +1,73 @@
+NAME
+       gui, compositor, desktop, greeter, terminal, editor, files, viewer,
+       sysinfo, demo - the MOS window system and desktop programs
+
+SYNOPSIS
+       compositor
+       desktop
+       terminal [PROGRAM [ARG...]]
+       editor [FILE]
+       files [DIR]
+       viewer FILE
+       viewer --background FILE [MODE]
+       sysinfo
+       demo
+
+DESCRIPTION
+       compositor
+              The window system. It owns the screen and the keyboard and
+              mouse, and draws the windows of its clients, whose pixels
+              live in shared memory. Programs talk to it through the port
+              "compositor", normally with libmosgui, see mosgui(3). init
+              starts it first (/etc/init.conf).
+
+       greeter
+              The graphical login, started by init as root. After a
+              correct password it becomes the user and runs the desktop
+              in the same process; when the desktop exits, init starts the
+              greeter again.
+
+       desktop
+              Background or wallpaper, launcher icons, the task bar with
+              the start menu, window buttons and a clock. Its layout comes
+              from /etc/desktop.conf and then ~/.desktop.conf, which
+              overrides it and is re-read whenever it changes.
+
+       terminal
+              A terminal window running a shell (or PROGRAM) on a
+              pseudo-terminal, with a VT100 subset: cursor movement,
+              erasing, colours, bold and reverse video.
+
+       editor A text editor for UTF-8 files. Arrows, Home/End, PgUp/PgDn;
+              Shift selects. Ctrl+A select all, Ctrl+C/X/V copy, cut and
+              paste (shared clipboard), Ctrl+Z/Y undo and redo, Ctrl+F
+              find (F3 next), Ctrl+S save, Ctrl+Shift+S save as, Ctrl+Q
+              quit.
+
+       files  A file manager: places, icon and list views, history,
+              selection with Ctrl and Shift, copy/cut/paste between
+              windows, drag and drop (Ctrl copies), rename (F2), new
+              folder, delete and "open terminal here".
+
+       viewer Shows PNG, JPEG, BMP and PPM images scaled to the window.
+              Left/Right step through the images of the folder, B sets the
+              desktop background, M changes its mode, Esc closes.
+              --background sets the background without a window; MODE is
+              fill, fit, stretch, center or tile, and FILE "none" removes
+              it.
+
+       sysinfo
+              OS, CPUs, memory use and a live process list.
+
+       demo   Animated colours and bouncing balls: click adds a ball,
+              Space pauses, 1-3 change the background effect.
+
+FILES
+       /etc/init.conf       what init starts
+       /etc/desktop.conf    desktop layout (syntax in the file)
+       ~/.desktop.conf      per-user overrides
+       /usr/share/wallpapers
+                            background images
+
+SEE ALSO
+       mosgui(3), init(8), mos(7)

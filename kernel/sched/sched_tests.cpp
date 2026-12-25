@@ -199,7 +199,8 @@ KTEST("late", user_cxx_runtime) {
 KTEST("late", user_fork_exec_signals) {
     const char* argv[] = {"ptest", nullptr};
     int status = -1;
-    KEXPECT(run_program("/bin/ptest", argv, &status, 60000));
+    // ~60 s on the emulated Pi (its OOM test fills and copies 1 GiB): leave room
+    KEXPECT(run_program("/bin/ptest", argv, &status, 180000));
     kern::kprintf("  ptest exited with status %d\n", status);
     KEXPECT(status == 0);
     return true;

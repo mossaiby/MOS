@@ -19,6 +19,7 @@ documented limitations; **planned** = not implemented.
 | 9 System interfaces | `/proc`, file-backed `mmap`, OOM killer, Unix domain sockets, `epoll`, ACPI reboot and power button, IPv6 basics | done (limitations below); next: IPv6 sockets, demand-paged file mappings |
 | 10 ARM64 port | arch split, AArch64 kernel and libc, QEMU `virt`, Raspberry Pi 3 (interrupts, framebuffer, SD card, DWC2 USB); platforms as equals (`<arch>-<machine>` build, layout, SDK, tests); PCIe on `virt` with every PCI driver (AHCI, NVMe, e1000, e1000e, xHCI, UHCI, virtio-pci); UEFI boot on AArch64 | done on QEMU; next: Pi Ethernet (LAN9514), a run on a real board, GICv3 |
 | 11 System interfaces 2 | loopback interface (`lo`, 127.0.0.0/8, also without a NIC), `fsync`/`fdatasync`/`sync`, `sigaltstack` with `SA_ONSTACK`, `sendmsg`/`recvmsg` with scatter-gather and `SCM_RIGHTS` descriptor passing over Unix sockets, `readv`/`writev` | done on every platform; next: IPv6 sockets, `SO_PEERCRED`, a collector for socket cycles |
+| 12 Native tools | TinyCC ported (`ports/tcc`, LGPL): a C compiler on MOS for x86_64 and AArch64 writing static ELF against MOS libc, with headers, `crt0.o` and libraries in `/usr`, rebuilding itself; `man` with pages for the commands, the system calls, libc, libmosgui, the SDK and an overview, `whatis` index and `man -k`; the `more` pager; a coverage check that fails on an undocumented function, program or system call | done on every platform; next: `make` and an editor on the console, `ar`, a C++ compiler |
 
 ## Definition-of-success checklist
 
@@ -54,6 +55,8 @@ documented limitations; **planned** = not implemented.
 - USB: UHCI and xHCI (several controllers) with hubs; HID and mass storage (bulk-only, xHCI only); no hot-plug, polling, no EHCI.
 - Network: e1000e without offloads/jumbo frames, no IP fragmentation, in-order TCP reception only; IPv6 without sockets (ICMPv6, NDP and SLAAC only); Unix sockets pass descriptors (`SCM_RIGHTS`) but not credentials, and descriptors caught in a cycle of sockets that are only reachable through each other are never freed; `EPOLLET` approximate.
 - Memory: file mappings are read eagerly and `MAP_SHARED` pages reach the file only at `msync`/`munmap`/exit; the OOM killer acts on page faults (system calls get `ENOMEM`).
+- Native tools: tcc only (no C++ on MOS, no `make`, `ar` or debugger); no `-run`; man pages are
+  plain text (no roff), and the pager reads `LINES`/`COLUMNS` since there is no window-size ioctl.
 - Boot: BIOS and UEFI on x86 (hybrid image), UEFI or a Linux-style `Image` load on AArch64; x86 kernel image limited to ~1 MiB by the disk layout (LBA 64–2047); no Secure Boot.
 - Real hardware (see HARDWARE.md): NVMe untested on the laptop; no I2C HID touchpads, Wi-Fi, USB NICs, GPU drivers or ACPI AML (battery, thermal, sleep, lid; the power button works only as a fixed-feature button); root file system from a USB stick or the loader's RAM copy.
 

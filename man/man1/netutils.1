@@ -1,0 +1,47 @@
+NAME
+       netutils, ifconfig, ping, ping6, nslookup, nc, udpsend - network
+       utilities
+
+SYNOPSIS
+       ifconfig [dhcp | IP NETMASK GATEWAY [DNS]]
+       ping [-c N] HOST
+       ping6 [-c N] IPV6-ADDRESS
+       nslookup NAME [SERVER[:PORT]]
+       nc HOST PORT
+       nc -l PORT [-e]
+       udpsend HOST PORT MESSAGE
+
+DESCRIPTION
+       One executable (/bin/netutils) installed under each name. HOST is
+       an IPv4 address or a name resolved over DNS.
+
+       ifconfig
+              Without arguments, show the network interface: link state,
+              MTU, MAC address, IPv4 address, netmask, gateway, DNS server,
+              packet counters and IPv6 addresses (link-local and the
+              autoconfigured global one). "dhcp" asks for an address over
+              DHCP; four addresses set a static configuration.
+
+       ping   Send N ICMP echo requests (default 4) and show the replies
+              and round-trip times. Exit status 0 if any reply came.
+
+       ping6  The same over ICMPv6 to an IPv6 address.
+
+       nslookup
+              Resolve NAME. SERVER (and PORT) override the DNS server from
+              the network configuration.
+
+       nc     TCP client: connect to HOST:PORT, send standard input and
+              print what arrives until the peer closes. With -l, accept
+              one connection on PORT and print what arrives, or with -e
+              echo it back.
+
+       udpsend
+              Send MESSAGE as one UDP datagram and print the reply
+              (waits 2 seconds).
+
+ENVIRONMENT
+       MOS_DNS   DNS server (ADDRESS[:PORT]) used by name lookups.
+
+SEE ALSO
+       socket(3), mos(3)

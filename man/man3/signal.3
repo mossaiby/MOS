@@ -1,0 +1,87 @@
+NAME
+       signal, sigaction, kill, killpg, raise, sigprocmask, pthread_sigmask,
+       sigpending, sigsuspend, sigaltstack, sigemptyset, sigfillset,
+       sigaddset, sigdelset, sigismember, strsignal_name - POSIX signals
+
+SYNOPSIS
+       #include <signal.h>
+
+       sighandler_t signal(int sig, sighandler_t handler);
+       int sigaction(int sig, const struct sigaction* act,
+                     struct sigaction* old);
+       int kill(pid_t pid, int sig);
+       int killpg(pid_t pgid, int sig);
+       int raise(int sig);
+       int sigprocmask(int how, const sigset_t* set, sigset_t* old);
+       int pthread_sigmask(int how, const sigset_t* set, sigset_t* old);
+       int sigpending(sigset_t* set);
+       int sigsuspend(const sigset_t* mask);
+       int sigaltstack(const stack_t* ss, stack_t* old);
+       int sigemptyset(sigset_t* set);  int sigfillset(sigset_t* set);
+       int sigaddset(sigset_t* set, int sig);
+       int sigdelset(sigset_t* set, int sig);
+       int sigismember(const sigset_t* set, int sig);
+       const char* strsignal_name(int sig);
+
+DESCRIPTION
+       MOS implements POSIX signals with the Linux numbers. A signal is
+       ignored, caught by a handler, or takes its default action:
+       terminate, stop, continue or ignore.
+
+       signal installs handler (or SIG_DFL, SIG_IGN) with SA_RESTART and
+       returns the previous one. sigaction gives full control:
+       sa_handler or sa_sigaction (with SA_SIGINFO, the handler gets a
+       siginfo_t with si_signo, si_code, si_pid, si_status and si_addr),
+       sa_mask (blocked while the handler runs) and sa_flags:
+
+       SA_RESTART     interrupted reads, writes and waits resume
+       SA_SIGINFO     three-argument handler
+       SA_NODEFER     do not block the signal in its own handler
+       SA_RESETHAND   reset to SIG_DFL after one delivery
+       SA_ONSTACK     run on the stack given with sigaltstack
+       SA_NOCLDSTOP   no SIGCHLD when a child stops
+
+       Without SA_RESTART, and always for sleep, poll, select and
+       sigsuspend, a handled signal makes a waiting call fail with
+       EINTR.
+
+       kill sends sig to pid, to the group -pid with pid < -1, to the
+       caller's group with pid 0, or with pid -1 to every process the
+       caller may signal except init and itself. sig 0 only checks.
+       Users may signal their own processes; root may signal any.
+
+       sigprocmask (how: SIG_BLOCK, SIG_UNBLOCK, SIG_SETMASK) changes
+       the calling thread's mask; pthread_sigmask is the same. SIGKILL
+       and SIGSTOP cannot be caught, blocked or ignored. sigsuspend
+       waits for a signal with a temporary mask. sigaltstack sets a
+       stack of at least MINSIGSTKSZ bytes (SIGSTKSZ recommended) for
+       SA_ONSTACK handlers, so that a stack overflow can be handled.
+
+       Faults (SIGSEGV, SIGBUS, SIGILL, SIGFPE) go to the faulting
+       thread.
+
+       strsignal_name returns "SIGINT" and so on (a MOS extension).
+
+SIGNALS
+        1 SIGHUP    term   terminal hung up      17 SIGCHLD   ign
+        2 SIGINT    term   Ctrl+C                18 SIGCONT   cont
+        3 SIGQUIT   term                         19 SIGSTOP   stop
+        4 SIGILL    term   illegal instruction   20 SIGTSTP   stop
+        5 SIGTRAP   term                         21 SIGTTIN   stop
+        6 SIGABRT   term   abort(3)              22 SIGTTOU   stop
+        7 SIGBUS    term                         23 SIGURG    ign
+        8 SIGFPE    term   arithmetic fault      24 SIGXCPU   term
+        9 SIGKILL   term   cannot be caught      25 SIGXFSZ   term
+       10 SIGUSR1   term                         26 SIGVTALRM term
+       11 SIGSEGV   term   invalid memory        27 SIGPROF   term
+       12 SIGUSR2   term                         28 SIGWINCH  ign
+       13 SIGPIPE   term   write to closed pipe  29 SIGIO     term
+       14 SIGALRM   term   alarm(3), timers      30 SIGPWR    term
+       15 SIGTERM   term   kill(1) default       31 SIGSYS    term
+       16 SIGSTKFLT term
+
+       Ctrl+C sends SIGINT and Ctrl+Z SIGTSTP to the terminal's
+       foreground group.
+
+SEE ALSO
+       process(3), setjmp(3), time(3), kill(1)

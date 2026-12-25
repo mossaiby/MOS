@@ -1,0 +1,62 @@
+NAME
+       users, getuid, geteuid, getgid, getegid, setuid, setgid, getgroups,
+       setgroups, getgrouplist, initgroups, getpwnam, getpwuid, getpwent,
+       setpwent, endpwent, getgrnam, getgrgid, getspnam - users and groups
+
+SYNOPSIS
+       #include <unistd.h>
+       uid_t getuid(void);   uid_t geteuid(void);
+       gid_t getgid(void);   gid_t getegid(void);
+       int setuid(uid_t uid);
+       int setgid(gid_t gid);
+       int getgroups(int size, gid_t* list);
+
+       #include <grp.h>
+       int setgroups(size_t n, const gid_t* list);
+       int getgrouplist(const char* user, gid_t group, gid_t* groups,
+                        int* ngroups);
+       int initgroups(const char* user, gid_t group);
+       struct group* getgrnam(const char* name);
+       struct group* getgrgid(gid_t gid);
+
+       #include <pwd.h>
+       struct passwd* getpwnam(const char* name);
+       struct passwd* getpwuid(uid_t uid);
+       void setpwent(void);  struct passwd* getpwent(void);
+       void endpwent(void);
+
+       #include <shadow.h>
+       struct spwd* getspnam(const char* name);
+
+DESCRIPTION
+   Credentials
+       A process has a real, an effective and a saved user id, the same
+       three group ids and up to 16 supplementary groups. Files and
+       signals are checked with the effective ids, access(3) with the
+       real ones. Running a set-user-ID program sets the effective user
+       id to the file's owner (su(1) and passwd(1) work this way).
+
+       setuid and setgid set all three ids when the effective user is
+       root (dropping privileges for good); other callers may only
+       switch the effective id between the real and the saved one.
+       setgroups and initgroups need root.
+
+       getgrouplist stores the groups of user (group first, then every
+       group that lists user) and returns their number, or -1 if
+       *ngroups is too small (with *ngroups set to the needed size).
+
+   Account database
+       struct passwd { pw_name, pw_passwd, pw_uid, pw_gid, pw_gecos,
+       pw_dir, pw_shell } comes from /etc/passwd; struct group {
+       gr_name, gr_passwd, gr_gid, gr_mem } from /etc/group. The
+       results are in static storage that the next call reuses.
+       getpwent walks all users; setpwent rewinds and endpwent closes.
+
+       getspnam reads /etc/shadow (root only): struct spwd { sp_namp,
+       sp_pwdp }, where sp_pwdp is a hash in the crypt(3) format.
+
+FILES
+       /etc/passwd, /etc/group, /etc/shadow
+
+SEE ALSO
+       crypt(3), fs(3), accounts(1)

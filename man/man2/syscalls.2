@@ -1,0 +1,193 @@
+NAME
+       syscalls, syscall, mos_syscall - the MOS system call interface
+
+SYNOPSIS
+       #include <mos/syscall.h>     /* SYS_* numbers, kernel structures */
+       #include <mos/usys.h>        /* raw wrappers */
+
+       long mos_syscall0(n);
+       long mos_syscall1(n, a);
+       ...
+       long mos_syscall6(n, a, b, c, d, e, f);
+
+DESCRIPTION
+       Programs normally reach the kernel through the C library, which
+       wraps every call in a POSIX or MOS function (see intro(3)). The
+       raw interface is described here; it is version 1 of the MOS ABI
+       and the same on every platform apart from the instruction and
+       registers. Numbers are stable: new calls are appended, never
+       renumbered.
+
+   x86_64
+       syscall (or int 0x80). RAX = number, arguments in RDI, RSI, RDX,
+       R10, R8, R9. Result in RAX. RCX and R11 are clobbered.
+
+   AArch64
+       svc #0. X8 = number, arguments in X0-X5. Result in X0.
+
+ERRORS
+       A result in [-4095, -1] is a negated error code (MOS_E*, the same
+       values as the errno constants of <errno.h>, see errno(3)). The C
+       library turns it into -1 and sets errno; the raw wrappers return
+       it as it is.
+
+SYSTEM CALLS
+       Number, name and arguments. "or 0" marks optional pointers;
+       "-> x" is the result on success.
+
+   Files and directories
+        1  WRITE        (fd, buf, len) -> bytes
+        2  READ         (fd, buf, len) -> bytes
+        3  OPEN         (path, flags, mode) -> fd
+        4  CLOSE        (fd)
+        5  SEEK         (fd, offset, whence) -> new offset
+        6  STAT         (path, mos_stat*)
+        7  FSTAT        (fd, mos_stat*)
+        8  MKDIR        (path, mode)
+        9  RMDIR        (path)
+       10  UNLINK       (path)
+       11  RENAME       (old, new)
+       12  READDIR      (fd, mos_dirent*, max) -> entries
+       13  CHDIR        (path)
+       14  GETCWD       (buf, size)
+       30  DUP2         (old, new) -> new
+       31  PIPE         (int fds[2])
+       32  IOCTL        (fd, request, arg)
+       37  TRUNCATE     (path, length)
+       93  CHMOD        (path, mode)
+       94  CHOWN        (path, uid, gid): -1 keeps a value
+       95  UMASK        (mask) -> old mask
+       96  ACCESS       (path, MOS_R_OK|MOS_W_OK|MOS_X_OK or 0), real ids
+      104  FCNTL        (fd, MOS_F_*, arg)
+      105  PIPE2        (int fds[2], MOS_O_CLOEXEC|MOS_O_NONBLOCK)
+      115  SYNC         () write all cached file system data to disk
+      116  FSYNC        (fd, datasync); pipes and sockets: EINVAL
+
+   Processes and threads
+        0  EXIT         (status)
+       15  SPAWN        (path, argv, envp, flags, stdio_fds[3], pgid)
+                        -> pid; flags MOS_SPAWN_*, see mos(3)
+       16  WAITPID      (pid, int* status, options) -> pid
+       17  GETPID       () -> pid
+       18  KILL         (pid, sig): sig 0 checks that pid exists
+       19  SLEEP_MS     (milliseconds)
+       20  YIELD        ()
+       23  THREAD_CREATE (entry, arg, stack top) -> tid
+       24  THREAD_EXIT  (value)
+       33  THREAD_JOIN  (tid, int* value)
+       34  GETPPID      () -> parent pid
+       36  GETTID       () -> thread id
+       48  SET_TLS      (address): thread pointer of the calling thread
+       53  FORK         () -> child pid (0 in the child); copy-on-write,
+                        only the calling thread is copied
+       54  EXECVE       (path, argv, envp): single-threaded callers
+       72  SET_AFFINITY (tid or 0, CPU mask)
+       73  GET_AFFINITY (tid or 0) -> CPU mask
+       74  GETCPU       () -> CPU the caller runs on
+       89  GETCRED      (mos_cred*): user, group and supplementary ids
+       90  SETUID       (uid)
+       91  SETGID       (gid)
+       92  SETGROUPS    (n, const uint32_t* gids): root only
+       98  SETPGID      (pid or 0, pgid or 0)
+       99  GETPGID      (pid or 0) -> pgid
+      100  SETSID       () -> new session id
+      101  GETSID       (pid or 0) -> sid
+
+   Signals and timers
+       55  SIGACTION    (sig, const mos_sigaction* act, mos_sigaction* old)
+       56  SIGPROCMASK  (how, const uint64_t* set, uint64_t* old)
+       57  SIGRETURN    () return from a handler (the libc restorer)
+       58  SIGPENDING   (uint64_t* set)
+       59  SIGSUSPEND   (mask): wait for a signal with a temporary mask
+      102  SETITIMER    (MOS_ITIMER_REAL, const mos_itimer* new or 0,
+                        mos_itimer* old or 0)
+      117  SIGALTSTACK  (const mos_stack* new, mos_stack* old)
+
+   Memory
+       21  MMAP         (address or 0, length, prot, flags, fd, offset)
+                        -> address
+       22  MUNMAP       (address, length)
+      106  MSYNC        (address, length, flags): write back MAP_SHARED
+                        file pages
+
+   Synchronisation and waiting
+       25  FUTEX_WAIT   (address, expected value, timeout_ms)
+       26  FUTEX_WAKE   (address, count) -> woken
+      103  POLL         (mos_pollfd*, n, timeout_ms; negative = forever)
+                        -> ready count
+      109  EPOLL_CREATE (MOS_O_CLOEXEC or 0) -> fd
+      110  EPOLL_CTL    (epfd, op, fd, mos_epoll_event*)
+      111  EPOLL_WAIT   (epfd, mos_epoll_event*, max, timeout_ms; -1
+                        forever) -> events
+
+   Sockets and network
+       60  SOCKET       (domain, type, protocol) -> fd
+       61  BIND         (fd, address, length)
+       62  CONNECT      (fd, address, length)
+       63  LISTEN       (fd, backlog)
+       64  ACCEPT       (fd, address or 0, socklen_t* or 0) -> fd
+       65  SENDTO       (fd, buf, len, flags, address or 0, length)
+       66  RECVFROM     (fd, buf, len, flags, address or 0, socklen_t*)
+       67  NET_INFO     (mos_netinfo*): IPv4 configuration and counters
+       68  NET_CONFIG   (const mos_netcfg*): set it (root)
+       69  DNS_RESOLVE  reserved; names are resolved by the C library
+                        (getaddrinfo, see socket(3))
+       70  PING         (IPv4 address, seq, timeout_ms, uint32_t* rtt_ms)
+       71  SOCK_SHUTDOWN (fd, how)
+      107  SOCKETPAIR   (domain, type, int sv[2])
+      108  SOCKNAME     (fd, address, socklen_t*, peer): getsockname
+                        and getpeername
+      113  PING6        (const uint8_t addr[16], seq, timeout_ms,
+                        uint32_t* rtt_ms)
+      114  NET_INFO6    (mos_netinfo6*): IPv6 state
+      118  SENDMSG      (fd, mos_msghdr*, flags): with SCM_RIGHTS
+      119  RECVMSG      (fd, mos_msghdr*, flags)
+
+   IPC, devices and the window system
+       51  PTY_OPEN     (int fds[2]): fds[0] master, fds[1] slave
+       76  PORT_CREATE  (name or 0, capacity in bytes) -> port id
+       77  PORT_DESTROY (id)
+       78  PORT_LOOKUP  (name) -> port id
+       79  PORT_SEND    (id, message, length)
+       80  PORT_RECV    (id, buf, capacity, timeout_ms,
+                        mos_port_msg_info*) -> length
+       81  SHM_CREATE   (size) -> shared memory id
+       82  SHM_MAP      (id, mos_map_info*) -> address
+       83  SHM_UNMAP    (address)
+       84  SHM_GRANT    (id, pid): allow pid to map it
+       85  SHM_RELEASE  (id): the creator gives up its handle
+       86  FB_ACQUIRE   (mos_map_info*): exclusive framebuffer mapping
+       87  INPUT_ATTACH (port): keyboard and mouse events arrive as
+                        MOS_KMSG_* messages
+       88  PROC_WATCH   (port): MOS_KMSG_PROC_EXIT for each exiting
+                        process
+       45  SCREEN_INFO  (mos_screen_info*): framebuffer size
+       46  GET_FONT     (buf, 4096): the built-in 8x16 font
+
+   System
+       27  UPTIME_MS    () -> milliseconds since boot
+       28  SYSINFO      (mos_sysinfo*): memory, CPUs, processes
+       29  PROC_LIST    (mos_procinfo*, max) -> processes
+       35  UNAME        (mos_utsname*)
+       38  DEBUG_LOG    (text): a line for the kernel log
+       39  POWEROFF     (code): root or wheel
+       52  CLOCK_REALTIME () -> seconds since 1970 (from the RTC)
+       75  GETRANDOM    (buf, len, flags) -> bytes
+       97  KLOG         (from, buf, len, uint64_t* next) -> bytes of the
+                        kernel log
+      112  REBOOT       (): root or wheel; syncs, then resets
+
+       Numbers 40-44, 47, 49 and 50 belonged to the old in-kernel window
+       system and are retired.
+
+EXAMPLE
+       #include <mos/usys.h>
+       long pid = mos_syscall0(SYS_GETPID);
+       long n = mos_syscall3(SYS_WRITE, 1, "hi\n", 3);
+
+FILES
+       /usr/include/mos/syscall.h   numbers and structures
+       /usr/include/mos/usys.h      inline wrappers
+
+SEE ALSO
+       intro(3), mos(3), errno(3), mos(7)

@@ -1,0 +1,39 @@
+NAME
+       init - the first user process
+
+SYNOPSIS
+       init
+
+DESCRIPTION
+       The kernel starts /bin/init as process 1 with root rights. init
+       reads /etc/init.conf and starts the programs listed there, one per
+       line:
+
+              respawn PROGRAM [ARG...]
+                     start it and restart it whenever it exits
+              once PROGRAM [ARG...]
+                     start it once, detached
+
+       Blank lines and lines starting with # are ignored. Each program
+       gets the system console as standard input, output and error.
+
+       Without /etc/init.conf, init runs /bin/sh on the console and
+       restarts it when it exits.
+
+       Before starting them, init prints /etc/motd on the console and
+       sets PATH=/bin and HOME=/home. It then waits for its children and
+       collects their exit status, restarting the respawn entries after a
+       short pause.
+
+FILES
+       /etc/init.conf
+
+       The standard configuration starts the compositor, the graphical
+       greeter and a text login on the console:
+
+              once    /bin/compositor
+              respawn /bin/greeter
+              respawn /bin/login
+
+SEE ALSO
+       login(1), gui(1), sh(1)

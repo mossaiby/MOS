@@ -1,0 +1,65 @@
+NAME
+       man - show manual pages
+
+SYNOPSIS
+       man [SECTION] NAME
+       man -k WORD
+       man -f NAME
+       man -w [SECTION] NAME
+       man -a
+
+DESCRIPTION
+       man shows the manual page for NAME: a program, a library function,
+       a system call or a topic. A page may document several names (the
+       stdio(3) page covers printf, fopen and the rest of <stdio.h>); man
+       finds it from any of them.
+
+       When standard output is a terminal, the page goes through a pager
+       (more(1), or the program named by $PAGER). Otherwise it is copied
+       to standard output, so it can be piped into grep or saved.
+
+       With SECTION, only pages of that section are considered. Without
+       it, the first match in the order 1, 8, 2, 3, 7 wins.
+
+OPTIONS
+       -k WORD
+              List the pages whose names or one-line descriptions contain
+              WORD (case does not matter), like apropos.
+
+       -f NAME
+              Show the one-line description of NAME, like whatis.
+
+       -w     Print the file name of the page instead of showing it.
+
+       -a     List every page with its description.
+
+SECTIONS
+       1      Commands (shell utilities, desktop programs, tcc)
+       2      System calls (the kernel interface)
+       3      Library functions (MOS libc, libmosgui)
+       7      Overviews (mos(7), sdk(7))
+       8      System administration (init)
+
+FILES
+       /usr/share/man/manN/NAME.N
+              The pages: plain text, headings start in column 1.
+
+       /usr/share/man/whatis
+              The index: one line per name with its section, page and
+              description. Built from the NAME sections of the pages when
+              the system image is made (tools/mkman.py).
+
+ENVIRONMENT
+       PAGER  The pager to use instead of /bin/more.
+
+EXIT STATUS
+       0 if the page was found, 1 if not, 2 on a usage error.
+
+EXAMPLES
+       man ls
+       man 3 printf
+       man -k socket
+       man stdio | grep fopen
+
+SEE ALSO
+       more(1), mos(7)

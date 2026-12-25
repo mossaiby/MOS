@@ -1,0 +1,97 @@
+NAME
+       pthread, pthread_create, pthread_join, pthread_detach, pthread_self,
+       pthread_equal, pthread_exit, pthread_attr_init,
+       pthread_attr_destroy, pthread_attr_setdetachstate,
+       pthread_attr_setstacksize, pthread_mutex_init,
+       pthread_mutex_destroy, pthread_mutex_lock, pthread_mutex_trylock,
+       pthread_mutex_unlock, pthread_mutexattr_init,
+       pthread_mutexattr_settype, pthread_mutexattr_destroy,
+       pthread_cond_init, pthread_cond_destroy, pthread_cond_wait,
+       pthread_cond_timedwait, pthread_cond_signal,
+       pthread_cond_broadcast, pthread_once, pthread_key_create,
+       pthread_key_delete, pthread_getspecific, pthread_setspecific,
+       sem_init, sem_wait, sem_trywait, sem_post, sem_destroy,
+       sched_yield, sched_getcpu - threads
+
+SYNOPSIS
+       #include <pthread.h>
+
+       int pthread_create(pthread_t* t, const pthread_attr_t* attr,
+                          void* (*fn)(void*), void* arg);
+       int pthread_join(pthread_t t, void** ret);
+       int pthread_detach(pthread_t t);
+       pthread_t pthread_self(void);
+       int pthread_equal(pthread_t a, pthread_t b);
+       void pthread_exit(void* ret);
+       int pthread_attr_init(pthread_attr_t* a);
+       int pthread_attr_destroy(pthread_attr_t* a);
+       int pthread_attr_setdetachstate(pthread_attr_t* a, int state);
+       int pthread_attr_setstacksize(pthread_attr_t* a, unsigned long n);
+
+       int pthread_mutex_init(pthread_mutex_t* m,
+                              const pthread_mutexattr_t* a);
+       int pthread_mutex_lock(pthread_mutex_t* m);
+       int pthread_mutex_trylock(pthread_mutex_t* m);
+       int pthread_mutex_unlock(pthread_mutex_t* m);
+       int pthread_mutex_destroy(pthread_mutex_t* m);
+       int pthread_mutexattr_init(pthread_mutexattr_t* a);
+       int pthread_mutexattr_settype(pthread_mutexattr_t* a, int type);
+       int pthread_mutexattr_destroy(pthread_mutexattr_t* a);
+
+       int pthread_cond_init(pthread_cond_t* c,
+                             const pthread_condattr_t* a);
+       int pthread_cond_wait(pthread_cond_t* c, pthread_mutex_t* m);
+       int pthread_cond_timedwait(pthread_cond_t* c, pthread_mutex_t* m,
+                                  const struct timespec* abstime);
+       int pthread_cond_signal(pthread_cond_t* c);
+       int pthread_cond_broadcast(pthread_cond_t* c);
+       int pthread_cond_destroy(pthread_cond_t* c);
+
+       int pthread_once(pthread_once_t* once, void (*fn)(void));
+       int pthread_key_create(pthread_key_t* k, void (*dtor)(void*));
+       int pthread_key_delete(pthread_key_t k);
+       void* pthread_getspecific(pthread_key_t k);
+       int pthread_setspecific(pthread_key_t k, const void* v);
+
+       #include <semaphore.h>
+       int sem_init(sem_t* s, int pshared, unsigned value);
+       int sem_wait(sem_t* s);  int sem_trywait(sem_t* s);
+       int sem_post(sem_t* s);  int sem_destroy(sem_t* s);
+
+       #include <sched.h>
+       int sched_yield(void);
+       int sched_getcpu(void);
+
+DESCRIPTION
+       Threads are kernel threads scheduled on all CPUs. Each has its
+       own stack (256 KiB unless set with pthread_attr_setstacksize),
+       thread-local storage (_Thread_local, __thread), errno and signal
+       mask.
+
+       A thread ends by returning from fn or calling pthread_exit; join
+       it with pthread_join or detach it (PTHREAD_CREATE_DETACHED).
+
+       Mutexes, conditions and semaphores wait on futexes in the
+       kernel. Mutex types: PTHREAD_MUTEX_NORMAL (default) and
+       PTHREAD_MUTEX_RECURSIVE. Static initialisers:
+       PTHREAD_MUTEX_INITIALIZER, PTHREAD_RECURSIVE_MUTEX_INITIALIZER,
+       PTHREAD_COND_INITIALIZER, PTHREAD_ONCE_INIT.
+       pthread_cond_timedwait takes an absolute CLOCK_MONOTONIC time and
+       returns ETIMEDOUT.
+
+       Semaphores work between the threads of one process (pshared is
+       ignored).
+
+       sched_getcpu returns the CPU the caller runs on; mos(3) has
+       mos_set_affinity to choose CPUs.
+
+RETURN VALUE
+       The pthread functions return 0 or an error number (they do not
+       set errno). The sem functions return 0 or -1 with errno.
+
+NOTES
+       fork in a threaded process copies only the calling thread.
+       Everything is in libc.a; -lpthread is accepted.
+
+SEE ALSO
+       mos(3), signal(3), time(3)

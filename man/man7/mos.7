@@ -1,0 +1,52 @@
+NAME
+       mos - overview of the MOS operating system
+
+DESCRIPTION
+       MOS is an independent operating system: its own kernel, C library,
+       C++ runtime, shell, window system and tools, written from scratch.
+       It runs on 64-bit PCs (x86_64, BIOS or UEFI) and on 64-bit ARM
+       (aarch64: the QEMU virt machine and the Raspberry Pi 3). Every
+       platform runs the same kernel features, drivers, programs and
+       tests.
+
+       The kernel is preemptive and multiprocessor, with processes and
+       threads, virtual memory, signals, sessions and job control, pipes,
+       pseudo terminals, a virtual file system and a TCP/IP stack (IPv4,
+       IPv6, DHCP, DNS). Programs are static ELF64 executables linked
+       against the MOS libc.
+
+       After boot, init(8) starts the login prompt on the console, or
+       the graphical greeter when a display is present (gui(1)).
+
+FILE SYSTEM LAYOUT
+       /bin            programs
+       /etc            passwd, shadow, group, motd, init.conf
+       /home           home directories
+       /dev            console, null, zero
+       /proc           process and system information
+       /mnt/DEVICE     other disks (FAT, ext2/3/4, NTFS), mounted
+                       automatically
+       /tmp            temporary files
+       /usr/include    C and C++ headers (for tcc(1))
+       /usr/lib        crt0.o, libc.a, libmosgui.a and the tcc runtime
+       /usr/share/man  this manual
+       /usr/share/fonts  DejaVu TrueType fonts
+
+MANUAL
+       Section 1  commands          sh(1), ls(1), fileutils(1),
+                                    sysutils(1), netutils(1),
+                                    accounts(1), tcc(1), gui(1), man(1)
+       Section 2  system calls      syscalls(2)
+       Section 3  library functions intro(3) lists the pages
+       Section 7  overviews         mos(7), sdk(7)
+       Section 8  system programs   init(8)
+
+       man -k WORD searches the page descriptions; man -a lists every
+       page.
+
+WRITING PROGRAMS
+       On MOS itself, compile C with tcc(1). On a Linux or WSL host, the
+       SDK builds C and C++ programs for any platform; see sdk(7).
+
+SEE ALSO
+       intro(3), sdk(7), sh(1)

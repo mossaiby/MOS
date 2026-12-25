@@ -217,6 +217,23 @@ double ldexp(double x, int e) {
 }
 #endif
 
+float ldexpf(float x, int e) { return (float)ldexp(x, e); }
+
+/* Scaling by powers of two up to 2^60 is exact until the result is subnormal. */
+long double ldexpl(long double x, int e) {
+    while (e > 0 && x != 0) {
+        int k = e > 60 ? 60 : e;
+        x *= (long double)(1ull << k);
+        e -= k;
+    }
+    while (e < 0 && x != 0) {
+        int k = -e > 60 ? 60 : -e;
+        x /= (long double)(1ull << k);
+        e += k;
+    }
+    return x;
+}
+
 double frexp(double x, int* e) {
     union { double d; uint64_t u; } v = {x};
     int ex = (int)((v.u >> 52) & 0x7FF);

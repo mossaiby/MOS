@@ -1,0 +1,24 @@
+NAME
+       ls - list directory contents
+
+SYNOPSIS
+       ls [-l] [-a] [PATH...]
+
+DESCRIPTION
+       ls lists the entries of each directory PATH (default: the working
+       directory) in name order; directories are shown in blue with a
+       trailing slash. A PATH that is not a directory is listed by itself.
+       With several PATHs each listing gets a heading.
+
+OPTIONS
+       -l     long format: type and permissions, owner, group, size in
+              bytes and modification time (YYYY-MM-DD HH:MM, UTC).
+       -a     include entries whose names start with a dot.
+
+       Options may be combined (-la).
+
+EXIT STATUS
+       0, or 1 if a PATH does not exist.
+
+SEE ALSO
+       fileutils(1), stat(3)

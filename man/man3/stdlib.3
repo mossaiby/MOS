@@ -1,0 +1,87 @@
+NAME
+       stdlib, atoi, atol, atoll, atof, strtol, strtoul, strtoll, strtoull,
+       strtod, strtof, strtold, abs, labs, llabs, div, ldiv, rand, srand,
+       qsort, bsearch, getenv, setenv, unsetenv, system, exit, _Exit,
+       abort, atexit, realpath, assert, getrandom - general utilities
+
+SYNOPSIS
+       #include <stdlib.h>
+
+       int atoi(const char* s);  long atol(const char* s);
+       long long atoll(const char* s);  double atof(const char* s);
+       long strtol(const char* s, char** end, int base);
+       unsigned long strtoul(const char* s, char** end, int base);
+       long long strtoll(const char* s, char** end, int base);
+       unsigned long long strtoull(const char* s, char** end, int base);
+       double strtod(const char* s, char** end);
+       float strtof(const char* s, char** end);
+       long double strtold(const char* s, char** end);
+       int abs(int x);  long labs(long x);  long long llabs(long long x);
+       div_t div(int a, int b);  ldiv_t ldiv(long a, long b);
+       int rand(void);  void srand(unsigned seed);
+       void qsort(void* base, size_t n, size_t size,
+                  int (*cmp)(const void*, const void*));
+       void* bsearch(const void* key, const void* base, size_t n,
+                     size_t size, int (*cmp)(const void*, const void*));
+       char* getenv(const char* name);
+       int setenv(const char* name, const char* value, int overwrite);
+       int unsetenv(const char* name);
+       int system(const char* command);
+       void exit(int status);  void _Exit(int status);
+       void abort(void);
+       int atexit(void (*fn)(void));
+       char* realpath(const char* path, char* resolved);
+
+       #include <assert.h>
+       void assert(expression);
+
+       #include <sys/random.h>
+       ssize_t getrandom(void* buf, size_t len, unsigned flags);
+
+DESCRIPTION
+   Number conversion
+       strtol and friends accept leading space, a sign, and for base 0
+       the prefixes 0x (hex) and 0 (octal); base 16 also allows 0x. *end
+       (if end is not NULL) points after the last character used.
+       Overflow gives the largest value of the type and sets errno to
+       ERANGE. atoi, atol and atoll are strtol with base 10.
+
+       strtod, strtof and strtold read decimal numbers with an optional
+       exponent, hexadecimal floats (0x1.8p3), "inf", "infinity" and
+       "nan", and round correctly: the result is the double nearest to
+       the decimal value. Values out of range give HUGE_VAL or 0 with
+       errno = ERANGE.
+
+   Sorting and random numbers
+       qsort sorts n elements of size bytes with cmp; bsearch finds key
+       in a sorted array. rand returns 0..RAND_MAX (2^31-1) from a
+       64-bit linear congruential generator seeded by srand (default 1);
+       it is not suitable for keys. getrandom fills buf from the kernel's
+       random generator (RDRAND where available).
+
+   Environment
+       getenv returns the value of NAME or NULL. setenv adds or (with
+       overwrite) replaces it; unsetenv removes it. The array is
+       available as environ (extern char** environ, <unistd.h>) and is
+       passed to programs started with exec or spawn.
+
+       system runs command with /bin/sh -c and returns its wait status,
+       or -1 if the shell could not be started; system(NULL) returns 1.
+
+   Ending the program
+       exit calls the atexit functions in reverse order (at most 32) and
+       C++ static destructors, flushes all streams and ends the process
+       with status & 0xff. _Exit (and _exit) end it at once. abort
+       raises SIGABRT, which kills the process unless handled.
+
+       assert(e) prints "assertion failed: e (file:line, function)" and
+       calls abort when e is false, unless NDEBUG is defined.
+
+   Paths
+       realpath returns the absolute form of path, with "." and ".."
+       resolved and repeated slashes removed (MOS has no symbolic
+       links), into resolved (PATH_MAX bytes) or, if it is NULL, a
+       malloc'ed buffer. The file must exist.
+
+SEE ALSO
+       malloc(3), process(3), string(3)

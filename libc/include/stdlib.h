@@ -34,6 +34,8 @@ long long strtoll(const char* s, char** end, int base);
 unsigned long long strtoull(const char* s, char** end, int base);
 double strtod(const char* s, char** end);
 float strtof(const char* s, char** end);
+long double strtold(const char* s, char** end);
+char* realpath(const char* path, char* resolved);
 
 int abs(int x);
 long labs(long x);

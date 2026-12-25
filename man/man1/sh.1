@@ -1,0 +1,84 @@
+NAME
+       sh - the MOS command shell
+
+SYNOPSIS
+       sh
+       sh -c COMMAND-LINE
+       sh FILE
+
+DESCRIPTION
+       sh reads command lines and runs them. Without arguments it is
+       interactive: it shows a prompt (user@mos:DIR$, or # for root),
+       edits the line and keeps a history. With -c it runs one command
+       line; with FILE it runs a script, one command line per line (lines
+       starting with # are comments).
+
+       A program name without a slash is looked up in the directories of
+       $PATH (default /bin).
+
+SYNTAX
+       cmd ARG...           run a program or builtin
+       cmd1 | cmd2          pipe (up to 8 commands)
+       cmd > FILE           standard output to FILE (truncated)
+       cmd >> FILE          standard output appended to FILE
+       cmd < FILE           standard input from FILE
+       cmd &                run in the background as a job
+       cmd1 ; cmd2          one after the other
+
+       'single quotes' keep everything literal; "double quotes" keep
+       spaces but expand variables. $NAME expands an environment variable,
+       $? the exit status of the last command, and a leading ~ the home
+       directory. There is no globbing (* is an ordinary character), no
+       && or ||, and no NAME=VALUE prefix: use export.
+
+LINE EDITING
+       Backspace     delete the character before the cursor
+       Ctrl+U        delete the whole line
+       Up, Down      walk through the history (32 lines)
+       Ctrl+C        discard the line
+       Ctrl+D        on an empty line: exit
+
+BUILTINS
+       cd [DIR]           change directory (default $HOME)
+       pwd                print the working directory
+       exit [CODE]        leave the shell
+       export NAME=VALUE  set an environment variable
+       unset NAME         remove it
+       set, env           list the environment
+       source FILE, . FILE
+                          run a script in this shell
+       run PROG [ARGS]    start a program detached in the background
+       clear              clear the screen
+       help               short summary
+
+JOB CONTROL
+       An interactive shell runs every pipeline as a job in its own
+       process group and hands the terminal to the foreground job.
+
+       Ctrl+C             interrupt the foreground job (SIGINT)
+       Ctrl+Z             stop it (SIGTSTP)
+       jobs               list jobs
+       fg [%N]            continue job N in the foreground
+       bg [%N]            continue it in the background
+       wait [%N]          wait for background jobs
+       kill [-SIG] %N     signal a job (kill also takes process ids)
+
+       A background job that reads the terminal is stopped (SIGTTIN).
+       Leaving the shell with stopped jobs warns once; the jobs are hung
+       up when the shell exits.
+
+EXIT STATUS
+       The status of the last command. A program killed by signal N
+       gives 128+N (130 after Ctrl+C).
+
+ENVIRONMENT
+       PATH, HOME, USER, SHELL (set by login(1)).
+
+EXAMPLES
+       ps | grep sh
+       export T=/usr/share/tcc/tests; tcc $T/hello.c -o hello; ./hello
+       sleep 30 &
+       man sh > /tmp/sh.txt
+
+SEE ALSO
+       login(1), fileutils(1), mos(7)

@@ -1,0 +1,53 @@
+NAME
+       sdk - building MOS programs on a host computer
+
+DESCRIPTION
+       The MOS SDK (sdk/ in the source tree) builds MOS programs on a
+       Linux or WSL host with clang and ld.lld. Its tools:
+
+       moscc, mosc++   compile and link C or C++ for MOS (static ELF);
+                       --arch=x86_64 or --arch=aarch64 (default
+                       x86_64). libc, libmosgui and, for C++, the MOS
+                       C++ runtime are linked automatically.
+       mosinstall      copy a program into a MOS disk image:
+                       mosinstall IMAGE FILE [MOS_PATH] (default
+                       /bin/NAME without .mos).
+       mosfs           read and change MOSFS images directly.
+
+       See moscc(1) for the options.
+
+       The same headers and libraries are installed in MOS itself
+       (/usr/include, /usr/lib), so a C program can also be compiled
+       on MOS with tcc(1).
+
+EXAMPLES
+       sdk/examples holds small programs that show the main interfaces:
+
+       hello.c        console output
+       hellocpp.cpp   C++: iostreams, containers, lambdas, exceptions
+       fileio.c       files and directories
+       memory.c       malloc, realloc, mos_mmap
+       process.c      mos_spawn with a pipe, waitpid
+       threads.cpp    std::thread and mutexes
+       tcp_client.c   a TCP client
+       udp_echo.c     a UDP echo server and client
+
+       Build them all, then copy them into an image:
+
+           cd sdk/examples
+           make ARCH=aarch64
+           make ARCH=aarch64 install IMG=../../build/aarch64-debug/virt/mos.img
+
+       The Makefile there is a template for your own programs.
+
+   A program
+           /* hello.c */
+           #include <stdio.h>
+           int main(void) { printf("Hello, MOS\n"); return 0; }
+
+           host$ sdk/bin/moscc hello.c -o hello.mos
+           host$ sdk/bin/mosinstall build/x86_64-debug/pc/mos.img hello.mos
+           $ hello                              (on MOS)
+
+SEE ALSO
+       moscc(1), tcc(1), mosgui(3), intro(3), mos(7)

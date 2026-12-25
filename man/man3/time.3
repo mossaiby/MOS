@@ -1,0 +1,46 @@
+NAME
+       time, clock, clock_gettime, nanosleep, gmtime, localtime, strftime,
+       gettimeofday, setitimer, getitimer - clocks, timers and dates
+
+SYNOPSIS
+       #include <time.h>
+       time_t time(time_t* t);
+       clock_t clock(void);
+       int clock_gettime(int clock, struct timespec* ts);
+       int nanosleep(const struct timespec* req, struct timespec* rem);
+       struct tm* gmtime(const time_t* t);
+       struct tm* localtime(const time_t* t);
+       size_t strftime(char* s, size_t max, const char* fmt,
+                       const struct tm* tm);
+
+       #include <sys/time.h>
+       int gettimeofday(struct timeval* tv, void* tz);
+       int setitimer(int which, const struct itimerval* new,
+                     struct itimerval* old);
+       int getitimer(int which, struct itimerval* cur);
+
+DESCRIPTION
+       time returns the seconds since 1970-01-01 00:00 UTC, read from
+       the machine's real-time clock. MOS keeps no time zone: all times
+       are UTC, and localtime is gmtime.
+
+       clock_gettime supports CLOCK_REALTIME (whole seconds, like time)
+       and CLOCK_MONOTONIC (time since boot, in milliseconds).
+       gettimeofday gives the real time in whole seconds. clock returns
+       milliseconds since boot (CLOCKS_PER_SEC is 1000), not CPU time.
+
+       nanosleep waits for req; if a signal interrupts it, it fails with
+       EINTR and stores the remaining time in rem. See also sleep and
+       usleep in process(3).
+
+       gmtime splits a time into struct tm (tm_sec, tm_min, tm_hour,
+       tm_mday, tm_mon 0-11, tm_year since 1900, tm_wday, tm_yday) in
+       static storage. strftime formats it; it supports %Y %m %d %H %M
+       %S %a %b and %%.
+
+       setitimer with ITIMER_REAL sends SIGALRM after it_value and then
+       every it_interval (both struct timeval; zero disarms it). It
+       replaces alarm(3)'s timer. getitimer reads the time left.
+
+SEE ALSO
+       process(3), signal(3), pthread(3)

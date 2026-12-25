@@ -1,0 +1,111 @@
+NAME
+       socket, bind, connect, listen, accept, send, recv, sendto, recvfrom,
+       sendmsg, recvmsg, shutdown, socketpair, getsockname, getpeername,
+       setsockopt, htons, htonl, ntohs, ntohl, inet_addr, inet_aton,
+       inet_ntoa, inet_pton, inet_ntop, gethostbyname, getaddrinfo,
+       freeaddrinfo, gai_strerror, mos_dns_resolve, mos_recvfrom_timeout
+       - sockets and network addresses
+
+SYNOPSIS
+       #include <sys/socket.h>
+       int socket(int domain, int type, int protocol);
+       int bind(int fd, const struct sockaddr* addr, socklen_t len);
+       int connect(int fd, const struct sockaddr* addr, socklen_t len);
+       int listen(int fd, int backlog);
+       int accept(int fd, struct sockaddr* addr, socklen_t* len);
+       ssize_t send(int fd, const void* buf, size_t len, int flags);
+       ssize_t recv(int fd, void* buf, size_t len, int flags);
+       ssize_t sendto(int fd, const void* buf, size_t len, int flags,
+                      const struct sockaddr* addr, socklen_t alen);
+       ssize_t recvfrom(int fd, void* buf, size_t len, int flags,
+                        struct sockaddr* addr, socklen_t* alen);
+       ssize_t sendmsg(int fd, const struct msghdr* msg, int flags);
+       ssize_t recvmsg(int fd, struct msghdr* msg, int flags);
+       int shutdown(int fd, int how);
+       int socketpair(int domain, int type, int protocol, int sv[2]);
+       int getsockname(int fd, struct sockaddr* addr, socklen_t* len);
+       int getpeername(int fd, struct sockaddr* addr, socklen_t* len);
+       int setsockopt(int fd, int level, int opt, const void* val,
+                      socklen_t len);
+       ssize_t mos_recvfrom_timeout(int fd, void* buf, size_t len,
+                        struct sockaddr* addr, unsigned timeout_ms);
+
+       #include <netinet/in.h>   /* sockaddr_in, htons, htonl, ... */
+       #include <sys/un.h>       /* sockaddr_un */
+       #include <arpa/inet.h>
+       in_addr_t inet_addr(const char* s);
+       int inet_aton(const char* s, struct in_addr* out);
+       char* inet_ntoa(struct in_addr a);
+       int inet_pton(int af, const char* src, void* dst);
+       const char* inet_ntop(int af, const void* src, char* dst,
+                             socklen_t size);
+
+       #include <netdb.h>
+       struct hostent* gethostbyname(const char* name);
+       int getaddrinfo(const char* node, const char* service,
+                       const struct addrinfo* hints,
+                       struct addrinfo** res);
+       void freeaddrinfo(struct addrinfo* ai);
+       const char* gai_strerror(int err);
+       int mos_dns_resolve(const char* name, uint32_t server_be,
+                       uint16_t port, uint32_t* out_be,
+                       unsigned timeout_ms);
+
+DESCRIPTION
+   Domains and types
+       AF_INET with SOCK_STREAM (TCP) or SOCK_DGRAM (UDP), over the
+       network card or the loopback interface (127.0.0.1). AF_UNIX (also
+       AF_LOCAL) with SOCK_STREAM or SOCK_DGRAM, named by a path in
+       sockaddr_un.sun_path, or unnamed from socketpair. SOCK_NONBLOCK
+       and SOCK_CLOEXEC may be or'ed into the type. IPv6 is supported
+       by the network stack (addresses, ping6) but not yet by sockets:
+       AF_INET6 fails with EAFNOSUPPORT.
+
+   Use
+       A server calls socket, bind, listen and accept; a client calls
+       socket and connect. bind with port 0 picks a free port; addresses
+       and ports in sockaddr_in are in network byte order (htons,
+       htonl; INADDR_ANY, INADDR_LOOPBACK). Sockets are descriptors:
+       read, write, close, poll and epoll work on them.
+
+       Flags: MSG_DONTWAIT (do not wait), MSG_PEEK (leave the data
+       queued), MSG_NOSIGNAL (no SIGPIPE). shutdown how: SHUT_RD,
+       SHUT_WR, SHUT_RDWR.
+
+       sendmsg and recvmsg carry an iovec array and, on AF_UNIX sockets,
+       descriptors: a control message of level SOL_SOCKET and type
+       SCM_RIGHTS (built with CMSG_FIRSTHDR, CMSG_NXTHDR, CMSG_DATA,
+       CMSG_SPACE, CMSG_LEN) passes open files to the receiver. With
+       MSG_CMSG_CLOEXEC they arrive close-on-exec; MSG_CTRUNC reports
+       descriptors that did not fit.
+
+       setsockopt accepts and ignores every option (SO_REUSEADDR is
+       always in effect). mos_recvfrom_timeout is recvfrom with a
+       timeout, failing with ETIMEDOUT.
+
+   Addresses and names
+       inet_pton and inet_ntop convert AF_INET and AF_INET6 addresses;
+       inet_addr, inet_aton and inet_ntoa only IPv4.
+
+       gethostbyname and getaddrinfo accept dotted IPv4 addresses and
+       look other names up over DNS (A records; there is no hosts
+       file).
+       getaddrinfo returns a list to free with freeaddrinfo; errors are
+       EAI_NONAME, EAI_AGAIN, EAI_FAIL and EAI_MEMORY, described by
+       gai_strerror. mos_dns_resolve asks a given DNS server directly.
+
+ENVIRONMENT
+       MOS_DNS   DNS server, "a.b.c.d" or "a.b.c.d:port"; otherwise the
+                 one from the network configuration (DHCP).
+
+EXAMPLE
+       int fd = socket(AF_INET, SOCK_STREAM, 0);
+       struct sockaddr_in a = {0};
+       a.sin_family = AF_INET;
+       a.sin_port = htons(80);
+       inet_pton(AF_INET, "10.0.2.2", &a.sin_addr);
+       if (connect(fd, (struct sockaddr*)&a, sizeof a) == 0)
+           write(fd, "GET / HTTP/1.0\r\n\r\n", 18);
+
+SEE ALSO
+       poll(3), io(3), netutils(1), mos(3)

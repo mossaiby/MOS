@@ -15,6 +15,7 @@
 #   debug             run, halted for gdb on :1234
 #   test              build and run the automated tests for this platform
 #   test-all          the tests on every platform
+#   man-check         check that every libc function, program and system call has a man page
 #   clean             remove build/
 # Each platform may add its own (x86_64-pc: run-virtio, run-ahci, run-uefi).
 #
@@ -81,7 +82,7 @@ LINUX_CFLAGS := -std=gnu11 $(KFLAGS_COMMON) -fno-strict-aliasing -Wno-sign-compa
              -Wno-implicit-fallthrough -Wno-unused-but-set-variable $(LINUX_ARCH_FLAGS) \
              -Ikernel/drivers/linux/include -Ikernel/drivers/linux/e1000e/upstream -include linuxcompat.h
 
-.PHONY: all image kernel boot rootfs run run-headless debug test test-all clean libc sdk fsx-test platforms list-machines test-image
+.PHONY: man-check all image kernel boot rootfs run run-headless debug test test-all clean libc sdk fsx-test platforms list-machines test-image
 .SECONDARY:
 
 all: image
@@ -275,6 +276,9 @@ $(EXAMPLES_STAMP): $(SDK_STAMP) $(EXAMPLE_SRC) sdk/examples/Makefile sdk/bin/mos
 	$(MAKE) -C sdk/examples ARCH=$(ARCH) O=$(abspath $(EXAMPLE_DIR))
 	touch $@
 
+# ---------------------------------------------------------------- ports: the TinyCC C compiler
+include ports/tcc/mos.mk
+
 # ---------------------------------------------------------------- programs and the root file system
 # Programs: user/bin/NAME.c -> /bin/NAME, user/gui/NAME.c -> /bin/NAME (GUI); multi-call
 # binaries are installed under several names.
@@ -311,15 +315,32 @@ $(OUT)/user/cxxtest.elf: $(OUT)/user/user/tests/cxxtest.o $(LIBCPP_A) $(LIBC_A) 
 	$(call link_user_cxx,$@,$<)
 
 # Every program lands in /bin: names must be unique (an SDK example once replaced /bin/files).
-BIN_NAMES    := $(notdir $(basename $(USER_PROGS))) $(FILEUTILS) $(SYSUTILS) $(NETUTILS) $(ACCOUNTUTILS)
+BIN_NAMES    := $(notdir $(basename $(USER_PROGS))) tcc $(FILEUTILS) $(SYSUTILS) $(NETUTILS) $(ACCOUNTUTILS)
 BIN_CLASH    := $(filter $(BIN_NAMES),$(notdir $(basename $(EXAMPLE_PROGS))))
 $(if $(BIN_CLASH),$(error SDK examples clash with system programs in /bin: $(BIN_CLASH)))
 
+# The manual: man/manN/*.N -> /usr/share/man with its whatis index (tools/mkman.py).
+MAN_STAGE := $(OUT)/manroot
+MAN_STAMP := $(OUT)/man.stamp
+$(MAN_STAMP): $(shell find man -type f 2>/dev/null) tools/mkman.py
+	rm -rf $(MAN_STAGE)
+	$(PY) tools/mkman.py build man $(MAN_STAGE)/usr/share/man
+	touch $@
+
+# Every libc and libmosgui function, program and system call has a page.
+man-check: $(LIBC_A) $(MOSGUI_A)
+	$(PY) tools/mkman.py check man --libc $(LIBC_A) --libc $(MOSGUI_A) --syscalls include/mos/syscall.h \
+	    --bins $(BIN_NAMES)
+
 ROOTFS := $(OUT)/rootfs.img
-$(ROOTFS): $(USER_PROGS) $(EXAMPLES_STAMP) $(MOSFS_TOOL) tools/mkshadow.py $(shell find sysroot -type f 2>/dev/null)
+$(ROOTFS): $(USER_PROGS) $(EXAMPLES_STAMP) $(MOSFS_TOOL) tools/mkshadow.py $(shell find sysroot -type f 2>/dev/null) \
+          $(TCC_ELF) $(DEVROOT_STAMP) $(MAN_STAMP)
 	$(MOSFS_TOOL) mkfs $@ $(FS_MB) MOSROOT
 	$(MOSFS_TOOL) import $@ sysroot /
+	$(MOSFS_TOOL) import $@ $(DEVROOT) /
+	$(MOSFS_TOOL) import $@ $(MAN_STAGE) /
 	$(MOSFS_TOOL) mkdir $@ /bin
+	$(MOSFS_TOOL) put $@ $(TCC_ELF) /bin/tcc
 	for p in $(USER_PROGS); do $(MOSFS_TOOL) put $@ $$p /bin/$$(basename $$p .elf) || exit 1; done
 	for t in $(FILEUTILS); do $(MOSFS_TOOL) put $@ $(OUT)/user/bin/fileutils.elf /bin/$$t || exit 1; done
 	for t in $(SYSUTILS); do $(MOSFS_TOOL) put $@ $(OUT)/user/bin/sysutils.elf /bin/$$t || exit 1; done

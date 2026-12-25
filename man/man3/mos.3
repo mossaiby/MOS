@@ -1,0 +1,147 @@
+NAME
+       mos, mos_spawn, mos_spawn_group, mos_get_sysinfo, mos_proc_list,
+       mos_uname, mos_uptime_ms, mos_thread_create, mos_thread_join,
+       mos_gettid, mos_yield, mos_sleep_ms, mos_port_create,
+       mos_port_destroy, mos_port_lookup, mos_port_send, mos_port_recv,
+       mos_shm_create, mos_shm_map, mos_shm_unmap, mos_shm_grant,
+       mos_shm_release, mos_fb_acquire, mos_input_attach, mos_proc_watch,
+       mos_set_affinity, mos_get_affinity, mos_get_affinity_mask,
+       mos_futex_wait, mos_futex_wake, mos_mmap, mos_munmap, mos_ioctl,
+       mos_readdir, mos_debug_log, mos_poweroff, mos_reboot, mos_klog,
+       mos_set_tls, mos_pty_open, mos_net_info, mos_net_info6,
+       mos_net_config, mos_ping, mos_ping6 - MOS system interface
+
+SYNOPSIS
+       #include <mos/mos.h>
+
+DESCRIPTION
+       These functions reach MOS features that have no POSIX name. They
+       return -1 with errno set on failure unless noted.
+
+   Processes
+       pid_t mos_spawn(const char* path, char* const argv[],
+                       char* const envp[], const int* stdio_fds,
+                       int flags);
+       pid_t mos_spawn_group(path, argv, envp, stdio_fds, flags,
+                             pid_t pgid);
+              Start the program path in a new process (fork(3) and
+              exec also exist). stdio_fds is {in, out, err}: the
+              caller's descriptors to give the child as 0, 1 and 2, or
+              NULL to pass the caller's own. Flags:
+                MOS_SPAWN_DETACH      not a child of the caller (no
+                                      wait needed)
+                MOS_SPAWN_PGROUP      put the child in process group
+                                      pgid (0: a new group)
+                MOS_SPAWN_FOREGROUND  with PGROUP: give that group the
+                                      terminal
+                MOS_SPAWN_SETSID      start a new session
+                MOS_SPAWN_CTTY        with SETSID: stdin becomes the
+                                      controlling terminal
+              Returns the child's pid.
+
+       int mos_proc_list(mos_procinfo* out, int max);
+              Fill up to max entries {pid, ppid, threads, state (0
+              running, 1 zombie, 2 stopped), mem_pages, cpu_ticks,
+              name}; returns how many.
+       int mos_proc_watch(int port);
+              Ask for a message on port whenever a process exits.
+
+   System
+       int mos_get_sysinfo(mos_sysinfo* info);
+              total_mem, free_mem, kernel_heap, uptime_ms, cpus, procs,
+              cpu_vendor, cpu_brand.
+       int mos_uname(mos_utsname* u);
+              sysname "MOS", release, version, machine (x86_64 or
+              aarch64). uname(3) gives the POSIX struct.
+       long mos_uptime_ms(void);
+       long mos_klog(unsigned long from, char* buf, unsigned long len,
+                     unsigned long* next);
+              Read the kernel log ring from position from; *next is
+              the position after the bytes read (see dmesg(1)).
+       void mos_debug_log(const char* s);
+              Write s to the kernel log.
+       int mos_poweroff(int code);  int mos_reboot(void);
+              Need root or the wheel group.
+
+   Threads and memory
+       int mos_thread_create(void (*fn)(void*), void* arg,
+                             void* stack_top);
+       int mos_thread_join(int tid, int* code);
+       int mos_gettid(void);  void mos_yield(void);
+       int mos_sleep_ms(unsigned ms);
+       int mos_set_tls(void* tp);
+              Raw kernel threads; prefer pthread(3), which also sets up
+              thread-local storage.
+       int mos_set_affinity(int tid, unsigned long mask);
+       int mos_get_affinity_mask(int tid, unsigned long* mask);
+       long mos_get_affinity(int tid);
+              CPU affinity of a thread of this process (tid 0: the
+              caller); bit n is CPU n.
+       int mos_futex_wait(volatile int* addr, int val,
+                          unsigned timeout_ms);
+       int mos_futex_wake(volatile int* addr, int count);
+              Sleep while *addr == val (timeout 0: forever); wake up to
+              count sleepers.
+       void* mos_mmap(size_t len, int prot);
+       int mos_munmap(void* p, size_t len);
+              Anonymous zeroed memory, prot MOS_PROT_READ, _WRITE,
+              _EXEC. mmap(3) is the POSIX form.
+
+   Message ports
+       int mos_port_create(const char* name, unsigned capacity);
+       int mos_port_lookup(const char* name);
+       int mos_port_send(int port, const void* msg, unsigned len);
+       int mos_port_recv(int port, void* buf, unsigned cap,
+                         unsigned timeout_ms, mos_port_msg_info* info);
+       int mos_port_destroy(int port);
+              A port is a kernel message queue, optionally named (at
+              most 32 bytes) so other processes can find it. Messages
+              are up to 1024 bytes; capacity is the bytes that may be
+              queued (0: 64 KiB). mos_port_recv waits up to timeout_ms
+              (0: forever, MOS_PORT_NOWAIT: fail with EAGAIN) and
+              stores the sender's pid (0: the kernel) and length. The
+              compositor and window clients talk over ports.
+
+   Shared memory and devices
+       int mos_shm_create(unsigned long size);
+       void* mos_shm_map(int shm, mos_map_info* info);
+       int mos_shm_unmap(void* addr);
+       int mos_shm_grant(int shm, int pid);
+       int mos_shm_release(int shm);
+              Create a shared region, map it (NULL on error), let
+              another process map it, and drop the handle.
+       int mos_fb_acquire(mos_map_info* info);
+              Map the framebuffer (width, height, pitch, bpp); only one
+              process (the compositor) holds it.
+       int mos_input_attach(int port);
+              Receive keyboard and mouse events as port messages.
+
+   Terminals and files
+       int mos_ioctl(int fd, unsigned long req, unsigned long arg);
+              Terminal requests: MOS_TTY_SET_RAW (arg 1 raw, 0 cooked),
+              MOS_TTY_GET_RAW (returns the mode; fails if fd is not a
+              terminal), MOS_TTY_SET_FG and MOS_TTY_GET_FG (foreground
+              process group), MOS_TTY_SET_CTTY (take as controlling
+              terminal), MOS_TTY_GET_SID.
+       int mos_pty_open(int fds[2]);
+              New pseudo terminal: fds[0] master, fds[1] terminal.
+       int mos_readdir(int fd, mos_dirent* out, int max);
+              Read directory entries {inode, type, name}; opendir(3)
+              is the portable form.
+
+   Network
+       int mos_net_info(mos_netinfo* out);
+       int mos_net_info6(mos_netinfo6* out);
+              Interface state: name, mac, up, dhcp, ip, netmask,
+              gateway, dns (network byte order), counters, mtu.
+       int mos_net_config(const mos_netcfg* cfg);
+              action MOS_NETCFG_DHCP, or MOS_NETCFG_STATIC with ip,
+              netmask, gateway and dns. Needs root.
+       int mos_ping(uint32_t ip_be, int seq, unsigned timeout_ms,
+                    unsigned* rtt_ms);
+       int mos_ping6(const void* addr16, int seq, unsigned timeout_ms,
+                     unsigned* rtt_ms);
+              Send an ICMP echo and wait for the reply.
+
+SEE ALSO
+       syscalls(2), process(3), pthread(3), socket(3), mosgui(3)

@@ -509,7 +509,8 @@ static void help(void) {
          "  jobs  fg [%N]  bg [%N]  wait [%N]  kill [-SIG] %N   (^Z stops the running program)\n"
          "Syntax: cmd args | cmd > file >> file < file & ; 'quotes' \"$VAR\" $? ~\n"
          "Programs in /bin: ls cat cp mv rm mkdir rmdir touch echo ps kill free meminfo cpuinfo uname\n"
-         "                  sleep wc grep head env hexdump poweroff (and more: ls /bin)");
+         "                  sleep wc grep head env hexdump poweroff (and more: ls /bin)\n"
+         "Manual: man PAGE (man sh, man ls, man printf), man -k WORD to search, man -a lists all");
 }
 
 /* The first exit with stopped jobs only warns (they are hung up when the shell ends). */

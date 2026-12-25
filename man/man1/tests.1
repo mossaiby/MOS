@@ -1,0 +1,37 @@
+NAME
+       tests, utest, ptest, gtest, cxxtest - MOS self-test programs
+
+SYNOPSIS
+       utest
+       ptest
+       gtest
+       cxxtest
+
+DESCRIPTION
+       Programs in /bin that test the system from user space. The test
+       harness (tests/run_tests.py in the source tree) runs them on every
+       platform; they can also be started by hand.
+
+       utest  User-mode integration tests: system calls, files, memory,
+              threads, IPC, sockets and the C library.
+
+       ptest  The process model: fork with copy-on-write, exec, wait
+              status, POSIX signals, job control, timers, descriptor flags
+              and poll.
+
+       gtest  A window that reports the input it receives; driven by the
+              kernel's graphics tests.
+
+       cxxtest
+              The C++ runtime: exceptions, RTTI, static initialisation,
+              containers and threads.
+
+OUTPUT
+       Lines of the form "NAME PASS" or "NAME FAIL", then a summary line
+       with the number of failures (ptest: "PTEST-DONE fail=N").
+
+EXIT STATUS
+       The number of failed tests (0 if all passed).
+
+SEE ALSO
+       mos(7)

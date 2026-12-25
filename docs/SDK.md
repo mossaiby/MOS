@@ -43,6 +43,37 @@ programs, headers and ABI are the same on every architecture.
 ```
 ```
 
+## Compiling on MOS (`tcc`)
+
+MOS also carries a native C compiler: TinyCC (`ports/tcc`, LGPL-2.1, see
+`ports/tcc/README.MOS`), built by `ports/tcc/mos.mk` for x86_64 and AArch64 against MOS libc.
+It runs on MOS and writes static ELF64 executables, the same format the SDK produces:
+
+```
+tcc hello.c -o hello            # compile and link
+tcc -c a.c; tcc a.o b.o -o ab   # separate compilation
+tcc -o tcc2 /usr/src/tcc/tcc.c  # tcc rebuilds itself
+```
+
+The root file system holds what it needs: `/usr/include` (libc and `<mos/*.h>`), `/usr/lib`
+(`crt0.o`, `libc.a`, `libmosgui.a`, empty `libm.a`/`libpthread.a` so `-lm -lpthread` link),
+`/usr/lib/tcc` (tcc's headers, `libtcc1.a`) and `/usr/src/tcc`. tcc predefines `__MOS__` and
+`__unix__`; there is no `-run`, bounds checking or dynamic linking. The test suite compiles
+`/usr/share/tcc/tests` on every platform and rebuilds tcc with itself.
+
+## Manual pages (`man`)
+
+`man/manN/*.N` are plain-text pages (headings at column 0, body indented by 7, at most 79
+columns, ASCII). `tools/mkman.py build` adds headers and footers and writes the `whatis` index;
+the image gets them in `/usr/share/man`. Sections: 1 commands, 2 system calls (one page for the
+whole table), 3 libc and libmosgui (grouped by area: `stdio`, `string`, `socket`, `pthread`,
+`mosgui`, ...), 7 overviews (`mos`, `sdk`), 8 `init`.
+
+On MOS: `man printf`, `man 2 syscall`, `man -k WORD`, `man -f NAME`, `man -w NAME`, `man -a`.
+Output to a terminal goes through `$PAGER` or `/bin/more`, the new pager (Space, Enter, b, /,
+n, g, G, q). `make man-check` fails when a global function of `libc.a` or `libmosgui.a`, a
+program in `/bin` or a `SYS_*` call has no page; the test suite runs it on every platform.
+
 ## MOS libc (`libc/`)
 
 | Header | Contents |

@@ -378,3 +378,26 @@ The laptop's 14-inch 1080p panel made the 13 px UI text look thin and soft, and 
   batch; undelivered or truncated (`MSG_CTRUNC`) descriptors are released outside the Unix-socket
   lock. New errno `ETOOMANYREFS`; libc `<sys/uio.h>` with `readv`/`writev`, `CMSG_*` macros.
   Known gap: no collector for descriptors caught in socket cycles.
+
+### Phase 12: native tools
+
+- **TinyCC:** upstream `mob` (0.9.28rc) in `ports/tcc` with its LGPL license, trimmed to the
+  x86-64 and ARM64 back ends; `TARGETOS_MOS` selects MOS paths, `crt0.o` start-up, static links and
+  the `__MOS__` predefine. Built by `ports/tcc/mos.mk` with the platform's own compiler, installed
+  as `/bin/tcc` with `/usr/include`, `/usr/lib` and its own `libtcc1.a`. Bugs on the way: gcc's
+  objects name `_GLOBAL_OFFSET_TABLE_` (the static link now defines it), clang's `__thread` code
+  uses `R_AARCH64_TLSLE_ADD_TPREL_LO12_NC` (added to the linker), and the ARM64 assembler lacked
+  `svc` (needed by `<mos/usys.h>`).
+- **libc for a compiler:** precise `strtod`/`strtold` (decimal and hex: exact fast path, otherwise
+  long double), `realpath`, `ldexpf`/`ldexpl`, `<math.h>` classification macros that work without
+  gcc builtins, `<stdint.h>` types defined without compiler macros, inline `htons` and friends.
+- **Tests:** the shell session compiles hello, a two-file program with separate compilation and a
+  system-call test with tcc on every platform, and tcc compiles itself.
+- **man:** plain-text pages in `man/` (commands, the system-call table, libc grouped by area,
+  libmosgui, `mos(7)`, `sdk(7)`); `tools/mkman.py` lints them, adds headers and the `whatis` index,
+  and `make man-check` reads the symbol tables of `libc.a` and `libmosgui.a` and fails on any global
+  function, `/bin` program or `SYS_*` call without a page.
+  Every page was checked against the sources (limits, clocks, error codes).
+- **more:** a pager that lays the text out at `COLUMNS` (escape sequences take no width), pages
+  forward and back, searches, and reads its keys from the terminal on stderr when the text comes
+  down a pipe. `man` uses it (or `$PAGER`) when its output is a terminal.

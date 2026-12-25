@@ -1,6 +1,48 @@
 #ifndef _STDINT_H
 #define _STDINT_H
 /* MOS libc <stdint.h> (LP64), built on the compiler's predefined type macros. */
+#ifndef __INT8_TYPE__
+/* compilers without GCC's type macros (TinyCC): the same types GCC uses on MOS */
+#define __INT8_TYPE__ signed char
+#define __INT16_TYPE__ short
+#undef __INT32_TYPE__
+#define __INT32_TYPE__ int
+#undef __INT64_TYPE__
+#define __INT64_TYPE__ long
+#define __UINT8_TYPE__ unsigned char
+#define __UINT16_TYPE__ unsigned short
+#define __UINT32_TYPE__ unsigned int
+#define __UINT64_TYPE__ unsigned long
+#define __INT_LEAST8_TYPE__ signed char
+#define __INT_LEAST16_TYPE__ short
+#define __INT_LEAST32_TYPE__ int
+#define __INT_LEAST64_TYPE__ long
+#define __UINT_LEAST8_TYPE__ unsigned char
+#define __UINT_LEAST16_TYPE__ unsigned short
+#define __UINT_LEAST32_TYPE__ unsigned int
+#define __UINT_LEAST64_TYPE__ unsigned long
+#if defined(__aarch64__)
+#define __INT_FAST16_TYPE__ short
+#define __INT_FAST32_TYPE__ int
+#define __UINT_FAST16_TYPE__ unsigned short
+#define __UINT_FAST32_TYPE__ unsigned int
+#else
+#define __INT_FAST16_TYPE__ long
+#define __INT_FAST32_TYPE__ long
+#define __UINT_FAST16_TYPE__ unsigned long
+#define __UINT_FAST32_TYPE__ unsigned long
+#endif
+#define __INT_FAST8_TYPE__ signed char
+#define __INT_FAST64_TYPE__ long
+#define __UINT_FAST8_TYPE__ unsigned char
+#define __UINT_FAST64_TYPE__ unsigned long
+#ifndef __INTPTR_TYPE__
+#define __INTPTR_TYPE__ long
+#define __UINTPTR_TYPE__ unsigned long
+#endif
+#define __INTMAX_TYPE__ long
+#define __UINTMAX_TYPE__ unsigned long
+#endif
 typedef __INT8_TYPE__ int8_t;
 typedef __INT16_TYPE__ int16_t;
 typedef __INT32_TYPE__ int32_t;

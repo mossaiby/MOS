@@ -1,0 +1,42 @@
+NAME
+       more - page through text
+
+SYNOPSIS
+       more [FILE...]
+
+DESCRIPTION
+       more shows text one screen at a time. Without FILE it reads standard
+       input, so it can end a pipeline: ps | more. Several files are shown
+       one after another.
+
+       When standard output is not a terminal, more copies its input
+       unchanged. Keys are read from the terminal: from standard input
+       when files are named, otherwise from standard error, which is the
+       terminal when more ends a pipeline.
+
+       The prompt at the bottom shows how far into the text you are.
+       Lines longer than the screen are wrapped. ANSI colour and bold
+       sequences pass through and take no room.
+
+KEYS
+       Space, f, PgDn     next screen
+       Enter, j, Down     next line
+       b, PgUp            previous screen
+       k, Up              previous line
+       d, u               half a screen forward or back
+       g, Home            first line
+       G, End             last screen
+       /TEXT Enter        search forward for TEXT (from the next line)
+       n                  next match
+       h                  key summary
+       q, Q, Ctrl+C       quit
+
+       Text that fits on one screen is shown without a prompt. At the end
+       of longer text, Space or q quits.
+
+ENVIRONMENT
+       LINES     screen height (default 24)
+       COLUMNS   screen width (default 80)
+
+SEE ALSO
+       man(1), cat(1)

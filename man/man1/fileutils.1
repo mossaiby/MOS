@@ -1,0 +1,80 @@
+NAME
+       fileutils, cat, cp, mv, rm, mkdir, rmdir, touch, echo, wc, head,
+       grep, hexdump, sleep, cmp, chmod, chown - file utilities
+
+SYNOPSIS
+       cat [FILE...]
+       cp SRC... DEST
+       mv SRC... DEST
+       rm [-r] [-f] FILE...
+       mkdir [-p] DIR...
+       rmdir DIR...
+       touch FILE...
+       echo [-n] [WORD...]
+       wc [FILE]
+       head [-n N] [FILE]
+       grep [-v] [-c] PATTERN [FILE]
+       hexdump [FILE]
+       sleep SECONDS
+       cmp FILE1 FILE2
+       chmod MODE FILE...
+       chown USER[:GROUP] FILE...
+
+DESCRIPTION
+       These programs are one executable (/bin/fileutils) installed under
+       each name; the name it is started as selects the tool. Where a FILE
+       is optional, standard input is read without it.
+
+       cat    Copy each FILE, or standard input, to standard output.
+
+       cp     Copy SRC to DEST, or several SRCs into the directory DEST.
+              New files get mode 0644. Directories are not copied, and a
+              file is never copied onto itself.
+
+       mv     Rename SRC to DEST, or move several SRCs into the directory
+              DEST.
+
+       rm     Remove files. -r removes directories and their contents,
+              -f ignores files that do not exist.
+
+       mkdir  Create directories (mode 0755). -p also creates missing
+              parents and accepts directories that exist.
+
+       rmdir  Remove empty directories.
+
+       touch  Create files that do not exist (existing ones are kept).
+
+       echo   Print the words separated by spaces and a newline; -n
+              leaves out the newline.
+
+       wc     Print the number of lines, words and bytes.
+
+       head   Print the first N lines (default 10).
+
+       grep   Print the lines that contain PATTERN (a plain string, not a
+              regular expression). -v prints the lines that do not, -c
+              prints only the number of matching lines. The exit status is
+              0 if a line matched, 1 if none did.
+
+       hexdump
+              Show bytes in hexadecimal and as text, 16 per line, with
+              offsets.
+
+       sleep  Wait SECONDS (fractions allowed: sleep 0.5).
+
+       cmp    Compare two files byte by byte. Prints "identical (N bytes)"
+              and exits 0, or names the first differing byte and exits 1.
+
+       chmod  Change permission bits. MODE is octal (755, 4755) or
+              symbolic: [ugoa][+-=][rwxst], several separated by commas
+              (u+x, go-w, a=r). Only the owner or root may change them.
+
+       chown  Change owner and group. USER and GROUP are names or numbers;
+              ":GROUP" changes only the group. Only root may give files
+              away.
+
+EXIT STATUS
+       0 on success, 1 if an operation failed, 2 on a usage error.
+
+SEE ALSO
+       ls(1), sh(1), fs(3)
