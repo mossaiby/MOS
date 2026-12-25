@@ -1,0 +1,32 @@
+TinyCC for MOS
+==============
+
+This directory holds the sources of TinyCC (tcc), the Tiny C Compiler, ported to MOS.
+TinyCC is licensed under the GNU Lesser General Public License, version 2.1 or later (see
+COPYING). It keeps that license here; it does not change the licensing of the rest of MOS.
+
+Upstream: https://repo.or.cz/tinycc.git, branch mob, commit
+b7f9029d4683bb6081de7052bc5dbac2eb14c0bd (2026-12-24, version 0.9.28rc).
+
+Only what MOS builds is kept: the x86-64 and ARM64 back ends, the ELF linker, the assembler,
+the run-time library sources (lib/), tcc's own headers (include/) and the examples. Removed:
+the i386, ARM (32-bit), RISC-V, C67 and IL back ends, PE/Mach-O/COFF output, win32/, tests/
+and the upstream configure/Makefile (MOS builds tcc with mos.mk).
+
+Changes for MOS (search for TARGETOS_MOS and __MOS__):
+  config.h         written by hand: version, MOS paths (/usr/include, /usr/lib, /usr/lib/tcc)
+  tcc.h            TARGETOS_MOS: chosen automatically when tcc is built on MOS; no -run,
+                   no bounds checking or backtraces
+  tccpp.c          predefines __MOS__, __unix__ (not __linux__)
+  libtcc.c         static linking by default; triplet <arch>-mos
+  tccelf.c         start-up object crt0.o (no crt1.o/crti.o/crtn.o); a static link
+                   defines _GLOBAL_OFFSET_TABLE_ when an object (gcc's) names it unused
+  tcc.c            version banner says MOS
+  arm64-link.c     R_AARCH64_TLSLE_ADD_TPREL_LO12_NC, which clang emits for __thread
+  arm64-asm.c      svc, hvc, smc, brk and hlt (MOS system calls in <mos/usys.h>)
+  include/tccdefs.h  MOS uses the Linux LP64 types (int64_t is long, wchar_t is int)
+
+On MOS:
+  tcc hello.c -o hello        compile and link a static executable
+  tcc -c a.c; tcc a.o b.o     separate compilation
+  tcc -o tcc2 /usr/src/tcc/tcc.c    tcc builds itself

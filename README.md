@@ -12,7 +12,13 @@ one tree, all built, run and tested with the same commands
 | `aarch64-virt` | QEMU `virt` (ARMv8-A) |
 | `aarch64-rpi3` | Raspberry Pi 3 Model B, QEMU `raspi3b` |
 
-![login](docs/images/login.png) ![desktop](docs/images/desktop.png)
+<p align="center">
+  <img src="docs/images/desktop.png" width="49%" alt="MOS desktop: a terminal compiling and running a C program with TinyCC">
+  <img src="docs/images/apps.png" width="49%" alt="MOS desktop: file manager, image viewer and system information windows">
+</p>
+<p align="center">
+  <img src="docs/images/login.png" width="49%" alt="MOS graphical login">
+</p>
 
 ## Quick start (WSL / Linux)
 
@@ -64,23 +70,99 @@ On MOS itself, `tcc hello.c -o hello` compiles C natively (TinyCC, in `ports/tcc
 and `ar` build projects, `edit` edits files on the console, and `man` documents the commands,
 system calls and libraries (`man printf`, `man -k socket`).
 
-## What works
+## Features
 
-| Area | Status |
-|---|---|
-| Boot | Own MBR + stage 2: A20, E820, VBE 1024×768×32, long mode, MOS boot protocol |
-| Kernel | GDT/TSS/IDT, ACPI MADT, LAPIC/IOAPIC, APIC timer, SMP (tested with 4 CPUs); ACPI power-off, reboot and power button; `/proc` |
-| Memory | Bitmap PMM, 4-level paging, per-process address spaces, kernel heap, demand-paged user stacks, file-backed `mmap` with `msync`, OOM killer |
-| Processes | Preemptive priority scheduler, kernel/user threads, futexes, mutex/semaphore/condvar, ELF64 loader |
-| Syscalls | SYSCALL/SYSRET-style entry (iretq return) + `int 0x80`, validated user pointers |
-| Storage | ATA PIO (LBA48), MBR partitions, block cache, MOSFS (journal-ready format), host `mosfs` tool |
-| Libraries | MOS libc (stdio, stdlib, string, math, pthreads, sockets, DNS), MOS libc++ (containers, iostream, threads) |
-| Shell | `/bin/sh` with history, pipes, redirection, env vars, scripts; ~40 utilities; `man` and the `more` pager |
-| Native tools | TinyCC C compiler on MOS (x86_64 and AArch64, rebuilds itself), `make` (POSIX with GNU extensions), `ar`, the `edit` text editor, manual pages in `/usr/share/man` |
-| Users | accounts in `/etc/passwd`, `/etc/group`, `/etc/shadow` (PBKDF2-HMAC-SHA256), graphical and console login, `su`, `passwd`, `id`, `chmod`, `chown`; Unix permissions enforced (owner/group/other, setuid/setgid, sticky `/tmp`) |
-| GUI | User-space compositor + window manager (ports, shared-memory surfaces), TrueType text (DejaVu Sans), decorated movable/resizable windows, desktop and task bar from `/etc/desktop.conf` and `~/.desktop.conf`, wallpaper images (PNG, JPEG, BMP, PPM decoders in libgui), terminal, files, editor, image viewer, system info, demo |
-| Input | PS/2 keyboard and mouse (wheel), USB (UHCI and xHCI, external hubs) with HID keyboard / mouse / tablet |
-| Network | e1000, e1000e (Linux driver adapted, GPL-2.0), virtio-net, ARP, IPv4, ICMP, UDP, TCP (retransmission, flow + congestion control), DHCP, DNS, BSD sockets; IPv6 basics (link-local, SLAAC, neighbour discovery, `ping6`); Unix domain sockets; `epoll` |
+Everything below is written for MOS and runs the same on every platform unless a line
+says otherwise, and the automated tests (`make test-all`) exercise it.
+This list is kept up to date as features land; limitations and plans are in
+[docs/ROADMAP.md](docs/ROADMAP.md).
+
+**Boot**
+- Own BIOS bootloader (MBR, stage 2: A20, E820, VBE, long mode) and own UEFI loader for
+  x86_64 and AArch64; one hybrid x86 image boots with either firmware.
+- Raspberry Pi 3 boots from an SD card through the VideoCore firmware; AArch64 `virt` boots
+  by UEFI (AAVMF) or as a Linux-style `Image`.
+- A common boot protocol: memory map, framebuffer, ACPI or device tree, boot modules.
+
+**Kernel**
+- Modular monolithic C++ kernel with an architecture layer (`kernel/arch/x86_64`,
+  `kernel/arch/aarch64`).
+- SMP (tested with 4 CPUs): LAPIC/IOAPIC, x2APIC and MSI on x86; GICv2 with MSI on `virt`,
+  the BCM2836/BCM2835 interrupt controllers on the Pi.
+- Preemptive priority scheduler with per-CPU run queues and load balancing, kernel and
+  user threads, futexes, mutexes, semaphores and condition variables.
+- Memory: physical bitmap allocator using all RAM, 4-level paging, per-process address
+  spaces, copy-on-write `fork`, demand-paged stacks, file-backed `mmap` with `msync`,
+  an out-of-memory killer.
+- Hardening: SMEP/SMAP on x86, PAN on AArch64, ASLR for stacks and mappings, validated
+  user pointers.
+- POSIX processes: `fork`, `execve` (also from threaded processes), `waitpid`, signals with
+  `sigaction` and `sigaltstack`, process groups and job control, `alarm` and interval timers,
+  `poll`, `epoll`, pipes, PTYs, `/proc`.
+- `ptrace` with breakpoints and single-stepping on both architectures.
+- Users and groups: `/etc/passwd`, `/etc/group`, `/etc/shadow` (PBKDF2-HMAC-SHA256), Unix
+  permissions with setuid/setgid and the sticky bit.
+- ACPI power-off, reboot and power button on x86.
+
+**Storage and file systems**
+- Disk drivers: IDE (with bus-master DMA), AHCI (NCQ), NVMe, virtio-blk, USB mass storage,
+  SD cards (SDHCI) on the Pi, RAM disk. Zero-copy DMA and several requests in flight.
+- MOSFS, MOS's own file system: metadata journal with ordered data, write-back cache,
+  crash-tested replay; a host tool (`mosfs`) to build and check images.
+- Read and write support for FAT12/16/32, ext2/3/4 (extents, htree directories, checksums)
+  and NTFS (including reading compressed and sparse files), mounted automatically at
+  `/mnt/<device>`. All written from the on-disk formats.
+- `fsync`, `fdatasync` and `sync`.
+
+**Networking**
+- NIC drivers: Intel e1000, e1000e (a Linux driver adapted through a small compatibility
+  layer, GPL-2.0) and virtio-net; a loopback interface on every machine.
+- IPv4 and IPv6 (SLAAC, neighbour discovery, RDNSS), ARP, ICMP and ICMPv6, fragmentation and
+  reassembly, UDP, TCP (retransmission, flow and congestion control, out-of-order
+  reception, non-blocking `connect`), DHCP, DNS (A and AAAA).
+- BSD sockets for IPv4, IPv6 (dual stack) and Unix domain sockets, `sendmsg`/`recvmsg`
+  with descriptor passing (`SCM_RIGHTS`), socket options including `SO_PEERCRED`.
+- Utilities: `ifconfig`, `ping`, `ping6`, `nslookup`, `nc`, `udpsend`.
+
+**Input and USB**
+- USB host controllers UHCI, xHCI (several per machine) and DWC2 on the Pi, external hubs up
+  to 5 tiers; HID keyboards, mice and tablets; virtio-input.
+- PS/2 keyboard and mouse with wheel on x86.
+
+**Desktop**
+- A graphical login, then a user-space compositor and window manager with shared-memory
+  window surfaces, double-buffered drawing (no flicker) and occlusion culling.
+- Decorated windows that can be moved, resized, minimised and maximised; a task bar with a
+  menu and clock; desktop icons and wallpapers (PNG, JPEG, BMP, PPM), configured in
+  `/etc/desktop.conf` and each user's `~/.desktop.conf`.
+- TrueType text with anti-aliasing (DejaVu Sans), and image decoders for PNG, JPEG, BMP and
+  Netpbm, all written for MOS.
+- Applications: terminal, file manager, text editor, image viewer (can set the wallpaper),
+  system information, graphics demo.
+
+**Shell and tools**
+- `/bin/sh` with history, pipes, redirection, background jobs, environment variables and
+  scripts; about 50 utilities (`ls`, `cp`, `grep`, `ps`, `kill`, `free`, `dmesg`, `stty`,
+  `su`, `passwd`, ...).
+- Native development on MOS: the TinyCC C compiler (x86_64 and AArch64, rebuilds itself),
+  `make` (POSIX with common GNU extensions), `ar`, `edit` (a full-screen console editor) and
+  `db`, a source-level debugger.
+- `man` with pages for every command, system call and library function, `man -k`, and the
+  `more` pager.
+
+**Libraries and SDK**
+- MOS libc (stdio, stdlib, string, math, pthreads, sockets, DNS, time, signals) and MOS
+  libc++ (containers, strings, iostream, threads, exceptions, RTTI).
+- libmosgui for windows, drawing, TrueType text and images.
+- An SDK for Linux hosts: `moscc` and `mosc++` cross-compile C and C++ programs for any
+  platform, `mosinstall` copies them into an image.
+
+**Testing**
+- One command (`make test-all`) runs the host unit tests, then boots every platform in QEMU
+  on several machine models (IDE, AHCI, NVMe, virtio, USB, BIOS and UEFI) for kernel, shell,
+  GUI, network and crash-recovery tests.
+- Runs on real hardware from a USB stick (an AMD Ryzen laptop, see
+  [docs/HARDWARE.md](docs/HARDWARE.md)).
 
 Details, limitations and plans: [docs/ROADMAP.md](docs/ROADMAP.md).
 Architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Test report: [docs/TEST_REPORT.md](docs/TEST_REPORT.md).
@@ -89,9 +171,9 @@ Real hardware (booting from a USB stick): [docs/HARDWARE.md](docs/HARDWARE.md).
 ## Repository layout
 
 ```
-boot/        stage 1 (MBR) and stage 2 bootloader
-kernel/      arch/x86_64, core, mm, sched, proc, syscall, drivers, fs, net, gui
-common/      freestanding code shared by kernel, libc and host tools (formatter, strings, MOSFS core)
+boot/        x86_64/bios (MBR, stage 2), uefi/<arch> (UEFI loaders), aarch64/rpi3 (Pi boot files)
+kernel/      arch/<arch>, core, mm, sched, proc, syscall, drivers, fs, net, ipc, gui
+common/      freestanding code shared by kernel, libc and host tools (formatter, strings, MOSFS, FAT/ext/NTFS)
 include/mos/ kernel <-> user ABI headers (syscalls, boot info, MOSFS, GUI, network)
 libc/        MOS C library        libcpp/  MOS C++ library        libgui/  GUI client library
 user/        bin/ (shell, utilities), gui/ (desktop apps), tests/ (test programs)

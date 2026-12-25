@@ -1,0 +1,8 @@
+# Notes for AI coding sessions
+
+- **Keep the feature list current.** `README.md` has a "Features" section. When a commit adds,
+  removes or changes a user-visible feature (a driver, file system, system call family, tool,
+  application or platform), update that section in the same commit. Update the ROADMAP.md phase
+  table as before. Claim only what is committed and tested.
+- Screenshots in `docs/images/` (`login.png`, `desktop.png`, `apps.png`) are 1024x768 captures of
+  the x86_64-pc image in QEMU. Retake them when the desktop's look changes noticeably.

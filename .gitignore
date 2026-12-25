@@ -4,6 +4,7 @@
 *.bin
 *.elf
 *.mos
+!ports/tcc/README.MOS
 /sdk/lib/
 /sdk/include/
 /sdk/bin/mosfs
