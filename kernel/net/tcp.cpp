@@ -50,16 +50,23 @@ static int send_segment(Tcb* t, uint32_t seq, uint16_t flags, const uint8_t* dat
     if (opt) { // MSS option
         pkt[sizeof(TcpHdr)] = 2;
         pkt[sizeof(TcpHdr) + 1] = 4;
-        pkt[sizeof(TcpHdr) + 2] = 1460 >> 8;
-        pkt[sizeof(TcpHdr) + 3] = 1460 & 0xFF;
+        uint32_t mss = (uint32_t)ip_payload_max(t->rip) - sizeof(TcpHdr);
+        pkt[sizeof(TcpHdr) + 2] = (uint8_t)(mss >> 8);
+        pkt[sizeof(TcpHdr) + 3] = (uint8_t)mss;
     }
     if (len) memcpy(pkt + sizeof(TcpHdr) + opt, data, len);
     size_t total = sizeof(TcpHdr) + opt + len;
-    h->csum = checksum(pkt, total, pseudo_header_sum(t->lip, t->rip, PROTO_TCP, (uint16_t)total));
-    return ip_send(t->rip, PROTO_TCP, pkt, total, t->lip);
+    h->csum = checksum(pkt, total, pseudo_sum(t->lip, t->rip, PROTO_TCP, (uint32_t)total));
+    return ip_send_any(t->rip, PROTO_TCP, pkt, total, t->lip);
 }
 
-static void send_rst(ip4 src, ip4 dst, uint16_t sport, uint16_t dport, uint32_t seq, uint32_t ack, bool with_ack) {
+// The largest segment payload to `to`: the peer's MSS option, within our path MTU.
+static uint32_t clamp_mss(uint32_t peer, const Addr& to) {
+    uint32_t cap = (uint32_t)ip_payload_max(to) - sizeof(TcpHdr);
+    return peer > cap ? cap : peer;
+}
+
+static void send_rst(const Addr& src, const Addr& dst, uint16_t sport, uint16_t dport, uint32_t seq, uint32_t ack, bool with_ack) {
     Tcb tmp;
     tmp.lip = dst;
     tmp.rip = src;
@@ -311,10 +318,10 @@ static uint32_t parse_mss(const TcpHdr* h, size_t hlen) {
     return 536;
 }
 
-void tcp_input(NetIf*, ip4 src, ip4 dst, const uint8_t* data, size_t len) {
+void tcp_input(NetIf*, const Addr& src, const Addr& dst, const uint8_t* data, size_t len) {
     if (len < sizeof(TcpHdr)) return;
     const TcpHdr* h = (const TcpHdr*)data;
-    if (checksum(data, len, pseudo_header_sum(src, dst, PROTO_TCP, (uint16_t)len)) != 0) return;
+    if (checksum(data, len, pseudo_sum(src, dst, PROTO_TCP, (uint32_t)len)) != 0) return;
     uint16_t of = ntohs(h->off_flags);
     size_t hlen = (of >> 12) * 4;
     if (hlen < sizeof(TcpHdr) || hlen > len) return;
@@ -330,7 +337,7 @@ void tcp_input(NetIf*, ip4 src, ip4 dst, const uint8_t* data, size_t len) {
     list_for_each(n, g_tcbs) {
         Tcb* c = container_of(n, Tcb, link);
         if (c->lport != dport) continue;
-        if (c->state == TcpState::Listen) listener = c;
+        if (c->state == TcpState::Listen) { if (c->families & family_bit(src)) listener = c; }
         else if (c->state != TcpState::Closed && c->rport == sport && c->rip == src) { t = c; break; }
     }
     if (!t && listener) {
@@ -353,8 +360,7 @@ void tcp_input(NetIf*, ip4 src, ip4 dst, const uint8_t* data, size_t len) {
         c->snd_nxt = c->iss + 1;
         c->snd_max = c->snd_nxt;
         c->snd_wnd = wnd;
-        c->mss = parse_mss(h, hlen);
-        if (c->mss > 1460) c->mss = 1460;
+        c->mss = clamp_mss(parse_mss(h, hlen), src);
         c->cwnd = c->mss * 2;
         c->ssthresh = 65535;
         c->parent = listener;
@@ -386,7 +392,7 @@ void tcp_input(NetIf*, ip4 src, ip4 dst, const uint8_t* data, size_t len) {
             t->snd_una = ack;
             t->snd_wnd = wnd;
             t->mss = parse_mss(h, hlen);
-            if (t->mss > 1460) t->mss = 1460;
+            t->mss = clamp_mss(t->mss, t->rip);
             t->cwnd = t->mss * 2;
             t->ssthresh = 65535;
             t->state = TcpState::Established;
@@ -467,9 +473,9 @@ void tcp_input(NetIf*, ip4 src, ip4 dst, const uint8_t* data, size_t len) {
 // ---------------------------------------------------------------- user operations
 static bool interrupted() { return proc::interrupted(); }
 
-int tcp_connect(Tcb* t, ip4 dst, uint16_t port, uint16_t lport, bool nonblock) {
-    ip4 lip = local_source(dst);
-    if (!lip) return -MOS_ENETUNREACH;
+int tcp_connect(Tcb* t, const Addr& dst, uint16_t port, uint16_t lport, bool nonblock) {
+    Addr lip;
+    if (!source_address(dst, &lip)) return -MOS_ENETUNREACH;
     if (t->state != TcpState::Closed) return -MOS_EINVAL;
     t->lip = lip;
     t->rip = dst;
@@ -497,10 +503,11 @@ int tcp_connect_wait(Tcb* t, bool nonblock) {
     return t->error ? t->error : -MOS_ECONNREFUSED;
 }
 
-int tcp_listen(Tcb* t, uint16_t port, int backlog) {
+int tcp_listen(Tcb* t, uint16_t port, int backlog, uint8_t families) {
     if (t->state != TcpState::Closed) return -MOS_EINVAL;
     NetIf* nif = default_if();
-    t->lip = nif ? nif->ip : 0;
+    t->lip = families & FAM_V6 ? Addr{} : Addr::v4(nif ? nif->ip : 0);   // :: or the interface address
+    t->families = families;
     t->lport = port;
     t->backlog = backlog > 0 ? (backlog > 64 ? 64 : backlog) : 8;
     t->state = TcpState::Listen;

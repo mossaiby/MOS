@@ -1,9 +1,10 @@
 NAME
        socket, bind, connect, listen, accept, send, recv, sendto, recvfrom,
        sendmsg, recvmsg, shutdown, socketpair, getsockname, getpeername,
-       setsockopt, htons, htonl, ntohs, ntohl, inet_addr, inet_aton,
-       inet_ntoa, inet_pton, inet_ntop, gethostbyname, getaddrinfo,
-       freeaddrinfo, gai_strerror, mos_dns_resolve, mos_recvfrom_timeout
+       setsockopt, getsockopt, htons, htonl, ntohs, ntohl, inet_addr,
+       inet_aton, inet_ntoa, inet_pton, inet_ntop, in6addr_any,
+       in6addr_loopback, gethostbyname, getaddrinfo, freeaddrinfo,
+       gai_strerror, mos_dns_resolve, mos_recvfrom_timeout
        - sockets and network addresses
 
 SYNOPSIS
@@ -27,11 +28,15 @@ SYNOPSIS
        int getpeername(int fd, struct sockaddr* addr, socklen_t* len);
        int setsockopt(int fd, int level, int opt, const void* val,
                       socklen_t len);
+       int getsockopt(int fd, int level, int opt, void* val,
+                      socklen_t* len);
        ssize_t mos_recvfrom_timeout(int fd, void* buf, size_t len,
                         struct sockaddr* addr, unsigned timeout_ms);
 
-       #include <netinet/in.h>   /* sockaddr_in, htons, htonl, ... */
+       #include <netinet/in.h>   /* sockaddr_in, sockaddr_in6, htons, ... */
+       #include <netinet/tcp.h>  /* TCP_NODELAY */
        #include <sys/un.h>       /* sockaddr_un */
+       extern const struct in6_addr in6addr_any, in6addr_loopback;
        #include <arpa/inet.h>
        in_addr_t inet_addr(const char* s);
        int inet_aton(const char* s, struct in_addr* out);
@@ -54,12 +59,19 @@ SYNOPSIS
 DESCRIPTION
    Domains and types
        AF_INET with SOCK_STREAM (TCP) or SOCK_DGRAM (UDP), over the
-       network card or the loopback interface (127.0.0.1). AF_UNIX (also
-       AF_LOCAL) with SOCK_STREAM or SOCK_DGRAM, named by a path in
-       sockaddr_un.sun_path, or unnamed from socketpair. SOCK_NONBLOCK
-       and SOCK_CLOEXEC may be or'ed into the type. IPv6 is supported
-       by the network stack (addresses, ping6) but not yet by sockets:
-       AF_INET6 fails with EAFNOSUPPORT.
+       network card or the loopback interface (127.0.0.1). AF_INET6 the
+       same over IPv6 (sockaddr_in6; ::1 is the loopback address, :: the
+       wildcard). AF_UNIX (also AF_LOCAL) with SOCK_STREAM or SOCK_DGRAM,
+       named by a path in sockaddr_un.sun_path, or unnamed from
+       socketpair. SOCK_NONBLOCK and SOCK_CLOEXEC may be or'ed into the
+       type.
+
+       An AF_INET6 socket also talks to IPv4 peers unless IPV6_V6ONLY is
+       set: they appear as IPv4-mapped addresses (::ffff:a.b.c.d,
+       IN6_IS_ADDR_V4MAPPED), and a listener bound to :: accepts both.
+       IPv6 traffic leaves through the default interface's link-local or
+       SLAAC address; there is no scope id routing (sin6_scope_id is
+       ignored).
 
    Use
        A server calls socket, bind, listen and accept; a client calls
@@ -79,9 +91,35 @@ DESCRIPTION
        MSG_CMSG_CLOEXEC they arrive close-on-exec; MSG_CTRUNC reports
        descriptors that did not fit.
 
-       setsockopt accepts and ignores every option (SO_REUSEADDR is
-       always in effect). mos_recvfrom_timeout is recvfrom with a
-       timeout, failing with ETIMEDOUT.
+   Options
+       setsockopt and getsockopt take an int value unless noted:
+
+       SOL_SOCKET SO_TYPE, SO_DOMAIN, SO_ACCEPTCONN
+                 get only: the socket type, its family, 1 if listening.
+       SOL_SOCKET SO_ERROR
+                 get only: the pending error of a TCP connection
+                 (ECONNREFUSED after a refused non-blocking connect), 0
+                 if none.
+       SOL_SOCKET SO_PEERCRED
+                 get only, AF_UNIX: a struct ucred {pid, uid, gid} with
+                 the peer's pid and effective ids when it connected (for
+                 socketpair, the creator's); ENOPROTOOPT on other
+                 sockets.
+       IPPROTO_IPV6 IPV6_V6ONLY
+                 AF_INET6: 1 refuses IPv4 peers; set before listen or
+                 connect (EINVAL after).
+       SO_REUSEADDR, SO_KEEPALIVE, SO_SNDBUF, SO_RCVBUF, SO_RCVTIMEO,
+       SO_SNDTIMEO, IPPROTO_TCP TCP_NODELAY
+                 accepted without effect: ports can be reused at once,
+                 buffers are 64 KiB, segments are sent at once, there are
+                 no keepalive probes and no timeouts (use poll or
+                 mos_recvfrom_timeout).
+
+       Other options fail with ENOPROTOOPT. getsockopt stores at most
+       *len bytes and sets *len to the size stored.
+
+       mos_recvfrom_timeout is recvfrom with a timeout, failing with
+       ETIMEDOUT.
 
    Addresses and names
        inet_pton and inet_ntop convert AF_INET and AF_INET6 addresses;
@@ -89,10 +127,14 @@ DESCRIPTION
 
        gethostbyname and getaddrinfo accept dotted IPv4 addresses and
        look other names up over DNS (A records; there is no hosts
-       file).
-       getaddrinfo returns a list to free with freeaddrinfo; errors are
-       EAI_NONAME, EAI_AGAIN, EAI_FAIL and EAI_MEMORY, described by
-       gai_strerror. mos_dns_resolve asks a given DNS server directly.
+       file). getaddrinfo also takes IPv6 text ("::1"). With ai_family
+       AF_INET6 an IPv4 result comes back IPv4-mapped; AI_NUMERICHOST
+       skips DNS; with no node, AI_PASSIVE gives the wildcard address,
+       otherwise the loopback one.
+       getaddrinfo returns one result, to free with freeaddrinfo; errors
+       are EAI_NONAME, EAI_FAMILY, EAI_AGAIN, EAI_FAIL and EAI_MEMORY,
+       described by gai_strerror. mos_dns_resolve asks a given DNS
+       server directly.
 
 ENVIRONMENT
        MOS_DNS   DNS server, "a.b.c.d" or "a.b.c.d:port"; otherwise the
@@ -106,6 +148,14 @@ EXAMPLE
        inet_pton(AF_INET, "10.0.2.2", &a.sin_addr);
        if (connect(fd, (struct sockaddr*)&a, sizeof a) == 0)
            write(fd, "GET / HTTP/1.0\r\n\r\n", 18);
+
+       /* a server for IPv6 and IPv4 clients */
+       int l = socket(AF_INET6, SOCK_STREAM, 0);
+       struct sockaddr_in6 any = {0};
+       any.sin6_family = AF_INET6;
+       any.sin6_port = htons(8080);   /* sin6_addr: in6addr_any */
+       bind(l, (struct sockaddr*)&any, sizeof any);
+       listen(l, 8);
 
 SEE ALSO
        poll(3), io(3), netutils(1), mos(3)

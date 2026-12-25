@@ -51,8 +51,10 @@ ssize_t sendmsg(int fd, const struct msghdr* m, int fl) { return R(mos_syscall3(
 ssize_t recvmsg(int fd, struct msghdr* m, int fl) { return R(mos_syscall3(SYS_RECVMSG, fd, m, fl)); }
 int shutdown(int fd, int how) { return (int)R(mos_syscall2(SYS_SOCK_SHUTDOWN, fd, how)); }
 int setsockopt(int fd, int level, int opt, const void* val, socklen_t len) {
-    (void)fd; (void)level; (void)opt; (void)val; (void)len;
-    return 0; /* accepted and ignored (SO_REUSEADDR is the default behaviour) */
+    return (int)R(mos_syscall5(SYS_SETSOCKOPT, fd, level, opt, val, len));
+}
+int getsockopt(int fd, int level, int opt, void* val, socklen_t* len) {
+    return (int)R(mos_syscall5(SYS_GETSOCKOPT, fd, level, opt, val, len));
 }
 
 int mos_net_info(mos_netinfo* out) { return (int)R(mos_syscall1(SYS_NET_INFO, out)); }
@@ -321,29 +323,73 @@ struct hostent* gethostbyname(const char* name) {
     return &he;
 }
 
+const struct in6_addr in6addr_any = IN6ADDR_ANY_INIT;
+const struct in6_addr in6addr_loopback = IN6ADDR_LOOPBACK_INIT;
+
 int getaddrinfo(const char* node, const char* service, const struct addrinfo* hints, struct addrinfo** res) {
+    int family = hints ? hints->ai_family : AF_UNSPEC;
+    int flags = hints ? hints->ai_flags : 0;
+    if (family != AF_UNSPEC && family != AF_INET && family != AF_INET6) return EAI_FAMILY;
+    uint8_t a6[16];
     uint32_t ip = 0;
-    if (node) {
-        struct hostent* he = gethostbyname(node);
-        if (!he) return EAI_NONAME;
-        memcpy(&ip, he->h_addr_list[0], 4);
+    int is6 = 0;
+    if (node && pton6(node, a6) == 1) {
+        if (family == AF_INET) return EAI_NONAME;
+        is6 = 1;
+    } else if (node) {
+        struct in_addr a;
+        if (inet_aton(node, &a)) {
+            ip = a.s_addr;
+        } else {
+            if (flags & AI_NUMERICHOST) return EAI_NONAME;
+            struct hostent* he = gethostbyname(node);
+            if (!he) return EAI_NONAME;
+            memcpy(&ip, he->h_addr_list[0], 4);
+        }
+        if (family == AF_INET6) {   /* IPv4-mapped */
+            memset(a6, 0, 16);
+            a6[10] = a6[11] = 0xFF;
+            memcpy(a6 + 12, &ip, 4);
+            is6 = 1;
+        }
+    } else {   /* no node: the passive "any" address, or loopback */
+        is6 = family == AF_INET6;
+        if (is6) memcpy(a6, flags & AI_PASSIVE ? &in6addr_any : &in6addr_loopback, 16);
+        else ip = flags & AI_PASSIVE ? 0 : htonl(INADDR_LOOPBACK);
     }
-    struct addrinfo* ai = calloc(1, sizeof(struct addrinfo) + sizeof(struct sockaddr_in));
+    uint16_t port = htons(service ? (uint16_t)atoi(service) : 0);
+    size_t salen = is6 ? sizeof(struct sockaddr_in6) : sizeof(struct sockaddr_in);
+    struct addrinfo* ai = calloc(1, sizeof(struct addrinfo) + salen);
     if (!ai) return EAI_MEMORY;
-    struct sockaddr_in* sa = (struct sockaddr_in*)(ai + 1);
-    sa->sin_family = AF_INET;
-    sa->sin_port = htons(service ? (uint16_t)atoi(service) : 0);
-    sa->sin_addr.s_addr = ip;
-    ai->ai_family = AF_INET;
+    if (is6) {
+        struct sockaddr_in6* sa = (struct sockaddr_in6*)(ai + 1);
+        sa->sin6_family = AF_INET6;
+        sa->sin6_port = port;
+        memcpy(sa->sin6_addr.s6_addr, a6, 16);
+    } else {
+        struct sockaddr_in* sa = (struct sockaddr_in*)(ai + 1);
+        sa->sin_family = AF_INET;
+        sa->sin_port = port;
+        sa->sin_addr.s_addr = ip;
+    }
+    ai->ai_family = is6 ? AF_INET6 : AF_INET;
     ai->ai_socktype = hints && hints->ai_socktype ? hints->ai_socktype : SOCK_STREAM;
-    ai->ai_addrlen = sizeof *sa;
-    ai->ai_addr = (struct sockaddr*)sa;
+    ai->ai_protocol = hints ? hints->ai_protocol : 0;
+    ai->ai_addrlen = (socklen_t)salen;
+    ai->ai_addr = (struct sockaddr*)(ai + 1);
     *res = ai;
     return 0;
 }
 
 void freeaddrinfo(struct addrinfo* ai) { free(ai); }
-const char* gai_strerror(int err) { return err == EAI_NONAME ? "name not found" : "resolver error"; }
+const char* gai_strerror(int err) {
+    switch (err) {
+    case EAI_NONAME: return "name not found";
+    case EAI_FAMILY: return "address family not supported";
+    case EAI_MEMORY: return "out of memory";
+    default: return "resolver error";
+    }
+}
 
 /* ---- epoll */
 #include <sys/epoll.h>

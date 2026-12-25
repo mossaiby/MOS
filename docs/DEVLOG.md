@@ -421,3 +421,28 @@ The laptop's 14-inch 1080p panel made the 13 px UI text look thin and soft, and 
   UTF-8 and tabs, writes files back byte for byte, and redraws on `SIGWINCH`.
 - **C++ assessment:** a native C++ compiler needs libstdc++ and binutils ported first (see the
   roadmap's limitations); it is a phase of its own.
+
+### Phase 13: system interfaces 3
+
+- **IPv6 sockets:** the transport layer now works on `net::Addr`, a 16-byte address that holds
+  IPv4 as IPv4-mapped, so UDP and TCP needed one code path for both families: pseudo-header sums,
+  `ip_send_any`, source selection and the MSS follow the destination's family. `AF_INET6` sockets
+  are dual-stack by default (`IPV6_V6ONLY` turns that off); a TCP listener carries the families it
+  accepts. `::1` goes through `lo` like 127.0.0.1, and `lo` is the only interface that may deliver
+  it. libc: `sockaddr_in6`, `in6addr_any`/`in6addr_loopback`, the `IN6_IS_ADDR_*` tests and IPv6
+  numeric hosts, `AI_PASSIVE` and `AI_NUMERICHOST` in `getaddrinfo`.
+- **Socket options:** real `setsockopt`/`getsockopt` system calls replace the libc stub that
+  accepted everything. Options with no meaning on MOS (buffer sizes, keepalive, `TCP_NODELAY`)
+  are still accepted; unknown ones now fail with the new `ENOPROTOOPT`.
+- **SO_PEERCRED:** each end records the other's pid, euid and egid when the connection forms.
+- **Unix socket collector:** `fs::FileOps` got an `unref` hook, called when a reference goes but
+  others stay; for Unix sockets it wakes the net thread, which runs a mark pass over all sockets
+  (in-flight counts versus file references, then reachability from live sockets) and releases what
+  is queued on unreachable ones. Races with `recvmsg` are harmless: a descriptor taken off a queue
+  is counted in the file's references but no longer in flight, so its socket is not a candidate.
+- **exec with threads:** the exec caller ends the other threads through the kill checkpoints
+  (a per-thread `exit_requested` beside the process-wide `killed`), wakes those that sleep and waits
+  until it is alone, after the new image has loaded and before the old one is destroyed, so a
+  failed exec still returns to an intact, still multi-threaded process.
+- **Tests:** 14 new `ptest` checks on every platform (IPv6 UDP/TCP and dual stack over loopback,
+  options, credentials, three collector cases, exec from busy, blocked and secondary threads).

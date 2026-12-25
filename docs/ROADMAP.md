@@ -20,6 +20,7 @@ documented limitations; **planned** = not implemented.
 | 10 ARM64 port | arch split, AArch64 kernel and libc, QEMU `virt`, Raspberry Pi 3 (interrupts, framebuffer, SD card, DWC2 USB); platforms as equals (`<arch>-<machine>` build, layout, SDK, tests); PCIe on `virt` with every PCI driver (AHCI, NVMe, e1000, e1000e, xHCI, UHCI, virtio-pci); UEFI boot on AArch64 | done on QEMU; next: Pi Ethernet (LAN9514), a run on a real board, GICv3 |
 | 11 System interfaces 2 | loopback interface (`lo`, 127.0.0.0/8, also without a NIC), `fsync`/`fdatasync`/`sync`, `sigaltstack` with `SA_ONSTACK`, `sendmsg`/`recvmsg` with scatter-gather and `SCM_RIGHTS` descriptor passing over Unix sockets, `readv`/`writev` | done on every platform; next: IPv6 sockets, `SO_PEERCRED`, a collector for socket cycles |
 | 12 Native tools | TinyCC ported (`ports/tcc`, LGPL): a C compiler on MOS for x86_64 and AArch64 writing static ELF against MOS libc, with headers, `crt0.o` and libraries in `/usr`, rebuilding itself; `man` with pages for the commands, the system calls, libc, libmosgui, the SDK and an overview, `whatis` index and `man -k`; the `more` pager; a coverage check that fails on an undocumented function, program or system call; `make` (POSIX with the common GNU extensions: functions, pattern and static pattern rules, conditionals, `include`); `ar` (tcc's archiver); `edit`, a full-screen console editor; the terminal window size (`TIOCGWINSZ`/`TIOCSWINSZ`, `SIGWINCH`, `stty`) | done on every platform; next: a C++ compiler on MOS (see below), a debugger |
+| 13 System interfaces 3 | UDP and TCP over IPv6 (`AF_INET6`, `::1` loopback, dual-stack sockets with IPv4-mapped peers, `IPV6_V6ONLY`), numeric IPv6 in `getaddrinfo`; `getsockopt`/`setsockopt` system calls (`SO_TYPE`, `SO_ERROR`, `SO_DOMAIN`, `SO_ACCEPTCONN`, `SO_PEERCRED`); a garbage collector for Unix sockets caught in `SCM_RIGHTS` cycles; `execve` from multi-threaded processes | done on every platform; next: IP fragmentation, AAAA lookups |
 
 ## Definition-of-success checklist
 
@@ -45,7 +46,7 @@ documented limitations; **planned** = not implemented.
 ## Known limitations (selected)
 
 - Kernel: no swapping; no queued
-  real-time signals; `exec` only from single-threaded processes; per-CPU run queues but one global
+  real-time signals; per-CPU run queues but one global
   scheduler lock; kernel stacks' virtual range is not recycled.
 - Security: Unix users/groups and file permissions (no ACLs, no capabilities, no
   per-user quotas); default passwords must be changed; SMEP/SMAP when the CPU has
@@ -53,7 +54,7 @@ documented limitations; **planned** = not implemented.
 - Storage: up to 8 requests in flight on virtio-blk and AHCI (NCQ), one per IDE channel; zero-copy DMA with bounce-buffer fallback; the MOSFS cache still issues its I/O synchronously from one thread at a time (no read-ahead); metadata journal with ordered data, 5 s write-back; `fsync` checkpoints the whole volume (no per-file flush).
 - GUI: user-space compositor without alpha blending or hardware cursor; TrueType without hinting/kerning; libmosgui single-threaded.
 - USB: UHCI and xHCI (several controllers) with hubs; HID and mass storage (bulk-only, xHCI only); no hot-plug, polling, no EHCI.
-- Network: e1000e without offloads/jumbo frames, no IP fragmentation, in-order TCP reception only; IPv6 without sockets (ICMPv6, NDP and SLAAC only); Unix sockets pass descriptors (`SCM_RIGHTS`) but not credentials, and descriptors caught in a cycle of sockets that are only reachable through each other are never freed; `EPOLLET` approximate.
+- Network: e1000e without offloads/jumbo frames, no IP fragmentation, in-order TCP reception only; IPv6 without extension headers, fragmentation or AAAA lookups; Unix sockets report peer credentials (`SO_PEERCRED`) but do not pass them as messages (`SCM_CREDENTIALS`); `EPOLLET` approximate.
 - Memory: file mappings are read eagerly and `MAP_SHARED` pages reach the file only at `msync`/`munmap`/exit; the OOM killer acts on page faults (system calls get `ENOMEM`).
 - Native tools: tcc, `make`, `ar` and `edit` (no C++ compiler on MOS, no debugger); no `-run`;
   `make` runs one job at a time (no `-j`, VPATH or archive members); man pages are plain text (no
@@ -63,7 +64,7 @@ documented limitations; **planned** = not implemented.
   iostream formatting), so no C++ compiler builds against it. The path is a cross-built GCC:
   (1) wide characters and a "C" locale in libc; (2) GCC's libstdc++ built for MOS, next to or in
   place of libc++; (3) binutils (`as`, `ld`) for MOS, since tcc's assembler cannot take GCC's
-  output on AArch64; (4) `cc1plus` and the driver, statically linked, which needs about 100�200 MB
+  output on AArch64; (4) `cc1plus` and the driver, statically linked, which needs about 100–200 MB
   of memory per compile and file-backed `mmap`.
 - Boot: BIOS and UEFI on x86 (hybrid image), UEFI or a Linux-style `Image` load on AArch64; x86 kernel image limited to ~1 MiB by the disk layout (LBA 64–2047); no Secure Boot.
 - Real hardware (see HARDWARE.md): NVMe untested on the laptop; no I2C HID touchpads, Wi-Fi, USB NICs, GPU drivers or ACPI AML (battery, thermal, sleep, lid; the power button works only as a fixed-feature button); root file system from a USB stick or the loader's RAM copy.
@@ -73,7 +74,7 @@ documented limitations; **planned** = not implemented.
 0. ~~Real-hardware bring-up on the development laptop (Ryzen 7 5800U, UEFI)~~ done: hardware audit (HARDWARE.md), UEFI loader robustness (staged kernel, relocatable boot structures, native GOP mode, RAM-disk root), x2APIC, ACPI PM timer, PCI MSI, uncached MMIO / write-combining framebuffer, multiple xHCI controllers, USB mass storage, ACPI S5 from the DSDT, a USB-stick writer, and a QEMU model of the laptop in the test suite; next: I2C HID touchpad, a NIC for the machine (Realtek USB / MT7921), confirmation on the machine itself (NVMe is done in QEMU).
 
 1. ~~VirtIO-blk and VirtIO-net drivers, ATA bus-master DMA, AHCI~~ done; ~~multiple outstanding requests (AHCI NCQ, virtqueue depth) and zero-copy DMA~~ done; next: read-ahead and concurrent I/O from the MOSFS cache, MSI-X.
-2. ~~Copy-on-write, `fork`/`exec`, POSIX signals~~ done; ~~process groups and job control, `alarm`/timers, close-on-exec, `poll`~~ done; ~~`sigaltstack`~~ done; ~~terminal window size (SIGWINCH)~~ done; next: exec from multi-threaded processes.
+2. ~~Copy-on-write, `fork`/`exec`, POSIX signals~~ done; ~~process groups and job control, `alarm`/timers, close-on-exec, `poll`~~ done; ~~`sigaltstack`~~ done; ~~terminal window size (SIGWINCH)~~ done; ~~exec from multi-threaded processes~~ done.
 3. ~~MOSFS journal (metadata write-ahead log) and write-back cache with periodic sync~~ done; ~~`fsync`~~ done; next: extents, delayed allocation.
 4. ~~Per-CPU run queues with load balancing; SMEP/SMAP; ASLR~~ done; next: per-CPU scheduler locks, PIE executables, KASLR.
 5. ~~User-space compositor with shared-memory surfaces; TrueType font rendering~~ done; ~~PAT write-combining~~ done; next: alpha blending, clipboard.

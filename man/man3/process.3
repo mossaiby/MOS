@@ -43,8 +43,11 @@ DESCRIPTION
        The exec functions replace the process image with the program at
        path and its arguments; descriptors without FD_CLOEXEC stay open,
        caught signals are reset to their default. The p variants look a
-       name without a slash up in $PATH. The calling process must have
-       a single thread.
+       name without a slash up in $PATH. Any thread may call exec: once
+       the new program is loaded the other threads are ended (a thread
+       blocked in a system call is woken first) and the caller carries
+       on alone in the new image. If two threads exec at once, or the
+       process is killed meanwhile, the later call fails with EINTR.
 
        mos_spawn(3) starts a new program in one step, which is cheaper
        than fork and exec; see mos(3).

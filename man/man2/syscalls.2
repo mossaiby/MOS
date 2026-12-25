@@ -142,6 +142,8 @@ SYSTEM CALLS
       114  NET_INFO6    (mos_netinfo6*): IPv6 state
       118  SENDMSG      (fd, mos_msghdr*, flags): with SCM_RIGHTS
       119  RECVMSG      (fd, mos_msghdr*, flags)
+      120  SETSOCKOPT   (fd, level, name, const int* value, length)
+      121  GETSOCKOPT   (fd, level, name, value, socklen_t* length)
 
    IPC, devices and the window system
        51  PTY_OPEN     (int fds[2]): fds[0] master, fds[1] slave

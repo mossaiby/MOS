@@ -1,9 +1,11 @@
 // IPv6 basics on the default interface: a link-local address from the MAC (modified EUI-64)
 // with duplicate address detection, neighbour discovery (neighbour cache, solicitations and
 // advertisements), router solicitation and stateless address autoconfiguration (SLAAC) from
-// router advertisements (prefix, default router, MTU, DNS server), and ICMPv6 echo.
+// router advertisements (prefix, default router, MTU, DNS server), ICMPv6 echo, and the
+// network layer for UDP and TCP over IPv6. ::1 and the machine's own addresses are reached
+// through the loopback interface "lo", also when there is no network card.
 //
-// Not done: UDP/TCP over IPv6, extension headers (packets that carry any are dropped),
+// Not done: extension headers (packets that carry any are dropped),
 // fragmentation, MLD reports (the NICs receive all multicast instead), privacy addresses,
 // DHCPv6, neighbour unreachability detection and address lifetimes (an address lasts until
 // a router withdraws it with a zero valid lifetime).
@@ -39,6 +41,7 @@ static bool eq(const uint8_t* a, const uint8_t* b) { return memcmp(a, b, 16) == 
 static bool is_multicast(const uint8_t* a) { return a[0] == 0xFF; }
 static bool is_link_local(const uint8_t* a) { return a[0] == 0xFE && (a[1] & 0xC0) == 0x80; }
 static bool is_unspec(const uint8_t* a) { return eq(a, k_unspec); }
+static const uint8_t k_loopback[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
 
 static void solicited_node(const uint8_t* a, uint8_t out[16]) {
     static const uint8_t base[13] = {0xFF, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0xFF};
@@ -190,8 +193,27 @@ static const uint8_t* source_for(const uint8_t* dst) {
     return g6.ll.usable ? g6.ll.a : nullptr;
 }
 
+bool ip6_is_local(const uint8_t* a) {
+    return eq(a, k_loopback) || (g6.ll.assigned && eq(a, g6.ll.a)) || (g6.global.assigned && eq(a, g6.global.a));
+}
+
+const uint8_t* ip6_source(const uint8_t* dst) {
+    if (ip6_is_local(dst)) return dst;      // to ourselves: from the same address
+    if (!g6.nif || !g6.nif->up) return nullptr;
+    return source_for(dst);
+}
+
+size_t ip6_payload_max(const uint8_t* dst) {
+    if (ip6_is_local(dst) || !g6.mtu) return MTU - sizeof(Ip6Hdr);
+    return g6.mtu - sizeof(Ip6Hdr);
+}
+
 // Send to `dst`, resolving the next hop through the neighbour cache (g_lock held).
-static int ip6_send(const uint8_t* dst, uint8_t next, const void* payload, size_t len, const uint8_t* src = nullptr) {
+int ip6_send(const uint8_t* dst, uint8_t next, const void* payload, size_t len, const uint8_t* src) {
+    if (ip6_is_local(dst)) {   // loopback: through "lo", back into the receive queue
+        if (!src) src = dst;
+        return ip6_xmit(loopback_if(), loopback_if()->mac, src, dst, next, 64, payload, len);
+    }
     NetIf* nif = g6.nif;
     if (!nif || !nif->up) return -MOS_ENETUNREACH;
     if (!src) src = source_for(dst);
@@ -202,7 +224,6 @@ static int ip6_send(const uint8_t* dst, uint8_t next, const void* payload, size_
         multicast_mac(dst, mac);
         return ip6_xmit(nif, mac, src, dst, next, 64, payload, len);
     }
-    if (eq(dst, g6.ll.a) || (g6.global.assigned && eq(dst, g6.global.a))) return -MOS_ENETUNREACH; // no loopback
     const uint8_t* hop = on_link(dst) ? dst : g6.have_router ? g6.router : nullptr;
     if (!hop) return -MOS_ENETUNREACH;
     Neighbor* n = nc_slot(hop);
@@ -404,19 +425,30 @@ static bool for_us(const uint8_t* dst) {
 }
 
 void ipv6_input(NetIf* nif, const uint8_t* data, size_t len) {
-    if (!g6.started || nif != g6.nif || len < sizeof(Ip6Hdr)) return;
+    bool lo = nif == loopback_if();
+    if (len < sizeof(Ip6Hdr)) return;
+    if (!lo && (!g6.started || nif != g6.nif)) return;
     const Ip6Hdr* h = (const Ip6Hdr*)data;
     if ((ntohl(h->vtf) >> 28) != 6) return;
     size_t plen = ntohs(h->plen);
-    if (plen > len - sizeof(Ip6Hdr) || !for_us(h->dst) || is_multicast(h->src)) return;
+    if (plen > len - sizeof(Ip6Hdr) || is_multicast(h->src)) return;
+    if (lo ? !ip6_is_local(h->dst) : !for_us(h->dst)) return;
+    if (eq(h->dst, k_loopback) && !lo) return;      // ::1 never arrives from the wire
+    if (h->next == PROTO_UDP || h->next == PROTO_TCP) {   // no extension headers
+        if (is_multicast(h->dst) || is_unspec(h->src)) return;
+        Addr src = Addr::v6(h->src), dst = Addr::v6(h->dst);
+        if (h->next == PROTO_UDP) udp_input(nif, src, dst, data + sizeof(Ip6Hdr), plen);
+        else tcp_input(nif, src, dst, data + sizeof(Ip6Hdr), plen);
+        return;
+    }
     if (h->next != NH_ICMP6 || plen < sizeof(Icmp6Hdr)) return;   // ICMPv6 only, no extension headers
     const uint8_t* m = data + sizeof(Ip6Hdr);
     if (icmp6_checksum(h->src, h->dst, m, plen) != 0) return;
     uint8_t type = m[0];
-    if (type >= ND_RS && type <= ND_NA && (h->hop != 255 || m[1] != 0)) return;   // ND must be link-local
+    if (type >= ND_RS && type <= ND_NA && (lo || h->hop != 255 || m[1] != 0)) return;   // ND must be link-local
     switch (type) {
     case ICMP6_ECHO_REQ: {
-        if (is_unspec(h->src) || plen > g6.mtu - sizeof(Ip6Hdr)) return;
+        if (is_unspec(h->src) || plen > ip6_payload_max(h->src)) return;
         uint8_t* r = (uint8_t*)mm::kmalloc(plen);
         if (!r) return;
         memcpy(r, m, plen);
@@ -492,7 +524,7 @@ int ping6(const uint8_t dst[16], uint16_t seq, uint32_t timeout_ms, uint32_t* rt
     int slot = -1;
     for (int i = 0; i < 8; i++) if (!g_ping6[i]) { slot = i; break; }
     if (slot < 0) return -MOS_EAGAIN;
-    const uint8_t* src = source_for(dst);
+    const uint8_t* src = ip6_is_local(dst) ? dst : source_for(dst);
     if (!src) return g6.nif ? -MOS_EADDRNOTAVAIL : -MOS_ENETUNREACH;
     g_ping6[slot] = &w;
     uint8_t pkt[8 + 32];

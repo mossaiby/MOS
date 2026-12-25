@@ -19,10 +19,15 @@ struct addrinfo {
     char* ai_canonname;
     struct addrinfo* ai_next;
 };
+#define AI_PASSIVE 0x01       /* node null: the "any" address instead of loopback */
+#define AI_NUMERICHOST 0x04   /* node must be a numeric address */
+#define EAI_FAMILY -6
 #define EAI_NONAME -2
 #define EAI_AGAIN -3
 #define EAI_FAIL -4
 #define EAI_MEMORY -10
+/* getaddrinfo: numeric IPv4 and IPv6 addresses, and names (IPv4 A records); AF_INET6 hints
+   with an IPv4 result give an IPv4-mapped address. */
 /* DNS server: $MOS_DNS ("a.b.c.d" or "a.b.c.d:port") overrides the interface's DNS server. */
 struct hostent* gethostbyname(const char* name);
 int getaddrinfo(const char* node, const char* service, const struct addrinfo* hints, struct addrinfo** res);

@@ -61,12 +61,12 @@ extern "C" void syscall_dispatch(arch::InterruptFrame* f) {
     arch::frame_set_ret(f, (uint64_t)r);
     t->uframe = nullptr;
     proc::Process* p = proc::current();
-    if (p && p->killed) sched::exit_current(-1);
+    if (p && proc::must_exit(t)) sched::exit_current(-1);
     if (!p) return;
     // Only these calls return a real EINTR; sigreturn may return -EINTR as a restored value.
     t->restart_nr = r == -MOS_EINTR && restarts_silently((int64_t)n) ? (int64_t)n : -1;
     if (proc::interrupted()) proc::deliver_signals(f);
-    if (p->killed) sched::exit_current(-1); // SIGKILL while stopped
+    if (proc::must_exit(t)) sched::exit_current(-1); // SIGKILL while stopped
     if (t->restart_nr >= 0) rewind_syscall(f, t->restart_nr); // no handler ran
     else t->restart_deadline = 0;
     t->restart_nr = -1;

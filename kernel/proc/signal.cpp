@@ -173,7 +173,7 @@ bool interrupted() {
     sched::Thread* t = sched::current();
     Process* p = t ? t->process : nullptr;
     if (!p) return false;
-    return p->killed || p->stopped || (__atomic_load_n(&p->sig_pending, __ATOMIC_RELAXED) & ~t->sig_blocked);
+    return p->killed || t->exit_requested || p->stopped || (__atomic_load_n(&p->sig_pending, __ATOMIC_RELAXED) & ~t->sig_blocked);
 }
 
 [[noreturn]] static void terminate_by(int sig) {
@@ -225,9 +225,9 @@ void deliver_signals(arch::InterruptFrame* fr) {
     if (!p || !arch::frame_from_user(fr)) return;
     for (int guard = 0; guard < MOS_NSIG; guard++) {
         uint64_t f = sched::lock();
-        while (p->stopped && !p->killed) sched::block_locked(&p->stop_wq);
+        while (p->stopped && !must_exit(t)) sched::block_locked(&p->stop_wq);
         uint64_t ready = p->sig_pending & ~t->sig_blocked;
-        if (!ready || p->killed) {
+        if (!ready || must_exit(t)) {
             sched::unlock(f);
             break;
         }
@@ -263,9 +263,9 @@ void deliver_signals(arch::InterruptFrame* fr) {
 static void user_return_hook(arch::InterruptFrame* fr) {
     if (!interrupted()) return;
     arch::sti();
-    if (current()->killed) sched::exit_current(-1);
+    if (must_exit(sched::current())) sched::exit_current(-1);
     deliver_signals(fr);
-    if (current()->killed) sched::exit_current(-1); // SIGKILL while stopped
+    if (must_exit(sched::current())) sched::exit_current(-1); // SIGKILL while stopped
     arch::cli();
 }
 

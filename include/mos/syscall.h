@@ -128,6 +128,8 @@
 #define SYS_SIGALTSTACK   117  /* (const mos_stack* new, mos_stack* old) */
 #define SYS_SENDMSG       118  /* (fd, mos_msghdr*, flags) */
 #define SYS_RECVMSG       119  /* (fd, mos_msghdr*, flags) */
+#define SYS_SETSOCKOPT    120  /* (fd, level, name, const void* value, len) */
+#define SYS_GETSOCKOPT    121  /* (fd, level, name, void* value, uint32_t* len) */
 #define SYS_COUNT         128
 
 /* error codes (returned negated) */
@@ -166,6 +168,7 @@
 #define MOS_ENOTSOCK 88
 #define MOS_EMSGSIZE 90
 #define MOS_EPROTOTYPE 91
+#define MOS_ENOPROTOOPT 92
 #define MOS_EOPNOTSUPP 95
 #define MOS_EAFNOSUPPORT 97
 #define MOS_EADDRINUSE 98

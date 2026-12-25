@@ -64,6 +64,9 @@ struct Process {
     uint64_t alarm_at, alarm_interval;
     struct FileMap* filemaps;    // MAP_SHARED writable file mappings (filemap_lock)
     sched::Mutex filemap_lock;
+    // execve from a multi-threaded process: the other threads are told to exit (scheduler lock)
+    bool exec_busy;
+    sched::WaitQueue exec_wq;    // the exec'ing thread waits here for the others to go
 };
 
 // MAP_SHARED file mappings (filemap.cpp). Pages are filled when mapped; dirty pages go back to
@@ -101,8 +104,9 @@ int kill(int pid);                            // SIGKILL
 // fork(): duplicate the calling process (copy-on-write); the child resumes from `frame`
 // with rax = 0. Returns the child's pid.
 int fork(arch::InterruptFrame* frame);
-// execve(): replace the image of the (single-threaded) calling process. On success the
-// frame is rewritten to enter the new program and 0 is returned.
+// execve(): replace the image of the calling process. Other threads of the process exit
+// first (once the new image has loaded). On success the frame is rewritten to enter the new
+// program and 0 is returned.
 int exec(const char* path, const char* const* argv, const char* const* envp, arch::InterruptFrame* frame);
 void on_thread_exit(sched::Thread* t);        // called by sched::exit_current
 [[noreturn]] void exit_process(int code);     // terminate all threads of the current process
@@ -139,6 +143,8 @@ void signals_init();
 // kill(2): sig 0 = existence check; pid 0 = own group, -1 = everyone, < -1 = group -pid
 int send_signal(int pid, int sig, int code);
 void signal_current(int sig);                 // e.g. SIGPIPE for the calling process
+// True if thread t must terminate: its process is being killed, or another thread execs.
+inline bool must_exit(sched::Thread* t) { return (t->process && t->process->killed) || t->exit_requested; }
 // True if the current thread should abandon a blocking wait (killed, or a deliverable signal).
 bool interrupted();
 void deliver_signals(arch::InterruptFrame* user_frame); // before returning to user mode

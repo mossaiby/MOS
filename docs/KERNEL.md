@@ -139,8 +139,13 @@ destroys the process's windows and old address space, resets caught signals
 to the default (ignored ones stay ignored), clears FS base and FPU state and
 rewrites the system-call frame to enter the new program. File descriptors are
 kept unless marked close-on-exec (`O_CLOEXEC`, `pipe2`, `SOCK_CLOEXEC`,
-`fcntl(F_SETFD)`). Only single-threaded processes may exec
-(EBUSY otherwise).
+`fcntl(F_SETFD)`). Any thread may exec. Once the new image is loaded the caller
+makes the process single-threaded: every other thread gets `exit_requested` (the
+same checkpoints that end a killed process end it: return to user mode, the timer
+tick, interruptible sleeps, which are woken) and the caller waits on the process's
+`exec_wq` until it is the only live thread; then the old image is torn down. Unjoined
+threads are detached so nothing waits for them. A second exec racing the first, or a
+kill meanwhile, makes the later call fail with EINTR, before anything was changed.
 
 Wait status uses the POSIX layout: `(code & 0xff) << 8` for a normal exit,
 the signal number for a process terminated by a signal, `(sig << 8) | 0x7f` for

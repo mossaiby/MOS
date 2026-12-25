@@ -9,7 +9,8 @@ enum class TcpState : uint8_t { Closed, Listen, SynSent, SynRcvd, Established, F
 
 struct Tcb {
     TcpState state;
-    ip4 lip, rip;
+    Addr lip, rip;           // IPv4 kept IPv4-mapped
+    uint8_t families;        // listening: FAM_V4 / FAM_V6 connections it accepts
     uint16_t lport, rport;
     // send sequence space
     uint32_t iss, snd_una, snd_nxt, snd_wnd;
@@ -44,13 +45,15 @@ struct Tcb {
 };
 
 constexpr size_t TCP_BUF = 65536;
+constexpr uint8_t FAM_V4 = 1, FAM_V6 = 2;
+inline uint8_t family_bit(const Addr& a) { return a.is_v4() ? FAM_V4 : FAM_V6; }
 
 Tcb* tcp_create();
-int tcp_connect(Tcb* t, ip4 dst, uint16_t port, uint16_t lport, bool nonblock);
+int tcp_connect(Tcb* t, const Addr& dst, uint16_t port, uint16_t lport, bool nonblock);
 // Wait for a connection under way. Returns 0, the connection error, -EAGAIN or -EINTR.
 int tcp_connect_wait(Tcb* t, bool nonblock);
 uint32_t tcp_poll(Tcb* t);   // ready MOS_POLL* bits
-int tcp_listen(Tcb* t, uint16_t port, int backlog);
+int tcp_listen(Tcb* t, uint16_t port, int backlog, uint8_t families);
 int tcp_accept(Tcb* l, Tcb** out, bool nonblock);
 int64_t tcp_send(Tcb* t, const uint8_t* data, size_t len, bool nonblock);
 int64_t tcp_recv(Tcb* t, uint8_t* out, size_t len, bool nonblock, bool peek);
@@ -60,7 +63,7 @@ bool tcp_port_in_use(uint16_t port);
 
 struct Datagram {
     ListNode link;
-    ip4 src;
+    Addr src;
     uint16_t sport;
     size_t len;
     uint8_t data[];
@@ -68,16 +71,17 @@ struct Datagram {
 
 struct UdpSocket {
     uint16_t lport;
-    ip4 rip;
+    Addr rip;
     uint16_t rport;
     bool connected;
+    uint8_t families;        // FAM_V4 / FAM_V6 datagrams it receives
     List queue;
     int qlen;
     sched::CondVar cv;
     ListNode link;
 };
 
-void udp_deliver(ip4 src, uint16_t sport, uint16_t dport, const uint8_t* data, size_t len);
+void udp_deliver(const Addr& src, uint16_t sport, uint16_t dport, const uint8_t* data, size_t len);
 bool udp_port_in_use(uint16_t port);
 uint16_t alloc_ephemeral_port(bool tcp);
 

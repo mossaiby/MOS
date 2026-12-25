@@ -26,6 +26,41 @@ constexpr size_t MTU = 1500;
 constexpr ip4 BROADCAST = 0xFFFFFFFF;
 constexpr uint8_t PROTO_ICMP = 1, PROTO_TCP = 6, PROTO_UDP = 17;
 
+// An address of either family. IPv4 addresses are kept IPv4-mapped (::ffff:a.b.c.d), so TCP,
+// UDP and the sockets handle both families with one type; is_v4() tells them apart.
+struct Addr {
+    uint8_t b[16];
+    static Addr v4(ip4 a) {
+        Addr r{};
+        r.b[10] = r.b[11] = 0xFF;
+        r.b[12] = (uint8_t)(a >> 24);
+        r.b[13] = (uint8_t)(a >> 16);
+        r.b[14] = (uint8_t)(a >> 8);
+        r.b[15] = (uint8_t)a;
+        return r;
+    }
+    static Addr v6(const uint8_t* a) {
+        Addr r;
+        for (int i = 0; i < 16; i++) r.b[i] = a[i];
+        return r;
+    }
+    bool is_v4() const {
+        for (int i = 0; i < 10; i++) if (b[i]) return false;
+        return b[10] == 0xFF && b[11] == 0xFF;
+    }
+    ip4 to_v4() const { return (ip4)b[12] << 24 | (ip4)b[13] << 16 | (ip4)b[14] << 8 | b[15]; }
+    bool unspecified() const {   // :: or 0.0.0.0
+        if (is_v4()) return to_v4() == 0;
+        for (int i = 0; i < 16; i++) if (b[i]) return false;
+        return true;
+    }
+    bool operator==(const Addr& o) const {
+        for (int i = 0; i < 16; i++) if (b[i] != o.b[i]) return false;
+        return true;
+    }
+    bool operator!=(const Addr& o) const { return !(*this == o); }
+};
+
 struct NetIf {
     char name[8];
     uint8_t mac[6];
@@ -49,6 +84,14 @@ uint16_t checksum(const void* data, size_t len, uint32_t initial = 0);
 uint32_t checksum_partial(const void* data, size_t len, uint32_t sum);
 uint16_t checksum_finish(uint32_t sum);
 uint32_t pseudo_header_sum(ip4 src, ip4 dst, uint8_t proto, uint16_t len);
+// Either family: the IPv4 or IPv6 pseudo header.
+uint32_t pseudo_sum(const Addr& src, const Addr& dst, uint8_t proto, uint32_t len);
+// Send a TCP/UDP payload to dst over IPv4 or IPv6 (g_lock held). src unspecified: chosen.
+int ip_send_any(const Addr& dst, uint8_t proto, const void* payload, size_t len, const Addr& src);
+// The source address for packets to dst; false if there is no route (or no IPv6 address).
+bool source_address(const Addr& dst, Addr* src);
+// Bytes of TCP/UDP payload room per packet to dst (MTU less the IP header).
+size_t ip_payload_max(const Addr& dst);
 // Send an IPv4 packet (g_lock held). Resolves the next hop with ARP, queueing if needed.
 int ip_send(ip4 dst, uint8_t proto, const void* payload, size_t len, ip4 src = 0);
 constexpr ip4 LOOPBACK = 0x7F000001;           // 127.0.0.1
@@ -63,6 +106,11 @@ int eth_send(NetIf* nif, const uint8_t dst[6], uint16_t type, const void* payloa
 
 // IPv6 (ipv6.cpp): link-local + SLAAC address, neighbour discovery, ICMPv6 echo
 void ipv6_input(NetIf* nif, const uint8_t* data, size_t len);
+// Send an IPv6 packet (g_lock held). ::1 and the machine's own addresses go through "lo".
+int ip6_send(const uint8_t* dst, uint8_t next, const void* payload, size_t len, const uint8_t* src = nullptr);
+const uint8_t* ip6_source(const uint8_t* dst);  // source for dst, or null
+bool ip6_is_local(const uint8_t* a);           // ::1 or an address of this machine
+size_t ip6_payload_max(const uint8_t* dst);    // path MTU less the IPv6 header
 void ipv6_timer(uint64_t now_ms);              // also starts IPv6 once the link is up
 int ping6(const uint8_t dst[16], uint16_t seq, uint32_t timeout_ms, uint32_t* rtt_ms);
 void ipv6_info(mos_netinfo6* out);
@@ -70,14 +118,17 @@ void wake_net_thread();
 
 // UDP (udp.cpp)
 struct UdpSocket;
-void udp_input(NetIf* nif, ip4 src, ip4 dst, const uint8_t* data, size_t len);
+void udp_input(NetIf* nif, const Addr& src, const Addr& dst, const uint8_t* data, size_t len);
 int udp_send_raw(ip4 src, ip4 dst, uint16_t sport, uint16_t dport, const void* data, size_t len);
+int udp_send(const Addr& src, const Addr& dst, uint16_t sport, uint16_t dport, const void* data, size_t len);
 using UdpHook = void (*)(ip4 src, uint16_t sport, const uint8_t* data, size_t len);
 void udp_set_hook(uint16_t port, UdpHook hook);   // kernel-internal listeners (DHCP)
 
 // TCP (tcp.cpp)
-void tcp_input(NetIf* nif, ip4 src, ip4 dst, const uint8_t* data, size_t len);
+void tcp_input(NetIf* nif, const Addr& src, const Addr& dst, const uint8_t* data, size_t len);
 void tcp_timer(uint64_t now_ms);
+// Unix domain sockets: collect in-flight descriptor cycles when asked (net thread, no locks)
+void unix_gc_poll();
 int tcp_connection_count();
 
 // DHCP (dhcp.cpp)

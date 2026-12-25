@@ -11,12 +11,23 @@
 // with the stream offset of the message's first byte, and a read never crosses a batch
 // boundary, so the files arrive with the bytes they were sent with. Reads without room for
 // them (read, recv) close the files. Batches are released outside g_ulock (reap), since
-// releasing a file may close another Unix socket. A socket sent over itself (or a cycle of
-// them) stays open until reboot: there is no garbage collector for in-flight sockets.
+// releasing a file may close another Unix socket.
+//
+// In-flight cycles (a socket sent over itself, or sockets queued on each other with no
+// descriptor left open) are found by a garbage collector the net thread runs after a
+// reference to a Unix socket was dropped: a socket all of whose references are queued
+// messages, and that no live socket's queue reaches, has its queued descriptors released.
+// A connection not yet accepted counts as live.
+//
+// SO_PEERCRED: each end of a connection records the credentials (pid, euid, egid) of the
+// other end when it connected: the listener's from listen(), the connector's from connect(),
+// the creator's for both ends of a socketpair.
 #include "net/unix.h"
+#include "net/net.h"
 #include "fs/file.h"
 #include "fs/vfs.h"
 #include "proc/process.h"
+#include "proc/cred.h"
 #include "syscall/syscall.h"
 #include "syscall/uaccess.h"
 #include "sched/sync.h"
@@ -80,6 +91,13 @@ struct USock {
     ListNode pend_link;
     sched::CondVar rcv;          // readers and acceptors
     sched::CondVar wcv;          // writers and connectors waiting for room
+    fs::File* file;              // the open file (null while queued on a listener)
+    mos_ucred own;               // listener: credentials at listen()
+    mos_ucred peer_cred;         // SO_PEERCRED
+    bool has_peer_cred;
+    // garbage collection scratch (g_ulock)
+    int gc_inflight, gc_internal;
+    uint8_t gc_mark;
 };
 
 static sched::Mutex g_ulock;
@@ -87,6 +105,7 @@ static List g_bound;
 static List g_all;
 static sched::CondVar g_dgram_room; // a datagram queue somewhere got shorter
 static List g_dead_rights;          // batches to release once g_ulock is dropped
+static int g_rights_live;           // batches allocated: no collection is needed while 0
 
 // Drop a batch nobody will receive (g_ulock held).
 static void rights_discard(URights* r) {
@@ -105,10 +124,18 @@ static void reap() {
         }
         for (int i = 0; i < r->n; i++) fs::file_unref(r->f[i]);
         mm::kfree(r);
+        __atomic_sub_fetch(&g_rights_live, 1, __ATOMIC_RELAXED);
     }
 }
 
 static bool interrupted() { return proc::interrupted(); }
+
+static mos_ucred my_cred() {
+    const proc::Cred* c = proc::current_cred();
+    return mos_ucred{proc::current()->pid, c->euid, c->egid};
+}
+
+static volatile bool g_gc_wanted;
 
 static USock* usock_new(int type) {
     void* mem = mm::kcalloc(1, sizeof(USock));
@@ -414,7 +441,15 @@ static uint32_t u_poll(fs::File* f) {
     return r;
 }
 
-static const fs::FileOps g_unix_ops = {u_read, u_write, nullptr, nullptr, u_stat, nullptr, u_close, u_poll};
+// A reference dropped while others remain: maybe the rest are only in flight.
+static void u_unref(fs::File*) {
+    if (!__atomic_load_n(&g_rights_live, __ATOMIC_RELAXED)) return; // nothing in flight
+    __atomic_store_n(&g_gc_wanted, true, __ATOMIC_RELEASE);
+    wake_net_thread();
+}
+
+static const fs::FileOps g_unix_ops = {u_read, u_write, nullptr, nullptr, u_stat, nullptr, u_close, u_poll, nullptr,
+                                       u_unref};
 
 bool unix_is(fs::File* f) { return f && f->ops == &g_unix_ops; }
 
@@ -425,6 +460,10 @@ static int install(USock* s, uint64_t flags) {
         sched::MutexGuard g(g_ulock);
         usock_destroy(s);
         return -MOS_ENOMEM;
+    }
+    {
+        sched::MutexGuard g(g_ulock);
+        s->file = f;
     }
     int fd = proc::fd_alloc(proc::current(), f, 0, flags & MOS_SOCK_CLOEXEC);
     if (fd < 0) fs::file_unref(f); // closes s
@@ -466,6 +505,8 @@ int64_t unix_socketpair(uint64_t type, uint64_t usv) {
         a->peer = b;
         b->peer = a;
         a->state = b->state = U_CONNECTED;
+        a->peer_cred = b->peer_cred = my_cred();
+        a->has_peer_cred = b->has_peer_cred = true;
     }
     int fa = install(a, type);
     if (fa < 0) {
@@ -507,6 +548,7 @@ int64_t unix_listen(fs::File* f, uint64_t backlog) {
     if (!s->name.len || s->state == U_CONNECTED) return -MOS_EINVAL;
     s->backlog = backlog < 1 ? 1 : backlog > 128 ? 128 : (int)backlog;
     s->state = U_LISTEN;
+    s->own = my_cred();
     return 0;
 }
 
@@ -542,6 +584,9 @@ int64_t unix_connect(fs::File* f, uint64_t uaddr, uint64_t len) {
             s->peer = c;
             s->peer_gone = s->eof = false;
             c->name = l->name; // the accepted end reports the listener's name
+            c->peer_cred = my_cred();
+            s->peer_cred = l->own;
+            c->has_peer_cred = s->has_peer_cred = true;
             c->listener = l;
             l->pending.push_back(&c->pend_link);
             l->npending++;
@@ -591,6 +636,7 @@ int64_t unix_sendmsg(fs::File* f, const uint8_t* data, size_t n, uint64_t flags,
         if (s->type == MOS_SOCK_STREAM && !n) { drop_files(); return -MOS_EINVAL; } // rights ride on bytes
         rights = (URights*)mm::kmalloc(sizeof(URights));
         if (!rights) { drop_files(); return -MOS_ENOMEM; }
+        __atomic_add_fetch(&g_rights_live, 1, __ATOMIC_RELAXED);
         rights->n = nfiles;
         for (int i = 0; i < nfiles; i++) rights->f[i] = files[i];
     }
@@ -645,6 +691,7 @@ int64_t unix_recvmsg(fs::File* f, uint8_t* out, size_t n, uint64_t flags, uint64
         for (int i = 0; i < got->n; i++) files[i] = got->f[i];
         *nfiles = got->n;
         mm::kfree(got);
+        __atomic_sub_fetch(&g_rights_live, 1, __ATOMIC_RELAXED);
     }
     if (r >= 0 && uaddr) {
         int e = write_uaddr(uaddr, ulen, from);
@@ -685,6 +732,104 @@ int64_t unix_getname(fs::File* f, bool peer, uint64_t uaddr, uint64_t ulen) {
         }
     }
     return write_uaddr(uaddr, ulen, n);
+}
+
+int unix_getsockopt(fs::File* f, int name, void* out, uint32_t* len) {
+    USock* s = us_of(f);
+    sched::MutexGuard g(g_ulock);
+    int32_t v;
+    switch (name) {
+    case MOS_SO_TYPE: v = s->type; break;
+    case MOS_SO_DOMAIN: v = MOS_AF_UNIX; break;
+    case MOS_SO_ERROR: v = 0; break;
+    case MOS_SO_ACCEPTCONN: v = s->state == U_LISTEN; break;
+    case MOS_SO_PEERCRED: {
+        mos_ucred c = s->has_peer_cred ? s->peer_cred : mos_ucred{0, (uint32_t)-1, (uint32_t)-1};
+        memcpy(out, &c, sizeof c);
+        *len = sizeof c;
+        return 0;
+    }
+    default: return -MOS_ENOPROTOOPT;
+    }
+    memcpy(out, &v, sizeof v);
+    *len = sizeof v;
+    return 0;
+}
+
+// ---------------------------------------------------------------- garbage collection
+// Call fn(USock*) for each Unix socket among the files queued on q (g_ulock held).
+template <typename Fn> static void each_queued(USock* q, Fn fn) {
+    auto batch = [&](URights* r) {
+        if (!r) return;
+        for (int i = 0; i < r->n; i++)
+            if (unix_is(r->f[i])) fn(us_of(r->f[i]));
+    };
+    list_for_each(n, q->rights) batch(container_of(n, URights, link));
+    list_for_each(n, q->dq) batch(container_of(n, UDgram, link)->rights);
+}
+
+enum { GC_NONE, GC_CANDIDATE, GC_LIVE };
+
+static void unix_gc() {
+    {
+        sched::MutexGuard g(g_ulock);
+        // 1. how often each socket is in flight
+        list_for_each(n, g_all) {
+            USock* s = container_of(n, USock, all_link);
+            s->gc_inflight = s->gc_internal = 0;
+            s->gc_mark = GC_NONE;
+        }
+        bool any = false;
+        list_for_each(n, g_all) each_queued(container_of(n, USock, all_link), [&](USock* t) {
+            t->gc_inflight++;
+            any = true;
+        });
+        if (!any) return;
+        // 2. candidates: every reference to the file is a queued message
+        any = false;
+        list_for_each(n, g_all) {
+            USock* s = container_of(n, USock, all_link);
+            if (s->file && s->gc_inflight && __atomic_load_n(&s->file->refs, __ATOMIC_ACQUIRE) == s->gc_inflight) {
+                s->gc_mark = GC_CANDIDATE;
+                any = true;
+            }
+        }
+        if (!any) return;
+        // 3. a candidate also queued somewhere outside the candidates is reachable
+        list_for_each(n, g_all) {
+            USock* s = container_of(n, USock, all_link);
+            if (s->gc_mark == GC_CANDIDATE) each_queued(s, [](USock* t) { t->gc_internal++; });
+        }
+        // 4. what live sockets' queues reach is live too
+        for (bool changed = true; changed;) {
+            changed = false;
+            list_for_each(n, g_all) {
+                USock* s = container_of(n, USock, all_link);
+                if (s->gc_mark != GC_CANDIDATE || s->gc_inflight == s->gc_internal) continue;
+                s->gc_mark = GC_LIVE;
+                changed = true;
+                each_queued(s, [](USock* t) {
+                    if (t->gc_mark == GC_CANDIDATE) t->gc_internal = 0;   // reached: live next round
+                });
+            }
+        }
+        // 5. the rest is garbage: release what is queued on it
+        list_for_each(n, g_all) {
+            USock* s = container_of(n, USock, all_link);
+            if (s->gc_mark != GC_CANDIDATE) continue;
+            while (ListNode* r = s->rights.pop_front()) rights_discard(container_of(r, URights, link));
+            list_for_each(d, s->dq) {
+                UDgram* dg = container_of(d, UDgram, link);
+                rights_discard(dg->rights);
+                dg->rights = nullptr;
+            }
+        }
+    }
+    reap(); // closes the garbage sockets as their last references go
+}
+
+void unix_gc_poll() {
+    if (__atomic_exchange_n(&g_gc_wanted, false, __ATOMIC_ACQ_REL)) unix_gc();
 }
 
 } // namespace net

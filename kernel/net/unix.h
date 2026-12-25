@@ -22,4 +22,6 @@ int64_t unix_recvmsg(fs::File* f, uint8_t* out, size_t n, uint64_t flags, uint64
                      fs::File** files, int* nfiles, bool* trunc);
 int64_t unix_shutdown(fs::File* f, uint64_t how);
 int64_t unix_getname(fs::File* f, bool peer, uint64_t uaddr, uint64_t ulen);
+// getsockopt(SOL_SOCKET, name): fills out (16 bytes of room) and *len.
+int unix_getsockopt(fs::File* f, int name, void* out, uint32_t* len);
 } // namespace net

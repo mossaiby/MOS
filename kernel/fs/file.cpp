@@ -60,6 +60,8 @@ void file_unref(File* f) {
     if (__atomic_sub_fetch(&f->refs, 1, __ATOMIC_ACQ_REL) == 0) {
         if (f->ops->close) f->ops->close(f);
         mm::kfree(f);
+    } else if (f->ops->unref) {
+        f->ops->unref(f);
     }
 }
 

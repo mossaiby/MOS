@@ -65,7 +65,18 @@ router, DNS server and DAD state; `ifconfig` prints them. libc's `inet_pton` and
 `inet_ntop` handle `AF_INET6` text (RFC 4291 input, RFC 5952 output).
 
 On QEMU's user network the router advertises `fec0::/64`; its host answers echo at
-`fec0::2`. Not implemented: UDP and TCP over IPv6 (there are no `AF_INET6` sockets),
+`fec0::2`.
+
+**Sockets.** UDP and TCP run over both protocols: the transport code keeps addresses
+in one 16-byte form (`net::Addr`, IPv4 stored IPv4-mapped) and computes the pseudo-header
+checksum of either family; `ip_send_any` picks IPv4 or IPv6 for the destination. `AF_INET6`
+sockets take `sockaddr_in6`; `::1` goes through the loopback interface (`lo` accepts it
+only from itself; `::1` arriving on a NIC is dropped), any other destination through the
+default interface with the link-local or SLAAC address as source. TCP advertises an MSS
+of the path MTU minus 60 (IPv6) or 40 (IPv4). A UDP datagram over IPv6 must carry a
+checksum (zero: dropped). An `AF_INET6` socket is dual-stack unless `IPV6_V6ONLY` is set:
+it sends to and accepts IPv4 peers, which it reports as `::ffff:a.b.c.d`; a TCP listener
+on `::` accepts both families, an `AF_INET` one only IPv4. Not implemented:
 extension headers (such packets are dropped), fragmentation, MLD (the NICs receive all
 multicast instead of joining groups), DHCPv6, privacy addresses, neighbour
 unreachability detection and address lifetimes (an address stays until a router
@@ -93,16 +104,36 @@ descriptors, so they arrive with exactly the bytes they were sent with. The rece
 gets new descriptors (close-on-exec with `MSG_CMSG_CLOEXEC`); without room in
 `msg_control` the extras are closed and `MSG_CTRUNC` is set, and a plain `read`/`recv`
 closes them all. Descriptors still queued when a socket closes are closed with it.
-There is no garbage collector: a socket sent over itself, or a cycle of sockets only
-reachable through each other's queues, stays allocated until reboot.
 
-Not implemented: passing credentials (`SO_PEERCRED`, `SCM_CREDENTIALS`),
-`SOCK_SEQPACKET`, `accept4` flags.
+**Garbage collection.** A socket sent over itself, or sockets queued only on each other,
+would keep each other open forever. When a reference to a Unix socket is dropped while
+others remain (a `close` of one descriptor), the net thread runs a collector: it counts how
+often each socket sits in some queue, takes as candidates those whose every reference is
+such a queued message, keeps any candidate also queued outside the candidates and
+whatever its queue reaches, and releases the descriptors queued on the rest, which then
+close. A connection not yet accepted counts as reachable.
+
+**Credentials.** `getsockopt(SOL_SOCKET, SO_PEERCRED)` returns the peer's pid and
+effective uid/gid (`struct ucred`) as they were when the connection was made: the
+listener's at `listen`, the connector's at `connect`, the creator's for both ends of a
+`socketpair`; `{0, -1, -1}` on an unconnected socket.
+
+Not implemented: `SCM_CREDENTIALS`, `SOCK_SEQPACKET`, `accept4` flags.
+
+## Socket options
+
+`setsockopt`/`getsockopt` (`SYS_SETSOCKOPT` 120, `SYS_GETSOCKOPT` 121) on every socket.
+Get: `SO_TYPE`, `SO_DOMAIN`, `SO_ACCEPTCONN`, `SO_ERROR` (pending TCP error as a
+positive errno), `SO_PEERCRED` (Unix only), `IPV6_V6ONLY`. Set: `IPV6_V6ONLY` on
+`AF_INET6` sockets before `listen`/`connect`. Accepted without effect: `SO_REUSEADDR`,
+`SO_KEEPALIVE`, `SO_SNDBUF`, `SO_RCVBUF`, `SO_RCVTIMEO`, `SO_SNDTIMEO` and `TCP_NODELAY`
+(ports are reusable at once, buffers are fixed, segments go out at once). Anything else:
+`ENOPROTOOPT`.
 
 ## Socket ABI
 
-`include/mos/net.h`: BSD-compatible `sockaddr_in` (network byte order) and
-`sockaddr_un`, `AF_INET`, `AF_UNIX`, `SOCK_STREAM`, `SOCK_DGRAM`, `SOCK_NONBLOCK`,
+`include/mos/net.h`: BSD-compatible `sockaddr_in` (network byte order),
+`sockaddr_in6` and `sockaddr_un`, `AF_INET`, `AF_INET6`, `AF_UNIX`, `SOCK_STREAM`, `SOCK_DGRAM`, `SOCK_NONBLOCK`,
 `MSG_DONTWAIT`, `MSG_PEEK`, `MSG_NOSIGNAL`, `MSG_TRUNC`, `MSG_CTRUNC`, `MSG_CMSG_CLOEXEC`;
 `mos_msghdr`/`mos_cmsghdr`/`mos_iovec` match the Linux x86-64 and AArch64 layouts of
 `struct msghdr`, `struct cmsghdr` and `struct iovec` (`CMSG_*` macros in `<sys/socket.h>`). `bind`, `connect` and `sendto` pass the
@@ -122,9 +153,12 @@ transfer of `/bin/sh`, the SDK examples, and an inbound connection from the
 host to `nc -l 7 -e` through a QEMU port forward, then `ping6` to the router's
 host. `ptest` covers loopback ICMP/UDP/TCP (on every platform, NIC or not), Unix sockets,
 `SCM_RIGHTS` and `sendmsg`/`recvmsg`, epoll, IPv6 address text forms, the link-local
-and SLAAC addresses and ICMPv6 echo on every boot with a NIC.
+and SLAAC addresses and ICMPv6 echo on every boot with a NIC, and on every boot UDP and TCP
+over `::1`, a dual-stack listener reached by an IPv4 client, `IPV6_V6ONLY`, the socket
+options, `SO_PEERCRED`, numeric IPv6 `getaddrinfo` and the collector freeing socket cycles
+(and leaving a reachable in-flight socket alone).
 
 ## Limitations / plans
 
-IPv6 sockets (UDP/TCP over IPv6, `::1`), IP fragmentation,
-multiple interfaces/routes.
+IP fragmentation (both families), IPv6 extension headers, AAAA lookups in the
+resolver, multiple interfaces/routes.

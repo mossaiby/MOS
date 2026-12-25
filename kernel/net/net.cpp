@@ -36,6 +36,34 @@ uint16_t checksum(const void* data, size_t len, uint32_t initial) {
 uint32_t pseudo_header_sum(ip4 src, ip4 dst, uint8_t proto, uint16_t len) {
     return (src >> 16) + (src & 0xFFFF) + (dst >> 16) + (dst & 0xFFFF) + proto + len;
 }
+uint32_t pseudo_sum(const Addr& src, const Addr& dst, uint8_t proto, uint32_t len) {
+    if (src.is_v4() && dst.is_v4()) return pseudo_header_sum(src.to_v4(), dst.to_v4(), proto, (uint16_t)len);
+    uint32_t s = checksum_partial(src.b, 16, 0);
+    s = checksum_partial(dst.b, 16, s);
+    return s + (len >> 16) + (len & 0xFFFF) + proto;
+}
+
+int ip_send_any(const Addr& dst, uint8_t proto, const void* payload, size_t len, const Addr& src) {
+    if (dst.is_v4()) return ip_send(dst.to_v4(), proto, payload, len, src.is_v4() ? src.to_v4() : 0);
+    if (src.is_v4()) return -MOS_EAFNOSUPPORT;
+    return ip6_send(dst.b, proto, payload, len, src.unspecified() ? nullptr : src.b);
+}
+
+size_t ip_payload_max(const Addr& dst) {
+    return dst.is_v4() ? MTU - 20 : ip6_payload_max(dst.b);
+}
+
+bool source_address(const Addr& dst, Addr* src) {
+    if (dst.is_v4()) {
+        ip4 s = local_source(dst.to_v4());
+        *src = Addr::v4(s);
+        return s != 0;
+    }
+    const uint8_t* s = ip6_source(dst.b);
+    if (!s) return false;
+    *src = Addr::v6(s);
+    return true;
+}
 
 // ---------------------------------------------------------------- headers
 struct __attribute__((packed)) EthHdr {
@@ -356,8 +384,8 @@ static void ip_input(NetIf* nif, const uint8_t* data, size_t len) {
     size_t plen = total - ihl;
     switch (h->proto) {
     case PROTO_ICMP: icmp_input(nif, src, payload, plen); break;
-    case PROTO_UDP: udp_input(nif, src, dst, payload, plen); break;
-    case PROTO_TCP: tcp_input(nif, src, dst, payload, plen); break;
+    case PROTO_UDP: udp_input(nif, Addr::v4(src), Addr::v4(dst), payload, plen); break;
+    case PROTO_TCP: tcp_input(nif, Addr::v4(src), Addr::v4(dst), payload, plen); break;
     }
 }
 
@@ -438,6 +466,7 @@ static void net_thread(void*) {
             tcp_timer(now);
             ipv6_timer(now);
         }
+        unix_gc_poll(); // without g_lock: collecting may close TCP sockets
     }
 }
 

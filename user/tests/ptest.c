@@ -24,6 +24,9 @@
 #include <sys/epoll.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#include <netdb.h>
+#include <netinet/tcp.h>
+#include <pthread.h>
 #include <mos/mos.h>
 
 static int g_fail;
@@ -1412,6 +1415,253 @@ static void test_loopback(void) {
     if (l >= 0) close(l);
 }
 
+/* ---- IPv6 sockets over ::1, dual stack, socket options */
+static void sa6(struct sockaddr_in6* a, const char* ip, int port) {
+    memset(a, 0, sizeof *a);
+    a->sin6_family = AF_INET6;
+    a->sin6_port = htons(port);
+    inet_pton(AF_INET6, ip, &a->sin6_addr);
+}
+
+static void test_ipv6_sockets(void) {
+    struct sockaddr_in6 a, from;
+    char buf[64] = {0};
+    sa6(&a, "::1", 5311);
+    int u1 = socket(AF_INET6, SOCK_DGRAM, 0), u2 = socket(AF_INET6, SOCK_DGRAM, 0);
+    int ok = u1 >= 0 && u2 >= 0 && bind(u1, (struct sockaddr*)&a, sizeof a) == 0 &&
+             sendto(u2, "dgram6", 6, 0, (struct sockaddr*)&a, sizeof a) == 6;
+    socklen_t fl = sizeof from;
+    memset(&from, 0, sizeof from);
+    ok = ok && recvfrom(u1, buf, sizeof buf, 0, (struct sockaddr*)&from, &fl) == 6 && !memcmp(buf, "dgram6", 6) &&
+         from.sin6_family == AF_INET6 && IN6_IS_ADDR_LOOPBACK(&from.sin6_addr) && from.sin6_port != 0;
+    CHECK("ipv6_udp_loopback", ok);
+    /* the reply goes back to the sender's ephemeral port */
+    ok = ok && sendto(u1, "back", 4, 0, (struct sockaddr*)&from, fl) == 4 && recv(u2, buf, sizeof buf, 0) == 4 &&
+         !memcmp(buf, "back", 4);
+    CHECK("ipv6_udp_reply", ok);
+    close(u1);
+    close(u2);
+
+    int t = 0;
+    socklen_t tl = sizeof t;
+    int l = socket(AF_INET6, SOCK_STREAM, 0);
+    sa6(&a, "::", 5312); /* the wildcard listener takes IPv6 and IPv4 clients */
+    ok = l >= 0 && bind(l, (struct sockaddr*)&a, sizeof a) == 0 && listen(l, 4) == 0;
+    CHECK("sockopt_type_domain_acceptconn",
+          ok && getsockopt(l, SOL_SOCKET, SO_TYPE, &t, &tl) == 0 && t == SOCK_STREAM && tl == sizeof t &&
+              getsockopt(l, SOL_SOCKET, SO_DOMAIN, &t, &tl) == 0 && t == AF_INET6 &&
+              getsockopt(l, SOL_SOCKET, SO_ACCEPTCONN, &t, &tl) == 0 && t == 1 &&
+              getsockopt(l, IPPROTO_IPV6, IPV6_V6ONLY, &t, &tl) == 0 && t == 0);
+    pid_t pid = ok ? fork() : -1;
+    if (pid == 0) {
+        struct sockaddr_in6 d;
+        sa6(&d, "::1", 5312);
+        int c = socket(AF_INET6, SOCK_STREAM, 0), one = 1;
+        char r[16] = {0};
+        int good = c >= 0 && setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one) == 0 &&
+                   connect(c, (struct sockaddr*)&d, sizeof d) == 0 && send(c, "hello6", 6, 0) == 6 &&
+                   recv(c, r, sizeof r, 0) == 5 && !memcmp(r, "world", 5);
+        close(c);
+        struct sockaddr_in v4;
+        memset(&v4, 0, sizeof v4);
+        v4.sin_family = AF_INET;
+        v4.sin_port = htons(5312);
+        v4.sin_addr.s_addr = htonl(0x7F000001);
+        c = socket(AF_INET, SOCK_STREAM, 0);
+        good = good && c >= 0 && connect(c, (struct sockaddr*)&v4, sizeof v4) == 0 && send(c, "v4", 2, 0) == 2;
+        close(c);
+        _exit(good ? 0 : 1);
+    }
+    struct sockaddr_in6 peer;
+    socklen_t pl = sizeof peer;
+    int s = pid > 0 ? accept(l, (struct sockaddr*)&peer, &pl) : -1;
+    memset(buf, 0, sizeof buf);
+    int got = s >= 0 ? (int)recv(s, buf, sizeof buf, 0) : -1;
+    if (s >= 0) send(s, "world", 5, 0);
+    CHECK("ipv6_tcp_loopback", got == 6 && !memcmp(buf, "hello6", 6) && peer.sin6_family == AF_INET6 &&
+                                   IN6_IS_ADDR_LOOPBACK(&peer.sin6_addr));
+    if (s >= 0) close(s);
+    pl = sizeof peer;
+    s = pid > 0 ? accept(l, (struct sockaddr*)&peer, &pl) : -1;
+    static const uint8_t mapped[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 127, 0, 0, 1};
+    got = s >= 0 ? (int)recv(s, buf, sizeof buf, 0) : -1;
+    int st = pid > 0 ? wait_status(pid) : -1;
+    CHECK("ipv6_dual_stack_v4_mapped", got == 2 && !memcmp(peer.sin6_addr.s6_addr, mapped, 16) &&
+                                           IN6_IS_ADDR_V4MAPPED(&peer.sin6_addr) && WIFEXITED(st) &&
+                                           WEXITSTATUS(st) == 0);
+    if (s >= 0) close(s);
+    if (l >= 0) close(l);
+
+    /* IPV6_V6ONLY: an IPv4 client is refused */
+    int one = 1;
+    l = socket(AF_INET6, SOCK_STREAM, 0);
+    sa6(&a, "::", 5313);
+    ok = l >= 0 && setsockopt(l, IPPROTO_IPV6, IPV6_V6ONLY, &one, sizeof one) == 0 &&
+         bind(l, (struct sockaddr*)&a, sizeof a) == 0 && listen(l, 4) == 0;
+    struct sockaddr_in v4;
+    memset(&v4, 0, sizeof v4);
+    v4.sin_family = AF_INET;
+    v4.sin_port = htons(5313);
+    v4.sin_addr.s_addr = htonl(0x7F000001);
+    int c = socket(AF_INET, SOCK_STREAM, 0);
+    ok = ok && c >= 0 && connect(c, (struct sockaddr*)&v4, sizeof v4) == -1 && errno == ECONNREFUSED;
+    if (c >= 0) close(c);
+    CHECK("ipv6_v6only_refuses_v4",
+          ok && setsockopt(l, IPPROTO_IPV6, IPV6_V6ONLY, &one, sizeof one) == -1 && errno == EINVAL);
+    if (l >= 0) close(l);
+
+    /* SO_ERROR after a refused non-blocking connect */
+    c = socket(AF_INET6, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    sa6(&a, "::1", 5314);
+    int r = c >= 0 ? connect(c, (struct sockaddr*)&a, sizeof a) : 0;
+    struct pollfd pfd = {c, POLLOUT, 0};
+    if (r < 0 && errno == EAGAIN) poll(&pfd, 1, 2000); /* non-blocking connect: EAGAIN */
+    int err = 0;
+    socklen_t el = sizeof err;
+    CHECK("sockopt_so_error", c >= 0 && (r == -1 && (errno == ECONNREFUSED ||
+                                                     (getsockopt(c, SOL_SOCKET, SO_ERROR, &err, &el) == 0 &&
+                                                      err == ECONNREFUSED))));
+    if (c >= 0) close(c);
+    CHECK("sockopt_not_a_socket", getsockopt(0, SOL_SOCKET, SO_TYPE, &t, &tl) == -1 && errno == ENOTSOCK);
+
+    struct addrinfo hints, *res = 0;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_INET6;
+    hints.ai_socktype = SOCK_STREAM;
+    ok = getaddrinfo("::1", "80", &hints, &res) == 0 && res && res->ai_family == AF_INET6 &&
+         IN6_IS_ADDR_LOOPBACK(&((struct sockaddr_in6*)res->ai_addr)->sin6_addr) &&
+         ((struct sockaddr_in6*)res->ai_addr)->sin6_port == htons(80);
+    if (res) freeaddrinfo(res);
+    res = 0;
+    hints.ai_flags = AI_PASSIVE;
+    ok = ok && getaddrinfo(0, "8080", &hints, &res) == 0 && res &&
+         IN6_IS_ADDR_UNSPECIFIED(&((struct sockaddr_in6*)res->ai_addr)->sin6_addr);
+    if (res) freeaddrinfo(res);
+    res = 0;
+    hints.ai_flags = AI_NUMERICHOST;
+    hints.ai_family = AF_INET;
+    ok = ok && getaddrinfo("::1", 0, &hints, &res) == EAI_NONAME && getaddrinfo("x", 0, &hints, &res) == EAI_NONAME;
+    hints.ai_family = AF_UNIX;
+    ok = ok && getaddrinfo("::1", 0, &hints, &res) == EAI_FAMILY;
+    CHECK("getaddrinfo_ipv6_numeric", ok);
+}
+
+/* ---- SO_PEERCRED and the in-flight socket collector */
+static int hup_within(int fd, int ms) {
+    struct pollfd p = {fd, POLLIN, 0};
+    return poll(&p, 1, ms) == 1 && (p.revents & POLLHUP);
+}
+
+static void test_peercred_gc(void) {
+    int sv[2];
+    struct ucred cr;
+    socklen_t cl = sizeof cr;
+    int ok = socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0 && getsockopt(sv[0], SOL_SOCKET, SO_PEERCRED, &cr, &cl) == 0 &&
+             cl == sizeof cr && cr.pid == getpid() && cr.uid == geteuid() && cr.gid == getegid();
+    CHECK("peercred_socketpair", ok);
+    close(sv[0]);
+    close(sv[1]);
+
+    struct sockaddr_un a;
+    socklen_t al = un_addr(&a, "p13-cred", 1);
+    int l = socket(AF_UNIX, SOCK_STREAM, 0);
+    ok = l >= 0 && bind(l, (struct sockaddr*)&a, al) == 0 && listen(l, 2) == 0;
+    pid_t me = getpid();
+    pid_t pid = ok ? fork() : -1;
+    if (pid == 0) {
+        int c = socket(AF_UNIX, SOCK_STREAM, 0);
+        struct ucred pc;
+        socklen_t pl = sizeof pc;
+        int good = c >= 0 && connect(c, (struct sockaddr*)&a, al) == 0 &&
+                   getsockopt(c, SOL_SOCKET, SO_PEERCRED, &pc, &pl) == 0 && pc.pid == me;
+        char x;
+        if (good) good = read(c, &x, 1) == 1;
+        _exit(good ? 0 : 1);
+    }
+    int s = pid > 0 ? accept(l, 0, 0) : -1;
+    cl = sizeof cr;
+    ok = s >= 0 && getsockopt(s, SOL_SOCKET, SO_PEERCRED, &cr, &cl) == 0 && cr.pid == pid;
+    if (s >= 0) write(s, "k", 1);
+    int st = pid > 0 ? wait_status(pid) : -1;
+    CHECK("peercred_connect_accept", ok && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    int t;
+    socklen_t tl = sizeof t;
+    CHECK("peercred_not_on_inet",
+          (t = socket(AF_INET, SOCK_STREAM, 0)) >= 0 && getsockopt(t, SOL_SOCKET, SO_PEERCRED, &cr, &cl) == -1 &&
+              errno == ENOPROTOOPT && getsockopt(l, SOL_SOCKET, SO_ACCEPTCONN, &st, &tl) == 0 && st == 1);
+    close(t);
+    if (s >= 0) close(s);
+    if (l >= 0) close(l);
+
+    /* a socket sent over itself, then closed: collected, so its peer sees the hangup */
+    ok = socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0 && send_fds(sv[0], "s", 1, &sv[1], 1) == 1;
+    close(sv[1]);
+    CHECK("unix_gc_self_cycle", ok && hup_within(sv[0], 3000));
+    close(sv[0]);
+
+    /* two sockets queued on each other */
+    int x[2], y[2];
+    ok = socketpair(AF_UNIX, SOCK_STREAM, 0, x) == 0 && socketpair(AF_UNIX, SOCK_DGRAM, 0, y) == 0 &&
+         send_fds(y[0], "a", 1, &x[1], 1) == 1 && send_fds(x[0], "b", 1, &y[1], 1) == 1;
+    close(x[1]);
+    close(y[1]);
+    ok = ok && hup_within(x[0], 3000);
+    CHECK("unix_gc_two_cycle", ok);
+    close(x[0]);
+    close(y[0]);
+
+    /* in flight but reachable: left alone */
+    ok = socketpair(AF_UNIX, SOCK_STREAM, 0, x) == 0 && socketpair(AF_UNIX, SOCK_STREAM, 0, y) == 0 &&
+         send_fds(y[0], "c", 1, &x[1], 1) == 1;
+    close(x[1]);
+    ok = ok && !hup_within(x[0], 300);
+    int got = 0, fd = -1;
+    char b[4];
+    ok = ok && recv_fds(y[1], b, sizeof b, &fd, 1, &got, 0, 0) == 1 && got == 1 && write(fd, "z", 1) == 1 &&
+         read(x[0], b, 1) == 1 && b[0] == 'z';
+    CHECK("unix_gc_keeps_reachable", ok);
+    if (got) close(fd);
+    close(x[0]);
+    close(y[0]);
+    close(y[1]);
+}
+
+/* ---- exec from a process with several threads */
+static int g_exec_pipe[2];
+static void* exec_sleeper(void* p) { (void)p; mos_sleep_ms(60000); return 0; }
+static void* exec_reader(void* p) { (void)p; char c; read(g_exec_pipe[0], &c, 1); return 0; }
+static void* exec_spinner(void* p) { (void)p; for (;;) __asm__ volatile(""); return 0; }
+static void* exec_from_thread(void* p) {
+    (void)p;
+    execl("/bin/sh", "sh", "-c", "exit 6", (char*)0);
+    _exit(97);
+}
+
+static void test_exec_threads(void) {
+    pid_t pid = fork();
+    if (pid == 0) {
+        pthread_t t[3];
+        if (pipe(g_exec_pipe) < 0) _exit(90);
+        if (pthread_create(&t[0], 0, exec_sleeper, 0) || pthread_create(&t[1], 0, exec_reader, 0) ||
+            pthread_create(&t[2], 0, exec_spinner, 0))
+            _exit(91);
+        mos_sleep_ms(50);
+        execl("/bin/sh", "sh", "-c", "exit 4", (char*)0);
+        _exit(92);
+    }
+    int st = wait_status(pid);
+    CHECK("exec_with_threads", WIFEXITED(st) && WEXITSTATUS(st) == 4);
+
+    pid = fork();
+    if (pid == 0) {
+        pthread_t t[2];
+        if (pthread_create(&t[0], 0, exec_sleeper, 0) || pthread_create(&t[1], 0, exec_from_thread, 0)) _exit(91);
+        for (;;) mos_sleep_ms(1000); /* the main thread is ended by the exec in the other one */
+    }
+    st = wait_status(pid);
+    CHECK("exec_from_second_thread", WIFEXITED(st) && WEXITSTATUS(st) == 6);
+}
+
 static void test_epoll(void) {
     int ep = epoll_create1(EPOLL_CLOEXEC);
     int sv[2], pf[2];
@@ -1657,6 +1907,9 @@ int main(int argc, char** argv) {
     test_epoll();
     test_ipv6();
     test_loopback();
+    test_ipv6_sockets();
+    test_peercred_gc();
+    test_exec_threads();
     test_oom();
     printf("PTEST-DONE fail=%d\n", g_fail);
     return g_fail;

@@ -18,6 +18,16 @@ typedef struct {
     uint8_t sin_zero[8];
 } mos_sockaddr_in;
 
+/* sockaddr_in6: port in network byte order; IPv4-mapped addresses (::ffff:a.b.c.d) reach
+   IPv4 peers from a dual-stack socket */
+typedef struct {
+    uint16_t sin6_family;
+    uint16_t sin6_port;
+    uint32_t sin6_flowinfo;
+    uint8_t sin6_addr[16];
+    uint32_t sin6_scope_id;
+} mos_sockaddr_in6;
+
 /* sockaddr_un: abstract names start with a zero byte */
 typedef struct {
     uint16_t sun_family;
@@ -66,6 +76,27 @@ typedef struct {
 #define MOS_SOL_SOCKET 1
 #define MOS_SCM_RIGHTS 1     /* data: int descriptors (AF_UNIX) */
 #define MOS_SCM_MAX_FD 16    /* descriptors per message */
+
+/* SYS_SETSOCKOPT / SYS_GETSOCKOPT: levels and options (Linux numbers) */
+#define MOS_IPPROTO_TCP 6
+#define MOS_IPPROTO_IPV6 41
+#define MOS_SO_REUSEADDR 2   /* accepted; ports are reusable at once anyway */
+#define MOS_SO_TYPE 3        /* get: MOS_SOCK_STREAM / MOS_SOCK_DGRAM */
+#define MOS_SO_ERROR 4       /* get: pending error (positive errno), 0 if none */
+#define MOS_SO_SNDBUF 7      /* accepted (fixed sizes) */
+#define MOS_SO_RCVBUF 8
+#define MOS_SO_KEEPALIVE 9   /* accepted, no keepalive probes */
+#define MOS_SO_PEERCRED 17   /* get, AF_UNIX: mos_ucred of the peer when it connected */
+#define MOS_SO_RCVTIMEO 20   /* accepted, not applied (see mos_recvfrom_timeout) */
+#define MOS_SO_SNDTIMEO 21
+#define MOS_SO_ACCEPTCONN 30 /* get: 1 when listening */
+#define MOS_SO_DOMAIN 39     /* get: the address family */
+#define MOS_TCP_NODELAY 1    /* accepted: segments are sent at once anyway */
+#define MOS_IPV6_V6ONLY 26   /* AF_INET6: 1 = IPv6 only, 0 = also IPv4 (the default) */
+typedef struct {
+    int32_t pid;
+    uint32_t uid, gid;
+} mos_ucred;
 #define MOS_IOV_MAX 64
 
 typedef struct {

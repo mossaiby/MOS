@@ -112,6 +112,7 @@ char* strerror(int e) {
     case EMSGSIZE: return "Message too long";
     case ETOOMANYREFS: return "Too many references";
     case EPROTOTYPE: return "Wrong protocol type for socket";
+    case ENOPROTOOPT: return "Protocol not available";
     case EOPNOTSUPP: return "Operation not supported";
     case EAFNOSUPPORT: return "Address family not supported";
     case EISCONN: return "Already connected";

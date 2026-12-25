@@ -39,9 +39,24 @@ struct sockaddr_storage {
     sa_family_t ss_family;
     char __ss_data[126];
 };
-#define SOL_SOCKET 1
-#define SO_REUSEADDR 2
-#define SO_RCVTIMEO 20
+#define SOL_SOCKET MOS_SOL_SOCKET
+#define SO_REUSEADDR MOS_SO_REUSEADDR
+#define SO_TYPE MOS_SO_TYPE
+#define SO_ERROR MOS_SO_ERROR
+#define SO_SNDBUF MOS_SO_SNDBUF
+#define SO_RCVBUF MOS_SO_RCVBUF
+#define SO_KEEPALIVE MOS_SO_KEEPALIVE
+#define SO_PEERCRED MOS_SO_PEERCRED
+#define SO_RCVTIMEO MOS_SO_RCVTIMEO
+#define SO_SNDTIMEO MOS_SO_SNDTIMEO
+#define SO_ACCEPTCONN MOS_SO_ACCEPTCONN
+#define SO_DOMAIN MOS_SO_DOMAIN
+/* SO_PEERCRED */
+struct ucred {
+    pid_t pid;
+    uid_t uid;
+    gid_t gid;
+};
 #define SCM_RIGHTS MOS_SCM_RIGHTS
 
 struct msghdr {
@@ -91,6 +106,7 @@ int shutdown(int fd, int how);
 ssize_t sendmsg(int fd, const struct msghdr* msg, int flags);
 ssize_t recvmsg(int fd, struct msghdr* msg, int flags);
 int setsockopt(int fd, int level, int opt, const void* val, socklen_t len);
+int getsockopt(int fd, int level, int opt, void* val, socklen_t* len);
 /* MOS extension: recvfrom with a timeout in milliseconds (UDP), 0 = forever */
 ssize_t mos_recvfrom_timeout(int fd, void* buf, size_t len, struct sockaddr* addr, unsigned timeout_ms);
 #ifdef __cplusplus

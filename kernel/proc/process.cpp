@@ -298,6 +298,7 @@ void on_thread_exit(sched::Thread* t) {
     p->cpu_ticks += t->cpu_ticks;
     bool last = --p->live_threads == 0;
     if (!p->killed && last) p->exit_code = t->exit_code;
+    if (p->exec_busy) sched::wake_all_locked(&p->exec_wq);
     sched::unlock(f);
     if (!last) return;
 
@@ -466,9 +467,36 @@ int fork(arch::InterruptFrame* frame) {
     return pid;
 }
 
+// Make the calling thread the only one of its process (execve). The others are marked to exit
+// and woken; each terminates at its next kernel exit or tick in user mode. Fails (-EINTR) if
+// the process is killed meanwhile, or another thread is already doing the same.
+static int become_single_threaded() {
+    Process* p = current();
+    sched::Thread* me = sched::current();
+    uint64_t f = sched::lock();
+    if (p->exec_busy || me->exit_requested || p->killed) {
+        sched::unlock(f);
+        return -MOS_EINTR;
+    }
+    if (p->live_threads > 1) {
+        p->exec_busy = true;
+        list_for_each(n, p->threads) {
+            sched::Thread* t = container_of(n, sched::Thread, proc_link);
+            if (t == me) continue;
+            t->exit_requested = true;
+            if (!t->join_claimed) t->detached = true; // nobody will join it now
+            sched::wake_thread_locked(t, 2);
+        }
+        while (p->live_threads > 1 && !p->killed) sched::block_locked(&p->exec_wq);
+        p->exec_busy = false;
+    }
+    bool killed = p->killed;
+    sched::unlock(f);
+    return killed ? -MOS_EINTR : 0;
+}
+
 int exec(const char* path, const char* const* argv, const char* const* envp, arch::InterruptFrame* frame) {
     Process* p = current();
-    if (p->live_threads > 1) return -MOS_EBUSY; // MOS does not tear down sibling threads
     uint8_t* data = nullptr;
     size_t len = 0;
     mos_stat st;
@@ -485,6 +513,7 @@ int exec(const char* path, const char* const* argv, const char* const* envp, arc
     uint64_t rsp = r == 0 ? setup_stack(as, argv, envp, info, layout.stack_top) : 0;
     mm::kfree(data);
     if (r == 0 && !rsp) r = -MOS_E2BIG;
+    if (r == 0) r = become_single_threaded();
     if (r < 0) { // the old image is untouched
         mm::destroy_address_space(as);
         return r;
