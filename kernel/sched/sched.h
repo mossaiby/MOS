@@ -52,6 +52,8 @@ struct Thread {
     uint64_t sig_blocked = 0;
     uint64_t sig_saved_mask = 0;  // sigsuspend: mask to restore after delivery
     bool sig_suspended = false;
+    uint64_t altstack_base = 0;   // sigaltstack: alternate signal stack, size 0 = none
+    uint64_t altstack_size = 0;
     arch::InterruptFrame* uframe = nullptr; // user frame of the system call in progress
     int64_t restart_nr = -1;      // system call that returned EINTR and may be restarted
     uint64_t restart_deadline = 0; // its deadline (uptime ms), kept across the restart

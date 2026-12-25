@@ -51,6 +51,13 @@ uint16_t checksum_finish(uint32_t sum);
 uint32_t pseudo_header_sum(ip4 src, ip4 dst, uint8_t proto, uint16_t len);
 // Send an IPv4 packet (g_lock held). Resolves the next hop with ARP, queueing if needed.
 int ip_send(ip4 dst, uint8_t proto, const void* payload, size_t len, ip4 src = 0);
+constexpr ip4 LOOPBACK = 0x7F000001;           // 127.0.0.1
+// An address of this machine: 127.0.0.0/8 or an interface's address. Packets to one go
+// through the loopback interface "lo".
+bool is_local(ip4 a);
+// The source address for packets to dst (0 if there is no route).
+ip4 local_source(ip4 dst);
+NetIf* loopback_if();
 int ping(ip4 dst, uint16_t seq, uint32_t timeout_ms, uint32_t* rtt_ms);
 int eth_send(NetIf* nif, const uint8_t dst[6], uint16_t type, const void* payload, size_t len);
 

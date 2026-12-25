@@ -361,3 +361,20 @@ The laptop's 14-inch 1080p panel made the 13 px UI text look thin and soft, and 
 - **Tests:** the `aarch64-virt` chain boots one image on virtio-mmio, on PCIe (AHCI + xHCI + e1000 +
   a second NVMe disk, then NVMe + UHCI + e1000e), then through AAVMF; the boot counter must
   advance through all of them. USB input injection runs on every test boot.
+
+### Phase 11: system interfaces 2
+
+- **Loopback:** a built-in `lo` interface; `ip_send` routes 127.0.0.0/8 and the machine's own
+  addresses to it and its transmit re-enters the receive path. The `net` thread now runs without a
+  NIC, so the Pi and NIC-less boots get working local UDP/TCP/ICMP.
+- **fsync:** `FileOps::fsync`; `SYS_FSYNC` (with a datasync flag) and `SYS_SYNC`; MOSFS checkpoints
+  the volume, the FAT/ext/NTFS layer flushes the file's volume. libc `fsync`, `fdatasync`, `sync`.
+  The write-back kernel test now uses `fsync` on the file instead of a global sync.
+- **sigaltstack:** per-thread alternate stack, `SA_ONSTACK` frames on both architectures
+  (`sigframe_push` takes the stack top), inherited by fork, cleared by exec; a forked stack overflow
+  is caught on the alternate stack in `ptest`.
+- **sendmsg/recvmsg, SCM_RIGHTS:** scatter-gather for every socket type; Unix sockets carry up to 16
+  open files per message. Stream sockets bind the batch to its first byte and reads stop at the next
+  batch; undelivered or truncated (`MSG_CTRUNC`) descriptors are released outside the Unix-socket
+  lock. New errno `ETOOMANYREFS`; libc `<sys/uio.h>` with `readv`/`writev`, `CMSG_*` macros.
+  Known gap: no collector for descriptors caught in socket cycles.

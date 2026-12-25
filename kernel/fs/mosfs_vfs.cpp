@@ -307,7 +307,16 @@ static void mf_close(File* f) {
     mm::kfree(mf);
 }
 
-static const FileOps g_file_ops = {mf_read, mf_write, mf_seek, mf_readdir, mf_stat, nullptr, mf_close, nullptr};
+// The journal commits whole transactions, so a checkpoint of the volume is the unit of
+// durability: it covers the file's data and metadata (datasync makes no difference).
+static int mf_fsync(File* f, bool) {
+    auto* mf = (MFile*)f->priv;
+    sched::MutexGuard g(mf->v->lock);
+    return mosfs_sync(&mf->v->fs, 0);
+}
+
+static const FileOps g_file_ops = {mf_read, mf_write, mf_seek, mf_readdir, mf_stat, nullptr, mf_close, nullptr,
+                                   mf_fsync};
 
 // ---- FsOps (with Unix permission checks for the calling process's credentials)
 static bool is_dir(const mosfs_inode& in) { return (in.mode & MOSFS_TYPE_MASK) == MOSFS_TYPE_DIR; }
@@ -700,7 +709,10 @@ KTEST("late", mosfs_writeback_and_journal) {
         sched::MutexGuard g(v->lock);
         KEXPECT(on_disk("/tmp/wb.dat", data, sizeof data) == 0); // only in the cache so far
     }
-    fs::sync_all();
+    fs::File* f = nullptr;   // fsync of the open file makes it durable
+    KEXPECT(fs::open("/tmp/wb.dat", MOS_O_RDONLY, 0, &f) == 0 && f->ops->fsync);
+    KEXPECT(f->ops->fsync(f, false) == 0);
+    fs::file_unref(f);
     KEXPECT(fs::mosfs_cache_info(0, &s2) == 0 && s2.dirty == 0 && s2.device_writes < s2.block_writes);
     {
         sched::MutexGuard g(v->lock);

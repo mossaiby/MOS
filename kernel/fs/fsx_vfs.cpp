@@ -326,7 +326,19 @@ static void xf_close(File* f) {
     mm::kfree(xf);
 }
 
-static const FileOps g_file_ops = {xf_read, xf_write, xf_seek, xf_readdir, xf_stat, nullptr, xf_close, nullptr};
+// The drivers write back per volume (ext journal commit, FAT tables, NTFS MFT), so fsync
+// flushes the file's volume.
+static int xf_fsync(File* f, bool) {
+    FsxVolume* v = ((XFile*)f->priv)->v;
+    sched::MutexGuard g(v->lock);
+    if (v->down) return -MOS_EIO;
+    if (v->fv.readonly || !v->dirty) return 0;
+    v->dirty = false;
+    return v->fv.ops->sync(v->fv.fs);
+}
+
+static const FileOps g_file_ops = {xf_read, xf_write, xf_seek, xf_readdir, xf_stat, nullptr, xf_close, nullptr,
+                                   xf_fsync};
 
 // ---- FsOps
 static FsxVolume* vol(Mount* m) { return (FsxVolume*)m->priv; }

@@ -184,6 +184,10 @@ bool interrupted() {
     exit_process(128 + sig);
 }
 
+static bool on_altstack(const sched::Thread* t, uint64_t sp) {
+    return t->altstack_size && sp - t->altstack_base <= t->altstack_size; // the top itself counts
+}
+
 // Push a signal frame and redirect the user frame to the handler. Interrupts enabled.
 static bool setup_frame(arch::InterruptFrame* fr, int sig, const mos_sigaction& act, const mos_siginfo& info) {
     sched::Thread* t = sched::current();
@@ -199,7 +203,10 @@ static bool setup_frame(arch::InterruptFrame* fr, int sig, const mos_sigaction& 
     uc->mask = t->sig_suspended ? t->sig_saved_mask : t->sig_blocked;
     t->sig_suspended = false;
     uc->info = info;
-    bool ok = arch::sigframe_push(fr, uc, act.handler, act.restorer, sig);
+    uint64_t stack_top = 0;   // SA_ONSTACK: the alternate stack, unless the thread is already on it
+    if ((act.flags & MOS_SA_ONSTACK) && t->altstack_size && !on_altstack(t, arch::frame_sp(fr)))
+        stack_top = t->altstack_base + t->altstack_size;
+    bool ok = arch::sigframe_push(fr, uc, act.handler, act.restorer, sig, stack_top);
     mm::kfree(uc);
     if (!ok) return false;
     sched::fpu_reset();
@@ -383,6 +390,34 @@ int sys_sigsuspend(uint64_t mask) {
     while (!interrupted()) sched::block_locked(&wq, 1000); // woken by signal generation
     sched::unlock(f);
     return -MOS_EINTR;                             // mask restored by deliver_signals
+}
+
+int sys_sigaltstack(arch::InterruptFrame* fr, uint64_t unew, uint64_t uold) {
+    sched::Thread* t = sched::current();
+    bool on = fr && on_altstack(t, arch::frame_sp(fr));
+    mos_stack ns;
+    if (unew) {
+        if (sys::copy_from_user(&ns, (const void*)unew, sizeof ns) < 0) return -MOS_EFAULT;
+        if (on) return -MOS_EPERM;   // cannot change the stack the handler is running on
+        if (ns.flags & ~MOS_SS_DISABLE) return -MOS_EINVAL;
+        if (!(ns.flags & MOS_SS_DISABLE)) {
+            if (ns.size < MOS_MINSIGSTKSZ) return -MOS_ENOMEM;
+            if (ns.sp >= arch::USER_HALF_END || ns.size > arch::USER_HALF_END - ns.sp) return -MOS_EINVAL;
+        }
+    }
+    if (uold) {
+        mos_stack os = {};
+        os.sp = t->altstack_base;
+        os.size = t->altstack_size;
+        os.flags = !t->altstack_size ? MOS_SS_DISABLE : on ? MOS_SS_ONSTACK : 0;
+        if (sys::copy_to_user((void*)uold, &os, sizeof os) != 0) return -MOS_EFAULT;
+    }
+    if (unew) {
+        bool off = ns.flags & MOS_SS_DISABLE;
+        t->altstack_base = off ? 0 : ns.sp;
+        t->altstack_size = off ? 0 : ns.size;
+    }
+    return 0;
 }
 
 int64_t sys_sigreturn(arch::InterruptFrame* fr) {

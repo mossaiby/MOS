@@ -102,7 +102,10 @@ plus all programs and checks it. Opening an image replays its journal, so
 
 - Disk queues: up to 8 requests in flight on virtio-blk and AHCI (NCQ); IDE runs one
   command per channel. DMA goes straight to cache/caller buffers; bounce buffers are only a fallback.
-- `fsync`/`O_SYNC` do not exist yet: durability is the 5 s flush interval or an explicit sync.
+- `fsync`/`fdatasync` on a MOSFS file commit the journal and write back the whole volume
+  (a checkpoint, like `sync` limited to one mount); on FAT, ext2/3/4 and NTFS they flush the file's
+  volume. `fdatasync` does no less than `fsync`. Pipes and sockets give `EINVAL`, devices succeed.
+  `O_SYNC` does not exist: otherwise durability is the 5 s flush interval.
 - File data is not journaled (ordered mode): an interrupted overwrite of existing
   file contents can leave a mix of old and new data in that file.
 - A file that is unlinked while open loses its blocks immediately.

@@ -14,6 +14,12 @@ int64_t unix_connect(fs::File* f, uint64_t uaddr, uint64_t len);
 int64_t unix_accept(fs::File* f, uint64_t uaddr, uint64_t ulen, uint64_t flags);
 int64_t unix_sendto(fs::File* f, const uint8_t* data, size_t n, uint64_t flags, uint64_t uaddr, uint64_t alen);
 int64_t unix_recvfrom(fs::File* f, uint8_t* out, size_t n, uint64_t flags, uint64_t uaddr, uint64_t ulen);
+// sendmsg with SCM_RIGHTS: takes over the references in files[0..nfiles) whatever the outcome.
+int64_t unix_sendmsg(fs::File* f, const uint8_t* data, size_t n, uint64_t flags, uint64_t uaddr, uint64_t alen,
+                     fs::File** files, int nfiles);
+// recvmsg: files (room for MOS_SCM_MAX_FD) receives references to the files sent with the data.
+int64_t unix_recvmsg(fs::File* f, uint8_t* out, size_t n, uint64_t flags, uint64_t uaddr, uint64_t ulen,
+                     fs::File** files, int* nfiles, bool* trunc);
 int64_t unix_shutdown(fs::File* f, uint64_t how);
 int64_t unix_getname(fs::File* f, bool peer, uint64_t uaddr, uint64_t ulen);
 } // namespace net

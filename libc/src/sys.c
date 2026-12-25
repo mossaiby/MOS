@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <sys/stat.h>
 #include <sys/mman.h>
+#include <sys/uio.h>
 #include <mos/mos.h>
 #include <mos/usys.h>
 #include "libc_internal.h"
@@ -280,6 +281,9 @@ void* mmap(void* addr, size_t len, int prot, int flags, int fd, off_t off) {
 }
 int munmap(void* addr, size_t len) { return (int)R(mos_syscall2(SYS_MUNMAP, addr, len)); }
 int msync(void* addr, size_t len, int flags) { return (int)R(mos_syscall3(SYS_MSYNC, addr, len, flags)); }
+int fsync(int fd) { return (int)R(mos_syscall2(SYS_FSYNC, fd, 0)); }
+int fdatasync(int fd) { return (int)R(mos_syscall2(SYS_FSYNC, fd, 1)); }
+void sync(void) { mos_syscall0(SYS_SYNC); }
 int mos_ioctl(int fd, unsigned long req, unsigned long arg) { return (int)R(mos_syscall3(SYS_IOCTL, fd, req, arg)); }
 int mos_readdir(int fd, mos_dirent* out, int max) { return (int)R(mos_syscall3(SYS_READDIR, fd, out, max)); }
 void mos_debug_log(const char* s) { mos_syscall1(SYS_DEBUG_LOG, s); }
@@ -305,4 +309,29 @@ void __mos_lock_release(__mos_lock* l) {
         l->v = 0;
         mos_futex_wake(&l->v, 1);
     }
+}
+
+/* readv/writev: one read or write per buffer; a short transfer ends the call */
+ssize_t readv(int fd, const struct iovec* iov, int n) {
+    if (n < 0 || n > IOV_MAX) { errno = EINVAL; return -1; }
+    ssize_t total = 0;
+    for (int i = 0; i < n; i++) {
+        ssize_t r = read(fd, iov[i].iov_base, iov[i].iov_len);
+        if (r < 0) return total ? total : -1;
+        total += r;
+        if ((size_t)r < iov[i].iov_len) break;
+    }
+    return total;
+}
+
+ssize_t writev(int fd, const struct iovec* iov, int n) {
+    if (n < 0 || n > IOV_MAX) { errno = EINVAL; return -1; }
+    ssize_t total = 0;
+    for (int i = 0; i < n; i++) {
+        ssize_t r = write(fd, iov[i].iov_base, iov[i].iov_len);
+        if (r < 0) return total ? total : -1;
+        total += r;
+        if ((size_t)r < iov[i].iov_len) break;
+    }
+    return total;
 }

@@ -110,6 +110,7 @@ char* strerror(int e) {
     case ENOTEMPTY: return "Directory not empty";
     case ENOTSOCK: return "Not a socket";
     case EMSGSIZE: return "Message too long";
+    case ETOOMANYREFS: return "Too many references";
     case EPROTOTYPE: return "Wrong protocol type for socket";
     case EOPNOTSUPP: return "Operation not supported";
     case EAFNOSUPPORT: return "Address family not supported";

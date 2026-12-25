@@ -35,6 +35,38 @@ typedef struct {
 #define MOS_MSG_NOSIGNAL 0x4000
 /* SYS_RECVFROM: argument 6 is a socklen_t* (address capacity in, length out), not a timeout */
 #define MOS_MSG_ADDRLEN 0x80000000u
+#define MOS_MSG_CTRUNC 0x8               /* recvmsg: control data (descriptors) did not fit */
+#define MOS_MSG_TRUNC 0x20               /* recvmsg: the datagram was longer than the buffers */
+#define MOS_MSG_CMSG_CLOEXEC 0x40000000  /* recvmsg: received descriptors are close-on-exec */
+
+/* sendmsg/recvmsg (same layout as struct msghdr, struct iovec and struct cmsghdr) */
+typedef struct {
+    uint64_t base;
+    uint64_t len;
+} mos_iovec;
+
+typedef struct {
+    uint64_t name;       /* sockaddr */
+    uint32_t namelen;
+    uint32_t pad;
+    uint64_t iov;        /* mos_iovec[iovlen] */
+    uint64_t iovlen;
+    uint64_t control;    /* mos_cmsghdr records, 8-byte aligned */
+    uint64_t controllen;
+    int32_t flags;       /* recvmsg: MOS_MSG_TRUNC, MOS_MSG_CTRUNC */
+    int32_t pad2;
+} mos_msghdr;
+
+typedef struct {
+    uint64_t len;        /* header and data, unpadded */
+    int32_t level;
+    int32_t type;
+} mos_cmsghdr;
+
+#define MOS_SOL_SOCKET 1
+#define MOS_SCM_RIGHTS 1     /* data: int descriptors (AF_UNIX) */
+#define MOS_SCM_MAX_FD 16    /* descriptors per message */
+#define MOS_IOV_MAX 64
 
 typedef struct {
     char name[8];

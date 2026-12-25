@@ -803,6 +803,8 @@ def run_shell_session(plat, results):
     if plat.net:
         wait_for("[dhcp]", 15 * slow)
         wait_for("[ipv6] global address", 10 * slow)
+    # The desktop's compositor also logs one line when it starts (late on the slow Pi).
+    wait_for("compositor: ", 15 * slow)
     results.append(Result("shell_prompt", "shell", booted, "" if booted else text()[-300:]))
     boot_log = text()
     if plat.machine == "rpi3":   # Pi hardware as QEMU models it

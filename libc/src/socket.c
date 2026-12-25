@@ -40,6 +40,15 @@ ssize_t mos_recvfrom_timeout(int fd, void* b, size_t n, struct sockaddr* a, unsi
 }
 ssize_t send(int fd, const void* b, size_t n, int fl) { return sendto(fd, b, n, fl, 0, 0); }
 ssize_t recv(int fd, void* b, size_t n, int fl) { return recvfrom(fd, b, n, fl, 0, 0); }
+_Static_assert(sizeof(struct msghdr) == sizeof(mos_msghdr) &&
+                   __builtin_offsetof(struct msghdr, msg_iov) == __builtin_offsetof(mos_msghdr, iov) &&
+                   __builtin_offsetof(struct msghdr, msg_controllen) == __builtin_offsetof(mos_msghdr, controllen) &&
+                   __builtin_offsetof(struct msghdr, msg_flags) == __builtin_offsetof(mos_msghdr, flags),
+               "struct msghdr matches mos_msghdr");
+_Static_assert(sizeof(struct cmsghdr) == sizeof(mos_cmsghdr), "struct cmsghdr matches mos_cmsghdr");
+_Static_assert(sizeof(struct iovec) == sizeof(mos_iovec), "struct iovec matches mos_iovec");
+ssize_t sendmsg(int fd, const struct msghdr* m, int fl) { return R(mos_syscall3(SYS_SENDMSG, fd, m, fl)); }
+ssize_t recvmsg(int fd, struct msghdr* m, int fl) { return R(mos_syscall3(SYS_RECVMSG, fd, m, fl)); }
 int shutdown(int fd, int how) { return (int)R(mos_syscall2(SYS_SOCK_SHUTDOWN, fd, how)); }
 int setsockopt(int fd, int level, int opt, const void* val, socklen_t len) {
     (void)fd; (void)level; (void)opt; (void)val; (void)len;

@@ -76,7 +76,7 @@ table of `tests/run_tests.py`.
 | PCI | PCI/PCIe (configuration ports), BIOS-assigned BARs, INTx and MSI | PCIe (ECAM root bus), BARs assigned by MOS, INTx (`interrupt-map`) and MSI | none on the board |
 | Keyboard, mouse | PS/2, USB HID (UHCI, xHCI), virtio-input | USB HID (UHCI, xHCI), virtio-input | USB HID (DWC2) |
 | Storage | IDE, AHCI, NVMe, virtio-blk, USB mass storage, RAM disk | AHCI, NVMe, PCI IDE (native mode), virtio-blk, USB mass storage, RAM disk | SD card (SDHCI), USB mass storage |
-| Network | e1000, e1000e, virtio-net | e1000, e1000e, virtio-net | none yet |
+| Network | e1000, e1000e, virtio-net; loopback | e1000, e1000e, virtio-net; loopback | loopback only (no NIC driver yet) |
 | Power off, reboot | ACPI S5, reset | PSCI | PM watchdog |
 | Power button | ACPI fixed event | GPIO key (PL061) | none (no button on the board) |
 | Kernel hardening | NX, SMEP, SMAP, KASLR-free fixed map | XN/PXN, PAN | XN/PXN, PAN |
@@ -196,6 +196,7 @@ accesses against DMA memory (`dmb osh*` on ARM, compiler barriers on x86) as Lin
 - No Pi Ethernet (SMSC LAN9514), Wi-Fi, Bluetooth, audio or GPU acceleration.
 - PCIe on `aarch64-virt` scans the root bus only: devices behind PCIe bridges or switches are not
   numbered (QEMU `virt` puts every `-device` on the root bus).
-- QEMU `raspi3b` has no NIC (the real board's Ethernet sits behind USB), so `aarch64-rpi3` runs no network tests.
+- QEMU `raspi3b` has no NIC (the real board's Ethernet sits behind USB), so `aarch64-rpi3` runs no
+  network tests beyond the loopback ones in `ptest` (the loopback interface exists on every platform).
 - AArch64 UEFI boot needs the firmware's device tree: ACPI-only firmware (ARM servers), GICv3,
   big-endian and 16/64 KiB pages are not supported.

@@ -54,6 +54,11 @@ int pthread_sigmask(int how, const sigset_t* set, sigset_t* old) {
     return r < 0 ? (int)-r : 0;
 }
 
+_Static_assert(sizeof(stack_t) == sizeof(mos_stack), "stack_t matches mos_stack");
+int sigaltstack(const stack_t* ss, stack_t* old) {
+    return (int)R(mos_syscall2(SYS_SIGALTSTACK, ss, old));
+}
+
 int sigpending(sigset_t* set) { return (int)R(mos_syscall1(SYS_SIGPENDING, set)); }
 int sigsuspend(const sigset_t* mask) { return (int)R(mos_syscall1(SYS_SIGSUSPEND, *mask)); }
 int pause(void) {

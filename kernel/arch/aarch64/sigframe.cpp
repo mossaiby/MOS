@@ -7,7 +7,8 @@
 
 namespace arch {
 
-bool sigframe_push(InterruptFrame* fr, mos_ucontext* uc, uint64_t handler, uint64_t restorer, int sig) {
+bool sigframe_push(InterruptFrame* fr, mos_ucontext* uc, uint64_t handler, uint64_t restorer, int sig,
+                   uint64_t stack_top) {
     static_assert(sizeof(mos_ucontext) % 16 == 0, "ucontext keeps the stack aligned");
     static_assert(__builtin_offsetof(mos_ucontext, fpstate) % 16 == 0, "FP area alignment");
     memcpy(uc->x, fr->x, sizeof uc->x);
@@ -15,7 +16,7 @@ bool sigframe_push(InterruptFrame* fr, mos_ucontext* uc, uint64_t handler, uint6
     uc->pc = fr->elr;
     uc->pstate = fr->spsr;
     fpu_save_state(uc->fpstate);
-    uint64_t uc_addr = (fr->sp - sizeof(mos_ucontext)) & ~15ull;
+    uint64_t uc_addr = ((stack_top ? stack_top : fr->sp) - sizeof(mos_ucontext)) & ~15ull;
     if (sys::copy_to_user((void*)uc_addr, uc, sizeof *uc) != 0) return false;
     fr->elr = handler;
     fr->sp = uc_addr;

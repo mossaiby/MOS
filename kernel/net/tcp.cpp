@@ -468,10 +468,10 @@ void tcp_input(NetIf*, ip4 src, ip4 dst, const uint8_t* data, size_t len) {
 static bool interrupted() { return proc::interrupted(); }
 
 int tcp_connect(Tcb* t, ip4 dst, uint16_t port, uint16_t lport, bool nonblock) {
-    NetIf* nif = default_if();
-    if (!nif || !nif->ip) return -MOS_ENETUNREACH;
+    ip4 lip = local_source(dst);
+    if (!lip) return -MOS_ENETUNREACH;
     if (t->state != TcpState::Closed) return -MOS_EINVAL;
-    t->lip = nif->ip;
+    t->lip = lip;
     t->rip = dst;
     t->rport = port;
     t->lport = lport ? lport : alloc_ephemeral_port(true);

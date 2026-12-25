@@ -6,7 +6,8 @@
 
 namespace arch {
 
-bool sigframe_push(InterruptFrame* fr, mos_ucontext* uc, uint64_t handler, uint64_t restorer, int sig) {
+bool sigframe_push(InterruptFrame* fr, mos_ucontext* uc, uint64_t handler, uint64_t restorer, int sig,
+                   uint64_t stack_top) {
     static_assert(sizeof(mos_ucontext) % 16 == 0, "ucontext keeps the stack aligned");
     static_assert(__builtin_offsetof(mos_ucontext, fxstate) % 16 == 0, "FXSAVE area alignment");
     memcpy(uc, fr, 15 * sizeof(uint64_t)); // r15 .. rax, same order as the interrupt frame
@@ -14,7 +15,7 @@ bool sigframe_push(InterruptFrame* fr, mos_ucontext* uc, uint64_t handler, uint6
     uc->rflags = fr->rflags;
     uc->rsp = fr->rsp;
     fx_save(uc->fxstate);
-    uint64_t sp = (fr->rsp - 128) & ~15ull;        // skip the red zone
+    uint64_t sp = stack_top ? stack_top & ~15ull : (fr->rsp - 128) & ~15ull; // skip the red zone
     uint64_t uc_addr = (sp - sizeof(mos_ucontext)) & ~15ull;
     sp = uc_addr - 8;                              // return address slot
     if (sys::copy_to_user((void*)uc_addr, uc, sizeof *uc) != 0 || sys::copy_to_user((void*)sp, &restorer, 8) != 0)

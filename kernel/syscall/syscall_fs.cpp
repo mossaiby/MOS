@@ -190,7 +190,22 @@ static int64_t sys_readdir(uint64_t fd, uint64_t ubuf, uint64_t max, uint64_t, u
     return e < 0 ? e : n;
 }
 
+static int64_t sys_fsync(uint64_t fd, uint64_t datasync, uint64_t, uint64_t, uint64_t, uint64_t) {
+    FileRef r((int)fd);
+    if (!r.f) return -MOS_EBADF;
+    if (r.f->ops->fsync) return r.f->ops->fsync(r.f, datasync != 0);
+    if (r.f->type == MOS_FT_PIPE) return -MOS_EINVAL;   // pipes, sockets, epoll
+    return 0;   // devices, /proc, windows: nothing cached
+}
+
+static int64_t sys_sync(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+    fs::sync_all();
+    return 0;
+}
+
 void register_fd_syscalls() {
+    register_syscall(SYS_FSYNC, sys_fsync);
+    register_syscall(SYS_SYNC, sys_sync);
     register_syscall(SYS_WRITE, sys_write);
     register_syscall(SYS_READ, sys_read);
     register_syscall(SYS_CLOSE, sys_close);

@@ -143,6 +143,7 @@ void signal_current(int sig);                 // e.g. SIGPIPE for the calling pr
 bool interrupted();
 void deliver_signals(arch::InterruptFrame* user_frame); // before returning to user mode
 int sys_sigaction(int sig, uint64_t uact, uint64_t uold);
+int sys_sigaltstack(arch::InterruptFrame* frame, uint64_t unew, uint64_t uold);
 int sys_sigprocmask(int how, uint64_t uset, uint64_t uold);
 int sys_sigpending(uint64_t uset);
 int sys_sigsuspend(uint64_t mask);

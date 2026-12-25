@@ -123,6 +123,11 @@
 #define SYS_REBOOT        112  /* () root or wheel: sync, then reset the machine */
 #define SYS_PING6         113  /* (const uint8_t addr[16], seq, timeout_ms, uint32_t* rtt_ms) */
 #define SYS_NET_INFO6     114  /* (mos_netinfo6*) IPv6 state of the default interface */
+#define SYS_SYNC          115  /* () write every file system's cached data to its disk */
+#define SYS_FSYNC         116  /* (fd, datasync): the file's data (and metadata) on disk; pipes/sockets EINVAL */
+#define SYS_SIGALTSTACK   117  /* (const mos_stack* new, mos_stack* old) */
+#define SYS_SENDMSG       118  /* (fd, mos_msghdr*, flags) */
+#define SYS_RECVMSG       119  /* (fd, mos_msghdr*, flags) */
 #define SYS_COUNT         128
 
 /* error codes (returned negated) */
@@ -169,6 +174,7 @@
 #define MOS_ECONNRESET 104
 #define MOS_EISCONN 106
 #define MOS_ENOTCONN 107
+#define MOS_ETOOMANYREFS 109
 #define MOS_ETIMEDOUT 110
 #define MOS_ECONNREFUSED 111
 #define MOS_EHOSTUNREACH 113
@@ -310,6 +316,19 @@ typedef struct {
 #define MOS_SA_RESTART   0x10000000   /* interrupted read/write/wait... calls resume after the handler */
 #define MOS_SA_NODEFER   0x40000000
 #define MOS_SA_RESETHAND 0x80000000
+
+/* sigaltstack: mos_stack.flags */
+#define MOS_SS_ONSTACK    1   /* reported: the thread is running on the alternate stack */
+#define MOS_SS_DISABLE    2
+#define MOS_MINSIGSTKSZ   2048
+#define MOS_SIGSTKSZ      8192
+
+typedef struct {
+    uint64_t sp;         /* lowest address of the alternate signal stack */
+    int32_t flags;
+    int32_t pad;
+    uint64_t size;
+} mos_stack;
 
 /* sigprocmask how */
 #define MOS_SIG_BLOCK   0

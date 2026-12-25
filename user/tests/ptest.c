@@ -18,6 +18,7 @@
 #include <sched.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/uio.h>
 #include <sys/un.h>
 #include <sys/epoll.h>
 #include <netinet/in.h>
@@ -245,6 +246,66 @@ static void test_fault_signal(void) {
     }
     int st = wait_status(pid);
     CHECK("segv_default_terminates", WIFSIGNALED(st) && WTERMSIG(st) == SIGSEGV);
+}
+
+/* ---- sigaltstack: SA_ONSTACK handlers run on the alternate stack, even after a stack overflow */
+static char g_altstack[16384] __attribute__((aligned(16)));
+static volatile uintptr_t g_alt_local;
+static volatile int g_alt_flags;
+static void on_alt(int sig) {
+    (void)sig;
+    volatile char here = 0;
+    g_alt_local = (uintptr_t)&here;
+    stack_t cur;
+    g_alt_flags = sigaltstack(0, &cur) == 0 ? cur.ss_flags : -1;
+}
+static void on_overflow(int sig) { _exit(sig == SIGSEGV ? 42 : 1); }
+static volatile int g_recurse_limit = 1 << 30;   // never reached: the stack overflows first
+static int recurse_forever(int n) {
+    volatile char pad[1024];
+    pad[0] = (char)n;
+    if (n >= g_recurse_limit) return 0;
+    return recurse_forever(n + 1) + pad[0];
+}
+
+static void test_sigaltstack(void) {
+    stack_t ss, old;
+    CHECK("sigaltstack_initially_disabled", sigaltstack(0, &old) == 0 && (old.ss_flags & SS_DISABLE));
+    ss.ss_sp = g_altstack;
+    ss.ss_size = 1000;
+    ss.ss_flags = 0;
+    CHECK("sigaltstack_too_small", sigaltstack(&ss, 0) == -1 && errno == ENOMEM);
+    ss.ss_size = sizeof g_altstack;
+    int ok = sigaltstack(&ss, 0) == 0 && sigaltstack(0, &old) == 0 && old.ss_sp == g_altstack &&
+             old.ss_size == sizeof g_altstack && old.ss_flags == 0;
+    CHECK("sigaltstack_set", ok);
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_alt;
+    sa.sa_flags = SA_ONSTACK;
+    sigaction(SIGUSR1, &sa, 0);
+    g_alt_local = 0;
+    raise(SIGUSR1);
+    uintptr_t lo = (uintptr_t)g_altstack, hi = lo + sizeof g_altstack;
+    CHECK("sigaltstack_handler_on_alt", g_alt_local > lo && g_alt_local < hi && g_alt_flags == SS_ONSTACK);
+    sa.sa_flags = 0;   // without SA_ONSTACK the handler stays on the normal stack
+    sigaction(SIGUSR1, &sa, 0);
+    raise(SIGUSR1);
+    CHECK("sigaltstack_needs_sa_onstack", (g_alt_local < lo || g_alt_local >= hi) && g_alt_flags == 0);
+    signal(SIGUSR1, SIG_DFL);
+
+    pid_t pid = fork();
+    if (pid == 0) {   // the alternate stack is inherited; the handler survives the overflow
+        sa.sa_handler = on_overflow;
+        sa.sa_flags = SA_ONSTACK;
+        sigaction(SIGSEGV, &sa, 0);
+        _exit(recurse_forever(0) == 7 ? 2 : 3);
+    }
+    int st = wait_status(pid);
+    CHECK("sigaltstack_stack_overflow", WIFEXITED(st) && WEXITSTATUS(st) == 42);
+
+    ss.ss_flags = SS_DISABLE;
+    CHECK("sigaltstack_disable", sigaltstack(&ss, 0) == 0 && sigaltstack(0, &old) == 0 && (old.ss_flags & SS_DISABLE));
 }
 
 static void test_default_actions(void) {
@@ -952,6 +1013,154 @@ static int read_full(int fd, char* buf, size_t n) {
     return 0;
 }
 
+/* ---- sendmsg/recvmsg and SCM_RIGHTS descriptor passing */
+static ssize_t send_fds(int sock, const void* data, size_t len, const int* fds, int n) {
+    struct iovec iov = {(void*)data, len};
+    union { struct cmsghdr h; char buf[CMSG_SPACE(4 * sizeof(int))]; } ctl;
+    struct msghdr m;
+    memset(&m, 0, sizeof m);
+    memset(&ctl, 0, sizeof ctl);
+    m.msg_iov = &iov;
+    m.msg_iovlen = 1;
+    if (n) {
+        m.msg_control = ctl.buf;
+        m.msg_controllen = CMSG_SPACE(n * sizeof(int));
+        struct cmsghdr* c = CMSG_FIRSTHDR(&m);
+        c->cmsg_level = SOL_SOCKET;
+        c->cmsg_type = SCM_RIGHTS;
+        c->cmsg_len = CMSG_LEN(n * sizeof(int));
+        memcpy(CMSG_DATA(c), fds, n * sizeof(int));
+    }
+    return sendmsg(sock, &m, 0);
+}
+
+/* Receive into buf; up to max descriptors land in fds (*n of them); ctlsize 0 = room for max. */
+static ssize_t recv_fds(int sock, void* buf, size_t len, int* fds, int max, int* n, size_t ctlsize, int* mflags) {
+    struct iovec iov = {buf, len};
+    union { struct cmsghdr h; char buf[CMSG_SPACE(4 * sizeof(int))]; } ctl;
+    struct msghdr m;
+    memset(&m, 0, sizeof m);
+    m.msg_iov = &iov;
+    m.msg_iovlen = 1;
+    m.msg_control = ctl.buf;
+    m.msg_controllen = ctlsize ? ctlsize : CMSG_SPACE(max * sizeof(int));
+    ssize_t r = recvmsg(sock, &m, 0);
+    *n = 0;
+    if (mflags) *mflags = m.msg_flags;
+    for (struct cmsghdr* c = CMSG_FIRSTHDR(&m); r >= 0 && c; c = CMSG_NXTHDR(&m, c)) {
+        if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) continue;
+        int k = (int)((c->cmsg_len - CMSG_LEN(0)) / sizeof(int));
+        for (int i = 0; i < k && *n < max; i++) memcpy(&fds[(*n)++], CMSG_DATA(c) + i * sizeof(int), sizeof(int));
+    }
+    return r;
+}
+
+static void test_scm_rights(void) {
+    int sv[2];
+    char buf[64];
+    int fds[4], n = 0, mflags = 0;
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) < 0) { CHECK("scm_setup", 0); return; }
+
+    /* a pipe created after fork reaches the child only through the socket */
+    pid_t pid = fork();
+    if (pid == 0) {
+        close(sv[0]);
+        int got = 0, fd = -1;
+        ssize_t r = recv_fds(sv[1], buf, sizeof buf, &fd, 1, &got, 0, 0);
+        _exit(r == 1 && got == 1 && write(fd, "via-fd", 6) == 6 ? 0 : 1);
+    }
+    int pf[2];
+    int ok = pipe(pf) == 0 && send_fds(sv[0], "p", 1, &pf[1], 1) == 1;
+    if (ok) close(pf[1]);
+    ok = ok && read_full(pf[0], buf, 6) == 0 && !memcmp(buf, "via-fd", 6);
+    int st = wait_status(pid);
+    CHECK("scm_rights_to_child", ok && WIFEXITED(st) && WEXITSTATUS(st) == 0 && read(pf[0], buf, 1) == 0);
+    close(pf[0]);
+
+    /* two descriptors in one message; a read stops at the next message carrying descriptors */
+    int a[2], b[2];
+    ok = pipe(a) == 0 && pipe(b) == 0;
+    int two[2] = {a[1], b[1]};
+    ok = ok && send_fds(sv[0], "A", 1, two, 2) == 1 && send_fds(sv[0], "B", 1, &a[1], 1) == 1;
+    ok = ok && recv_fds(sv[1], buf, sizeof buf, fds, 4, &n, 0, 0) == 1 && buf[0] == 'A' && n == 2;
+    if (ok) {
+        ok = write(fds[0], "1", 1) == 1 && write(fds[1], "2", 1) == 1 && read(a[0], buf, 1) == 1 && buf[0] == '1' &&
+             read(b[0], buf + 1, 1) == 1 && buf[1] == '2';
+        close(fds[0]);
+        close(fds[1]);
+    }
+    CHECK("scm_rights_two_fds", ok);
+    ok = recv_fds(sv[1], buf, sizeof buf, fds, 4, &n, 0, 0) == 1 && buf[0] == 'B' && n == 1;
+    if (n) close(fds[0]);
+    CHECK("scm_rights_message_boundary", ok);
+
+    /* a plain recv closes the descriptors that came with the data */
+    ok = send_fds(sv[0], "x", 1, &b[1], 1) == 1;
+    close(b[1]);
+    ok = ok && recv(sv[1], buf, sizeof buf, 0) == 1 && read(b[0], buf, 1) == 0;
+    CHECK("scm_rights_plain_recv_closes", ok);
+    close(b[0]);
+
+    /* not enough control room: MSG_CTRUNC, the extra descriptor is closed */
+    int two_a[2] = {a[1], a[1]};
+    ok = send_fds(sv[0], "y", 1, two_a, 2) == 1 &&
+         recv_fds(sv[1], buf, sizeof buf, fds, 4, &n, CMSG_LEN(sizeof(int)), &mflags) == 1 && n == 1 &&
+         (mflags & MSG_CTRUNC);
+    if (n) close(fds[0]);
+    CHECK("scm_rights_ctrunc", ok);
+    close(a[1]);
+    CHECK("scm_rights_all_closed", read(a[0], buf, 1) == 0);
+    close(a[0]);
+
+    int bad = 999;
+    CHECK("scm_rights_bad_fd", send_fds(sv[0], "z", 1, &bad, 1) == -1 && errno == EBADF);
+
+    /* scatter-gather without control data */
+    struct iovec out[2] = {{"abc", 3}, {"defg", 4}};
+    struct msghdr m;
+    memset(&m, 0, sizeof m);
+    m.msg_iov = out;
+    m.msg_iovlen = 2;
+    ok = sendmsg(sv[0], &m, 0) == 7;
+    char p1[3], p2[10];
+    struct iovec in[2] = {{p1, sizeof p1}, {p2, sizeof p2}};
+    memset(&m, 0, sizeof m);
+    m.msg_iov = in;
+    m.msg_iovlen = 2;
+    ok = ok && recvmsg(sv[1], &m, 0) == 7 && !memcmp(p1, "abc", 3) && !memcmp(p2, "defg", 4) && m.msg_controllen == 0;
+    CHECK("sendmsg_scatter_gather", ok);
+    close(sv[0]);
+    close(sv[1]);
+
+    /* sendmsg/recvmsg with addresses on a UDP loopback socket; descriptors are refused there */
+    int u = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons(5303);
+    sa.sin_addr.s_addr = htonl(0x7F000001);
+    ok = u >= 0 && bind(u, (struct sockaddr*)&sa, sizeof sa) == 0;
+    memset(&m, 0, sizeof m);
+    m.msg_name = &sa;
+    m.msg_namelen = sizeof sa;
+    m.msg_iov = out;
+    m.msg_iovlen = 2;
+    ok = ok && sendmsg(u, &m, 0) == 7;
+    struct sockaddr_in from;
+    memset(&from, 0, sizeof from);
+    memset(&m, 0, sizeof m);
+    m.msg_name = &from;
+    m.msg_namelen = sizeof from;
+    m.msg_iov = in;
+    m.msg_iovlen = 2;
+    ok = ok && recvmsg(u, &m, 0) == 7 && !memcmp(p1, "abc", 3) && !memcmp(p2, "defg", 4) &&
+         from.sin_addr.s_addr == htonl(0x7F000001) && from.sin_port == htons(5303) && m.msg_namelen == sizeof from;
+    CHECK("sendmsg_udp_loopback", ok);
+    int zero = 0;
+    CHECK("scm_rights_not_on_udp", u >= 0 && send_fds(u, "q", 1, &zero, 1) == -1 && errno == EINVAL);
+    if (u >= 0) close(u);
+}
+
 static void test_unix_sockets(void) {
     int sv[2];
     int ok = socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0;
@@ -1111,6 +1320,49 @@ static void test_ipv6(void) {
     CHECK("ipv6_ping6_timeout", mos_ping6(host, 1, 300, &rtt) < 0);
 }
 
+/* ---- the loopback interface: works on every machine, with or without a NIC */
+static void test_loopback(void) {
+    unsigned rtt = 0;
+    CHECK("loopback_ping", mos_ping(htonl(0x7F000001), 1, 2000, &rtt) == 0);
+
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(0x7F000001);
+    a.sin_port = htons(5301);
+    int u1 = socket(AF_INET, SOCK_DGRAM, 0), u2 = socket(AF_INET, SOCK_DGRAM, 0);
+    int ok = u1 >= 0 && u2 >= 0 && bind(u1, (struct sockaddr*)&a, sizeof a) == 0 &&
+             sendto(u2, "dgram", 5, 0, (struct sockaddr*)&a, sizeof a) == 5;
+    char buf[64] = {0};
+    struct sockaddr_in from;
+    ok = ok && mos_recvfrom_timeout(u1, buf, sizeof buf, (struct sockaddr*)&from, 2000) == 5 &&
+         !memcmp(buf, "dgram", 5) && from.sin_addr.s_addr == htonl(0x7F000001);
+    CHECK("loopback_udp", ok);
+    close(u1);
+    close(u2);
+
+    a.sin_port = htons(5302);
+    int l = socket(AF_INET, SOCK_STREAM, 0);
+    ok = l >= 0 && bind(l, (struct sockaddr*)&a, sizeof a) == 0 && listen(l, 4) == 0;
+    pid_t pid = ok ? fork() : -1;
+    if (pid == 0) {
+        int c = socket(AF_INET, SOCK_STREAM, 0);
+        char r[16] = {0};
+        int good = c >= 0 && connect(c, (struct sockaddr*)&a, sizeof a) == 0 && send(c, "hello", 5, 0) == 5 &&
+                   recv(c, r, sizeof r, 0) == 5 && !memcmp(r, "world", 5);
+        close(c);
+        _exit(good ? 0 : 1);
+    }
+    int s = pid > 0 ? accept(l, 0, 0) : -1;
+    memset(buf, 0, sizeof buf);
+    int got = s >= 0 ? (int)recv(s, buf, sizeof buf, 0) : -1;
+    if (s >= 0) send(s, "world", 5, 0);
+    int st = pid > 0 ? wait_status(pid) : -1;
+    CHECK("loopback_tcp", got == 5 && !memcmp(buf, "hello", 5) && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    if (s >= 0) close(s);
+    if (l >= 0) close(l);
+}
+
 static void test_epoll(void) {
     int ep = epoll_create1(EPOLL_CLOEXEC);
     int sv[2], pf[2];
@@ -1182,6 +1434,25 @@ static void test_epoll(void) {
     close(sv[1]);
     close(ep);
     CHECK("epoll_bad_fd", epoll_wait(0, out, 8, 0) == -1 && errno == EINVAL);
+}
+
+/* ---- fsync, fdatasync, sync */
+static void test_fsync(void) {
+    const char* path = "/tmp/ptest-fsync.dat";
+    int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    int ok = fd >= 0 && write(fd, "durable", 7) == 7 && fsync(fd) == 0 && write(fd, "!", 1) == 1 &&
+             fdatasync(fd) == 0;
+    CHECK("fsync_file", ok);
+    if (fd >= 0) close(fd);
+    unlink(path);
+    int pf[2];
+    ok = pipe(pf) == 0 && fsync(pf[0]) == -1 && errno == EINVAL;
+    CHECK("fsync_pipe_einval", ok);
+    close(pf[0]);
+    close(pf[1]);
+    CHECK("fsync_bad_fd", fsync(1000) == -1 && errno == EBADF);
+    sync();
+    CHECK("fsync_console", fsync(1) == 0);
 }
 
 static void test_mmap_file(void) {
@@ -1314,6 +1585,7 @@ int main(int argc, char** argv) {
     test_exec();
     test_handlers();
     test_fault_signal();
+    test_sigaltstack();
     test_default_actions();
     test_stop_continue();
     test_groups();
@@ -1329,9 +1601,12 @@ int main(int argc, char** argv) {
     test_permissions();
     test_procfs();
     test_mmap_file();
+    test_fsync();
     test_unix_sockets();
+    test_scm_rights();
     test_epoll();
     test_ipv6();
+    test_loopback();
     test_oom();
     printf("PTEST-DONE fail=%d\n", g_fail);
     return g_fail;

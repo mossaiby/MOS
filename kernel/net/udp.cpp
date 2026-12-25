@@ -33,11 +33,10 @@ int udp_send_raw(ip4 src, ip4 dst, uint16_t sport, uint16_t dport, const void* d
     h->len = htons((uint16_t)(sizeof(UdpHdr) + len));
     h->csum = 0;
     memcpy(pkt + sizeof(UdpHdr), data, len);
-    NetIf* nif = default_if();
-    ip4 s = src ? src : (nif ? nif->ip : 0);
+    ip4 s = src ? src : local_source(dst);   // 0.0.0.0 while DHCP has no address yet
     uint16_t c = checksum(pkt, sizeof(UdpHdr) + len, pseudo_header_sum(s, dst, PROTO_UDP, (uint16_t)(sizeof(UdpHdr) + len)));
     h->csum = c ? c : 0xFFFF;
-    int r = ip_send(dst, PROTO_UDP, pkt, sizeof(UdpHdr) + len, src);
+    int r = ip_send(dst, PROTO_UDP, pkt, sizeof(UdpHdr) + len, s);
     mm::kfree(pkt);
     return r;
 }

@@ -70,6 +70,27 @@ void register_netif(NetIf* nif) {
     if (g_nifs < 4) g_ifs[g_nifs++] = nif;
 }
 NetIf* default_if() { return g_nifs ? g_ifs[0] : nullptr; }
+
+// The loopback interface: not in g_ifs (it is never the default interface); its frames go
+// straight back into the receive queue and are handled by the net thread like any other.
+static int lo_transmit(NetIf* nif, const void* frame, size_t len);
+static NetIf g_lo = {"lo", {0, 0, 0, 0, 0, 0}, LOOPBACK, 0xFF000000, 0, 0, true, false, lo_transmit, nullptr,
+                     nullptr, 0, 0, 0, 0, 0};
+NetIf* loopback_if() { return &g_lo; }
+
+bool is_local(ip4 a) {
+    if ((a >> 24) == 127) return true;
+    for (int i = 0; i < g_nifs; i++)
+        if (a && g_ifs[i]->ip == a) return true;
+    return false;
+}
+
+ip4 local_source(ip4 dst) {
+    if ((dst >> 24) == 127) return LOOPBACK;
+    if (is_local(dst)) return dst;
+    NetIf* nif = default_if();
+    return nif && nif->up ? nif->ip : 0;
+}
 int netif_count() { return g_nifs; }
 NetIf* netif_get(int i) { return i >= 0 && i < g_nifs ? g_ifs[i] : nullptr; }
 
@@ -196,8 +217,10 @@ static void arp_timer(uint64_t now) {
 static uint16_t g_ip_id = 1;
 
 int ip_send(ip4 dst, uint8_t proto, const void* payload, size_t len, ip4 src) {
-    NetIf* nif = default_if();
+    bool local = is_local(dst);
+    NetIf* nif = local ? &g_lo : default_if();
     if (!nif || !nif->up) return -MOS_ENETUNREACH;
+    if (!src) src = local_source(dst);
     if (len + sizeof(IpHdr) > MTU) return -MOS_EINVAL;
     uint8_t* pkt = (uint8_t*)mm::kmalloc(sizeof(IpHdr) + len);
     if (!pkt) return -MOS_ENOMEM;
@@ -210,20 +233,21 @@ int ip_send(ip4 dst, uint8_t proto, const void* payload, size_t len, ip4 src) {
     h->ttl = 64;
     h->proto = proto;
     h->csum = 0;
-    h->src = htonl(src ? src : nif->ip);
+    h->src = htonl(src);
     h->dst = htonl(dst);
     h->csum = checksum(h, sizeof(IpHdr));
     memcpy(pkt + sizeof(IpHdr), payload, len);
     size_t total = sizeof(IpHdr) + len;
     int r = 0;
+    if (local) {
+        r = eth_send(nif, nif->mac, ETH_IP, pkt, total);
+        mm::kfree(pkt);
+        return r;
+    }
     if (dst == BROADCAST || (nif->mask && (dst | nif->mask) == BROADCAST && (dst & nif->mask) == (nif->ip & nif->mask))) {
         r = eth_send(nif, k_bcast, ETH_IP, pkt, total);
         mm::kfree(pkt);
         return r;
-    }
-    if (dst == nif->ip || (dst >> 24) == 127) { // no loopback interface yet
-        mm::kfree(pkt);
-        return -MOS_ENETUNREACH;
     }
     ip4 hop = (nif->mask && (dst & nif->mask) == (nif->ip & nif->mask)) || !nif->gw ? dst : nif->gw;
     ArpEntry* e = arp_slot(hop);
@@ -323,7 +347,11 @@ static void ip_input(NetIf* nif, const uint8_t* data, size_t len) {
     if (total < ihl || total > len) return;
     if (ntohs(h->frag) & 0x3FFF) return; // fragments not supported
     ip4 src = ntohl(h->src), dst = ntohl(h->dst);
-    if (nif->ip && dst != nif->ip && dst != BROADCAST && (dst | nif->mask) != BROADCAST) return;
+    if (nif == &g_lo) {
+        if (!is_local(dst)) return;
+    } else if (nif->ip && dst != nif->ip && dst != BROADCAST && (dst | nif->mask) != BROADCAST) {
+        return;
+    }
     const uint8_t* payload = data + ihl;
     size_t plen = total - ihl;
     switch (h->proto) {
@@ -346,6 +374,11 @@ static void eth_input(NetIf* nif, const uint8_t* frame, size_t len) {
 }
 
 // ---------------------------------------------------------------- receive queue + thread
+static int lo_transmit(NetIf* nif, const void* frame, size_t len) {
+    receive(nif, frame, len);
+    return 0;
+}
+
 struct RxFrame {
     NetIf* nif;
     uint16_t len;
@@ -424,12 +457,12 @@ static void configure_thread(void*) {
 
 void init() {
     dev::probe_network();
-    if (!default_if()) {
-        LOG("net", "no network interface");
-        return;
-    }
     g_rxq = (RxFrame*)mm::kcalloc(RXQ, sizeof(RxFrame));
     sched::start(sched::create_kernel_thread("net", net_thread, nullptr, sched::PRIO_HIGH));
+    if (!default_if()) {
+        LOG("net", "no network interface (loopback only)");
+        return;
+    }
     sched::start(sched::create_kernel_thread("dhcp", configure_thread, nullptr));
 }
 

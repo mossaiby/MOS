@@ -330,6 +330,43 @@ static int64_t sys_accept(uint64_t fd, uint64_t uaddr, uint64_t ulen, uint64_t, 
     return nfd;
 }
 
+// Send len bytes of kernel buffer tmp on an IP socket.
+static int64_t inet_send(SockRef& r, const uint8_t* tmp, size_t len, uint64_t flags, uint64_t uaddr) {
+    bool nb = (r.f->flags & MOS_O_NONBLOCK) || (flags & MOS_MSG_DONTWAIT);
+    sched::MutexGuard g(g_lock);
+    if (r.s->type == MOS_SOCK_STREAM) return r.s->tcb ? tcp_send(r.s->tcb, tmp, len, nb) : -MOS_ENOTCONN;
+    ip4 ip;
+    uint16_t port;
+    if (uaddr) {
+        int e = read_addr(uaddr, &ip, &port);
+        if (e) return e;
+    } else if (r.s->udp && r.s->udp->connected) {
+        ip = r.s->udp->rip;
+        port = r.s->udp->rport;
+    } else {
+        return -MOS_ENOTCONN;
+    }
+    int e = make_udp(r.s, 0);
+    if (!e) e = udp_send_raw(0, ip, r.s->udp->lport, port, tmp, len);
+    return e < 0 ? e : (int64_t)len;
+}
+
+// Receive up to len bytes into kernel buffer tmp from an IP socket; the source goes to uaddr.
+static int64_t inet_recv(SockRef& r, uint8_t* tmp, size_t len, uint64_t flags, uint64_t uaddr, uint64_t ulen,
+                         uint32_t timeout, ip4* src, uint16_t* sport) {
+    bool nb = (r.f->flags & MOS_O_NONBLOCK) || (flags & MOS_MSG_DONTWAIT);
+    bool peek = flags & MOS_MSG_PEEK;
+    (void)uaddr;
+    (void)ulen;
+    sched::MutexGuard g(g_lock);
+    if (r.s->type == MOS_SOCK_STREAM) {
+        if (r.s->tcb) { *src = r.s->tcb->rip; *sport = r.s->tcb->rport; }
+        return r.s->tcb ? tcp_recv(r.s->tcb, tmp, len, nb, peek) : -MOS_ENOTCONN;
+    }
+    int e = make_udp(r.s, 0);
+    return e ? e : udp_recv(r.s->udp, tmp, len, nb, peek, src, sport, timeout);
+}
+
 static int64_t sys_sendto(uint64_t fd, uint64_t ubuf, uint64_t len, uint64_t flags, uint64_t uaddr, uint64_t alen) {
     UnixRef u((int)fd);
     SockRef r(u.f ? -1 : (int)fd);
@@ -342,33 +379,9 @@ static int64_t sys_sendto(uint64_t fd, uint64_t ubuf, uint64_t len, uint64_t fla
     uint8_t* tmp = (uint8_t*)mm::kmalloc(len ? len : 1);
     if (!tmp) return -MOS_ENOMEM;
     int64_t res;
-    if (copy_from_user(tmp, (void*)ubuf, len) < 0) {
-        res = -MOS_EFAULT;
-    } else if (u.f) {
-        res = unix_sendto(u.f, tmp, len, flags, uaddr, alen);
-    } else {
-        bool nb = (r.f->flags & MOS_O_NONBLOCK) || (flags & MOS_MSG_DONTWAIT);
-        sched::MutexGuard g(g_lock);
-        if (r.s->type == MOS_SOCK_STREAM) {
-            res = r.s->tcb ? tcp_send(r.s->tcb, tmp, len, nb) : -MOS_ENOTCONN;
-        } else {
-            ip4 ip;
-            uint16_t port;
-            if (uaddr) {
-                int e = read_addr(uaddr, &ip, &port);
-                if (e) { mm::kfree(tmp); return e; }
-            } else if (r.s->udp && r.s->udp->connected) {
-                ip = r.s->udp->rip;
-                port = r.s->udp->rport;
-            } else {
-                mm::kfree(tmp);
-                return -MOS_ENOTCONN;
-            }
-            int e = make_udp(r.s, 0);
-            if (!e) e = udp_send_raw(0, ip, r.s->udp->lport, port, tmp, len);
-            res = e < 0 ? e : (int64_t)len;
-        }
-    }
+    if (copy_from_user(tmp, (void*)ubuf, len) < 0) res = -MOS_EFAULT;
+    else if (u.f) res = unix_sendto(u.f, tmp, len, flags, uaddr, alen);
+    else res = inet_send(r, tmp, len, flags, uaddr);
     mm::kfree(tmp);
     return res;
 }
@@ -389,26 +402,155 @@ static int64_t sys_recvfrom(uint64_t fd, uint64_t ubuf, uint64_t len, uint64_t f
         mm::kfree(tmp);
         return n;
     }
-    bool nb = (r.f->flags & MOS_O_NONBLOCK) || (flags & MOS_MSG_DONTWAIT);
-    bool peek = flags & MOS_MSG_PEEK;
-    int64_t n;
     ip4 src = 0;
     uint16_t sport = 0;
-    {
-        sched::MutexGuard g(g_lock);
-        if (r.s->type == MOS_SOCK_STREAM) {
-            n = r.s->tcb ? tcp_recv(r.s->tcb, tmp, len, nb, peek) : -MOS_ENOTCONN;
-            if (r.s->tcb) { src = r.s->tcb->rip; sport = r.s->tcb->rport; }
-        } else {
-            int e = make_udp(r.s, 0);
-            n = e ? e : udp_recv(r.s->udp, tmp, len, nb, peek, &src, &sport, (uint32_t)timeout);
-        }
-    }
+    int64_t n = inet_recv(r, tmp, len, flags, uaddr, ulen, (uint32_t)timeout, &src, &sport);
     if (n > 0) {
         if (copy_to_user((void*)ubuf, tmp, (size_t)n) < 0) n = -MOS_EFAULT;
         else write_addr(uaddr, src, sport, ulen);
     }
     mm::kfree(tmp);
+    return n;
+}
+
+// ---- sendmsg / recvmsg: scatter-gather and (Unix sockets) SCM_RIGHTS descriptor passing
+static constexpr size_t MSG_MAX = 65536;
+static constexpr size_t CTL_MAX = 4096;
+
+static size_t cmsg_align(size_t n) { return (n + 7) & ~(size_t)7; }
+
+// Read the iovec array of m; *total is the byte count (capped at cap).
+static mos_iovec* read_iov(const mos_msghdr& m, size_t cap, size_t* total) {
+    if (m.iovlen > MOS_IOV_MAX) return nullptr;
+    mos_iovec* iov = (mos_iovec*)mm::kmalloc((m.iovlen ? m.iovlen : 1) * sizeof(mos_iovec));
+    if (!iov) return nullptr;
+    if (m.iovlen && copy_from_user(iov, (const void*)m.iov, m.iovlen * sizeof(mos_iovec)) < 0) {
+        mm::kfree(iov);
+        return nullptr;
+    }
+    size_t t = 0;
+    for (uint64_t i = 0; i < m.iovlen; i++) {
+        if (iov[i].len > cap - t) iov[i].len = cap - t;
+        t += iov[i].len;
+    }
+    *total = t;
+    return iov;
+}
+
+static int64_t sys_sendmsg(uint64_t fd, uint64_t umsg, uint64_t flags, uint64_t, uint64_t, uint64_t) {
+    UnixRef u((int)fd);
+    SockRef r(u.f ? -1 : (int)fd);
+    if (!r.s && !u.f) return -MOS_ENOTSOCK;
+    mos_msghdr m;
+    if (copy_from_user(&m, (const void*)umsg, sizeof m) < 0) return -MOS_EFAULT;
+    if (m.iovlen > MOS_IOV_MAX || m.controllen > CTL_MAX) return -MOS_EMSGSIZE;
+    size_t len = 0;
+    mos_iovec* iov = read_iov(m, u.f ? MSG_MAX + 1 : MSG_MAX, &len);
+    if (!iov) return -MOS_EFAULT;
+    uint8_t* tmp = (uint8_t*)mm::kmalloc(len ? len : 1);
+    uint8_t* ctl = m.controllen ? (uint8_t*)mm::kmalloc(m.controllen) : nullptr;
+    fs::File* files[MOS_SCM_MAX_FD];
+    int nfiles = 0;
+    int64_t res = 0;
+    if (!tmp || (m.controllen && !ctl)) res = -MOS_ENOMEM;
+    for (size_t i = 0, off = 0; !res && i < m.iovlen; off += iov[i].len, i++)
+        if (copy_from_user(tmp + off, (const void*)iov[i].base, iov[i].len) < 0) res = -MOS_EFAULT;
+    if (!res && ctl && copy_from_user(ctl, (const void*)m.control, m.controllen) < 0) res = -MOS_EFAULT;
+    // control records: only SOL_SOCKET/SCM_RIGHTS, only on Unix sockets
+    for (size_t off = 0; !res && ctl && off + sizeof(mos_cmsghdr) <= m.controllen;) {
+        mos_cmsghdr h;
+        memcpy(&h, ctl + off, sizeof h);
+        if (h.len < sizeof h || h.len > m.controllen - off) { res = -MOS_EINVAL; break; }
+        if (h.level != MOS_SOL_SOCKET || h.type != MOS_SCM_RIGHTS || !u.f) { res = -MOS_EINVAL; break; }
+        size_t n = (h.len - sizeof h) / sizeof(int);
+        for (size_t k = 0; k < n && !res; k++) {
+            int dfd;
+            memcpy(&dfd, ctl + off + sizeof h + k * sizeof(int), sizeof dfd);
+            if (nfiles == MOS_SCM_MAX_FD) { res = -MOS_ETOOMANYREFS; break; }
+            fs::File* df = proc::fd_get(proc::current(), dfd);
+            if (!df) { res = -MOS_EBADF; break; }
+            files[nfiles++] = df;
+        }
+        off += cmsg_align(h.len);
+    }
+    if (res) {
+        for (int i = 0; i < nfiles; i++) fs::file_unref(files[i]);
+    } else if (u.f) {
+        res = unix_sendmsg(u.f, tmp, len, flags, m.name, m.namelen, files, nfiles); // takes the files
+    } else {
+        res = inet_send(r, tmp, len, flags, m.name);
+    }
+    mm::kfree(ctl);
+    mm::kfree(tmp);
+    mm::kfree(iov);
+    return res;
+}
+
+static int64_t sys_recvmsg(uint64_t fd, uint64_t umsg, uint64_t flags, uint64_t, uint64_t, uint64_t) {
+    UnixRef u((int)fd);
+    SockRef r(u.f ? -1 : (int)fd);
+    if (!r.s && !u.f) return -MOS_ENOTSOCK;
+    mos_msghdr m;
+    if (copy_from_user(&m, (const void*)umsg, sizeof m) < 0) return -MOS_EFAULT;
+    size_t len = 0;
+    mos_iovec* iov = read_iov(m, MSG_MAX, &len);
+    if (!iov) return m.iovlen > MOS_IOV_MAX ? -MOS_EMSGSIZE : -MOS_EFAULT;
+    for (uint64_t i = 0; i < m.iovlen; i++)
+        if (!sys::user_range_ok(iov[i].base, iov[i].len, true)) { mm::kfree(iov); return -MOS_EFAULT; }
+    uint8_t* tmp = (uint8_t*)mm::kmalloc(len ? len : 1);
+    if (!tmp) { mm::kfree(iov); return -MOS_ENOMEM; }
+    uint64_t unamelen = m.name ? umsg + __builtin_offsetof(mos_msghdr, namelen) : 0;
+    fs::File* files[MOS_SCM_MAX_FD];
+    int nfiles = 0;
+    bool trunc = false;
+    int64_t n;
+    if (u.f) {
+        n = unix_recvmsg(u.f, tmp, len, flags, m.name, unamelen, files, &nfiles, &trunc);
+    } else {
+        ip4 src = 0;
+        uint16_t sport = 0;
+        n = inet_recv(r, tmp, len, flags, m.name, unamelen, 0, &src, &sport);
+        if (n >= 0) write_addr(m.name, src, sport, unamelen);
+    }
+    for (uint64_t i = 0, off = 0; n > 0 && i < m.iovlen && off < (uint64_t)n; off += iov[i].len, i++) {
+        size_t c = iov[i].len < (uint64_t)n - off ? iov[i].len : (size_t)((uint64_t)n - off);
+        if (copy_to_user((void*)iov[i].base, tmp + off, c) < 0) n = -MOS_EFAULT;
+    }
+    mm::kfree(tmp);
+    mm::kfree(iov);
+    int32_t mflags = trunc ? MOS_MSG_TRUNC : 0;
+    uint64_t ctl_used = 0;
+    if (n >= 0 && nfiles) { // install the received descriptors in the room the control buffer has
+        size_t room = m.controllen >= sizeof(mos_cmsghdr) ? (m.controllen - sizeof(mos_cmsghdr)) / sizeof(int) : 0;
+        int fds[MOS_SCM_MAX_FD];
+        int k = 0;
+        for (int i = 0; i < nfiles; i++) {
+            int nfd = (size_t)k < room ? proc::fd_alloc(proc::current(), files[i], 0, flags & MOS_MSG_CMSG_CLOEXEC) : -1;
+            if (nfd < 0) {
+                fs::file_unref(files[i]);
+                mflags |= MOS_MSG_CTRUNC;
+            } else {
+                fds[k++] = nfd;
+            }
+        }
+        if (k) {
+            mos_cmsghdr h = {sizeof(mos_cmsghdr) + k * sizeof(int), MOS_SOL_SOCKET, MOS_SCM_RIGHTS};
+            if (copy_to_user((void*)m.control, &h, sizeof h) < 0 ||
+                copy_to_user((void*)(m.control + sizeof h), fds, k * sizeof(int)) < 0) {
+                for (int i = 0; i < k; i++) proc::fd_close(proc::current(), fds[i]);
+                n = -MOS_EFAULT;
+            }
+            ctl_used = cmsg_align(h.len);
+            if (ctl_used > m.controllen) ctl_used = m.controllen;
+        }
+        nfiles = 0;
+    }
+    for (int i = 0; i < nfiles; i++) fs::file_unref(files[i]); // the receive failed
+    if (n >= 0) {
+        if (copy_to_user((void*)(umsg + __builtin_offsetof(mos_msghdr, controllen)), &ctl_used, sizeof ctl_used) < 0 ||
+            copy_to_user((void*)(umsg + __builtin_offsetof(mos_msghdr, flags)), &mflags, sizeof mflags) < 0)
+            n = -MOS_EFAULT;
+    }
     return n;
 }
 
@@ -531,6 +673,8 @@ void register_net_syscalls() {
     register_syscall(SYS_ACCEPT, net::sys_accept);
     register_syscall(SYS_SENDTO, net::sys_sendto);
     register_syscall(SYS_RECVFROM, net::sys_recvfrom);
+    register_syscall(SYS_SENDMSG, net::sys_sendmsg);
+    register_syscall(SYS_RECVMSG, net::sys_recvmsg);
     register_syscall(SYS_SOCK_SHUTDOWN, net::sys_shutdown);
     register_syscall(SYS_NET_INFO, net::sys_net_info);
     register_syscall(SYS_NET_INFO6, net::sys_net_info6);

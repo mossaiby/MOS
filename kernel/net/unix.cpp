@@ -5,6 +5,14 @@
 // absolute against the caller's working directory; abstract names (sun_path[0] == 0) are
 // compared byte for byte. Each connected stream endpoint owns a 64 KiB receive ring; a
 // datagram socket queues up to 64 messages. All state is guarded by g_ulock.
+//
+// Descriptor passing (SCM_RIGHTS): sendmsg attaches a batch of open files (URights) to a
+// message. A datagram carries its batch; on a stream the batch is queued on the receiver
+// with the stream offset of the message's first byte, and a read never crosses a batch
+// boundary, so the files arrive with the bytes they were sent with. Reads without room for
+// them (read, recv) close the files. Batches are released outside g_ulock (reap), since
+// releasing a file may close another Unix socket. A socket sent over itself (or a cycle of
+// them) stays open until reboot: there is no garbage collector for in-flight sockets.
 #include "net/unix.h"
 #include "fs/file.h"
 #include "fs/vfs.h"
@@ -35,8 +43,16 @@ struct UName {
     char name[NAME_MAX_LEN];     // abstract names start with a zero byte
 };
 
+struct URights {
+    ListNode link;
+    uint64_t off;                // stream: offset of the first byte of the message
+    int n;
+    fs::File* f[MOS_SCM_MAX_FD];
+};
+
 struct UDgram {
     ListNode link;
+    URights* rights;
     UName from;
     size_t len;
     uint8_t data[];
@@ -54,6 +70,8 @@ struct USock {
     bool shut_rd, shut_wr;
     uint8_t* buf;                // stream receive ring
     size_t head, count;
+    uint64_t rx_off, tx_off;     // stream bytes ever consumed from / written into the ring
+    List rights;                 // stream: descriptor batches in offset order
     List dq;                     // datagram receive queue
     int dq_n;
     List pending;                // listener: connected endpoints not yet accepted
@@ -68,6 +86,27 @@ static sched::Mutex g_ulock;
 static List g_bound;
 static List g_all;
 static sched::CondVar g_dgram_room; // a datagram queue somewhere got shorter
+static List g_dead_rights;          // batches to release once g_ulock is dropped
+
+// Drop a batch nobody will receive (g_ulock held).
+static void rights_discard(URights* r) {
+    if (r) g_dead_rights.push_back(&r->link);
+}
+
+// Release discarded batches. Call without g_ulock.
+static void reap() {
+    for (;;) {
+        URights* r;
+        {
+            sched::MutexGuard g(g_ulock);
+            ListNode* n = g_dead_rights.pop_front();
+            if (!n) return;
+            r = container_of(n, URights, link);
+        }
+        for (int i = 0; i < r->n; i++) fs::file_unref(r->f[i]);
+        mm::kfree(r);
+    }
+}
 
 static bool interrupted() { return proc::interrupted(); }
 
@@ -78,6 +117,7 @@ static USock* usock_new(int type) {
     s->type = type;
     s->dq.init();
     s->pending.init();
+    s->rights.init();
     g_all.push_back(&s->all_link);
     return s;
 }
@@ -164,7 +204,12 @@ static void usock_destroy(USock* s) {
             o->wcv.broadcast();
         }
     }
-    while (ListNode* n = s->dq.pop_front()) mm::kfree(container_of(n, UDgram, link));
+    while (ListNode* n = s->dq.pop_front()) {
+        UDgram* d = container_of(n, UDgram, link);
+        rights_discard(d->rights);
+        mm::kfree(d);
+    }
+    while (ListNode* n = s->rights.pop_front()) rights_discard(container_of(n, URights, link));
     if (s->buf) mm::kfree(s->buf);
     s->~USock();
     mm::kfree(s);
@@ -173,7 +218,8 @@ static void usock_destroy(USock* s) {
 }
 
 // ---------------------------------------------------------------- stream data
-static int64_t stream_send(USock* s, const uint8_t* data, size_t n, bool nb, bool nosignal) {
+// *rights (may be null) is queued with the first byte written and then cleared.
+static int64_t stream_send(USock* s, const uint8_t* data, size_t n, bool nb, bool nosignal, URights** rights) {
     size_t done = 0;
     while (done < n) {
         USock* p = s->peer;
@@ -191,11 +237,17 @@ static int64_t stream_send(USock* s, const uint8_t* data, size_t n, bool nb, boo
             continue;
         }
         size_t c = n - done < space ? n - done : space;
+        if (rights && *rights) {
+            (*rights)->off = p->tx_off;
+            p->rights.push_back(&(*rights)->link);
+            *rights = nullptr;
+        }
         size_t tail = (p->head + p->count) % RING;
         size_t first = RING - tail < c ? RING - tail : c;
         memcpy(p->buf + tail, data + done, first);
         memcpy(p->buf, data + done + first, c - first);
         p->count += c;
+        p->tx_off += c;
         done += c;
         p->rcv.broadcast();
         fs::poll_notify();
@@ -203,7 +255,8 @@ static int64_t stream_send(USock* s, const uint8_t* data, size_t n, bool nb, boo
     return done || !n ? (int64_t)done : -MOS_EAGAIN;
 }
 
-static int64_t stream_recv(USock* s, uint8_t* out, size_t n, bool nb, bool peek) {
+// *got receives the descriptor batch sent with these bytes, if any; with got null it is dropped.
+static int64_t stream_recv(USock* s, uint8_t* out, size_t n, bool nb, bool peek, URights** got) {
     if (s->state != U_CONNECTED) return -MOS_ENOTCONN;
     while (s->count == 0) {
         if (s->eof || s->shut_rd || !n) return 0;
@@ -212,12 +265,30 @@ static int64_t stream_recv(USock* s, uint8_t* out, size_t n, bool nb, bool peek)
         if (interrupted()) return -MOS_EINTR;
     }
     size_t c = n < s->count ? n : s->count;
+    if (!s->rights.empty()) { // do not read across a batch boundary
+        URights* r = container_of(s->rights.front(), URights, link);
+        if (r->off == s->rx_off) {
+            ListNode* next = r->link.next;
+            if (next != &s->rights.head) {
+                uint64_t lim = container_of(next, URights, link)->off - s->rx_off;
+                if (c > lim) c = (size_t)lim;
+            }
+            if (!peek) {
+                s->rights.remove(&r->link);
+                if (got) *got = r;
+                else rights_discard(r);
+            }
+        } else if (c > r->off - s->rx_off) {
+            c = (size_t)(r->off - s->rx_off);
+        }
+    }
     size_t first = RING - s->head < c ? RING - s->head : c;
     memcpy(out, s->buf + s->head, first);
     memcpy(out + first, s->buf, c - first);
     if (!peek) {
         s->head = (s->head + c) % RING;
         s->count -= c;
+        s->rx_off += c;
         if (s->peer) s->peer->wcv.broadcast();
         fs::poll_notify();
     }
@@ -225,7 +296,8 @@ static int64_t stream_recv(USock* s, uint8_t* out, size_t n, bool nb, bool peek)
 }
 
 // ---------------------------------------------------------------- datagrams
-static int64_t dgram_send(USock* s, const uint8_t* data, size_t n, bool nb, const UName* dest) {
+// *rights (may be null) travels with the datagram and is then cleared.
+static int64_t dgram_send(USock* s, const uint8_t* data, size_t n, bool nb, const UName* dest, URights** rights) {
     if (n > DGRAM_MAX) return -MOS_EMSGSIZE;
     if (s->shut_wr) return -MOS_EPIPE;
     for (;;) {
@@ -244,6 +316,8 @@ static int64_t dgram_send(USock* s, const uint8_t* data, size_t n, bool nb, cons
             UDgram* d = (UDgram*)mm::kmalloc(sizeof(UDgram) + (n ? n : 1));
             if (!d) return -MOS_ENOMEM;
             d->from = s->name;
+            d->rights = rights ? *rights : nullptr;
+            if (rights) *rights = nullptr;
             d->len = n;
             memcpy(d->data, data, n);
             t->dq.push_back(&d->link);
@@ -258,7 +332,8 @@ static int64_t dgram_send(USock* s, const uint8_t* data, size_t n, bool nb, cons
     }
 }
 
-static int64_t dgram_recv(USock* s, uint8_t* out, size_t n, bool nb, bool peek, UName* from) {
+static int64_t dgram_recv(USock* s, uint8_t* out, size_t n, bool nb, bool peek, UName* from, URights** got,
+                          bool* trunc) {
     while (s->dq.empty()) {
         if (s->shut_rd) return 0;
         if (nb) return -MOS_EAGAIN;
@@ -269,7 +344,10 @@ static int64_t dgram_recv(USock* s, uint8_t* out, size_t n, bool nb, bool peek, 
     size_t c = n < d->len ? n : d->len; // the rest of a long datagram is discarded
     memcpy(out, d->data, c);
     if (from) *from = d->from;
+    if (trunc) *trunc = c < d->len;
     if (!peek) {
+        if (got) *got = d->rights;
+        else rights_discard(d->rights);
         s->dq.remove(&d->link);
         s->dq_n--;
         mm::kfree(d);
@@ -284,18 +362,23 @@ static USock* us_of(fs::File* f) { return (USock*)f->priv; }
 
 static int64_t u_read(fs::File* f, void* buf, size_t n) {
     USock* s = us_of(f);
-    sched::MutexGuard g(g_ulock);
     bool nb = f->flags & MOS_O_NONBLOCK;
-    if (s->type == MOS_SOCK_STREAM) return stream_recv(s, (uint8_t*)buf, n, nb, false);
-    return dgram_recv(s, (uint8_t*)buf, n, nb, false, nullptr);
+    int64_t r;
+    {
+        sched::MutexGuard g(g_ulock);
+        if (s->type == MOS_SOCK_STREAM) r = stream_recv(s, (uint8_t*)buf, n, nb, false, nullptr);
+        else r = dgram_recv(s, (uint8_t*)buf, n, nb, false, nullptr, nullptr, nullptr);
+    }
+    reap(); // descriptors sent with the data are closed
+    return r;
 }
 
 static int64_t u_write(fs::File* f, const void* buf, size_t n) {
     USock* s = us_of(f);
     sched::MutexGuard g(g_ulock);
     bool nb = f->flags & MOS_O_NONBLOCK;
-    if (s->type == MOS_SOCK_STREAM) return stream_send(s, (const uint8_t*)buf, n, nb, false);
-    return dgram_send(s, (const uint8_t*)buf, n, nb, nullptr);
+    if (s->type == MOS_SOCK_STREAM) return stream_send(s, (const uint8_t*)buf, n, nb, false, nullptr);
+    return dgram_send(s, (const uint8_t*)buf, n, nb, nullptr, nullptr);
 }
 
 static int u_stat(fs::File* f, mos_stat* st) {
@@ -307,8 +390,11 @@ static int u_stat(fs::File* f, mos_stat* st) {
 }
 
 static void u_close(fs::File* f) {
-    sched::MutexGuard g(g_ulock);
-    usock_destroy(us_of(f));
+    {
+        sched::MutexGuard g(g_ulock);
+        usock_destroy(us_of(f));
+    }
+    reap(); // descriptors still queued on it
 }
 
 static uint32_t u_poll(fs::File* f) {
@@ -494,40 +580,81 @@ int64_t unix_accept(fs::File* f, uint64_t uaddr, uint64_t ulen, uint64_t flags) 
     return fd;
 }
 
-int64_t unix_sendto(fs::File* f, const uint8_t* data, size_t n, uint64_t flags, uint64_t uaddr, uint64_t alen) {
+int64_t unix_sendmsg(fs::File* f, const uint8_t* data, size_t n, uint64_t flags, uint64_t uaddr, uint64_t alen,
+                     fs::File** files, int nfiles) {
     USock* s = us_of(f);
     bool nb = (f->flags & MOS_O_NONBLOCK) || (flags & MOS_MSG_DONTWAIT);
+    URights* rights = nullptr;
+    auto drop_files = [&] { for (int i = 0; i < nfiles; i++) fs::file_unref(files[i]); };
+    if (nfiles) {
+        if (nfiles > MOS_SCM_MAX_FD) { drop_files(); return -MOS_EINVAL; }
+        if (s->type == MOS_SOCK_STREAM && !n) { drop_files(); return -MOS_EINVAL; } // rights ride on bytes
+        rights = (URights*)mm::kmalloc(sizeof(URights));
+        if (!rights) { drop_files(); return -MOS_ENOMEM; }
+        rights->n = nfiles;
+        for (int i = 0; i < nfiles; i++) rights->f[i] = files[i];
+    }
     UName dest;
     if (uaddr && s->type == MOS_SOCK_DGRAM) {
         int e = read_uaddr(uaddr, alen, &dest);
-        if (e) return e;
+        if (e) {
+            sched::MutexGuard g(g_ulock);
+            rights_discard(rights);
+            rights = nullptr;
+        }
+        if (e) { reap(); return e; }
     }
-    sched::MutexGuard g(g_ulock);
-    if (s->type == MOS_SOCK_STREAM) return stream_send(s, data, n, nb, flags & MOS_MSG_NOSIGNAL);
-    return dgram_send(s, data, n, nb, uaddr ? &dest : nullptr);
+    int64_t r;
+    {
+        sched::MutexGuard g(g_ulock);
+        if (s->type == MOS_SOCK_STREAM) r = stream_send(s, data, n, nb, flags & MOS_MSG_NOSIGNAL, &rights);
+        else r = dgram_send(s, data, n, nb, uaddr ? &dest : nullptr, &rights);
+        rights_discard(rights); // not sent
+    }
+    reap();
+    return r;
 }
 
-int64_t unix_recvfrom(fs::File* f, uint8_t* out, size_t n, uint64_t flags, uint64_t uaddr, uint64_t ulen) {
+int64_t unix_sendto(fs::File* f, const uint8_t* data, size_t n, uint64_t flags, uint64_t uaddr, uint64_t alen) {
+    return unix_sendmsg(f, data, n, flags, uaddr, alen, nullptr, 0);
+}
+
+int64_t unix_recvmsg(fs::File* f, uint8_t* out, size_t n, uint64_t flags, uint64_t uaddr, uint64_t ulen,
+                     fs::File** files, int* nfiles, bool* trunc) {
     USock* s = us_of(f);
     bool nb = (f->flags & MOS_O_NONBLOCK) || (flags & MOS_MSG_DONTWAIT);
     bool peek = flags & MOS_MSG_PEEK;
     UName from;
     memset(&from, 0, sizeof from);
+    URights* got = nullptr;
+    if (nfiles) *nfiles = 0;
+    if (trunc) *trunc = false;
     int64_t r;
     {
         sched::MutexGuard g(g_ulock);
+        URights** gp = files ? &got : nullptr;
         if (s->type == MOS_SOCK_STREAM) {
-            r = stream_recv(s, out, n, nb, peek);
+            r = stream_recv(s, out, n, nb, peek, gp);
             if (s->peer) from = s->peer->name;
         } else {
-            r = dgram_recv(s, out, n, nb, peek, &from);
+            r = dgram_recv(s, out, n, nb, peek, &from, gp, trunc);
         }
+    }
+    reap();
+    if (got) { // the caller installs the files (it owns these references now)
+        for (int i = 0; i < got->n; i++) files[i] = got->f[i];
+        *nfiles = got->n;
+        mm::kfree(got);
     }
     if (r >= 0 && uaddr) {
         int e = write_uaddr(uaddr, ulen, from);
         if (e) return e;
     }
     return r;
+}
+
+int64_t unix_recvfrom(fs::File* f, uint8_t* out, size_t n, uint64_t flags, uint64_t uaddr, uint64_t ulen) {
+    return unix_recvmsg(f, out, n, flags, uaddr, ulen, nullptr, nullptr, nullptr);
 }
 
 int64_t unix_shutdown(fs::File* f, uint64_t how) {

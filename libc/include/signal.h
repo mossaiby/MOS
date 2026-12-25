@@ -83,6 +83,11 @@ typedef struct {
     size_t ss_size;
 } stack_t;
 
+#define SS_ONSTACK  MOS_SS_ONSTACK
+#define SS_DISABLE  MOS_SS_DISABLE
+#define MINSIGSTKSZ MOS_MINSIGSTKSZ
+#define SIGSTKSZ    MOS_SIGSTKSZ
+
 typedef mos_ucontext ucontext_t;
 
 struct sigaction {
@@ -101,6 +106,7 @@ int raise(int sig);
 sighandler_t signal(int sig, sighandler_t handler);
 int sigaction(int sig, const struct sigaction* act, struct sigaction* old);
 int sigprocmask(int how, const sigset_t* set, sigset_t* old);
+int sigaltstack(const stack_t* ss, stack_t* old);
 int pthread_sigmask(int how, const sigset_t* set, sigset_t* old);
 int sigpending(sigset_t* set);
 int sigsuspend(const sigset_t* mask);

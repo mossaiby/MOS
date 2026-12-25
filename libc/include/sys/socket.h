@@ -2,6 +2,7 @@
 #define _SYS_SOCKET_H
 #include <sys/types.h>
 #include <mos/net.h>
+#include <sys/uio.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -30,6 +31,9 @@ struct sockaddr {
 #define MSG_DONTWAIT MOS_MSG_DONTWAIT
 #define MSG_PEEK MOS_MSG_PEEK
 #define MSG_NOSIGNAL MOS_MSG_NOSIGNAL
+#define MSG_CTRUNC MOS_MSG_CTRUNC
+#define MSG_TRUNC MOS_MSG_TRUNC
+#define MSG_CMSG_CLOEXEC MOS_MSG_CMSG_CLOEXEC
 /* large enough for any address family MOS supports */
 struct sockaddr_storage {
     sa_family_t ss_family;
@@ -38,6 +42,39 @@ struct sockaddr_storage {
 #define SOL_SOCKET 1
 #define SO_REUSEADDR 2
 #define SO_RCVTIMEO 20
+#define SCM_RIGHTS MOS_SCM_RIGHTS
+
+struct msghdr {
+    void* msg_name;
+    socklen_t msg_namelen;
+    struct iovec* msg_iov;
+    size_t msg_iovlen;
+    void* msg_control;
+    size_t msg_controllen;
+    int msg_flags;
+};
+
+struct cmsghdr {
+    size_t cmsg_len;     /* header and data, unpadded */
+    int cmsg_level;
+    int cmsg_type;
+};
+
+#define CMSG_ALIGN(n) (((size_t)(n) + sizeof(size_t) - 1) & ~(sizeof(size_t) - 1))
+#define CMSG_SPACE(n) (CMSG_ALIGN(sizeof(struct cmsghdr)) + CMSG_ALIGN(n))
+#define CMSG_LEN(n) (CMSG_ALIGN(sizeof(struct cmsghdr)) + (n))
+#define CMSG_DATA(c) ((unsigned char*)(c) + CMSG_ALIGN(sizeof(struct cmsghdr)))
+#define CMSG_FIRSTHDR(m) \
+    ((m)->msg_controllen >= sizeof(struct cmsghdr) ? (struct cmsghdr*)(m)->msg_control : (struct cmsghdr*)0)
+#define CMSG_NXTHDR(m, c) __cmsg_nxthdr((m), (c))
+static inline struct cmsghdr* __cmsg_nxthdr(struct msghdr* m, struct cmsghdr* c) {
+    unsigned char* end = (unsigned char*)m->msg_control + m->msg_controllen;
+    if (c->cmsg_len < sizeof(struct cmsghdr)) return (struct cmsghdr*)0;
+    unsigned char* n = (unsigned char*)c + CMSG_ALIGN(c->cmsg_len);
+    if (n + sizeof(struct cmsghdr) > end || n + CMSG_ALIGN(((struct cmsghdr*)n)->cmsg_len) > end)
+        return (struct cmsghdr*)0;
+    return (struct cmsghdr*)n;
+}
 int socket(int domain, int type, int protocol);
 int bind(int fd, const struct sockaddr* addr, socklen_t len);
 int connect(int fd, const struct sockaddr* addr, socklen_t len);
@@ -51,6 +88,8 @@ ssize_t recv(int fd, void* buf, size_t len, int flags);
 ssize_t sendto(int fd, const void* buf, size_t len, int flags, const struct sockaddr* addr, socklen_t alen);
 ssize_t recvfrom(int fd, void* buf, size_t len, int flags, struct sockaddr* addr, socklen_t* alen);
 int shutdown(int fd, int how);
+ssize_t sendmsg(int fd, const struct msghdr* msg, int flags);
+ssize_t recvmsg(int fd, struct msghdr* msg, int flags);
 int setsockopt(int fd, int level, int opt, const void* val, socklen_t len);
 /* MOS extension: recvfrom with a timeout in milliseconds (UDP), 0 = forever */
 ssize_t mos_recvfrom_timeout(int fd, void* buf, size_t len, struct sockaddr* addr, unsigned timeout_ms);

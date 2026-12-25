@@ -222,6 +222,9 @@ static int64_t sys_execve(uint64_t upath, uint64_t uargv, uint64_t uenvp, uint64
 static int64_t sys_sigaction(uint64_t sig, uint64_t act, uint64_t old, uint64_t, uint64_t, uint64_t) {
     return proc::sys_sigaction((int)sig, act, old);
 }
+static int64_t sys_sigaltstack(uint64_t unew, uint64_t uold, uint64_t, uint64_t, uint64_t, uint64_t) {
+    return proc::sys_sigaltstack(sched::current()->uframe, unew, uold);
+}
 static int64_t sys_sigprocmask(uint64_t how, uint64_t set, uint64_t old, uint64_t, uint64_t, uint64_t) {
     return proc::sys_sigprocmask((int)how, set, old);
 }
@@ -649,6 +652,7 @@ void register_process_syscalls() {
     register_syscall(SYS_EXECVE, sys_execve);
     register_syscall(SYS_SIGACTION, sys_sigaction);
     register_syscall(SYS_SIGPROCMASK, sys_sigprocmask);
+    register_syscall(SYS_SIGALTSTACK, sys_sigaltstack);
     register_syscall(SYS_SIGPENDING, sys_sigpending);
     register_syscall(SYS_SIGSUSPEND, sys_sigsuspend);
     register_syscall(SYS_SIGRETURN, sys_sigreturn);

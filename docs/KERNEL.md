@@ -173,7 +173,13 @@ a stopped child (WUNTRACED) and 0xffff for a continued one (WCONTINUED).
   state and the action's mask plus the signal blocked (unless SA_NODEFER).
   The libc restorer issues `SYS_SIGRETURN`, which validates and restores the
   context (canonical rip/rsp, user selectors, sanitised RFLAGS and MXCSR).
-- Not implemented: `sigaltstack`, real-time signals, ITIMER_VIRTUAL/ITIMER_PROF.
+- Alternate signal stack: `sigaltstack` (at least `MINSIGSTKSZ` = 2048 bytes, within the
+  user half) is per thread, inherited by `fork` and cleared by `exec`. A handler installed with
+  `SA_ONSTACK` gets its frame at the top of that stack unless the thread is already running on
+  it (nested signals continue below the current stack pointer), so a stack-overflow SIGSEGV can
+  still be handled. Changing the stack while on it gives `EPERM`; `ss_flags` reports `SS_ONSTACK`
+  or `SS_DISABLE`.
+- Not implemented: real-time signals, ITIMER_VIRTUAL/ITIMER_PROF.
 
 ### Job control and timers (`kernel/proc/jobs.cpp`, `kernel/drivers/console.cpp`)
 

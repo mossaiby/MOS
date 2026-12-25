@@ -73,7 +73,7 @@ programs, headers and ABI are the same on every architecture.
 to start a program; `fork` + `exec*` work as on POSIX systems. `abort()` raises
 SIGABRT.
 
-**Not supported**: `sigaltstack`, locales, wide characters, `long double` printf,
+**Not supported**: locales, wide characters, `long double` printf,
 dynamic linking.
 
 ## MOS libc++ (`libcpp/`)

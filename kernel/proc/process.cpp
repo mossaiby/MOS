@@ -450,6 +450,8 @@ int fork(arch::InterruptFrame* frame) {
         return -MOS_ENOMEM;
     }
     ct->sig_blocked = t->sig_blocked;
+    ct->altstack_base = t->altstack_base;   // the copied address space has the same stack
+    ct->altstack_size = t->altstack_size;
     f = sched::lock();
     c->pid = g_next_pid++;
     c->pgid = p->pgid;
@@ -506,6 +508,7 @@ int exec(const char* path, const char* const* argv, const char* const* envp, arc
     f = sched::lock();
     for (int s = 1; s < MOS_NSIG; s++) // caught signals revert to the default, ignored stay ignored
         if (p->sigact[s].handler > MOS_SIG_IGN) memset(&p->sigact[s], 0, sizeof(mos_sigaction));
+    sched::current()->altstack_size = 0;   // the old image's alternate stack is gone
     sched::unlock(f);
     arch::frame_init_user(frame, info.entry, rsp, 0);
     arch::tls_write(0);

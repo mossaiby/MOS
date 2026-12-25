@@ -8,7 +8,7 @@ syscalls (net/socket.cpp): sockets are File objects; SYS_NET_INFO / NET_CONFIG /
 TCP (tcp.cpp)   UDP (udp.cpp)   ICMP   DHCP client (dhcp.cpp)   ICMPv6, NDP, SLAAC (ipv6.cpp)
 IPv4 (routing: local subnet or default gateway; no fragmentation)   IPv6 (link-local + one SLAAC address)
 ARP (cache, request retries, per-entry queue of pending packets)    neighbour cache
-Ethernet  ← net::NetIf ← e1000, e1000e, virtio-net drivers
+Ethernet  ← net::NetIf ← e1000, e1000e, virtio-net drivers;  lo (loopback, no driver)
 Unix domain sockets (unix.cpp) live beside the stack and never touch a NIC.
 ```
 
@@ -16,6 +16,16 @@ Concurrency: one sleeping mutex (`net::g_lock`) protects all protocol state.
 The NIC interrupt only copies frames into a receive queue; the `net` kernel
 thread processes them and runs timers every 50 ms. Blocking socket calls wait
 on per-socket condition variables tied to the mutex.
+
+## Loopback
+
+`lo` is always present, also on machines without a network card (the `net` thread
+starts anyway and logs "no network interface (loopback only)"). `127.0.0.1` and the
+machine's own addresses route to it: `ip_send` hands the packet to `lo`, whose transmit
+feeds it straight back into the receive path, so UDP, TCP and ICMP echo between local
+sockets take the same code as remote traffic. A socket that sends to a local address
+without a bound address gets 127.0.0.1 (or the interface address it targeted) as its
+source.
 
 ## TCP
 
@@ -71,14 +81,31 @@ has gone gives `EPIPE` and SIGPIPE (unless `MSG_NOSIGNAL`). Path names (made abs
 against the working directory) and Linux-style abstract names (leading NUL byte) are
 kept in a kernel table, not in the file system: no socket file appears, permissions
 are not checked, and a name is released when its socket closes, so a server can bind
-the same path again at once. Not implemented: passing descriptors or credentials
-(`SCM_RIGHTS`, `SO_PEERCRED`), `SOCK_SEQPACKET`, `accept4` flags.
+the same path again at once.
+
+`sendmsg`/`recvmsg` gather and scatter up to 64 buffers on every socket type (an
+address in `msg_name` works on UDP and Unix datagram sockets). On Unix sockets a
+`SOL_SOCKET`/`SCM_RIGHTS` control message passes up to 16 descriptors per message
+(more: `ETOOMANYREFS`; a bad one: `EBADF`; any other socket type: `EINVAL`). The
+sender's open files travel with the data: on a stream socket they attach to the first
+byte of the message and a read never crosses into the next message that carries
+descriptors, so they arrive with exactly the bytes they were sent with. The receiver
+gets new descriptors (close-on-exec with `MSG_CMSG_CLOEXEC`); without room in
+`msg_control` the extras are closed and `MSG_CTRUNC` is set, and a plain `read`/`recv`
+closes them all. Descriptors still queued when a socket closes are closed with it.
+There is no garbage collector: a socket sent over itself, or a cycle of sockets only
+reachable through each other's queues, stays allocated until reboot.
+
+Not implemented: passing credentials (`SO_PEERCRED`, `SCM_CREDENTIALS`),
+`SOCK_SEQPACKET`, `accept4` flags.
 
 ## Socket ABI
 
 `include/mos/net.h`: BSD-compatible `sockaddr_in` (network byte order) and
 `sockaddr_un`, `AF_INET`, `AF_UNIX`, `SOCK_STREAM`, `SOCK_DGRAM`, `SOCK_NONBLOCK`,
-`MSG_DONTWAIT`, `MSG_PEEK`, `MSG_NOSIGNAL`. `bind`, `connect` and `sendto` pass the
+`MSG_DONTWAIT`, `MSG_PEEK`, `MSG_NOSIGNAL`, `MSG_TRUNC`, `MSG_CTRUNC`, `MSG_CMSG_CLOEXEC`;
+`mos_msghdr`/`mos_cmsghdr`/`mos_iovec` match the Linux x86-64 and AArch64 layouts of
+`struct msghdr`, `struct cmsghdr` and `struct iovec` (`CMSG_*` macros in `<sys/socket.h>`). `bind`, `connect` and `sendto` pass the
 address length; `accept` and `recvfrom` honour the caller's address capacity. Sockets are file descriptors: `read`/`write`/`close` work.
 
 ## Utilities and examples
@@ -93,10 +120,11 @@ responder on the host and drives MOS through its shell: DHCP lease, ping to
 the gateway, DNS lookup, TCP and UDP exchanges, a byte-identical bulk TCP
 transfer of `/bin/sh`, the SDK examples, and an inbound connection from the
 host to `nc -l 7 -e` through a QEMU port forward, then `ping6` to the router's
-host. `ptest` covers Unix sockets, epoll, IPv6 address text forms, the link-local
+host. `ptest` covers loopback ICMP/UDP/TCP (on every platform, NIC or not), Unix sockets,
+`SCM_RIGHTS` and `sendmsg`/`recvmsg`, epoll, IPv6 address text forms, the link-local
 and SLAAC addresses and ICMPv6 echo on every boot with a NIC.
 
 ## Limitations / plans
 
-Loopback interface, IPv6 sockets (UDP/TCP over IPv6), IP fragmentation,
+IPv6 sockets (UDP/TCP over IPv6, `::1`), IP fragmentation,
 multiple interfaces/routes.

@@ -22,6 +22,9 @@ int dup(int fd);
 int dup2(int oldfd, int newfd);
 int pipe(int fds[2]);
 int pipe2(int fds[2], int flags);          /* O_CLOEXEC, O_NONBLOCK */
+int fsync(int fd);
+int fdatasync(int fd);
+void sync(void);
 int unlink(const char* path);
 int rmdir(const char* path);
 int chdir(const char* path);

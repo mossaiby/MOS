@@ -18,6 +18,7 @@ struct FileOps {
     int (*ioctl)(File* f, uint64_t req, uint64_t arg);
     void (*close)(File* f);                                  // last reference dropped
     uint32_t (*poll)(File* f);                               // ready MOS_POLL* bits; null: always ready
+    int (*fsync)(File* f, bool datasync);                    // make written data durable; null: nothing cached
 };
 
 struct File {
