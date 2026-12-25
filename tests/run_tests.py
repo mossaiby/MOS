@@ -887,6 +887,10 @@ def run_shell_session(plat, results):
         ("cat $(echo /proc/version /proc/version) | grep -c MOS", "\n2\n"),
         ("false && echo $(echo X > /tmp/gs/sk); cat /tmp/gs/sk", "No such file"),
         ("echo $(echo", "syntax error"),
+        # the desktop clipboard, held by the compositor (clip uses libmosgui like the GUI apps)
+        ("echo one > /tmp/c1; echo two three >> /tmp/c1; clip < /tmp/c1; echo \"[$(clip -o)]\"", "[one\ntwo three]\n"),
+        ("echo piped | clip; clip -o | grep -c piped", "\n1\n"),
+        ("clip -c; echo \"<$(clip -o)>\"", "\n<>\n"),
         # job control: ^Z stops the foreground job; jobs, bg, fg, kill %N, wait
         ("sleep 300", "Stopped", (b"\x1a", 1.0)),
         ("echo status=$?; ps | grep sleep", "stopped"),

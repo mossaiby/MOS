@@ -140,6 +140,9 @@ This list is kept up to date as features land; limitations and plans are in
   Netpbm, all written for MOS.
 - Applications: terminal, file manager, text editor, image viewer (can set the wallpaper),
   system information, graphics demo.
+- A shared clipboard: copy and paste text between the terminal (mouse selection), the
+  editor and the file manager's fields, copy and paste files in the file manager, and
+  `clip` to use it from the shell.
 
 **Shell and tools**
 - `/bin/sh` with history, pipes, redirection, `&&` and `||` lists, wildcards (`*`, `?`,

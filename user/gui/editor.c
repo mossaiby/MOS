@@ -469,6 +469,10 @@ static void prompt_key(const mos_event* e) {
         }
         return;
     }
+    if (((e->mods & MOS_MOD_CTRL) && (e->key | 32) == 'v') || ((e->mods & MOS_MOD_SHIFT) && e->key == MOS_KEY_INSERT)) {
+        mgui_clipboard_paste_line(g_ptext, sizeof g_ptext);
+        return;
+    }
     size_t n = strlen(g_ptext);
     if (e->key == MOS_KEY_BACKSPACE) {
         g_ptext[u8_prev(g_ptext, (int)n)] = 0;

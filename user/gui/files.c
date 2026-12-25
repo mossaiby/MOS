@@ -758,6 +758,10 @@ static void input_key(const mos_event* ev) {
     if (ev->key == MOS_KEY_ESC) { g_input = IN_NONE; snprintf(g_status, sizeof g_status, "cancelled"); return; }
     if (ev->key == MOS_KEY_ENTER) { finish_input(); return; }
     if (g_input == IN_DELETE) return;
+    if (((ev->mods & MOS_MOD_CTRL) && (ev->key | 32) == 'v') || ((ev->mods & MOS_MOD_SHIFT) && ev->key == MOS_KEY_INSERT)) {
+        g_tlen += mgui_clipboard_paste_line(g_text, sizeof g_text);
+        return;
+    }
     if (ev->key == MOS_KEY_BACKSPACE) {
         while (g_tlen > 0 && (g_text[g_tlen - 1] & 0xC0) == 0x80) g_tlen--;
         if (g_tlen > 0) g_tlen--;

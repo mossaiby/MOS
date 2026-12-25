@@ -182,9 +182,12 @@ static void launch(const char* cmdline) {
     }
 }
 
-/* Log out: end the session's programs; init then shows the login screen again. */
+/* Log out: end the session's programs; init then shows the login screen again. The
+ * compositor (and its clipboard) outlives the session, so empty the clipboard: the next
+ * user must not read what this one copied. */
 static void logout(void) {
     for (int i = 0; i < g_nchildren; i++) kill(g_children[i], SIGTERM);
+    mgui_clipboard_set("", 0, MOS_CLIP_TEXT);
     exit(0);
 }
 

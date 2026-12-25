@@ -154,6 +154,26 @@ char* mgui_clipboard_get(size_t* len, int* kind) {
     return out;
 }
 
+int mgui_clipboard_paste_line(char* buf, size_t cap) {
+    size_t n, len = strlen(buf);
+    int kind;
+    char* t = mgui_clipboard_get(&n, &kind);
+    if (!t) return 0;
+    size_t start = len;
+    for (size_t i = 0; i < n && t[i] != '\n' && t[i] != '\r'; i++) {
+        unsigned char c = (unsigned char)t[i];
+        if (c < 32 || c == 127) continue;
+        size_t seq = c < 0x80 ? 1 : c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 1;
+        if (i + seq > n || len + seq >= cap) break;
+        memcpy(buf + len, t + i, seq);
+        len += seq;
+        i += seq - 1;
+    }
+    buf[len] = 0;
+    free(t);
+    return (int)(len - start);
+}
+
 /* A surface: shared memory granted to the compositor (pixels, then the lock word). */
 static uint32_t* new_surface(int w, int h, int* shm_out) {
     int shm = mos_shm_create((unsigned long)MOS_SURFACE_SIZE(w, h));

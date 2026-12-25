@@ -52,6 +52,10 @@ int mgui_activate(int wid, int action);
  * or NULL on error. */
 int mgui_clipboard_set(const char* data, size_t len, int kind);
 char* mgui_clipboard_get(size_t* len, int* kind);
+/* paste into a one-line text field: appends the first line of the clipboard text to the
+ * NUL-terminated buf (cap bytes in all), without control characters or a cut UTF-8 sequence.
+ * Returns the number of bytes added, 0 when there is nothing to paste. */
+int mgui_clipboard_paste_line(char* buf, size_t cap);
 
 /* drawing */
 mgui_canvas mgui_canvas_of(mgui_window* win);

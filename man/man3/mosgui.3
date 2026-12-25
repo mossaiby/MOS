@@ -2,7 +2,8 @@ NAME
        mosgui, libmosgui, mgui_create, mgui_destroy, mgui_resize, mgui_move,
        mgui_present, mgui_present_rect, mgui_set_title, mgui_next_event,
        mgui_screen, mgui_window_list, mgui_activate, mgui_clipboard_set,
-       mgui_clipboard_get, mgui_canvas_of, mgui_canvas_sub, mgui_clear,
+       mgui_clipboard_get, mgui_clipboard_paste_line, mgui_canvas_of,
+       mgui_canvas_sub, mgui_clear,
        mgui_pixel, mgui_fill_rect, mgui_rect, mgui_line, mgui_circle,
        mgui_fill_circle, mgui_gradient, mgui_blit, mgui_scroll, mgui_text,
        mgui_text_bg, mgui_char, mgui_font_open, mgui_font_ui,
@@ -71,6 +72,10 @@ DESCRIPTION
        char* mgui_clipboard_get(size_t* len, int* kind);
               kind MOS_CLIP_TEXT (UTF-8) or MOS_CLIP_FILES (paths, one
               per line); get returns a malloc'd copy.
+       int mgui_clipboard_paste_line(char* buf, size_t cap);
+              for one-line text fields: appends the clipboard's first
+              line to the string in buf (cap bytes in all), dropping
+              control characters; returns the bytes added.
        int mgui_set_wallpaper(const char* path, const char* mode);
               mode fill, fit, stretch, center or tile.
 

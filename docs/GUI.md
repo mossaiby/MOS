@@ -65,6 +65,12 @@ kernel lost ~1000 lines of GUI code, and the IPC primitives are reusable.
 | `PRESENT(wid, rect)`, `TITLE`, `MOVE`, `DESTROY`, `ACTIVATE` | — |
 | `LIST(seq)` | one or more `LIST(seq, entries, more)` |
 | `SCREEN(seq)` | `SCREEN(seq, info)` |
+| `CLIP_SET(seq, shm, length, kind)` | `CLIP(seq, result)`: the compositor keeps a copy |
+| `CLIP_GET(seq)` | `CLIP(seq, shm granted to the client, length, kind)` |
+
+The clipboard holds text (`MOS_CLIP_TEXT`) or file paths, one per line
+(`MOS_CLIP_FILES`), up to 4 MiB. Any client may read and set it; the desktop
+empties it at logout, since the compositor outlives sessions.
 
 Events (`SMSG_EVENT` carrying a `mos_event`) go to the owner's port: keys with
 translated characters and modifiers, mouse move/down/up/wheel in client
@@ -120,12 +126,13 @@ clients wait (up to 5 s) for the compositor's port to appear.
 
 | Program | Description |
 |---|---|
-| terminal | VT100-subset emulator on a pseudo-terminal running `/bin/sh`; scrollback (wheel, PgUp/PgDn), resizable |
+| terminal | VT100-subset emulator on a pseudo-terminal running `/bin/sh`; scrollback (wheel, PgUp/PgDn), resizable; drag to select, Ctrl+Shift+C copy, Ctrl+Shift+V paste |
 | files | file manager: navigate, open in editor or viewer, run programs from /bin, new folder, delete |
 | editor | text editor: load/save (Ctrl+S), cursor keys, line numbers, mouse positioning |
 | viewer | image viewer: scales to the window, previous/next image in the folder (arrow keys), **Set as background** with a fill/fit/stretch/center/tile mode |
 | sysinfo | OS/CPU/memory/process information, refreshed every second |
 | demo | animated plasma + bouncing balls (click adds balls, 1–3 switch effects) |
+| clip | the clipboard from the shell: `clip` copies stdin, `clip -o` prints it, `clip -c` empties it |
 
 UI text (titles, menus, labels, file names) uses TrueType; the terminal, the
 editor and tables use the 8×16 bitmap font for their character grid.

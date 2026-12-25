@@ -1,4 +1,6 @@
-/* MOS terminal: runs a shell on a pseudo-terminal and renders its output (VT100 subset). */
+/* MOS terminal: runs a shell on a pseudo-terminal and renders its output (VT100 subset).
+ * Drag with the left button to select text (also in the scrollback); Ctrl+Shift+C or
+ * Ctrl+Insert copies it, Ctrl+Shift+V or Shift+Insert pastes the clipboard. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,6 +38,38 @@ static int g_cw = 8, g_ch = 16;
 static const uint32_t k_pal[16] = {0x1A1A1A, 0xE05050, 0x50C878, 0xE0D050, 0x5090E0, 0xC070D0, 0x40C8D8, 0xD8D8D8,
                                    0x707070, 0xFF7070, 0x70F098, 0xFFF070, 0x70B0FF, 0xE090F0, 0x60E8F8, 0xFFFFFF};
 #define BG 0x101418
+#define SEL_BG 0x31507A
+
+/* Selection, in absolute lines: line L is g_hist[L % HIST] for L < g_hist_n, else
+ * g_screen[L - g_hist_n]. Scrolling keeps a line's number, so a selection stays on its text. */
+static int g_sel, g_sel_drag;           /* a selection exists / the button is down */
+static int g_sa_l, g_sa_c, g_se_l, g_se_c; /* anchor and moving end (line, column) */
+
+static cell* line_at(int l) {
+    if (l < 0 || l < g_hist_n - HIST) return 0;
+    if (l < g_hist_n) return g_hist[l % HIST];
+    if (l - g_hist_n < g_rows) return g_screen[l - g_hist_n];
+    return 0;
+}
+
+/* the selection's start and end, in order; the end column is inclusive */
+static void sel_range(int* l0, int* c0, int* l1, int* c1) {
+    if (g_sa_l < g_se_l || (g_sa_l == g_se_l && g_sa_c <= g_se_c)) {
+        *l0 = g_sa_l; *c0 = g_sa_c; *l1 = g_se_l; *c1 = g_se_c;
+    } else {
+        *l0 = g_se_l; *c0 = g_se_c; *l1 = g_sa_l; *c1 = g_sa_c;
+    }
+}
+
+static int selected(int l, int col) {
+    if (!g_sel) return 0;
+    int l0, c0, l1, c1;
+    sel_range(&l0, &c0, &l1, &c1);
+    if (l < l0 || l > l1) return 0;
+    if (l == l0 && col < c0) return 0;
+    if (l == l1 && col > c1) return 0;
+    return 1;
+}
 
 static void clear_row(cell* r) {
     for (int i = 0; i < MAXC; i++) { r[i].ch = ' '; r[i].fg = 7; }
@@ -126,18 +160,14 @@ static void render(void) {
     int hist_rows = g_scroll < g_hist_n ? g_scroll : g_hist_n;
     for (int r = 0; r < g_rows; r++) {
         int src = r - hist_rows; /* negative: from history */
-        cell* row;
-        if (src < 0) {
-            int h = g_hist_n + src;
-            if (h < 0 || h < g_hist_n - HIST) continue;
-            row = g_hist[h % HIST];
-        } else {
-            row = g_screen[src];
-        }
+        int l = g_hist_n + src;
+        cell* row = line_at(l);
+        if (!row) continue;
         for (int col = 0; col < g_cols; col++) {
             unsigned char ch = row[col].ch;
-            if (ch == ' ') continue;
             int x = PAD + col * g_cw, y = PAD + r * g_ch;
+            if (selected(l, col)) mgui_fill_rect(&c, x, y, g_cw, g_ch, SEL_BG);
+            if (ch == ' ') continue;
             uint32_t fg = k_pal[row[col].fg & 15];
             if (g_font && ch < 128) {
                 char s[2] = {(char)ch, 0};
@@ -192,8 +222,69 @@ static void paste(void) {
     if (g_scroll) { g_scroll = 0; g_dirty = 1; }
 }
 
+/* the absolute line and column under a mouse position */
+static void cell_at(int x, int y, int* l, int* col) {
+    int r = (y - PAD) / g_ch, c = (x - PAD) / g_cw;
+    if (y < PAD) r = 0;
+    if (x < PAD) c = 0;
+    if (r >= g_rows) r = g_rows - 1;
+    if (c >= g_cols) c = g_cols - 1;
+    int hist_rows = g_scroll < g_hist_n ? g_scroll : g_hist_n;
+    *l = g_hist_n - hist_rows + r;
+    *col = c;
+}
+
+static void mouse(const mos_event* e) {
+    int l, col;
+    cell_at(e->x, e->y, &l, &col);
+    if (e->type == MOS_EV_MOUSE_DOWN && (e->button & MOS_BTN_LEFT)) {
+        g_sel = 0;
+        g_sel_drag = 1;
+        g_sa_l = g_se_l = l;
+        g_sa_c = g_se_c = col;
+        g_dirty = 1;
+    } else if (e->type == MOS_EV_MOUSE_MOVE && g_sel_drag) {
+        if (!(e->button & MOS_BTN_LEFT)) { g_sel_drag = 0; return; }
+        if (l != g_se_l || col != g_se_c) {
+            g_se_l = l;
+            g_se_c = col;
+            g_sel = 1; /* a click alone selects nothing */
+            g_dirty = 1;
+        }
+    } else if (e->type == MOS_EV_MOUSE_UP) {
+        g_sel_drag = 0;
+    }
+}
+
+/* Ctrl+Shift+C (or Ctrl+Insert): the selected text to the clipboard, rows ending in newlines,
+ * trailing blanks dropped */
+static void copy(void) {
+    if (!g_sel) return;
+    int l0, c0, l1, c1;
+    sel_range(&l0, &c0, &l1, &c1);
+    size_t cap = (size_t)(l1 - l0 + 1) * (MAXC + 1) + 1, n = 0;
+    char* t = malloc(cap);
+    if (!t) return;
+    for (int l = l0; l <= l1; l++) {
+        cell* row = line_at(l);
+        int a = l == l0 ? c0 : 0, b = l == l1 ? c1 : g_cols - 1;
+        size_t start = n;
+        if (row)
+            for (int c = a; c <= b; c++) t[n++] = (char)row[c].ch;
+        while (n > start && t[n - 1] == ' ') n--;
+        if (l < l1) t[n++] = '\n';
+    }
+    mgui_clipboard_set(t, n, MOS_CLIP_TEXT);
+    free(t);
+}
+
 static void key(const mos_event* e) {
     char ch = (char)e->ch;
+    if (((e->mods & (MOS_MOD_CTRL | MOS_MOD_SHIFT)) == (MOS_MOD_CTRL | MOS_MOD_SHIFT) && (e->key | 32) == 'c') ||
+        ((e->mods & MOS_MOD_CTRL) && !(e->mods & MOS_MOD_SHIFT) && e->key == MOS_KEY_INSERT)) {
+        copy();
+        return;
+    }
     if (((e->mods & (MOS_MOD_CTRL | MOS_MOD_SHIFT)) == (MOS_MOD_CTRL | MOS_MOD_SHIFT) && (e->key | 32) == 'v') ||
         ((e->mods & MOS_MOD_SHIFT) && e->key == MOS_KEY_INSERT)) {
         paste();
@@ -208,6 +299,7 @@ static void key(const mos_event* e) {
     case MOS_KEY_PGDN: g_scroll -= g_rows / 2; if (g_scroll < 0) g_scroll = 0; g_dirty = 1; return;
     }
     if (!ch) return;
+    if (g_sel) { g_sel = 0; g_dirty = 1; }
     if (ch == '\n') ch = '\r';
     if (ch == 8) ch = 127;
     if (g_scroll) { g_scroll = 0; g_dirty = 1; }
@@ -258,6 +350,7 @@ int main(int argc, char** argv) {
         if (r > 0) {
             switch (ev.type) {
             case MOS_EV_KEY_DOWN: key(&ev); break;
+            case MOS_EV_MOUSE_DOWN: case MOS_EV_MOUSE_MOVE: case MOS_EV_MOUSE_UP: mouse(&ev); break;
             case MOS_EV_MOUSE_WHEEL:
                 g_scroll -= ev.wheel * 3;
                 if (g_scroll < 0) g_scroll = 0;
