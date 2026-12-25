@@ -28,7 +28,7 @@ documented limitations; **planned** = not implemented.
 | 18 Accounts and terminal size | `useradd` (`-m`, `-d`, `-s`, `-g`, `-G`, `-c`, `-u`; next free id from 1000; no password until `passwd`), `userdel` (`-r` removes the home directory; group memberships dropped), `groupadd` (`-g`), `groupdel` (not a primary group); `/etc/passwd`, `/etc/group` and `/etc/shadow` rewritten through a temporary file with their modes kept; the terminal window sets its pseudo-terminal's size and updates it on resize (SIGWINCH), so `stty size`, `edit` and `more` fit the window | done |
 | 19 Display drivers | a display layer in the kernel with mode setting: the Bochs/QEMU "dispi" interface (std VGA, bochs-display), virtio-gpu (2D resources, flushed updates, hardware cursor plane, the host's preferred size), mode changes for the firmware framebuffers on AArch64 (QEMU ramfb, the Raspberry Pi mailbox); `video=WxH` on the kernel command line; system calls for display information, mode setting, flushing and the cursor; the compositor flushes its damage, uses the hardware cursor and follows a mode change (windows, desktop, panel and wallpaper re-laid out); `display` to list and set modes | done on every platform |
 | 20 Compositor alpha blending | windows with per-pixel alpha (premultiplied ARGB, `MOS_WIN_ALPHA`) and a per-window opacity (`mgui_set_opacity`, decoration included), soft drop shadows under decorated windows, a translucent task bar; blending only where needed (opaque windows still hide what is below without drawing it) | done |
-| 21 Security 2 | login lock-out after repeated failures; per-file ACLs on MOSFS (`getfacl`, `setfacl`) | planned |
+| 21 Security 2 | login lock-out after repeated failures (`/etc/faillock.conf`: deny, unlock_time; `faillock` to list and reset; console and graphical login, `su`, `passwd`); POSIX-style ACLs on MOSFS (named users and groups with a mask, stored in one block per inode and checked by fsck; `getfacl`, `setfacl`, `ls -l` marks them) | done |
 | 22 Kernel 2 | per-CPU scheduler locks; position-independent kernel with KASLR | planned |
 | 23 Memory and storage 3 | coherent `MAP_SHARED` (one page cache shared by mappings and `read`/`write`); MOSFS read-ahead and extents | planned |
 | 24 Networking 4 | TCP selective acknowledgements (SACK) and window scaling | planned |
@@ -62,8 +62,8 @@ documented limitations; **planned** = not implemented.
 - Kernel: no swapping; no queued
   real-time signals; per-CPU run queues but one global
   scheduler lock; kernel stacks' virtual range is not recycled.
-- Security: Unix users/groups and file permissions (no ACLs, no capabilities, no
-  per-user quotas); default passwords must be changed; SMEP/SMAP when the CPU has
+- Security: Unix users/groups, file permissions and ACLs on MOSFS (no capabilities, no
+  per-user quotas; ACLs are not copied by `cp` and not supported on FAT/ext/NTFS); default passwords must be changed; SMEP/SMAP when the CPU has
   them; ASLR for stack, mmap and thread stacks but not for the (static) program image.
 - Storage: up to 8 requests in flight on virtio-blk and AHCI (NCQ), one per IDE channel; zero-copy DMA with bounce-buffer fallback; the MOSFS cache still issues its I/O synchronously from one thread at a time (no read-ahead); metadata journal with ordered data, 5 s write-back; `fsync` checkpoints the whole volume (no per-file flush).
 - GUI: user-space compositor with alpha blending but no blur; display drivers for QEMU's std VGA/bochs-display and virtio-gpu (2D only, no 3D acceleration) and the firmware framebuffers, no drivers for real GPUs (Intel, AMD, NVIDIA), one screen; TrueType without hinting/kerning; libmosgui single-threaded.
@@ -94,5 +94,5 @@ documented limitations; **planned** = not implemented.
 4. ~~Per-CPU run queues with load balancing; SMEP/SMAP; ASLR~~ done; next: per-CPU scheduler locks, PIE executables, KASLR.
 5. ~~User-space compositor with shared-memory surfaces; TrueType font rendering~~ done; ~~PAT write-combining~~ done; ~~clipboard~~ done; ~~alpha blending~~ done.
 6. ~~xHCI + hub support; UEFI loader producing the same `BootInfo`~~ done; ~~USB mass storage~~ done; next: USB hot-plug, EHCI, Secure Boot signing.
-7. ~~Login/user accounts and file permission enforcement~~ done; ~~`useradd`, `userdel`, `groupadd`, `groupdel`~~ done; next: lock-out after failures, per-file ACLs.
+7. ~~Login/user accounts and file permission enforcement~~ done; ~~`useradd`, `userdel`, `groupadd`, `groupdel`~~ done; ~~lock-out after failures, per-file ACLs~~ done.
 8. ~~Adapt a Linux driver (e1000e, 82574L) with a minimal compatibility layer~~ done; next: the ich8lan/I219 path, RTL8169.

@@ -1,0 +1,48 @@
+NAME
+       faillock, mos_faillock_config, mos_faillock_get,
+       mos_faillock_locked, mos_faillock_record, mos_faillock_reset -
+       lock-out after failed logins
+
+SYNOPSIS
+       #include <mos/faillock.h>
+       void mos_faillock_config(mos_faillock_conf* out);
+       int mos_faillock_get(const char* user, mos_faillock_state* out);
+       long mos_faillock_locked(const char* user);
+       void mos_faillock_record(const char* user, int success);
+       int mos_faillock_reset(const char* user);
+
+DESCRIPTION
+       Programs that check passwords (login, su, passwd and the
+       graphical login) call mos_faillock_locked before the check and
+       mos_faillock_record after it. They must run as root: the counts
+       live in /var/lib/faillock (mode 0700), one file per user holding
+       the number of consecutive failures and the time of the last one.
+
+       mos_faillock_config
+              Read /etc/faillock.conf into {deny, unlock_time,
+              even_deny_root}. Missing settings keep their defaults: 5,
+              60 seconds and 0.
+
+       mos_faillock_get
+              The failure count and time of the last failure of user
+              (0 and 0 when none are recorded). Returns 0, or -1 with
+              errno.
+
+       mos_faillock_locked
+              0 if user may try a password, otherwise the seconds left
+              (-1 when unlock_time is 0: locked until reset). Root is
+              never locked unless even_deny_root is set; deny = 0 never
+              locks.
+
+       mos_faillock_record
+              Count a failure (an expired lock starts a new count) or,
+              on success, clear the count.
+
+       mos_faillock_reset
+              Clear the count of user. Returns 0, or -1 with errno.
+
+FILES
+       /etc/faillock.conf, /var/lib/faillock/USER
+
+SEE ALSO
+       accounts(1), users(3), crypt(3)

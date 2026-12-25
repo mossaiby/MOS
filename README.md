@@ -104,6 +104,9 @@ This list is kept up to date as features land; limitations and plans are in
 - Users and groups: `/etc/passwd`, `/etc/group`, `/etc/shadow` (PBKDF2-HMAC-SHA256), Unix
   permissions with setuid/setgid and the sticky bit; `useradd`, `userdel`, `groupadd`,
   `groupdel`, `passwd`, `su`.
+- Access control lists on MOSFS (named users and groups, a mask; `getfacl`, `setfacl`,
+  `+` in `ls -l`) and lock-out after repeated failed logins (`/etc/faillock.conf`,
+  `faillock`) for the console, graphical login, `su` and `passwd`.
 - ACPI power-off, reboot and power button on x86.
 
 **Storage and file systems**

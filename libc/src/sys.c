@@ -255,6 +255,8 @@ int mos_display_get_info(mos_display_info* info) { return (int)R(mos_syscall1(SY
 int mos_display_set_mode(unsigned w, unsigned h, mos_map_info* info) { return (int)R(mos_syscall3(SYS_DISPLAY_SET_MODE, w, h, info)); }
 int mos_display_flush(const mos_rect* rects, int n) { return (int)R(mos_syscall2(SYS_DISPLAY_FLUSH, rects, n)); }
 int mos_display_cursor(int op, long a, long b, long c) { return (int)R(mos_syscall4(SYS_DISPLAY_CURSOR, op, a, b, c)); }
+int mos_acl_get(const char* path, mos_acl_entry* out, int max) { return (int)R(mos_syscall3(SYS_ACL_GET, path, out, max)); }
+int mos_acl_set(const char* path, const mos_acl_entry* e, int n) { return (int)R(mos_syscall3(SYS_ACL_SET, path, e, n)); }
 int mos_input_attach(int port) { return (int)R(mos_syscall1(SYS_INPUT_ATTACH, port)); }
 int mos_proc_watch(int port) { return (int)R(mos_syscall1(SYS_PROC_WATCH, port)); }
 int mos_set_affinity(int tid, unsigned long mask) { return (int)R(mos_syscall2(SYS_SET_AFFINITY, tid, mask)); }

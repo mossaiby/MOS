@@ -139,6 +139,9 @@
                                     sent MOS_KMSG_DISPLAY and 1 is returned */
 #define SYS_DISPLAY_FLUSH 127  /* (const mos_rect*, n): owner; show these changed areas */
 #define SYS_DISPLAY_CURSOR 128 /* (MOS_CURSOR_*, a, b, c): owner; hardware mouse pointer */
+#define SYS_ACL_GET       129  /* (path, mos_acl_entry* out, max): the access control list; entries,
+                                  -ERANGE if more than max, -EOPNOTSUPP off MOSFS */
+#define SYS_ACL_SET       130  /* (path, const mos_acl_entry*, n): owner or root; replaces the list */
 #define SYS_COUNT         136
 
 /* error codes (returned negated) */
@@ -469,6 +472,24 @@ typedef struct {
     uint32_t uid;        /* owner */
     uint32_t gid;        /* group */
 } mos_stat;
+
+/* Access control lists (SYS_ACL_GET/SET), POSIX.1e style. A full list has one USER_OBJ,
+ * GROUP_OBJ and OTHER entry; named USER and GROUP entries need a MASK, which limits them and
+ * the owning group, and which is the group part of the file's mode. SYS_ACL_GET returns the
+ * entries in the order of the tags below. */
+#define MOS_ACL_USER_OBJ  0x01
+#define MOS_ACL_USER      0x02
+#define MOS_ACL_GROUP_OBJ 0x04
+#define MOS_ACL_GROUP     0x08
+#define MOS_ACL_MASK      0x10
+#define MOS_ACL_OTHER     0x20
+#define MOS_ACL_NAMED_MAX 31     /* named USER + GROUP entries per file */
+#define MOS_ACL_MAX       (MOS_ACL_NAMED_MAX + 4)
+typedef struct {
+    uint16_t tag;        /* MOS_ACL_* */
+    uint16_t perm;       /* MOS_R_OK | MOS_W_OK | MOS_X_OK */
+    uint32_t id;         /* uid or gid of USER and GROUP entries */
+} mos_acl_entry;
 
 #define MOS_NGROUPS 16
 typedef struct {

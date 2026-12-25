@@ -31,9 +31,18 @@ Defined in `include/mos/mosfs.h`. Block size 4096.
 
 Inode: mode (type + rwx bits), links, uid/gid, size, m/c/a time, block count,
 12 direct + single + double + triple indirect pointers (max file size ≈ 4 TiB
-of addressing, limited to 32-bit block numbers), generation, reserved words.
+of addressing, limited to 32-bit block numbers), generation, the access control
+list block (0: none), reserved words.
 Directories are files of 64-byte entries (inode, type, name length, name ≤ 57
 bytes). Holes read as zeros; new blocks are zeroed on allocation.
+
+**Access control lists**: a file with named users or groups has one ACL block
+(journaled like other metadata and counted in the inode's block count): magic
+`ACL1`, a count and up to 32 entries {tag, perm, id}, holding the owning group's
+permissions followed by named users and named groups, each sorted by id. The
+owner, mask and other permissions stay in the mode bits (the group bits are the
+mask while named entries exist), so `chmod` changes the mask as on POSIX systems.
+The block is freed with the inode, and `mosfs_check` validates it.
 
 **Consistency**: `mosfs_check` verifies the layout and the journal header,
 recomputes the block and inode bitmaps from all reachable inodes (detecting
@@ -109,5 +118,6 @@ plus all programs and checks it. Opening an image replays its journal, so
 - File data is not journaled (ordered mode): an interrupted overwrite of existing
   file contents can leave a mix of old and new data in that file.
 - A file that is unlinked while open loses its blocks immediately.
-- Permissions are classic Unix mode bits (no ACLs); inode uid/gid are 16-bit.
+- Permissions are Unix mode bits plus ACLs on MOSFS (not on FAT/ext/NTFS; `cp` does not
+  copy them); inode uid/gid are 16-bit.
 - No hard-link creation call; `rename` across mounts returns `EXDEV`.

@@ -6,7 +6,7 @@ NAME
        mos_shm_create, mos_shm_map, mos_shm_unmap, mos_shm_grant,
        mos_shm_release, mos_fb_acquire, mos_input_attach, mos_proc_watch,
        mos_display_get_info, mos_display_set_mode, mos_display_flush,
-       mos_display_cursor,
+       mos_display_cursor, mos_acl_get, mos_acl_set,
        mos_set_affinity, mos_get_affinity, mos_get_affinity_mask,
        mos_futex_wait, mos_futex_wake, mos_mmap, mos_munmap, mos_ioctl,
        mos_readdir, mos_debug_log, mos_poweroff, mos_reboot, mos_klog,
@@ -144,6 +144,19 @@ DESCRIPTION
        int mos_readdir(int fd, mos_dirent* out, int max);
               Read directory entries {inode, type, name}; opendir(3)
               is the portable form.
+       int mos_acl_get(const char* path, mos_acl_entry* out, int max);
+              The access control list of path: entries {tag, perm, id}
+              with tags MOS_ACL_USER_OBJ, MOS_ACL_USER, MOS_ACL_GROUP_OBJ,
+              MOS_ACL_GROUP, MOS_ACL_MASK and MOS_ACL_OTHER, in that
+              order. Returns the count (3 when there are no named
+              entries), or -1 with ERANGE (more than max entries) or
+              EOPNOTSUPP (the file system has no lists; MOSFS has).
+       int mos_acl_set(const char* path, const mos_acl_entry* e, int n);
+              Replace the list (owner or root). It needs one USER_OBJ,
+              GROUP_OBJ and OTHER, at most one entry per named user or
+              group (up to MOS_ACL_NAMED_MAX), and a MASK when there are
+              named entries. The owner, mask (or owning group) and other
+              permissions become the file's mode bits. See setfacl(1).
 
    Network
        int mos_net_info(mos_netinfo* out);
@@ -160,4 +173,5 @@ DESCRIPTION
               Send an ICMP echo and wait for the reply.
 
 SEE ALSO
-       syscalls(2), process(3), pthread(3), socket(3), mosgui(3)
+       syscalls(2), process(3), pthread(3), socket(3), mosgui(3),
+       faillock(3), fileutils(1)

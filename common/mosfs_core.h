@@ -88,6 +88,10 @@ int mosfs_release(mosfs* fs, uint32_t ino);
 /* Free every orphan, e.g. left by a crash while files were open. Returns the count freed. */
 int mosfs_reclaim_orphans(mosfs* fs);
 /* Iterate a directory: *cookie starts at 0. Returns 1 with an entry, 0 at the end. */
+/* Access control list (mosfs.h): entries, 0 without one, or -errno. */
+int mosfs_acl_read(mosfs* fs, const mosfs_inode* in, mosfs_acl_entry* out, int max);
+/* Replace the list (n = 0 removes it) and the permission bits of the mode, in one transaction. */
+int mosfs_acl_write(mosfs* fs, uint32_t ino, uint16_t perm, const mosfs_acl_entry* e, int n);
 int mosfs_readdir(mosfs* fs, uint32_t dir_ino, uint32_t* cookie, mosfs_dirent* out);
 int mosfs_statfs_get(mosfs* fs, mosfs_statfs* out);
 /* Consistency check. report() receives one line per problem. Returns the problem count. */

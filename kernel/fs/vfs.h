@@ -22,6 +22,8 @@ struct FsOps {
     int (*chmod)(Mount* m, const char* rel, uint32_t mode);
     int (*chown)(Mount* m, const char* rel, uint32_t uid, uint32_t gid);   // ~0u keeps a value
     int (*access)(Mount* m, const char* rel, int want, bool real);         // MOS_R_OK|W_OK|X_OK
+    int (*acl_get)(Mount* m, const char* rel, mos_acl_entry* out, int max); // entries or -errno
+    int (*acl_set)(Mount* m, const char* rel, const mos_acl_entry* e, int n);
 };
 
 // Kernel-internal open flag: check execute instead of read permission (program loading).
@@ -52,6 +54,8 @@ int truncate(const char* path, uint64_t len);
 int chmod(const char* path, uint32_t mode);
 int chown(const char* path, uint32_t uid, uint32_t gid);
 int access(const char* path, int want, bool real); // permission check for the caller
+int acl_get(const char* path, mos_acl_entry* out, int max); // -EOPNOTSUPP without ACL support
+int acl_set(const char* path, const mos_acl_entry* e, int n);
 void sync_all();
 // Read an executable for loading: requires execute permission; returns its stat.
 int read_exec_file(const char* path, uint8_t** data, size_t* len, mos_stat* st);

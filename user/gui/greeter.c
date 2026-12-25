@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <mos/faillock.h>
 #include <pwd.h>
 #include <grp.h>
 #include <shadow.h>
@@ -65,12 +66,16 @@ static void wipe(char* s, size_t n) {
 
 static void try_login(void) {
     struct passwd* pw = getpwnam(g_user);
-    struct spwd* sp = pw ? getspnam(g_user) : 0;
+    long locked = pw ? mos_faillock_locked(g_user) : 0; /* refused even with the right password */
+    struct spwd* sp = pw && !locked ? getspnam(g_user) : 0;
     int ok = sp && mos_crypt_check(g_pass, sp->sp_pwdp);
+    if (pw && !locked) mos_faillock_record(g_user, ok);
     wipe(g_pass, sizeof g_pass);
     if (!ok) {
         mos_sleep_ms(800);
-        snprintf(g_msg, sizeof g_msg, "Wrong user name or password");
+        if (locked < 0) snprintf(g_msg, sizeof g_msg, "Account locked: too many failed logins");
+        else if (locked) snprintf(g_msg, sizeof g_msg, "Account locked; try again in %ld s", locked);
+        else snprintf(g_msg, sizeof g_msg, "Wrong user name or password");
         g_field = 1;
         draw_box();
         return;

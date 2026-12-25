@@ -1,6 +1,6 @@
 NAME
        accounts, login, su, passwd, id, whoami, useradd, userdel, groupadd,
-       groupdel - user accounts
+       groupdel, faillock - user accounts
 
 SYNOPSIS
        login
@@ -13,6 +13,7 @@ SYNOPSIS
        userdel [-r] NAME
        groupadd [-g GID] NAME
        groupdel NAME
+       faillock [--user USER] [--reset]
 
 DESCRIPTION
        One executable (/bin/accounts) installed under each name.
@@ -67,11 +68,31 @@ DESCRIPTION
        write each file through a temporary file (FILE.new) renamed over
        it, keeping its mode.
 
+       faillock
+              Show the failed-login count of every account that has one
+              (or of USER), and how long a locked account stays locked.
+              --reset clears the counts (of USER, or of everyone),
+              unlocking the accounts. Root only.
+
+   Lock-out
+       login, su, passwd and the graphical login count wrong passwords.
+       After deny consecutive failures (default 5) the account is locked
+       for unlock_time seconds (default 60) after the last one, and even
+       the right password is refused with "account USER is locked"; a
+       correct password before then clears the count. Root is never
+       locked unless even_deny_root is set. The settings are read from
+       /etc/faillock.conf, one "name = value" per line (deny = 0 turns
+       the lock-out off; unlock_time = 0 keeps accounts locked until
+       faillock --reset).
+
 FILES
        /etc/passwd    users: name:x:uid:gid:comment:home:shell
        /etc/group     groups: name:x:gid:member,member
        /etc/shadow    password hashes (PBKDF2-HMAC-SHA256, mode 0600)
        /etc/motd      message shown after login
+       /etc/faillock.conf   lock-out settings (deny, unlock_time,
+                      even_deny_root)
+       /var/lib/faillock/USER   failure count and time of the last one
 
 SEE ALSO
-       users(3), crypt(3), init(8)
+       users(3), crypt(3), faillock(3), init(8)

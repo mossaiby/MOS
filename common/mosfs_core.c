@@ -997,6 +997,67 @@ static int do_create(mosfs* fs, const char* path, uint16_t mode, uint32_t* out) 
 
 /* Drop one link of inode ino (its name is already gone). The last link frees it unless it
  * is open: then it stays as an orphan for mosfs_release(). */
+/* ---------------------------------------------------------------- access control lists */
+int mosfs_acl_read(mosfs* fs, const mosfs_inode* in, mosfs_acl_entry* out, int max) {
+    if (!in->acl) return 0;
+    if (in->acl < fs->sb.data_start || in->acl >= fs->sb.total_blocks) return -MOS_EIO;
+    mosfs_acl* a = (mosfs_acl*)balloc_buf(fs);
+    if (!a) return -MOS_ENOMEM;
+    int r = rd(fs, in->acl, a);
+    if (!r && (a->magic != MOSFS_ACL_MAGIC || a->count > MOSFS_ACL_MAX)) r = -MOS_EIO;
+    if (!r && (int)a->count > max) r = -MOS_ERANGE;
+    if (!r) {
+        memcpy(out, a->e, a->count * sizeof a->e[0]);
+        r = (int)a->count;
+    }
+    bfree_buf(fs, a);
+    return r;
+}
+
+static int free_acl(mosfs* fs, mosfs_inode* in) {
+    if (!in->acl) return 0;
+    int r = free_block(fs, in->acl);
+    in->acl = 0;
+    if (in->blocks) in->blocks--;
+    return r;
+}
+
+static int do_acl_write(mosfs* fs, uint32_t ino_n, uint16_t perm, const mosfs_acl_entry* e, int n) {
+    if (n < 0 || n > MOSFS_ACL_MAX) return -MOS_EINVAL;
+    mosfs_inode in;
+    int r = mosfs_read_inode(fs, ino_n, &in);
+    if (r) return r;
+    if (in.mode == 0) return -MOS_ENOENT;
+    if (n == 0) {
+        r = free_acl(fs, &in);
+    } else {
+        if (!in.acl) {
+            uint32_t b;
+            if ((r = alloc_block(fs, &b, ALLOC_DATA_NOZERO))) return r;
+            in.acl = b;
+            in.blocks++;
+        }
+        mosfs_acl* a = (mosfs_acl*)balloc_buf(fs);
+        if (!a) return -MOS_ENOMEM;
+        memset(a, 0, BS);
+        a->magic = MOSFS_ACL_MAGIC;
+        a->count = (uint32_t)n;
+        memcpy(a->e, e, (size_t)n * sizeof *e);
+        r = wr(fs, in.acl, a); /* metadata: journaled with the inode */
+        bfree_buf(fs, a);
+    }
+    if (r) return r;
+    in.mode = (uint16_t)((in.mode & ~MOSFS_PERM_MASK) | (perm & MOSFS_PERM_MASK));
+    in.ctime = now(fs);
+    if ((r = write_inode(fs, ino_n, &in))) return r;
+    return write_super(fs);
+}
+
+int mosfs_acl_write(mosfs* fs, uint32_t ino, uint16_t perm, const mosfs_acl_entry* e, int n) {
+    tx_begin(fs);
+    return tx_end(fs, do_acl_write(fs, ino, perm, e, n));
+}
+
 static int drop_link(mosfs* fs, uint32_t ino, mosfs_inode* in) {
     int is_dir = (in->mode & MOSFS_TYPE_MASK) == MOSFS_TYPE_DIR;
     if (in->links > 1 && !is_dir) {
@@ -1009,6 +1070,7 @@ static int drop_link(mosfs* fs, uint32_t ino, mosfs_inode* in) {
         return write_inode(fs, ino, in);
     }
     int r = truncate_inode(fs, in, 0);
+    if (!r) r = free_acl(fs, in);
     memset(in, 0, sizeof *in);
     if (!r) r = write_inode(fs, ino, in);
     if (!r) r = free_inode(fs, ino);
@@ -1044,6 +1106,7 @@ static int do_release(mosfs* fs, uint32_t ino) {
     int r = mosfs_read_inode(fs, ino, &in);
     if (r || in.mode == 0 || in.links != 0) return r; /* free, or still has a name */
     r = truncate_inode(fs, &in, 0);
+    if (!r) r = free_acl(fs, &in);
     memset(&in, 0, sizeof in);
     if (!r) r = write_inode(fs, ino, &in);
     if (!r) r = free_inode(fs, ino);
@@ -1219,6 +1282,11 @@ int mosfs_check(mosfs* fs, void (*report)(void*, const char*), void* ctx) {
         n += walk_tree(&c, i, in.indirect, 1);
         n += walk_tree(&c, i, in.dindirect, 2);
         n += walk_tree(&c, i, in.tindirect, 3);
+        n += walk_tree(&c, i, in.acl, 0);
+        if (in.acl) {
+            mosfs_acl_entry e[MOSFS_ACL_MAX];
+            if (mosfs_acl_read(fs, &in, e, MOSFS_ACL_MAX) < 0) problem(&c, "inode %u: bad access control list", i);
+        }
         if (n != in.blocks) problem(&c, "inode %u: block count %u, found %u", i, in.blocks, n);
         if ((in.mode & MOSFS_TYPE_MASK) == MOSFS_TYPE_DIR) {
             uint32_t cookie = 0;

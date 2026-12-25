@@ -1,6 +1,7 @@
 NAME
        fileutils, cat, cp, mv, rm, mkdir, rmdir, touch, echo, wc, head,
-       grep, hexdump, sleep, cmp, chmod, chown - file utilities
+       grep, hexdump, sleep, cmp, chmod, chown, getfacl, setfacl - file
+       utilities
 
 SYNOPSIS
        cat [FILE...]
@@ -19,6 +20,8 @@ SYNOPSIS
        cmp FILE1 FILE2
        chmod MODE FILE...
        chown USER[:GROUP] FILE...
+       getfacl FILE...
+       setfacl [-b] [-m ENTRY,...] [-x ENTRY,...] FILE...
 
 DESCRIPTION
        These programs are one executable (/bin/fileutils) installed under
@@ -73,8 +76,34 @@ DESCRIPTION
               ":GROUP" changes only the group. Only root may give files
               away.
 
+       getfacl
+              Print the access control list of each FILE: the owner
+              (user::), named users (user:NAME:), the owning group
+              (group::), named groups (group:NAME:), the mask (mask::)
+              and everyone else (other::). An entry that the mask limits
+              shows its "#effective:" permissions.
+
+       setfacl
+              Change access control lists (MOSFS only; other file systems
+              report "Operation not supported"). -m adds or changes
+              entries: u:USER:PERM, g:GROUP:PERM, u::PERM (owner), g::PERM
+              (owning group), m::PERM (mask) or o::PERM (others), where
+              PERM is up to three of r, w and x (or -). -x removes named
+              entries (u:USER, g:GROUP). -b removes every named entry,
+              leaving the plain mode. Unless -m sets it, the mask becomes
+              the union of the named entries and the owning group. Only
+              the owner or root may change a list. ls -l marks files with
+              named entries with "+".
+
+              A process that is not the owner is matched against the
+              named users, then against the owning group and the named
+              groups it belongs to (any one granting the access is
+              enough), then the other entry; named entries and the
+              owning group are limited by the mask. The group bits of the
+              mode show the mask while named entries exist.
+
 EXIT STATUS
        0 on success, 1 if an operation failed, 2 on a usage error.
 
 SEE ALSO
-       ls(1), sh(1), fs(3)
+       ls(1), sh(1), fs(3), mos(3)

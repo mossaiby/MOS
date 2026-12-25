@@ -96,6 +96,24 @@ static int64_t sys_access(uint64_t upath, uint64_t mode, uint64_t, uint64_t, uin
     return fs::access(path, (int)(mode & 7), true); // real ids, as POSIX access()
 }
 
+static int64_t sys_acl_get(uint64_t upath, uint64_t ubuf, uint64_t max, uint64_t, uint64_t, uint64_t) {
+    PATH(path, upath);
+    mos_acl_entry e[MOS_ACL_MAX];
+    int n = fs::acl_get(path, e, MOS_ACL_MAX);
+    if (n < 0) return n;
+    if ((uint64_t)n > max) return -MOS_ERANGE;
+    if (n && copy_to_user((void*)ubuf, e, (size_t)n * sizeof e[0]) < 0) return -MOS_EFAULT;
+    return n;
+}
+
+static int64_t sys_acl_set(uint64_t upath, uint64_t ubuf, uint64_t n, uint64_t, uint64_t, uint64_t) {
+    PATH(path, upath);
+    if (n < 3 || n > MOS_ACL_MAX) return -MOS_EINVAL;
+    mos_acl_entry e[MOS_ACL_MAX];
+    if (copy_from_user(e, (const void*)ubuf, (size_t)n * sizeof e[0]) < 0) return -MOS_EFAULT;
+    return fs::acl_set(path, e, (int)n);
+}
+
 static int64_t sys_getcwd(uint64_t ubuf, uint64_t n, uint64_t, uint64_t, uint64_t, uint64_t) {
     const char* cwd = proc::current()->cwd;
     size_t len = strlen(cwd) + 1;
@@ -147,6 +165,8 @@ void register_fs_syscalls() {
     register_syscall(SYS_CHOWN, sys_chown);
     register_syscall(SYS_ACCESS, sys_access);
     register_syscall(SYS_GETCWD, sys_getcwd);
+    register_syscall(SYS_ACL_GET, sys_acl_get);
+    register_syscall(SYS_ACL_SET, sys_acl_set);
     register_syscall(SYS_PIPE, sys_pipe);
     register_syscall(SYS_PIPE2, sys_pipe2);
 }

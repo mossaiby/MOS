@@ -1,4 +1,4 @@
-/* Account utilities (argv[0] selects): login su passwd id whoami useradd userdel groupadd groupdel
+/* Account utilities (argv[0] selects): login su passwd id whoami useradd userdel groupadd groupdel faillock
  *
  *   login            console login: user name, password, then the user's shell
  *   su [-] [USER] [-c CMD]   run a shell (or CMD) as USER (default root); setuid root
@@ -9,8 +9,10 @@
  *                    add an account (no password until passwd NAME; -m makes the home directory)
  *   userdel [-r] NAME   remove an account and its group memberships (-r: and its home directory)
  *   groupadd [-g GID] NAME, groupdel NAME   add or remove a group
+ *   faillock [--user USER] [--reset]   show (or clear) failed-login counts and lock-outs
  *
- * Passwords live in /etc/shadow (mode 0600) as PBKDF2-HMAC-SHA256 hashes (mos/crypt.h). */
+ * Passwords live in /etc/shadow (mode 0600) as PBKDF2-HMAC-SHA256 hashes (mos/crypt.h).
+ * After repeated failed passwords an account is locked for a while (mos/faillock.h). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,6 +27,7 @@
 #include <sys/stat.h>
 #include <dirent.h>
 #include <mos/mos.h>
+#include <mos/faillock.h>
 
 extern char** environ;
 
@@ -60,6 +63,20 @@ static int password_ok(const char* user, const char* password) {
     return sp && mos_crypt_check(password, sp->sp_pwdp);
 }
 
+/* Check a password with lock-out: 1 if correct, 0 if wrong, -1 if the account is locked
+ * (the message is printed here; a locked account is refused even with the right password). */
+static int authenticate(const char* prog, const char* user, const char* password) {
+    long left = mos_faillock_locked(user);
+    if (left) {
+        if (left < 0) fprintf(stderr, "%s: account %s is locked: too many failed logins (faillock --reset)\n", prog, user);
+        else fprintf(stderr, "%s: account %s is locked: too many failed logins; try again in %ld seconds\n", prog, user, left);
+        return -1;
+    }
+    int ok = password_ok(user, password);
+    mos_faillock_record(user, ok);
+    return ok;
+}
+
 static void wipe(char* s, size_t n) {
     volatile char* p = s;
     while (n--) *p++ = 0;
@@ -90,11 +107,11 @@ static int login_main(void) {
         if (!user[0]) continue;
         if (read_line("Password: ", password, sizeof password, 0) < 0) continue;
         struct passwd* pw = getpwnam(user);
-        int ok = pw && password_ok(user, password);
+        int ok = pw ? authenticate("login", user, password) : 0;
         wipe(password, sizeof password);
-        if (!ok) {
+        if (ok <= 0) {
             mos_sleep_ms(1000); /* slow down guessing */
-            printf("Login incorrect\n");
+            if (!ok) printf("Login incorrect\n");
             continue;
         }
         struct passwd copy = *pw;
@@ -142,11 +159,11 @@ static int su_main(int argc, char** argv) {
     if (getuid() != 0) { /* the real user must know the target's password */
         char password[128];
         if (read_line("Password: ", password, sizeof password, 0) < 0) return 1;
-        int ok = password_ok(name, password);
+        int ok = authenticate("su", name, password);
         wipe(password, sizeof password);
-        if (!ok) {
+        if (ok <= 0) {
             mos_sleep_ms(1000);
-            fprintf(stderr, "su: authentication failure\n");
+            if (!ok) fprintf(stderr, "su: authentication failure\n");
             return 1;
         }
     }
@@ -232,11 +249,11 @@ static int passwd_main(int argc, char** argv) {
     char cur[128], p1[128], p2[128];
     if (real != 0) {
         if (read_line("Current password: ", cur, sizeof cur, 0) < 0) return 1;
-        int ok = password_ok(user, cur);
+        int ok = authenticate("passwd", user, cur);
         wipe(cur, sizeof cur);
-        if (!ok) {
+        if (ok <= 0) {
             mos_sleep_ms(1000);
-            fprintf(stderr, "passwd: authentication failure\n");
+            if (!ok) fprintf(stderr, "passwd: authentication failure\n");
             return 1;
         }
     }
@@ -550,6 +567,49 @@ static int id_main(int argc, char** argv) {
     return 0;
 }
 
+/* ---- faillock: failed-login counts (root; the counts live in a root-only directory) */
+
+static void faillock_show(const char* user) {
+    mos_faillock_state s;
+    if (mos_faillock_get(user, &s)) { fprintf(stderr, "faillock: %s: %s\n", user, strerror(errno)); return; }
+    long left = mos_faillock_locked(user);
+    printf("%-12s %d failure%s", user, s.failures, s.failures == 1 ? "" : "s");
+    if (left < 0) printf(", locked until reset");
+    else if (left > 0) printf(", locked for %ld s", left);
+    printf("\n");
+}
+
+static int faillock_main(int argc, char** argv) {
+    const char* user = 0;
+    int reset = 0;
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--user") && i + 1 < argc) user = argv[++i];
+        else if (!strcmp(argv[i], "--reset")) reset = 1;
+        else { fprintf(stderr, "usage: faillock [--user USER] [--reset]\n"); return 2; }
+    }
+    if (user && !getpwnam(user)) { fprintf(stderr, "faillock: unknown user %s\n", user); return 1; }
+    if (user) {
+        if (reset && mos_faillock_reset(user)) { fprintf(stderr, "faillock: %s: %s\n", user, strerror(errno)); return 1; }
+        if (!reset) faillock_show(user);
+        return 0;
+    }
+    DIR* d = opendir(MOS_FAILLOCK_DIR);
+    if (!d) {
+        if (errno == ENOENT) return 0; /* nothing recorded yet */
+        fprintf(stderr, "faillock: %s: %s\n", MOS_FAILLOCK_DIR, strerror(errno));
+        return 1;
+    }
+    int rc = 0;
+    struct dirent* e;
+    while ((e = readdir(d))) {
+        if (e->d_name[0] == '.') continue;
+        if (reset) { if (mos_faillock_reset(e->d_name)) rc = 1; }
+        else faillock_show(e->d_name);
+    }
+    closedir(d);
+    return rc;
+}
+
 int main(int argc, char** argv) {
     const char* n = strrchr(argv[0], '/');
     n = n ? n + 1 : argv[0];
@@ -563,6 +623,7 @@ int main(int argc, char** argv) {
     if (!strcmp(n, "userdel")) return userdel_main(argc, argv);
     if (!strcmp(n, "groupadd")) return groupadd_main(argc, argv);
     if (!strcmp(n, "groupdel")) return groupdel_main(argc, argv);
-    fprintf(stderr, "accounts: run as login, su, passwd, id, whoami, useradd, userdel, groupadd or groupdel\n");
+    if (!strcmp(n, "faillock")) return faillock_main(argc, argv);
+    fprintf(stderr, "accounts: run as login, su, passwd, id, whoami, useradd, userdel, groupadd, groupdel or faillock\n");
     return 1;
 }

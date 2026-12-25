@@ -1,5 +1,5 @@
 /* Multi-call file utilities. Installed under each name below (argv[0] selects the tool):
- *   cat cp mv rm mkdir rmdir touch echo wc head grep hexdump sleep cmp chmod chown */
+ *   cat cp mv rm mkdir rmdir touch echo wc head grep hexdump sleep cmp chmod chown getfacl setfacl */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,6 +10,7 @@
 #include <sys/stat.h>
 #include <pwd.h>
 #include <grp.h>
+#include <mos/mos.h>
 
 static const char* g_prog;
 
@@ -345,6 +346,198 @@ static int sleep_cmd(int argc, char** argv) {
     return 0;
 }
 
+/* ---- getfacl, setfacl: access control lists (MOSFS) */
+
+static void perm_str(unsigned p, char out[4]) {
+    out[0] = p & 4 ? 'r' : '-';
+    out[1] = p & 2 ? 'w' : '-';
+    out[2] = p & 1 ? 'x' : '-';
+    out[3] = 0;
+}
+
+static int getfacl_cmd(int argc, char** argv) {
+    int rc = 0;
+    if (argc < 2) { fprintf(stderr, "usage: getfacl FILE...\n"); return 2; }
+    for (int a = 1; a < argc; a++) {
+        mos_acl_entry e[MOS_ACL_MAX];
+        int n = mos_acl_get(argv[a], e, MOS_ACL_MAX);
+        if (n < 0) { rc = err(argv[a]); continue; }
+        unsigned mask = 7;
+        for (int i = 0; i < n; i++)
+            if (e[i].tag == MOS_ACL_MASK) mask = e[i].perm;
+        struct stat st;
+        if (stat(argv[a], &st) == 0) {
+            struct passwd* pw = getpwuid(st.st_uid);
+            struct group* gr = getgrgid(st.st_gid);
+            printf("# file: %s\n", argv[a]);
+            if (pw) printf("# owner: %s\n", pw->pw_name); else printf("# owner: %u\n", (unsigned)st.st_uid);
+            if (gr) printf("# group: %s\n", gr->gr_name); else printf("# group: %u\n", (unsigned)st.st_gid);
+        }
+        for (int i = 0; i < n; i++) {
+            char p[4], name[32] = "";
+            perm_str(e[i].perm, p);
+            const char* kind = "other";
+            switch (e[i].tag) {
+            case MOS_ACL_USER_OBJ: kind = "user"; break;
+            case MOS_ACL_GROUP_OBJ: kind = "group"; break;
+            case MOS_ACL_MASK: kind = "mask"; break;
+            case MOS_ACL_USER: {
+                kind = "user";
+                struct passwd* pw = getpwuid(e[i].id);
+                if (pw) snprintf(name, sizeof name, "%s", pw->pw_name);
+                else snprintf(name, sizeof name, "%u", (unsigned)e[i].id);
+                break;
+            }
+            case MOS_ACL_GROUP: {
+                kind = "group";
+                struct group* gr = getgrgid(e[i].id);
+                if (gr) snprintf(name, sizeof name, "%s", gr->gr_name);
+                else snprintf(name, sizeof name, "%u", (unsigned)e[i].id);
+                break;
+            }
+            }
+            printf("%s:%s:%s", kind, name, p);
+            int limited = e[i].tag == MOS_ACL_USER || e[i].tag == MOS_ACL_GROUP || e[i].tag == MOS_ACL_GROUP_OBJ;
+            if (limited && n > 3 && (e[i].perm & ~mask)) {
+                char eff[4];
+                perm_str(e[i].perm & mask, eff);
+                printf("\t#effective:%s", eff);
+            }
+            putchar('\n');
+        }
+        putchar('\n');
+    }
+    return rc;
+}
+
+/* "u:NAME:rwx", "g::r-x", "m::rw", "o::0" ...; want_perm = 0 for -x. Returns 0 or -1. */
+static int parse_acl_spec(const char* spec, int want_perm, mos_acl_entry* out) {
+    char buf[96];
+    snprintf(buf, sizeof buf, "%s", spec);
+    char* f1 = buf;
+    char* f2 = strchr(f1, ':');
+    if (!f2) return -1;
+    *f2++ = 0;
+    char* f3 = strchr(f2, ':');
+    if (f3) *f3++ = 0;
+    if (want_perm && !f3) return -1;
+    int named = *f2 != 0;
+    if (!strcmp(f1, "u") || !strcmp(f1, "user")) out->tag = named ? MOS_ACL_USER : MOS_ACL_USER_OBJ;
+    else if (!strcmp(f1, "g") || !strcmp(f1, "group")) out->tag = named ? MOS_ACL_GROUP : MOS_ACL_GROUP_OBJ;
+    else if ((!strcmp(f1, "m") || !strcmp(f1, "mask")) && !named) out->tag = MOS_ACL_MASK;
+    else if ((!strcmp(f1, "o") || !strcmp(f1, "other")) && !named) out->tag = MOS_ACL_OTHER;
+    else return -1;
+    out->id = 0;
+    if (named) {
+        char* end;
+        unsigned long id = strtoul(f2, &end, 10);
+        if (*end == 0) out->id = (uint32_t)id;
+        else if (out->tag == MOS_ACL_USER) {
+            struct passwd* pw = getpwnam(f2);
+            if (!pw) { fprintf(stderr, "setfacl: unknown user %s\n", f2); return -1; }
+            out->id = pw->pw_uid;
+        } else {
+            struct group* gr = getgrnam(f2);
+            if (!gr) { fprintf(stderr, "setfacl: unknown group %s\n", f2); return -1; }
+            out->id = gr->gr_gid;
+        }
+    }
+    out->perm = 0;
+    if (want_perm) {
+        if (*f3 >= '0' && *f3 <= '7' && !f3[1]) out->perm = (uint16_t)(*f3 - '0');
+        else
+            for (const char* p = f3; *p; p++) {
+                if (*p == 'r') out->perm |= 4;
+                else if (*p == 'w') out->perm |= 2;
+                else if (*p == 'x') out->perm |= 1;
+                else if (*p != '-') return -1;
+            }
+    }
+    return 0;
+}
+
+static int acl_find(const mos_acl_entry* e, int n, const mos_acl_entry* k) {
+    for (int i = 0; i < n; i++)
+        if (e[i].tag == k->tag && ((k->tag != MOS_ACL_USER && k->tag != MOS_ACL_GROUP) || e[i].id == k->id)) return i;
+    return -1;
+}
+
+/* setfacl [-b] [-m SPEC[,SPEC...]] [-x SPEC[,SPEC...]] FILE... */
+static int setfacl_cmd(int argc, char** argv) {
+    const char* mod = 0;
+    const char* del = 0;
+    int clear = 0, a = 1;
+    for (; a < argc && argv[a][0] == '-'; a++) {
+        if (!strcmp(argv[a], "-b")) clear = 1;
+        else if (!strcmp(argv[a], "-m") && a + 1 < argc) mod = argv[++a];
+        else if (!strcmp(argv[a], "-x") && a + 1 < argc) del = argv[++a];
+        else break;
+    }
+    if (a >= argc || (!mod && !del && !clear)) {
+        fprintf(stderr, "usage: setfacl [-b] [-m u:USER:rwx,g:GROUP:rx,...] [-x u:USER,...] FILE...\n");
+        return 2;
+    }
+    int rc = 0;
+    for (; a < argc; a++) {
+        mos_acl_entry e[MOS_ACL_MAX + 1]; /* room for a new mask */
+        int n = mos_acl_get(argv[a], e, MOS_ACL_MAX);
+        if (n < 0) { rc = err(argv[a]); continue; }
+        if (clear) { /* back to the mode bits: owner, owning group, other */
+            int k = 0;
+            for (int i = 0; i < n; i++)
+                if (e[i].tag == MOS_ACL_USER_OBJ || e[i].tag == MOS_ACL_GROUP_OBJ || e[i].tag == MOS_ACL_OTHER) e[k++] = e[i];
+            n = k;
+        }
+        int bad = 0, explicit_mask = 0;
+        char list[256];
+        for (int pass = 0; pass < 2 && !bad; pass++) {
+            const char* specs = pass == 0 ? del : mod;
+            if (!specs) continue;
+            snprintf(list, sizeof list, "%s", specs);
+            for (char* s = strtok(list, ","); s && !bad; s = strtok(0, ",")) {
+                mos_acl_entry k;
+                if (parse_acl_spec(s, pass == 1, &k)) {
+                    fprintf(stderr, "setfacl: bad entry '%s'\n", s);
+                    bad = 1;
+                    break;
+                }
+                int i = acl_find(e, n, &k);
+                if (pass == 0) { /* remove a named entry (or the mask) */
+                    if (k.tag != MOS_ACL_USER && k.tag != MOS_ACL_GROUP && k.tag != MOS_ACL_MASK) {
+                        fprintf(stderr, "setfacl: cannot remove '%s'\n", s);
+                        bad = 1;
+                    } else if (i >= 0) {
+                        e[i] = e[--n];
+                    }
+                } else if (i >= 0) {
+                    e[i].perm = k.perm;
+                } else if (n < MOS_ACL_MAX) {
+                    e[n++] = k;
+                } else {
+                    fprintf(stderr, "setfacl: %s: too many entries\n", argv[a]);
+                    bad = 1;
+                }
+                if (pass == 1 && k.tag == MOS_ACL_MASK) explicit_mask = 1;
+            }
+        }
+        if (bad) { rc = 1; continue; }
+        /* the mask covers the named entries and the owning group, unless given */
+        int named = 0, m = -1;
+        unsigned want = 0;
+        for (int i = 0; i < n; i++) {
+            if (e[i].tag == MOS_ACL_USER || e[i].tag == MOS_ACL_GROUP) named++;
+            if (e[i].tag == MOS_ACL_USER || e[i].tag == MOS_ACL_GROUP || e[i].tag == MOS_ACL_GROUP_OBJ) want |= e[i].perm;
+            if (e[i].tag == MOS_ACL_MASK) m = i;
+        }
+        if (!named && m >= 0) e[m] = e[--n];
+        else if (named && m < 0) e[n++] = (mos_acl_entry){MOS_ACL_MASK, (uint16_t)want, 0};
+        else if (named && !explicit_mask) e[m].perm = (uint16_t)want;
+        if (n > MOS_ACL_MAX) { fprintf(stderr, "setfacl: %s: too many entries\n", argv[a]); rc = 1; continue; }
+        if (mos_acl_set(argv[a], e, n) < 0) rc = err(argv[a]);
+    }
+    return rc;
+}
+
 int main(int argc, char** argv) {
     g_prog = base(argv[0]);
     if (!strcmp(g_prog, "fileutils") && argc > 1) { /* fileutils TOOL ARGS */
@@ -355,7 +548,7 @@ int main(int argc, char** argv) {
     struct { const char* name; int (*fn)(int, char**); } tools[] = {
         {"cat", cat}, {"rm", rm}, {"mkdir", mkdir_cmd}, {"rmdir", rmdir_cmd}, {"touch", touch},
         {"echo", echo}, {"wc", wc}, {"head", head}, {"grep", grep}, {"hexdump", hexdump}, {"sleep", sleep_cmd},
-        {"cmp", cmp_cmd}, {"chmod", chmod_cmd}, {"chown", chown_cmd}};
+        {"cmp", cmp_cmd}, {"chmod", chmod_cmd}, {"chown", chown_cmd}, {"getfacl", getfacl_cmd}, {"setfacl", setfacl_cmd}};
     if (!strcmp(g_prog, "cp")) return cp_mv(argc, argv, 0);
     if (!strcmp(g_prog, "mv")) return cp_mv(argc, argv, 1);
     for (size_t i = 0; i < sizeof tools / sizeof tools[0]; i++)

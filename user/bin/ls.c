@@ -7,6 +7,7 @@
 #include <sys/stat.h>
 #include <pwd.h>
 #include <grp.h>
+#include <mos/mos.h>
 
 /* Small caches: ls -l of a directory would otherwise rescan /etc/passwd per entry. */
 static const char* owner_name(uid_t uid) {
@@ -45,7 +46,7 @@ static void print_entry(const char* dir, const char* name) {
     int ok = stat(path, &st) == 0;
     int isdir = ok && S_ISDIR(st.st_mode);
     if (g_long) {
-        char perm[11] = "----------";
+        char perm[12] = "----------";
         if (ok) {
             perm[0] = isdir ? 'd' : S_ISCHR(st.st_mode) ? 'c' : '-';
             const char* rwx = "rwxrwxrwx";
@@ -54,6 +55,8 @@ static void print_entry(const char* dir, const char* name) {
             if (st.st_mode & S_ISUID) perm[3] = perm[3] == 'x' ? 's' : 'S';
             if (st.st_mode & S_ISGID) perm[6] = perm[6] == 'x' ? 's' : 'S';
             if (st.st_mode & S_ISVTX) perm[9] = perm[9] == 'x' ? 't' : 'T';
+            mos_acl_entry acl[MOS_ACL_MAX];
+            if (mos_acl_get(path, acl, MOS_ACL_MAX) > 3) perm[10] = '+'; /* named users or groups */
         }
         char when[48] = "";
         if (ok && st.st_mtime) {

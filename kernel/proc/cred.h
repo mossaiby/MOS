@@ -26,6 +26,10 @@ bool in_group(const Cred* c, uint32_t gid, bool real = false);
 // May `c` access an object with these attributes? want = MOS_R_OK | MOS_W_OK | MOS_X_OK.
 // With real = true the real ids are used (access()). Returns 0 or -EACCES.
 int check_access(const Cred* c, uint32_t mode, uint32_t uid, uint32_t gid, int want, bool is_dir, bool real = false);
+// The same with an access control list: the owning group's entry and named USER/GROUP entries
+// (n = 0: plain mode bits); the group bits of mode are the mask.
+int check_access_acl(const Cred* c, uint32_t mode, uint32_t uid, uint32_t gid, const mos_acl_entry* acl, int n,
+                     int want, bool is_dir, bool real = false);
 
 // system calls (cred.cpp)
 int sys_setuid(uint32_t uid);

@@ -46,6 +46,9 @@ int mos_display_get_info(mos_display_info* info);
 int mos_display_set_mode(unsigned w, unsigned h, mos_map_info* info);
 int mos_display_flush(const mos_rect* rects, int n);
 int mos_display_cursor(int op, long a, long b, long c);
+/* Access control lists (MOS_ACL_* in mos/syscall.h): entries, or -1 with errno (ENOTSUP off MOSFS). */
+int mos_acl_get(const char* path, mos_acl_entry* out, int max);
+int mos_acl_set(const char* path, const mos_acl_entry* e, int n);
 int mos_input_attach(int port);
 int mos_proc_watch(int port);
 /* CPU affinity of a thread of this process (tid 0 = caller); bit n = CPU n */

@@ -100,6 +100,21 @@ int rmdir(const char* path) { DISPATCH(rmdir, path); }
 int truncate(const char* path, uint64_t len) { DISPATCH(truncate, path, len); }
 int chmod(const char* path, uint32_t mode) { DISPATCH(chmod, path, mode); }
 int chown(const char* path, uint32_t uid, uint32_t gid) { DISPATCH(chown, path, uid, gid); }
+int acl_get(const char* path, mos_acl_entry* out, int max) {
+    const char* rel;
+    Mount* m = resolve(path, &rel);
+    if (!m) return -MOS_ENOENT;
+    if (!m->ops->acl_get) return -MOS_EOPNOTSUPP;
+    return m->ops->acl_get(m, rel, out, max);
+}
+int acl_set(const char* path, const mos_acl_entry* e, int n) {
+    const char* rel;
+    Mount* m = resolve(path, &rel);
+    if (!m) return -MOS_ENOENT;
+    if (!m->ops->acl_set) return -MOS_EOPNOTSUPP;
+    if (m->readonly) return -MOS_EROFS;
+    return m->ops->acl_set(m, rel, e, n);
+}
 int access(const char* path, int want, bool real) {
     const char* rel;
     Mount* m = resolve(path, &rel);

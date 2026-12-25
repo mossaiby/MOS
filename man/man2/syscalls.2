@@ -56,6 +56,9 @@ SYSTEM CALLS
        37  TRUNCATE     (path, length)
        93  CHMOD        (path, mode)
        94  CHOWN        (path, uid, gid): -1 keeps a value
+      129  ACL_GET      (path, mos_acl_entry* out, max) -> entries;
+                        ERANGE, EOPNOTSUPP
+      130  ACL_SET      (path, const mos_acl_entry*, n): owner or root
        95  UMASK        (mask) -> old mask
        96  ACCESS       (path, MOS_R_OK|MOS_W_OK|MOS_X_OK or 0), real ids
       104  FCNTL        (fd, MOS_F_*, arg)

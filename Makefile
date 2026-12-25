@@ -284,10 +284,10 @@ include ports/tcc/mos.mk
 # binaries are installed under several names.
 USER_BIN_SRC := $(wildcard user/bin/*.c)
 USER_BINS    := $(patsubst user/bin/%.c,$(OUT)/user/bin/%.elf,$(USER_BIN_SRC))
-FILEUTILS    := cat cp mv rm mkdir rmdir touch echo wc head grep hexdump sleep cmp chmod chown
+FILEUTILS    := cat cp mv rm mkdir rmdir touch echo wc head grep hexdump sleep cmp chmod chown getfacl setfacl
 SYSUTILS     := ps kill free meminfo cpuinfo uname poweroff reboot env dmesg stty
 NETUTILS     := ifconfig ping ping6 nslookup nc udpsend
-ACCOUNTUTILS := login su passwd id whoami useradd userdel groupadd groupdel
+ACCOUNTUTILS := login su passwd id whoami useradd userdel groupadd groupdel faillock
 # Default passwords of the built-in accounts (change them in MOS with passwd).
 ROOT_PASSWORD ?= root
 USER_PASSWORD ?= user

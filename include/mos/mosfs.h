@@ -8,6 +8,9 @@
  *   [journal_start, +n)         metadata journal (features & MOSFS_FEATURE_JOURNAL), see below
  *   [data_start, total_blocks)  file data, directory data, indirect blocks
  *
+ * An inode's acl field names a block holding its access control list (mosfs_acl; the
+ * owner, mask and other entries are the mode bits), counted in its blocks.
+ *
  * Files map blocks with 12 direct pointers, one single, one double and one
  * triple indirect block (1024 u32 entries each). Block number 0 means "hole".
  * Directories are files of fixed 64-byte entries; inode 0 marks a free slot.
@@ -121,8 +124,24 @@ typedef struct { /* naturally aligned, no packing needed */
     uint32_t dindirect;
     uint32_t tindirect;
     uint32_t generation;
-    uint32_t reserved[4];
+    uint32_t acl;           /* block of the access control list, 0: none */
+    uint32_t reserved[3];
 } mosfs_inode;
+
+/* Access control list block: the owning group's entry, then named users and groups (tags and
+ * permissions as MOS_ACL_* in mos/syscall.h); the rest of the block is zero. */
+#define MOSFS_ACL_MAGIC 0x314C4341u /* "ACL1" */
+#define MOSFS_ACL_MAX 32
+typedef struct {
+    uint16_t tag;
+    uint16_t perm;
+    uint32_t id;
+} mosfs_acl_entry;
+typedef struct {
+    uint32_t magic;
+    uint32_t count;
+    mosfs_acl_entry e[MOSFS_ACL_MAX];
+} mosfs_acl;
 
 typedef struct __attribute__((packed)) {
     uint32_t inode;

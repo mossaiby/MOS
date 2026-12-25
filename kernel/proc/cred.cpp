@@ -35,6 +35,27 @@ int check_access(const Cred* c, uint32_t mode, uint32_t uid, uint32_t gid, int w
     return ((uint32_t)want & bits) == (uint32_t)want ? 0 : -MOS_EACCES;
 }
 
+int check_access_acl(const Cred* c, uint32_t mode, uint32_t uid, uint32_t gid, const mos_acl_entry* acl, int n,
+                     int want, bool is_dir, bool real) {
+    uint32_t who = real ? c->uid : c->euid;
+    if (n <= 0 || who == 0 || who == uid) return check_access(c, mode, uid, gid, want, is_dir, real);
+    uint32_t w = (uint32_t)want, mask = (mode >> 3) & 7;
+    for (int i = 0; i < n; i++)
+        if (acl[i].tag == MOS_ACL_USER && acl[i].id == who) return (w & acl[i].perm & mask) == w ? 0 : -MOS_EACCES;
+    bool member = false; // in a group with an entry: those entries alone decide
+    for (int i = 0; i < n; i++) {
+        uint32_t g;
+        if (acl[i].tag == MOS_ACL_GROUP_OBJ) g = gid;
+        else if (acl[i].tag == MOS_ACL_GROUP) g = acl[i].id;
+        else continue;
+        if (!in_group(c, g, real)) continue;
+        member = true;
+        if ((w & acl[i].perm & mask) == w) return 0;
+    }
+    if (member) return -MOS_EACCES;
+    return (w & mode & 7) == w ? 0 : -MOS_EACCES;
+}
+
 int sys_setuid(uint32_t uid) {
     Process* p = current();
     uint64_t f = sched::lock();

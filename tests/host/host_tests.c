@@ -157,6 +157,27 @@ static void test_mosfs(void) {
     TEST("mosfs", "space_reclaimed", fs.sb.free_blocks == free0 - 0 + 0 || fs.sb.free_blocks >= free0 - 2);
     TEST("mosfs", "check_final", mosfs_check(&fs, report, 0) == 0);
 
+    /* access control lists: one block per inode, counted, checked and freed with the inode */
+    {
+        uint32_t a, fb = fs.sb.free_blocks;
+        mosfs_create(&fs, "/acl", MOSFS_TYPE_FILE | 0600, &a);
+        mosfs_write(&fs, a, 0, "secret", 6);
+        mosfs_acl_entry e[2] = {{MOS_ACL_GROUP_OBJ, 0, 0}, {MOS_ACL_USER, 4, 1000}}, got[MOSFS_ACL_MAX];
+        TEST("mosfs", "acl_write", mosfs_acl_write(&fs, a, 0640, e, 2) == 0 && mosfs_read_inode(&fs, a, &in) == 0 &&
+                                       in.acl != 0 && in.blocks == 2 && (in.mode & 0777) == 0640);
+        TEST("mosfs", "acl_read", mosfs_acl_read(&fs, &in, got, MOSFS_ACL_MAX) == 2 && got[1].tag == MOS_ACL_USER &&
+                                      got[1].perm == 4 && got[1].id == 1000);
+        TEST("mosfs", "acl_read_range", mosfs_acl_read(&fs, &in, got, 1) == -MOS_ERANGE);
+        TEST("mosfs", "acl_check", mosfs_check(&fs, report, 0) == 0);
+        TEST("mosfs", "acl_truncate_keeps", mosfs_truncate(&fs, a, 0) == 0 && mosfs_read_inode(&fs, a, &in) == 0 &&
+                                                in.acl != 0 && in.blocks == 1 && mosfs_check(&fs, report, 0) == 0);
+        TEST("mosfs", "acl_remove", mosfs_acl_write(&fs, a, 0600, 0, 0) == 0 && mosfs_read_inode(&fs, a, &in) == 0 &&
+                                        in.acl == 0 && in.blocks == 0 && mosfs_check(&fs, report, 0) == 0);
+        mosfs_acl_write(&fs, a, 0640, e, 2);
+        TEST("mosfs", "acl_freed_on_unlink", mosfs_unlink(&fs, "/acl") == 0 && fs.sb.free_blocks == fb &&
+                                                 mosfs_check(&fs, report, 0) == 0);
+    }
+
     /* persistence: remount and verify */
     mosfs_create(&fs, "/persist", MOSFS_TYPE_FILE | 0644, &x);
     mosfs_write(&fs, x, 0, "MOS!", 4);

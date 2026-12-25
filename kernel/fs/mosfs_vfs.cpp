@@ -321,8 +321,18 @@ static const FileOps g_file_ops = {mf_read, mf_write, mf_seek, mf_readdir, mf_st
 // ---- FsOps (with Unix permission checks for the calling process's credentials)
 static bool is_dir(const mosfs_inode& in) { return (in.mode & MOSFS_TYPE_MASK) == MOSFS_TYPE_DIR; }
 
-static int may(const mosfs_inode& in, int want, bool real = false) {
-    return proc::check_access(proc::current_cred(), in.mode & MOSFS_PERM_MASK, in.uid, in.gid, want, is_dir(in), real);
+static_assert(sizeof(mosfs_acl_entry) == sizeof(mos_acl_entry) && MOSFS_ACL_MAX == MOS_ACL_NAMED_MAX + 1,
+              "on-disk and system call ACL entries match");
+
+// Unix permissions, with the file's access control list if it has one (volume locked).
+static int may(Volume* v, const mosfs_inode& in, int want, bool real = false) {
+    const proc::Cred* c = proc::current_cred();
+    if (!in.acl) return proc::check_access(c, in.mode & MOSFS_PERM_MASK, in.uid, in.gid, want, is_dir(in), real);
+    mosfs_acl_entry e[MOSFS_ACL_MAX];
+    int n = mosfs_acl_read(&v->fs, &in, e, MOSFS_ACL_MAX);
+    if (n < 0) return n;
+    return proc::check_access_acl(c, in.mode & MOSFS_PERM_MASK, in.uid, in.gid, (const mos_acl_entry*)e, n, want,
+                                  is_dir(in), real);
 }
 
 static int get(Volume* v, const char* rel, uint32_t* ino, mosfs_inode* in) {
@@ -347,7 +357,7 @@ static int search(Volume* v, const char* rel, bool real = false) {
         const char* e = p;
         while (*e && *e != '/') e++;
         if (!is_dir(in)) return -MOS_ENOTDIR;
-        if ((r = may(in, MOS_X_OK, real))) return r;
+        if ((r = may(v, in, MOS_X_OK, real))) return r;
         const char* n = e;
         while (*n == '/') n++;
         if (!*n) return 0;                       // p..e is the last component
@@ -375,7 +385,7 @@ static int parent_dir(Volume* v, const char* rel, mosfs_inode* parent) {
     int r = get(v, buf[0] ? buf : "/", &ino, parent);
     if (r) return r;
     if (!is_dir(*parent)) return -MOS_ENOTDIR;
-    return may(*parent, MOS_W_OK | MOS_X_OK);
+    return may(v, *parent, MOS_W_OK | MOS_X_OK);
 }
 
 // Sticky directories: only the owner of the entry or of the directory (or root) may remove it.
@@ -417,7 +427,7 @@ static int m_open(Mount* m, const char* rel, uint32_t flags, uint32_t mode, File
         if (flags & O_EXEC_CHECK) want |= MOS_X_OK;
         else if (acc != MOS_O_WRONLY) want |= MOS_R_OK;
         if (acc != MOS_O_RDONLY || (flags & MOS_O_TRUNC)) want |= MOS_W_OK;
-        if ((r = may(in, want))) return r;
+        if ((r = may(v, in, want))) return r;
         if ((flags & O_EXEC_CHECK) && is_dir(in)) return -MOS_EACCES;
     }
     if (r) return r;
@@ -513,7 +523,7 @@ static int m_truncate(Mount* m, const char* rel, uint64_t len) {
     mosfs_inode in;
     int r = search(v, rel);
     if (!r) r = get(v, rel, &ino, &in);
-    if (!r) r = may(in, MOS_W_OK);
+    if (!r) r = may(v, in, MOS_W_OK);
     return r ? r : mosfs_truncate(&v->fs, ino, len);
 }
 
@@ -561,7 +571,7 @@ static int m_access(Mount* m, const char* rel, int want, bool real) {
     mosfs_inode in;
     int r = search(v, rel, real);
     if (!r) r = get(v, rel, &ino, &in);
-    if (!r && want) r = may(in, want, real);
+    if (!r && want) r = may(v, in, want, real);
     return r;
 }
 
@@ -605,8 +615,91 @@ int mosfs_cache_info(int i, mosfs_cache_stats* out) {
     return 0;
 }
 
+// Access control lists: the full list as the system calls see it (owner, mask and other entries
+// come from the mode; mosfs keeps the owning group's entry and the named ones).
+static int m_acl_get(Mount* m, const char* rel, mos_acl_entry* out, int max) {
+    Volume* v = vol(m);
+    sched::MutexGuard g(v->lock);
+    uint32_t ino;
+    mosfs_inode in;
+    int r = search(v, rel);
+    if (!r) r = get(v, rel, &ino, &in);
+    if (r) return r;
+    mosfs_acl_entry e[MOSFS_ACL_MAX];
+    int n = mosfs_acl_read(&v->fs, &in, e, MOSFS_ACL_MAX);
+    if (n < 0) return n;
+    uint16_t mode = in.mode;
+    mos_acl_entry all[MOS_ACL_MAX];
+    int k = 0;
+    all[k++] = {MOS_ACL_USER_OBJ, (uint16_t)((mode >> 6) & 7), in.uid};
+    uint16_t gobj = (uint16_t)((mode >> 3) & 7);
+    for (int i = 0; i < n; i++)
+        if (e[i].tag == MOS_ACL_GROUP_OBJ) gobj = e[i].perm;
+    for (int i = 0; i < n; i++)
+        if (e[i].tag == MOS_ACL_USER) all[k++] = {e[i].tag, e[i].perm, e[i].id};
+    all[k++] = {MOS_ACL_GROUP_OBJ, gobj, in.gid};
+    for (int i = 0; i < n; i++)
+        if (e[i].tag == MOS_ACL_GROUP) all[k++] = {e[i].tag, e[i].perm, e[i].id};
+    if (n) all[k++] = {MOS_ACL_MASK, (uint16_t)((mode >> 3) & 7), 0};
+    all[k++] = {MOS_ACL_OTHER, (uint16_t)(mode & 7), 0};
+    if (k > max) return -MOS_ERANGE;
+    memcpy(out, all, (size_t)k * sizeof all[0]);
+    return k;
+}
+
+static int m_acl_set(Mount* m, const char* rel, const mos_acl_entry* e, int n) {
+    if (n < 3 || n > MOS_ACL_MAX) return -MOS_EINVAL;
+    int user_obj = -1, group_obj = -1, other = -1, mask = -1, named = 0;
+    for (int i = 0; i < n; i++) {
+        if (e[i].perm > 7) return -MOS_EINVAL;
+        switch (e[i].tag) {
+        case MOS_ACL_USER_OBJ: if (user_obj >= 0) return -MOS_EINVAL; user_obj = e[i].perm; break;
+        case MOS_ACL_GROUP_OBJ: if (group_obj >= 0) return -MOS_EINVAL; group_obj = e[i].perm; break;
+        case MOS_ACL_OTHER: if (other >= 0) return -MOS_EINVAL; other = e[i].perm; break;
+        case MOS_ACL_MASK: if (mask >= 0) return -MOS_EINVAL; mask = e[i].perm; break;
+        case MOS_ACL_USER:
+        case MOS_ACL_GROUP:
+            if (e[i].id > 0xFFFF) return -MOS_EINVAL;
+            for (int j = 0; j < i; j++)
+                if (e[j].tag == e[i].tag && e[j].id == e[i].id) return -MOS_EINVAL;
+            named++;
+            break;
+        default: return -MOS_EINVAL;
+        }
+    }
+    if (user_obj < 0 || group_obj < 0 || other < 0 || (named && mask < 0)) return -MOS_EINVAL;
+    // stored: the owning group, then named users and groups, each sorted by id
+    mosfs_acl_entry st[MOSFS_ACL_MAX];
+    int k = 0;
+    if (named) {
+        st[k++] = {MOS_ACL_GROUP_OBJ, (uint16_t)group_obj, 0};
+        static const uint16_t tags[2] = {MOS_ACL_USER, MOS_ACL_GROUP};
+        for (uint16_t tag : tags) {
+            int first = k;
+            for (int i = 0; i < n; i++) {
+                if (e[i].tag != tag) continue;
+                int j = k++;
+                while (j > first && st[j - 1].id > e[i].id) { st[j] = st[j - 1]; j--; }
+                st[j] = {e[i].tag, e[i].perm, e[i].id};
+            }
+        }
+    }
+    uint32_t group_bits = (uint32_t)(named ? mask : group_obj);
+    Volume* v = vol(m);
+    sched::MutexGuard g(v->lock);
+    const proc::Cred* c = proc::current_cred();
+    uint32_t ino;
+    mosfs_inode in;
+    int r = search(v, rel);
+    if (!r) r = get(v, rel, &ino, &in);
+    if (r) return r;
+    if (c->euid != 0 && c->euid != in.uid) return -MOS_EPERM;
+    uint16_t perm = (uint16_t)((in.mode & 07000) | (uint32_t)user_obj << 6 | group_bits << 3 | (uint32_t)other);
+    return mosfs_acl_write(&v->fs, ino, perm, st, k);
+}
+
 static const FsOps g_ops = {m_open, m_stat, m_mkdir, m_unlink, m_rmdir, m_rename, m_truncate, m_sync,
-                            m_chmod, m_chown, m_access};
+                            m_chmod, m_chown, m_access, m_acl_get, m_acl_set};
 
 static void report(void*, const char* msg) { kern::kprintf("[mosfs] check: %s\n", msg); }
 
