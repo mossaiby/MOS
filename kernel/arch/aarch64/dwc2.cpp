@@ -9,6 +9,9 @@
 // Low- and full-speed devices behind a high-speed hub (every port of a Pi 3 sits behind its
 // on-board LAN9514) are reached with split transactions through the hub's transaction
 // translator: a start-split, then complete-splits until the device's answer arrives.
+//
+// Hot-plug: the core polls the root port's connect-detect bit and the hubs' status-change
+// endpoints; pipes are plain host-side records, freed when their device goes away.
 #include "arch/arch.h"
 #include "arch/aarch64/fdt.h"
 #include "arch/aarch64/platform.h"
@@ -64,6 +67,8 @@ Hcd g_hcd;
 sched::Mutex g_lock;
 uint8_t g_next_addr = 1;
 bool g_root_hs;
+PipeImpl* g_pipes[32];
+int g_npipes;
 
 alignas(64) uint8_t g_dma[DMA_MAX + 512];   // IN transfers round up to whole packets
 alignas(64) uint8_t g_setup[64];
@@ -242,6 +247,7 @@ int d_address(Hcd*, Device* d) {
     if (control_raw(d, 0, 8, gd, dev, 8) < 8) return -1;
     d->maxp0 = dev[7] ? dev[7] : 8;
     uint8_t addr = g_next_addr++;
+    if (g_next_addr > 127) g_next_addr = 1;
     const uint8_t sa[8] = {0x00, 5, addr, 0, 0, 0, 0, 0};   // SET_ADDRESS
     if (control_raw(d, 0, d->maxp0, sa, nullptr, 0) < 0) return -1;
     arch::udelay(10000);
@@ -250,8 +256,11 @@ int d_address(Hcd*, Device* d) {
 }
 
 Pipe* open_pipe(Device* d, uint8_t ep, bool in, uint8_t type, uint16_t maxp) {
+    sched::MutexGuard g(g_lock);
+    if (g_npipes >= 32) return nullptr;
     auto* p = (PipeImpl*)mm::kcalloc(1, sizeof(PipeImpl));
     if (!p) return nullptr;
+    g_pipes[g_npipes++] = p;
     p->dev = d;
     p->ep = ep & 0xF;
     p->in = in;
@@ -297,6 +306,44 @@ int d_bulk(Hcd*, Pipe* pp, void* data, uint32_t len, uint32_t timeout_ms) {
 uint8_t d_pipe_endpoint(Pipe* pp) {
     auto* p = (PipeImpl*)pp;
     return (uint8_t)(p->ep | (p->in ? 0x80 : 0));
+}
+
+void hprt_write(uint32_t set, uint32_t clear);
+
+void d_release(Hcd*, Device* d) {
+    sched::MutexGuard g(g_lock);
+    for (int i = 0; i < g_npipes;) {
+        if (g_pipes[i]->dev == d) {
+            mm::kfree(g_pipes[i]);
+            g_pipes[i] = g_pipes[--g_npipes];
+        } else {
+            i++;
+        }
+    }
+}
+
+int d_root_status(Hcd*, int) {
+    uint32_t s = rd(HPRT);
+    if (s & HPRT_CONNDET) wr(HPRT, (s & ~HPRT_W1C) | HPRT_CONNDET);
+    return ((s & HPRT_CONN) ? ROOT_CONNECTED : 0) | ((s & HPRT_CONNDET) ? ROOT_CHANGED : 0);
+}
+
+Speed d_root_reset(Hcd*, int) {
+    if (!(rd(HPRT) & HPRT_CONN)) return (Speed)0;
+    hprt_write(HPRT_RST, 0);
+    sched::sleep_ms(60);
+    hprt_write(0, HPRT_RST);
+    sched::sleep_ms(20);
+    wr(HPRT, (rd(HPRT) & ~HPRT_ENA) | HPRT_CONNDET | HPRT_ENCHG | HPRT_OCCHG);   // acknowledge the changes
+    uint32_t s = rd(HPRT);
+    if (!(s & HPRT_ENA)) {
+        LOG("usb", "DWC2: root port did not enable (%x)", s);
+        return (Speed)0;
+    }
+    uint32_t spd = (s >> 17) & 3;
+    Speed speed = spd == 0 ? SPEED_HIGH : spd == 1 ? SPEED_FULL : SPEED_LOW;
+    g_root_hs = speed == SPEED_HIGH;
+    return speed;
 }
 
 bool core_reset() {
@@ -362,27 +409,17 @@ void dwc2_init() {
 
     g_hcd = {"dwc2", d_address, d_control, d_open_interrupt, d_poll_interrupt, nullptr, nullptr,
              d_open_bulk, d_bulk, d_pipe_endpoint};
+    g_hcd.nroot = 1;
+    g_hcd.root_status = d_root_status;
+    g_hcd.root_reset = d_root_reset;
+    g_hcd.release = d_release;
     hprt_write(HPRT_PWR, 0);
     for (int i = 0; i < 50 && !(rd(HPRT) & HPRT_CONN); i++) sched::sleep_ms(10);
     uint32_t pt_status = rd(HPRT);
     int chans = (int)((rd(GHWCFG2) >> 14) & 0xF) + 1;
     LOG("usb", "DWC2 %x.%03x at %lx, %d channels, FIFO %u words%s", (id >> 12) & 0xF, id & 0xFFF, base, chans, depth,
         (pt_status & HPRT_CONN) ? "" : ", nothing connected");
-    if (!(pt_status & HPRT_CONN)) return;
-    hprt_write(HPRT_RST, 0);
-    sched::sleep_ms(60);
-    hprt_write(0, HPRT_RST);
-    sched::sleep_ms(20);
-    wr(HPRT, (rd(HPRT) & ~HPRT_ENA) | HPRT_CONNDET | HPRT_ENCHG | HPRT_OCCHG);   // acknowledge the changes
-    uint32_t s = rd(HPRT);
-    if (!(s & HPRT_ENA)) {
-        LOG("usb", "DWC2: root port did not enable (%x)", s);
-        return;
-    }
-    uint32_t spd = (s >> 17) & 3;
-    Speed speed = spd == 0 ? SPEED_HIGH : spd == 1 ? SPEED_FULL : SPEED_LOW;
-    g_root_hs = speed == SPEED_HIGH;
-    attach(&g_hcd, nullptr, 1, speed);
+    register_hcd(&g_hcd);
 }
 
 } // namespace usb

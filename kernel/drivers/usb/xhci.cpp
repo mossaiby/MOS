@@ -8,7 +8,8 @@
 //   - devices behind hubs: route strings; low/full-speed devices behind high-speed hubs get
 //     transaction-translator fields
 // 32- and 64-byte contexts (HCCPARAMS1.CSZ) are supported; scratchpad buffers are provided
-// when the controller asks for them.
+// when the controller asks for them. Hot-plug: the core polls each root port's connect-change
+// bit; a removed device's endpoints are stopped and its slot disabled (Disable Slot).
 #include "drivers/usb/core.h"
 #include "drivers/pci.h"
 #include "arch/arch.h"
@@ -29,7 +30,7 @@ struct Trb {
 enum : uint32_t {
     TRB_NORMAL = 1, TRB_SETUP = 2, TRB_DATA = 3, TRB_STATUS = 4, TRB_LINK = 6,
     TRB_ENABLE_SLOT = 9, TRB_ADDRESS_DEVICE = 11, TRB_CONFIGURE_EP = 12, TRB_EVALUATE_CTX = 13,
-    TRB_RESET_EP = 14, TRB_STOP_EP = 15, TRB_SET_DEQUEUE = 16,
+    TRB_DISABLE_SLOT = 10, TRB_RESET_EP = 14, TRB_STOP_EP = 15, TRB_SET_DEQUEUE = 16,
     TRB_TRANSFER_EVENT = 32, TRB_CMD_COMPLETION = 33, TRB_PORT_STATUS = 34,
 };
 enum : uint32_t { C_CYCLE = 1, C_TC = 2, C_ISP = 4, C_CH = 16, C_IOC = 32, C_IDT = 64 };
@@ -193,7 +194,7 @@ static void handle_event(Xhci* x, const Trb& e) {
                 }
             }
         }
-    } // port status changes: hot-plug is not supported
+    } // port status change events: the hot-plug thread reads PORTSC itself
 }
 
 static void process_events(Xhci* x) {
@@ -263,6 +264,13 @@ static void ep_recover(Xhci* x, Slot* s, uint8_t dci, const Ring& r);
 static int a_address(Hcd* hc, Device* d) {
     Xhci* x = X(hc);
     uint32_t id = 0;
+    x->lock.lock(); // the HID and hot-plug threads poll the event ring meanwhile
+    struct Unlock {
+        Xhci* x;
+        bool held = true;
+        void release() { if (held) x->lock.unlock(); held = false; }
+        ~Unlock() { release(); }
+    } u{x};
     if (command(x, 0, TRB_ENABLE_SLOT << 10, &id) || !id || (int)id > x->max_slots) return -1;
     auto* s = (Slot*)mm::kcalloc(1, sizeof(Slot));
     if (!s) return -1;
@@ -292,7 +300,9 @@ static int a_address(Hcd* hc, Device* d) {
     // learn the real endpoint-0 packet size and update the context if it differs
     uint8_t s8[8] = {0x80, 6, 0, 1, 0, 0, 8, 0};
     uint8_t desc[8];
+    u.release();
     if (a_control(hc, d, s8, desc, 8) < 8) return -1;
+    sched::MutexGuard g(x->lock);
     uint16_t real = d->speed == SPEED_SUPER ? (uint16_t)(1u << desc[7]) : desc[7];
     if (real && real != mps) {
         in_ctx(x, s, 0)[0] = 0;
@@ -509,10 +519,21 @@ enum : uint32_t {
 
 static uint32_t portsc_off(int n) { return 0x400 + 0x10 * (uint32_t)(n - 1); }
 
-static void enumerate_root_port(Xhci* x, int n) {
+enum : uint32_t { PORT_CSC = 1u << 17 };
+
+static int a_root_status(Hcd* hc, int n) {
+    Xhci* x = X(hc);
     uint32_t off = portsc_off(n);
     uint32_t sc = rd32(x->op, off);
-    if (!(sc & PORT_CCS)) return;
+    if (sc & PORT_CSC) wr32(x->op, off, (sc & (PORT_RO | PORT_RWS)) | PORT_CSC);
+    return ((sc & PORT_CCS) ? ROOT_CONNECTED : 0) | ((sc & PORT_CSC) ? ROOT_CHANGED : 0);
+}
+
+static Speed a_root_reset(Hcd* hc, int n) {
+    Xhci* x = X(hc);
+    uint32_t off = portsc_off(n);
+    uint32_t sc = rd32(x->op, off);
+    if (!(sc & PORT_CCS)) return (Speed)0;
     uint32_t speed = (sc >> 10) & 0xF;
     if (speed != 4 && speed != 5) { // USB2 port: reset to enable (USB3 ports enable after link training)
         wr32(x->op, off, (sc & (PORT_RO | PORT_RWS)) | PORT_PR);
@@ -522,12 +543,45 @@ static void enumerate_root_port(Xhci* x, int n) {
     wr32(x->op, off, (sc & (PORT_RO | PORT_RWS)) | (sc & PORT_CHANGES)); // acknowledge changes
     if (!(sc & PORT_PED)) {
         LOG("usb", "%s: port %d not enabled", x->name, n);
-        return;
+        return (Speed)0;
     }
     speed = (sc >> 10) & 0xF;
     Speed sp = speed == 2 ? SPEED_LOW : speed == 3 ? SPEED_HIGH : speed >= 4 ? SPEED_SUPER : SPEED_FULL;
-    arch::udelay(10000);
-    attach(&x->hcd, nullptr, n, sp);
+    sched::sleep_ms(10);
+    return sp;
+}
+
+static void free_dma(void* v) {
+    if (v) mm::free_pages(mm::virt_to_phys_direct(v), 1);
+}
+
+// The device is gone: stop its endpoints, disable its slot and free the rings and contexts.
+static void a_release(Hcd* hc, Device* d) {
+    Xhci* x = X(hc);
+    sched::MutexGuard g(x->lock);
+    Slot* s = (Slot*)d->hc_data;
+    for (int i = 0; i < x->npipes;) {
+        Pipe* p = x->pipes[i];
+        if (p->dev != d) {
+            i++;
+            continue;
+        }
+        x->pipes[i] = x->pipes[--x->npipes];
+        if (s && (out_ctx(x, s, p->dci)[0] & 7) == 1) // running
+            command(x, 0, TRB_STOP_EP << 10 | (uint32_t)s->id << 24 | (uint32_t)p->dci << 16);
+        free_dma(p->ring.trb);
+        free_dma(p->buf);
+        for (int k = 0; k < BULK_PAGES; k++) free_dma(p->page[k]);
+        mm::kfree(p);
+    }
+    if (!s) return;
+    command(x, 0, TRB_DISABLE_SLOT << 10 | (uint32_t)s->id << 24);
+    x->dcbaa[s->id] = 0;
+    free_dma(s->ep0.trb);
+    free_dma(s->out);
+    free_dma(s->in);
+    mm::kfree(s);
+    d->hc_data = nullptr;
 }
 
 // Ports may need power, and USB 3 links take a while to train after the controller reset:
@@ -630,12 +684,16 @@ static void controller_init(const dev::pci::Device* pd) {
     for (int i = 0; i < 100 && (rd32(x->op, 4) & 1); i++) arch::udelay(1000);
     x->hcd = {x->name, a_address, a_control, a_open_interrupt, a_poll_interrupt, a_hub_configured, x,
               a_open_bulk, a_bulk, a_pipe_endpoint};
+    x->hcd.nroot = x->max_ports;
+    x->hcd.root_status = a_root_status;
+    x->hcd.root_reset = a_root_reset;
+    x->hcd.release = a_release;
     g_xhci[g_nxhci++] = x;
     LOG("usb", "%s: xHCI %u.%x at %02x:%02x.%u (%lx): %d ports, %d slots, %u-byte contexts, %u scratchpad buffer(s)",
         x->name, rd32(x->cap, 0) >> 24, (rd32(x->cap, 0) >> 16) & 0xFF, pd->bus, pd->slot, pd->func, base,
         x->max_ports, x->max_slots, x->ctx, scratch);
     wait_ports_settle(x);
-    for (int p = 1; p <= x->max_ports; p++) enumerate_root_port(x, p);
+    register_hcd(&x->hcd);
 }
 
 void xhci_init() {

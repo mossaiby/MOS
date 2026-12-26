@@ -13,7 +13,7 @@
 
 namespace usb {
 
-static constexpr int MAX_MSC = 4;
+static constexpr int MAX_MSC = 8;   // devices since boot: block device names are not reused
 static constexpr uint32_t MAX_SECTORS = 128;   // 64 KiB per SCSI command (one bulk transfer)
 static constexpr uint32_t DATA_TIMEOUT = 10000, CSW_TIMEOUT = 10000;
 
@@ -26,6 +26,7 @@ struct Msc {
     uint64_t blocks;
     uint32_t block_size;
     uint64_t commands, errors;
+    bool gone;             // unplugged: every request fails
     sched::Mutex lock;
     dev::BlockDevice bd;
 };
@@ -145,6 +146,7 @@ static int rw(Msc* m, uint64_t lba, uint32_t count, void* buf, bool write) {
 static int msc_read(dev::BlockDevice* bd, uint64_t lba, uint32_t count, void* buf) {
     Msc* m = (Msc*)bd->priv;
     sched::MutexGuard g(m->lock);
+    if (m->gone) return -MOS_EIO;
     while (count) {
         uint32_t n = count < MAX_SECTORS ? count : MAX_SECTORS;
         int r = rw(m, lba, n, buf, false);
@@ -159,6 +161,7 @@ static int msc_read(dev::BlockDevice* bd, uint64_t lba, uint32_t count, void* bu
 static int msc_write(dev::BlockDevice* bd, uint64_t lba, uint32_t count, const void* buf) {
     Msc* m = (Msc*)bd->priv;
     sched::MutexGuard g(m->lock);
+    if (m->gone) return -MOS_EIO;
     while (count) {
         uint32_t n = count < MAX_SECTORS ? count : MAX_SECTORS;
         int r = rw(m, lba, n, (void*)buf, true);
@@ -259,7 +262,7 @@ bool msc_probe(Device* d, const uint8_t* cfg, int len) {
         return true;
     }
     if (!hc->open_bulk || !hc->bulk) {
-        LOG("usb", "%s: mass storage needs an xHCI controller", hc->name);
+        LOG("usb", "%s: mass storage needs bulk transfers (EHCI, xHCI or DWC2)", hc->name);
         return true;
     }
     if (g_nmsc >= MAX_MSC) return true;
@@ -282,6 +285,17 @@ bool msc_probe(Device* d, const uint8_t* cfg, int len) {
     g_msc[g_nmsc++] = m;
     dev::block_register(&m->bd);
     return true;
+}
+
+void msc_detach(Device* d) {
+    for (int i = 0; i < g_nmsc; i++) {
+        Msc* m = g_msc[i];
+        if (m->dev != d) continue;
+        sched::MutexGuard g(m->lock); // waits for a request in flight
+        m->gone = true;
+        m->dev = nullptr;
+        LOG("usb", "%s: removed; its I/O fails from now on", m->bd.name);
+    }
 }
 
 int msc_count() { return g_nmsc; }

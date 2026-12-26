@@ -12,7 +12,7 @@ devices to device-independent layers:
 | Layer | Interface | Drivers |
 |---|---|---|
 | block (`drivers/block.h`) | `read/write(lba, count, buf)`, MBR partitions | ATA (PIO + bus-master DMA), AHCI, virtio-blk |
-| input (`drivers/input.h`) | `key(...)`, `mouse_relative/absolute(...)` | PS/2, USB HID (UHCI, xHCI) |
+| input (`drivers/input.h`) | `key(...)`, `mouse_relative/absolute(...)` | PS/2, USB HID (UHCI, EHCI, xHCI, DWC2) |
 | network (`net/net.h`) | `NetIf::transmit`, optional `NetIf::poll`, `net::receive()` | e1000, e1000e (Linux-derived), virtio-net |
 | display (`drivers/display.h`) | `set_mode(w, h)`, optional `flush`, optional hardware cursor; one linear 32 bpp mode | Bochs dispi, virtio-gpu, firmware framebuffer (GOP, VBE, ramfb, Pi mailbox) |
 | bus | `dev::pci` enumeration, BARs, bus mastering, capability list, shared INTx (`register_irq`) | PCI |
@@ -82,10 +82,35 @@ Otherwise the kernel console is redrawn in the new mode.
   boot mouse, absolute tablet; one polling thread, 8 ms) and the **hub class driver**:
   hub descriptor (USB 2 `0x29` / SuperSpeed `0x2A`), port power, GET_STATUS, port reset
   and C_PORT_* acknowledgement, speed detection, then the new device is attached through
-  its controller like a root-port device. Up to 5 hub tiers. Hot-plug is not handled.
+  its controller like a root-port device. Up to 5 hub tiers. Each hub's status-change
+  endpoint (interrupt IN) is opened for hot-plug.
+- **Hot-plug** (`core.cpp`): controllers hand their `Hcd` to `register_hcd()`, which
+  enumerates the connected root ports. A kernel thread (`usb-hotplug`, every 200 ms) reads
+  each root port's connect-change bit (`root_status`) and each hub's status-change bitmap.
+  On a change the device on that port is detached with everything behind it (its HID entries
+  go, mass storage marks its `usbN` device gone so all further I/O fails with `EIO`, the
+  controller's `release` frees its slot, queue heads and pipes) and, if something is
+  connected, the port is debounced (100 ms), reset and the new device attached. The HID
+  thread holds the device-table lock while it polls, so no pipe is freed under it.
+  Block device names are not reused while running (the old `usbN` stays registered, failing).
+- **EHCI** (`ehci.cpp`, EHCI 1.0): every EHCI controller (PCI class 0C/03/20). BIOS hand-off
+  through the legacy-support extended capability in PCI configuration space, reset, a
+  1024-entry periodic frame list whose entries all point to an anchor queue head (S-mask 0),
+  and an asynchronous ring headed by a queue head with the H bit; polled (no interrupts), all
+  structures below 4 GiB (CTRLDSSEGMENT 0, 64-bit layouts). CONFIGFLAG routes the ports to
+  EHCI; a port that does not come up high-speed after reset (or shows the low-speed K state)
+  is handed to a companion controller (`PORT_OWNER`). Control transfers: setup, data and
+  status qTDs on the device's endpoint-0 queue head (DTC = 1; address 0 has its own queue
+  head for SET_ADDRESS); bulk: one queue head per endpoint (toggle kept in the overlay), up to
+  four 16 KiB qTDs per transfer with the alternate-next pointer at an inactive stop qTD so a
+  short packet ends the transfer; a halt without error bits is a STALL (`-2`). Interrupt IN:
+  a queue head in the periodic schedule (S-mask microframe 0) with one re-armed qTD. Removed
+  devices' async queue heads are unlinked behind the Interrupt on Async Advance doorbell.
+  High-speed hubs work; full/low-speed devices behind them (split transactions) are not supported.
 - **UHCI** (`uhci.cpp`): control transfers on one queue head, one periodic queue head per
   interrupt pipe; devices behind (full-speed) hubs need nothing special (the LS bit
-  makes the controller send the low-speed preamble).
+  makes the controller send the low-speed preamble). Hot-plug: PORTSC connect change;
+  a removed device's queue heads are unlinked from the periodic chain.
 - **xHCI** (`xhci.cpp`, xHCI 1.2): every xHCI controller in the machine (one driver instance
   each; laptops typically have two or more). Wake from D3, BIOS hand-off (and USB legacy SMIs
   off), reset, DCBAA (with scratchpad buffers if requested), command ring, one event-ring
@@ -99,7 +124,8 @@ Otherwise the kernel console is redrawn in the new mode.
   one chained Normal TRB per bounce page with TD sizes; a stall or timeout resets the endpoint
   (Reset/Stop Endpoint, Set TR Dequeue Pointer), and failed control transfers recover the same way.
   Hubs get the Hub flag and port count in their slot context. USB2 root ports are reset
-  by the driver, USB3 ports enable themselves after link training.
+  by the driver, USB3 ports enable themselves after link training. Hot-plug: PORTSC connect
+  change; a removed device's endpoints are stopped and its slot disabled (Disable Slot).
 - **Mass storage** (`msc.cpp`, USB MSC Bulk-Only Transport + SCSI SPC/SBC): interfaces of class
   8 / subclass 6 / protocol 0x50 (alternate setting 0). CBW → data → CSW with tag and signature
   checks; stalls clear the endpoint halt, phase errors and invalid CSWs trigger reset recovery
@@ -107,7 +133,7 @@ Otherwise the kernel console is redrawn in the new mode.
   the medium is ready (REQUEST SENSE on failure), READ CAPACITY (10, else 16), READ/WRITE (10, or
   16 above 2^32 blocks) in 64 KiB commands with retries on unit attention / not ready. Disks
   with 512-byte blocks become `usbN` block devices; their MBR partitions are scanned like any
-  disk, so a stick can carry the MOSFS root file system. xHCI only (UHCI has no bulk support).
+  disk, so a stick can carry the MOSFS root file system. EHCI, xHCI and DWC2 (UHCI has no bulk support).
 
 ### Platform support for real machines
 
@@ -197,6 +223,6 @@ ping, driver packet counters and interrupt delivery.
 
 1. ~~VirtIO block and network~~ (done).
 2. ~~ATA bus-master DMA (PIIX IDE) and AHCI~~ (done; NCQ and multiple slots are future work).
-3. ~~xHCI + USB hubs~~ (done); ~~USB mass storage~~ (done); EHCI, hot-plug, NVMe, I2C HID (laptop touchpads).
+3. ~~xHCI + USB hubs~~ (done); ~~USB mass storage~~ (done); ~~EHCI, hot-plug~~ (done); NVMe, I2C HID (laptop touchpads).
 4. ~~Intel 82574L via Linux `e1000e`~~ (done); RTL8139 / RTL8169 and Intel I219 (the ich8lan path of the same e1000e code).
 5. ~~UEFI GOP framebuffer (with a UEFI loader)~~ (done, see BOOT.md).

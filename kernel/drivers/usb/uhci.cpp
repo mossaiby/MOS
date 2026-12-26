@@ -2,10 +2,13 @@
 // Control transfers run synchronously on one control queue head; each interrupt-IN pipe has
 // its own queue head in the periodic schedule and is polled (no USB interrupts). Devices
 // behind hubs work like root devices: full-speed hubs forward the packets, and the LS bit in
-// a TD makes the controller send the low-speed preamble.
+// a TD makes the controller send the low-speed preamble. Root-port hot-plug: the connect-change
+// bit of each port; removed devices' queue heads are unlinked from the periodic schedule.
 #include "drivers/usb/core.h"
 #include "drivers/pci.h"
 #include "arch/arch.h"
+#include "sched/sync.h"
+#include "sched/sched.h"
 #include "core/log.h"
 #include "mm/mm.h"
 #include "mos_common.h"
@@ -44,6 +47,9 @@ static uint64_t g_qh_phys, g_int_qh_phys;
 static uint8_t* g_dma;
 static uint8_t g_next_addr = 1;
 static Hcd g_hcd;
+static sched::Mutex g_ctl;        // the control queue head and its buffer
+static Pipe* g_pipes[32];         // interrupt pipes, in periodic-chain order (newest first)
+static int g_npipes;
 
 static inline uint32_t phys32(const void* v) { return (uint32_t)mm::virt_to_phys_direct(v); }
 
@@ -106,16 +112,19 @@ static int control_raw(uint8_t addr, bool low, uint8_t maxp, const uint8_t setup
 }
 
 static int u_control(Hcd*, Device* d, const uint8_t setup[8], void* data, uint16_t len) {
+    sched::MutexGuard g(g_ctl);
     return control_raw(d->address, d->speed == SPEED_LOW, d->maxp0 ? d->maxp0 : 8, setup, (uint8_t*)data, len);
 }
 
 static int u_address(Hcd*, Device* d) {
+    sched::MutexGuard g(g_ctl);
     bool low = d->speed == SPEED_LOW;
     uint8_t dev[8];
     uint8_t s[8] = {0x80, 6, 0, 1, 0, 0, 8, 0}; // GET_DESCRIPTOR(device, 8) at address 0
     if (control_raw(0, low, 8, s, dev, 8) < 8) return -1;
     d->maxp0 = dev[7] ? dev[7] : 8;
     uint8_t addr = g_next_addr++;
+    if (g_next_addr > 127) g_next_addr = 1; // addresses of removed devices come round again
     uint8_t sa[8] = {0x00, 5, addr, 0, 0, 0, 0, 0}; // SET_ADDRESS
     if (control_raw(0, low, d->maxp0, sa, nullptr, 0) < 0) return -1;
     arch::udelay(5000);
@@ -133,6 +142,7 @@ static void arm(Pipe* p) {
 }
 
 static Pipe* u_open_interrupt(Hcd*, Device* d, uint8_t ep, uint16_t maxp, uint8_t) {
+    if (g_npipes >= 32) return nullptr;
     auto* p = (Pipe*)mm::kcalloc(1, sizeof(Pipe));
     if (!p) return nullptr;
     p->dev = d;
@@ -146,7 +156,35 @@ static Pipe* u_open_interrupt(Hcd*, Device* d, uint8_t ep, uint16_t maxp, uint8_
     p->qh->head = g_int_qh->head; // insert at the front of the periodic chain
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     g_int_qh->head = (uint32_t)(p->td_phys + 256) | LP_QH;
+    for (int i = g_npipes; i > 0; i--) g_pipes[i] = g_pipes[i - 1];
+    g_pipes[0] = p;
+    g_npipes++;
     return p;
+}
+
+// Unlink the device's queue heads from the periodic chain, wait for the controller to leave
+// them (it may be working on one in the current frame), then free them.
+static void u_release(Hcd*, Device* d) {
+    Pipe* dead[32];
+    int n = 0;
+    for (int i = 0; i < g_npipes;) {
+        Pipe* p = g_pipes[i];
+        if (p->dev != d) {
+            i++;
+            continue;
+        }
+        volatile uint32_t* prev = i ? &g_pipes[i - 1]->qh->head : &g_int_qh->head;
+        *prev = p->qh->head;
+        for (int k = i; k + 1 < g_npipes; k++) g_pipes[k] = g_pipes[k + 1];
+        g_npipes--;
+        dead[n++] = p;
+    }
+    if (!n) return;
+    sched::sleep_ms(3);
+    for (int i = 0; i < n; i++) {
+        mm::free_pages(dead[i]->td_phys, 1);
+        mm::kfree(dead[i]);
+    }
 }
 
 static int u_poll_interrupt(Hcd*, Pipe* p, uint8_t* buf, int cap) {
@@ -163,10 +201,18 @@ static int u_poll_interrupt(Hcd*, Pipe* p, uint8_t* buf, int cap) {
     return n;
 }
 
-static void enumerate_root_port(int port) {
+static int u_root_status(Hcd*, int port) {
+    uint16_t reg = (uint16_t)(g_io + PORTSC + (port - 1) * 2);
+    uint16_t sc = arch::inw(reg);
+    if (sc & 2) arch::outw(reg, (uint16_t)((sc & ~0x0A) | 0x02)); // acknowledge the connect change
+    return ((sc & 1) ? ROOT_CONNECTED : 0) | ((sc & 2) ? ROOT_CHANGED : 0);
+}
+
+static Speed u_root_reset(Hcd*, int p) {
+    int port = p - 1;
     uint16_t reg = (uint16_t)(g_io + PORTSC + port * 2);
     uint16_t sc = arch::inw(reg);
-    if (!(sc & 1)) return; // nothing connected
+    if (!(sc & 1)) return (Speed)0; // nothing connected
     arch::outw(reg, sc | (1 << 9)); // reset
     arch::udelay(50000);
     arch::outw(reg, arch::inw(reg) & ~(1 << 9));
@@ -178,8 +224,8 @@ static void enumerate_root_port(int port) {
         if (arch::inw(reg) & (1 << 2)) break;
     }
     sc = arch::inw(reg);
-    if (!(sc & (1 << 2))) return;
-    attach(&g_hcd, nullptr, port + 1, (sc & (1 << 8)) ? SPEED_LOW : SPEED_FULL);
+    if (!(sc & (1 << 2))) return (Speed)0;
+    return (sc & (1 << 8)) ? SPEED_LOW : SPEED_FULL;
 }
 
 void uhci_init() {
@@ -214,8 +260,12 @@ void uhci_init() {
     arch::outw(g_io + USBSTS, 0xFFFF);
     arch::outw(g_io + USBCMD, 0x81); // run, 64-byte max packet
     g_hcd = {"uhci", u_address, u_control, u_open_interrupt, u_poll_interrupt, nullptr, nullptr};
+    g_hcd.nroot = 2;
+    g_hcd.root_status = u_root_status;
+    g_hcd.root_reset = u_root_reset;
+    g_hcd.release = u_release;
     LOG("usb", "UHCI controller at I/O %x", g_io);
-    for (int p = 0; p < 2; p++) enumerate_root_port(p);
+    register_hcd(&g_hcd);
 }
 
 } // namespace usb

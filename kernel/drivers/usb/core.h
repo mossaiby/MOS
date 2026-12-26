@@ -1,8 +1,11 @@
 // USB core: host-controller-independent device enumeration, the HID class driver
 // (boot keyboard, boot mouse, absolute tablet), the hub class driver and mass storage (msc.cpp).
-// Host controller drivers (uhci.cpp, xhci.cpp) implement Hcd and report root-port
-// devices with attach(); hubs found on any controller are enumerated the same way.
-// Hot-plug is not supported: devices are enumerated once, at initialisation.
+// Host controller drivers (uhci.cpp, ehci.cpp, xhci.cpp, dwc2.cpp) implement Hcd and hand it to
+// register_hcd(), which enumerates the connected root ports; hubs found on any controller are
+// enumerated the same way. Hot-plug: a kernel thread polls the root ports' connect-change bits
+// and reads each hub's status-change endpoint; a new device is reset and attached, and a
+// removed one is detached with everything behind it (its HID reports stop, its mass-storage
+// I/O fails, the controller frees its slot and pipes).
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
@@ -12,6 +15,7 @@ namespace usb {
 enum Speed : uint8_t { SPEED_LOW = 1, SPEED_FULL = 2, SPEED_HIGH = 3, SPEED_SUPER = 4 };
 
 struct Hcd;
+struct Pipe;               // controller-specific interrupt or bulk pipe
 
 struct Device {
     Hcd* hc;
@@ -28,9 +32,11 @@ struct Device {
     bool hub;
     int nports;            // hubs
     void* hc_data;         // controller private state
+    Pipe* status_pipe;     // hubs: interrupt-IN status-change endpoint (hot-plug)
 };
 
-struct Pipe;               // controller-specific interrupt-IN pipe
+// root_status() flags
+enum : int { ROOT_CONNECTED = 1, ROOT_CHANGED = 2 };
 
 struct Hcd {
     const char* name;
@@ -52,12 +58,20 @@ struct Hcd {
     // (the controller side is reset; the caller sends CLEAR_FEATURE(ENDPOINT_HALT)).
     int (*bulk)(Hcd* hc, Pipe* p, void* data, uint32_t len, uint32_t timeout_ms);
     uint8_t (*pipe_endpoint)(Pipe* p);  // endpoint address of a pipe (for CLEAR_FEATURE)
+    // Root ports (1..nroot), for initial enumeration and hot-plug.
+    int nroot;
+    int (*root_status)(Hcd* hc, int port);   // ROOT_* flags; acknowledges the connect change
+    Speed (*root_reset)(Hcd* hc, int port);  // reset and enable a connected port: its speed, or 0
+    // A device is gone: free its pipes and controller state (no transfers are running on them).
+    void (*release)(Hcd* hc, Device* dev);
 };
 
 // Called by controller drivers for each connected root port, and by the hub driver for
 // each connected hub port. Allocates the Device, addresses and configures it, binds class drivers.
 Device* attach(Hcd* hc, Device* parent, int port, Speed speed);
-void start_polling();      // HID report thread (after all controllers are initialised)
+// A controller is ready: remember it for hot-plug and attach the devices on its root ports.
+void register_hcd(Hcd* hc);
+void start_polling();      // HID report and hot-plug threads (after all controllers are initialised)
 
 // statistics (tests)
 int device_count();
@@ -67,15 +81,20 @@ uint64_t reports_received();
 uint32_t last_key();       // last key pressed on a USB keyboard
 uint32_t last_abs_x();     // last tablet x position (0..32767)
 const Device* device(int i);
+uint32_t hotplug_attached(); // devices attached after start-up
+uint32_t hotplug_removed();  // devices detached
 
 void uhci_init();
+void ehci_init();
 void xhci_init();
 void dwc2_init();   // AArch64: DesignWare OTG (Raspberry Pi)
 int xhci_count();
+int ehci_count();
 
 // Mass storage (bulk-only transport, SCSI transparent command set): called by attach() for
 // interfaces of class 8; registers usbN block devices.
 bool msc_probe(Device* d, const uint8_t* cfg, int len);
+void msc_detach(Device* d);  // the device is gone: its block devices fail all I/O from now on
 int msc_count();
 
 } // namespace usb

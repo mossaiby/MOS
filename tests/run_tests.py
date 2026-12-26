@@ -119,37 +119,27 @@ atexit.register(shutil.rmtree, WORK, ignore_errors=True)
 HARD_LIMIT = 600   # seconds for one test boot
 
 
-def usb_input_injector(log_path, qmp_path, deadline):
-    """When the kernel's usb_hid_reports test prints USB-INPUT-READY, inject a key press into
-    the USB keyboard and an absolute move into the USB tablet through QMP. (No "device"
-    argument: with -display none QEMU 10 aborts on it; QEMU routes the events to the USB
-    keyboard and tablet, its most recently activated keyboard/absolute handlers.)"""
+def usb_input_injector(log_path, qmp_path, deadline, hotplug=None):
+    """Drive the kernel's USB tests through QMP, each when the serial log asks for it:
+    on USB-INPUT-READY (usb_hid_reports) inject a key press into the USB keyboard and an
+    absolute move into the USB tablet; with `hotplug` (device_add arguments for a usb-storage
+    stick whose drive is already defined), plug it in on USB-HOTPLUG-ADD and unplug it on
+    USB-HOTPLUG-REMOVE (usb_hotplug). (No "device" argument on input-send-event: with
+    -display none QEMU 10 aborts on it; QEMU routes the events to the USB keyboard and tablet,
+    its most recently activated keyboard/absolute handlers.)"""
     import json
     import socket
-    while time.time() < deadline:
-        try:
-            if "USB-INPUT-READY" in open(log_path, errors="replace").read():
-                break
-        except OSError:
-            pass
-        time.sleep(0.2)
-    else:
-        return
-    try:
-        s = socket.socket(socket.AF_UNIX)
-        s.connect(qmp_path)
-        f = s.makefile("rw")
-        f.readline()                                   # greeting
+    f = None
 
-        def cmd(obj):
-            f.write(json.dumps(obj) + "\n")
-            f.flush()
-            while True:                                # skip asynchronous events
-                reply = json.loads(f.readline())
-                if "return" in reply or "error" in reply:
-                    return reply
+    def cmd(obj):
+        f.write(json.dumps(obj) + "\n")
+        f.flush()
+        while True:                                    # skip asynchronous events
+            reply = json.loads(f.readline())
+            if "return" in reply or "error" in reply:
+                return reply
 
-        cmd({"execute": "qmp_capabilities"})
+    def inject():
         for down in (True, False):
             cmd({"execute": "input-send-event", "arguments": {"events": [
                 {"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": "x"}}}]}})
@@ -157,9 +147,40 @@ def usb_input_injector(log_path, qmp_path, deadline):
         cmd({"execute": "input-send-event", "arguments": {"events": [
             {"type": "abs", "data": {"axis": "x", "value": 20000}},
             {"type": "abs", "data": {"axis": "y", "value": 10000}}]}})
-        s.close()
+
+    steps = [("USB-INPUT-READY", inject)]
+    if hotplug:
+        steps += [("USB-HOTPLUG-ADD", lambda: cmd({"execute": "device_add", "arguments": hotplug})),
+                  ("USB-HOTPLUG-REMOVE", lambda: cmd({"execute": "device_del", "arguments": {"id": hotplug["id"]}}))]
+    done = set()
+    try:
+        while time.time() < deadline and len(done) < len(steps):
+            try:
+                log = open(log_path, errors="replace").read()
+            except OSError:
+                log = ""
+            for marker, action in steps:
+                if marker in done or marker not in log:
+                    continue
+                if f is None:
+                    s = socket.socket(socket.AF_UNIX)
+                    s.connect(qmp_path)
+                    f = s.makefile("rw")
+                    f.readline()                       # greeting
+                    cmd({"execute": "qmp_capabilities"})
+                action()
+                done.add(marker)
+            time.sleep(0.2)
     except (OSError, ValueError):
         pass
+
+
+def hotplug_stick(path, bus, port):
+    """QEMU arguments defining a USB stick's drive (no device yet), and the device_add
+    arguments that plug it in on `bus` at `port`."""
+    usb_stick(path)
+    return (["-drive", "if=none,id=hpdrive,format=raw,file=%s" % path],
+            {"driver": "usb-storage", "id": "hpstick", "drive": "hpdrive", "bus": bus, "port": port})
 
 
 def kaslr_ok(log, arch):
@@ -230,11 +251,23 @@ def run_qemu(image, smp, mem, timeout, log_path, extra, results, label, variant=
                    "-netdev", "user,id=n0", "-device", "e1000,netdev=n0",
                    "-device", "qemu-xhci,id=xhci", "-device", "usb-hub,bus=xhci.0,port=1",
                    "-device", "usb-kbd,bus=xhci.0,port=1.1,id=ukbd", "-device", "usb-tablet,bus=xhci.0,port=2,id=utab"]
+        # and an EHCI controller with a USB stick (high speed: bulk transfers through qTD chains)
+        estick = log_path + ".ehci-stick.img"
+        usb_stick(estick)
+        devices += ["-device", "usb-ehci,id=ehci", "-drive", "if=none,id=estick,format=raw,file=%s" % estick,
+                    "-device", "usb-storage,bus=ehci.0,port=1,drive=estick"]
     else:
         devices = ["-drive", "file=%s,format=raw,if=ide" % image,
                    "-netdev", "user,id=n0", "-device", "e1000,netdev=n0",
                    "-device", "piix3-usb-uhci,id=uhci", "-device", "usb-hub,bus=uhci.0,port=1",
                    "-device", "usb-kbd,bus=uhci.0,port=1.1,id=ukbd", "-device", "usb-tablet,bus=uhci.0,port=2,id=utab"]
+    # the usb_hotplug test's stick: behind the hub on UHCI, on a free root port on EHCI (q35) or xHCI
+    hotplug = None
+    if "id=ukbd" in " ".join(devices):
+        bus, port = ("uhci.0", "1.2") if "uhci.0" in " ".join(devices) else ("ehci.0", "2") if variant == "q35" \
+            else ("xhci0.0", "3")
+        hp_args, hotplug = hotplug_stick(log_path + ".hotplug.img", bus, port)
+        devices += hp_args
     fsx_disk = None
     if variant == "q35" and FSXTOOL:   # a second disk with FAT32, ext4 and NTFS partitions (GPT)
         fsx_disk = log_path + ".fsx.img"
@@ -259,7 +292,8 @@ def run_qemu(image, smp, mem, timeout, log_path, extra, results, label, variant=
         if os.path.exists(qmp_path):
             os.remove(qmp_path)
         cmd += ["-qmp", "unix:%s,server,nowait" % qmp_path]
-        injector = threading.Thread(target=usb_input_injector, args=(log_path, qmp_path, t0 + HARD_LIMIT), daemon=True)
+        injector = threading.Thread(target=usb_input_injector, args=(log_path, qmp_path, t0 + HARD_LIMIT, hotplug),
+                                    daemon=True)
         injector.start()
     # A boot fails when its log stops growing for `timeout` seconds (a hang), not when a busy
     # host makes it slow; HARD_LIMIT stops one that logs forever.
@@ -303,6 +337,10 @@ def run_qemu(image, smp, mem, timeout, log_path, extra, results, label, variant=
         ok = ok and "root file system on nvme0n1p1" in log and "nvme0: shut down" in log
     if variant == "big":
         ok = ok and "[smp] %d CPU(s) online" % BIG_CPUS in log
+    if hotplug:
+        ok = ok and "USB-HOTPLUG-OK" in log
+    if variant == "q35":
+        ok = ok and "ehci0: EHCI" in log
     if variant == "ramdisk":
         ok = ok and "root file system on rd0" in log
     if variant == "virtio":
@@ -316,6 +354,8 @@ def run_qemu(image, smp, mem, timeout, log_path, extra, results, label, variant=
         detail += ", panic: " + panic.group(1).strip()
     if not randomized:
         detail += ", kernel not randomized (no kaslr line)"
+    if hotplug and "USB-HOTPLUG-OK" not in log:
+        detail += ", USB hot-plug did not complete"
     if code not in (1, None):
         detail += ", qemu exit %s" % code
         err = (errors or "").strip().splitlines()
@@ -667,12 +707,24 @@ def run_test_boot(plat, results, smp=4, mem="1024M", variant=None, img=None):
             f.truncate(16 << 20)
         if variant == "pcie-ahci":
             extra += ["-drive", "file=%s,format=raw,if=none,id=d1" % blank, "-device", "nvme,drive=d1,serial=MOSNVME1"]
+            estick = log_path + ".ehci-stick.img"   # an EHCI controller with a USB stick
+            usb_stick(estick)
+            extra += ["-device", "usb-ehci,id=ehci", "-drive", "if=none,id=estick,format=raw,file=%s" % estick,
+                      "-device", "usb-storage,bus=ehci.0,port=1,drive=estick"]
+    # the usb_hotplug test's stick: behind the hub on UHCI and DWC2, on a free xHCI root port
+    hp_bus = {"pcie-ahci": ("xhci.0", "3"), "pcie-nvme": ("uhci.0", "1.2")}.get(variant)
+    if plat.machine == "rpi3":
+        hp_bus = ("usb-bus.0", "1.4")
+    hotplug = None
+    if hp_bus:
+        hp_args, hotplug = hotplug_stick(log_path + ".hotplug.img", *hp_bus)
+        extra += hp_args
     # every boot with a USB keyboard and tablet gets its usb_hid_reports input through QMP
     qmp_path = "/tmp/mos-qmp-%d-%s-%s.sock" % (os.getpid(), plat.name, variant or "test")
     if os.path.exists(qmp_path):
         os.remove(qmp_path)
     extra += ["-qmp", "unix:%s,server,nowait" % qmp_path]
-    injector = threading.Thread(target=usb_input_injector, args=(log_path, qmp_path, time.time() + HARD_LIMIT),
+    injector = threading.Thread(target=usb_input_injector, args=(log_path, qmp_path, time.time() + HARD_LIMIT, hotplug),
                                 daemon=True)
     injector.start()
     t0 = time.time()
@@ -701,7 +753,11 @@ def run_test_boot(plat, results, smp=4, mem="1024M", variant=None, img=None):
     missing = []
     if variant:
         missing = [w for w in plat.variant(variant)[2] if w not in text]
-        ok = ok and not missing
+    if hotplug and "USB-HOTPLUG-OK" not in text:
+        missing.append("USB-HOTPLUG-OK")
+    if variant == "pcie-ahci" and "ehci0: EHCI" not in text:
+        missing.append("ehci0: EHCI")
+    ok = ok and not missing
     stages = ", ".join(re.findall(r"KTEST-STAGE (\S+ pass=\d+ fail=\d+)", text))
     detail = "%.1fs, exit %s; %s" % (time.time() - t0, code, stages)
     if missing:

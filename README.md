@@ -133,8 +133,9 @@ This list is kept up to date as features land; limitations and plans are in
 - Utilities: `ifconfig`, `ping`, `ping6`, `nslookup`, `nc`, `udpsend`.
 
 **Input and USB**
-- USB host controllers UHCI, xHCI (several per machine) and DWC2 on the Pi, external hubs up
-  to 5 tiers; HID keyboards, mice and tablets; virtio-input.
+- USB host controllers UHCI, EHCI, xHCI (several per machine) and DWC2 on the Pi, external
+  hubs up to 5 tiers; hot-plug (devices attach and detach while running, on root ports and
+  hubs); HID keyboards, mice and tablets; virtio-input.
 - PS/2 keyboard and mouse with wheel on x86.
 
 **Desktop**

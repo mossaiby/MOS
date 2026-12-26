@@ -33,7 +33,7 @@ documented limitations; **planned** = not implemented.
 | 23 Storage 3 | MOSFS extent trees (root in the inode, 340-entry node blocks, splits and merges, up to 4 levels; on by default, old pointer-mapped files keep working; checked by fsck) with contiguous allocation (a file written in order is one extent); sequential read-ahead (a per-volume window of 32 blocks, coalesced device reads of up to 128 KiB straight into the block cache) | done |
 | 24 Memory 3 | coherent `MAP_SHARED`: a page cache gives every mapping of a file page the same frame (`PTE_PCACHE`), kept in step with `read`/`write`/`truncate` on MOSFS and FAT/ext/NTFS; `fork` shares the pages, the child writes back its own changes; `MAP_SHARED \| MAP_ANONYMOUS` shared with children; `FileShared` in `/proc/meminfo` | done on every platform |
 | 25 Networking 4 | TCP window scaling (256 KiB buffers, shift 3) and selective acknowledgements: SACK blocks for data held out of order, a sender scoreboard and fast recovery that resends only the holes; options negotiated in the handshake | done on every platform |
-| 26 USB 2 | hot-plug (attach and detach while running); EHCI | planned |
+| 26 USB 2 | hot-plug on every controller (root-port connect changes and hub status-change endpoints; a removed device is detached with everything behind it, its mass-storage I/O fails, the controller frees its slot and pipes); an EHCI driver (high-speed control, bulk and interrupt transfers; full/low-speed ports handed to the companion) | done on every platform |
 | 27 Tools 2 | `make -j` (parallel jobs) | planned |
 | 28 C++ on MOS | a cross-built GCC (`cc1plus`, libstdc++, binutils) running on MOS; see the assessment below | planned |
 
