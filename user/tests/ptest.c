@@ -7,6 +7,7 @@
 #include <unistd.h>
 #include <errno.h>
 #include <signal.h>
+#include <time.h>
 #include <setjmp.h>
 #include <sys/wait.h>
 #include <sys/random.h>
@@ -225,6 +226,135 @@ static void test_handlers(void) {
     for (int i = 0; i < 10; i++) expect *= 1.5;
     CHECK("fpu_state_preserved", acc == expect && g_fpu_in_handler > 1000.0);
     signal(SIGUSR1, SIG_DFL);
+}
+
+static int g_rt_vals[16], g_rt_n;
+static void on_rt(int sig, siginfo_t* si, void* uc) {
+    (void)uc;
+    if (g_rt_n < 16) g_rt_vals[g_rt_n++] = si->si_code == SI_QUEUE && si->si_signo == sig ? si->si_value.sival_int : -1;
+}
+
+/* Real-time signals: queued with values, lowest number first, sigtimedwait. */
+static void test_rtsignals(void) {
+    pid_t me = getpid();
+    sigset_t s, old, pend;
+    sigemptyset(&s);
+    sigaddset(&s, SIGRTMIN);
+    sigaddset(&s, SIGRTMIN + 1);
+    sigaddset(&s, SIGUSR2);
+    sigprocmask(SIG_BLOCK, &s, &old);
+
+    union sigval v;
+    int ok = 1;
+    for (int i = 1; i <= 3; i++) {
+        v.sival_int = i;
+        ok = ok && sigqueue(me, SIGRTMIN + 1, v) == 0;
+    }
+    v.sival_int = 10;
+    ok = ok && sigqueue(me, SIGRTMIN, v) == 0 && kill(me, SIGRTMIN) == 0;
+    sigpending(&pend);
+    ok = ok && sigismember(&pend, SIGRTMIN) == 1 && sigismember(&pend, SIGRTMIN + 1) == 1;
+    siginfo_t si;
+    int got[5], vals[5], codes[5];
+    for (int i = 0; i < 5; i++) {
+        memset(&si, 0, sizeof si);
+        got[i] = sigwaitinfo(&s, &si);
+        vals[i] = si.si_value.sival_int;
+        codes[i] = si.si_code;
+        ok = ok && si.si_pid == me && si.si_uid == getuid();
+    }
+    ok = ok && got[0] == SIGRTMIN && vals[0] == 10 && codes[0] == SI_QUEUE;
+    ok = ok && got[1] == SIGRTMIN && codes[1] == SI_USER;
+    for (int i = 2; i < 5; i++) ok = ok && got[i] == SIGRTMIN + 1 && vals[i] == i - 1 && codes[i] == SI_QUEUE;
+    sigpending(&pend);
+    ok = ok && sigismember(&pend, SIGRTMIN) == 0 && sigismember(&pend, SIGRTMIN + 1) == 0;
+    CHECK("rt_queue_order", ok);
+
+    /* a standard signal is not queued: two raises leave one pending */
+    raise(SIGUSR2);
+    raise(SIGUSR2);
+    struct timespec zero = {0, 0};
+    int first = sigtimedwait(&s, &si, &zero);
+    errno = 0;
+    int second = sigtimedwait(&s, &si, &zero);
+    CHECK("rt_standard_not_queued", first == SIGUSR2 && second == -1 && errno == EAGAIN);
+
+    /* the timeout */
+    struct timespec t50 = {0, 50 * 1000000L}, a, b;
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    errno = 0;
+    int r = sigtimedwait(&s, &si, &t50);
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    long ms = (b.tv_sec - a.tv_sec) * 1000 + (b.tv_nsec - a.tv_nsec) / 1000000;
+    CHECK("rt_timedwait_timeout", r == -1 && errno == EAGAIN && ms >= 40);
+
+    /* handlers: every queued instance runs, in order */
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = on_rt;
+    sa.sa_flags = SA_SIGINFO;
+    sigaction(SIGRTMIN + 2, &sa, 0);
+    sigset_t s2;
+    sigemptyset(&s2);
+    sigaddset(&s2, SIGRTMIN + 2);
+    sigprocmask(SIG_BLOCK, &s2, 0);
+    g_rt_n = 0;
+    for (int i = 0; i < 5; i++) {
+        v.sival_int = 100 + i;
+        sigqueue(me, SIGRTMIN + 2, v);
+    }
+    sigprocmask(SIG_UNBLOCK, &s2, 0);
+    ok = g_rt_n == 5;
+    for (int i = 0; ok && i < 5; i++) ok = g_rt_vals[i] == 100 + i;
+    CHECK("rt_handler_each", ok);
+    signal(SIGRTMIN + 2, SIG_DFL);
+
+    /* the queue limit, and SIG_IGN discards what is queued */
+    sigemptyset(&s2);
+    sigaddset(&s2, SIGRTMIN + 3);
+    sigprocmask(SIG_BLOCK, &s2, 0);
+    int queued = 0;
+    for (int i = 0; i < SIGQUEUE_MAX; i++) {
+        v.sival_int = i;
+        if (sigqueue(me, SIGRTMIN + 3, v) == 0) queued++;
+    }
+    errno = 0;
+    int over = sigqueue(me, SIGRTMIN + 3, v);
+    CHECK("rt_queue_limit", queued == SIGQUEUE_MAX && over == -1 && errno == EAGAIN);
+    signal(SIGRTMIN + 3, SIG_IGN);
+    sigpending(&pend);
+    int dropped = sigismember(&pend, SIGRTMIN + 3) == 0;
+    signal(SIGRTMIN + 3, SIG_DFL);
+    v.sival_int = 7;
+    CHECK("rt_ignore_discards", dropped && sigqueue(me, SIGRTMIN + 3, v) == 0 &&
+                                    sigtimedwait(&s2, &si, &zero) == SIGRTMIN + 3 && si.si_value.sival_int == 7);
+    sigprocmask(SIG_UNBLOCK, &s2, 0);
+
+    /* another process: the child waits with the signal blocked (inherited mask) */
+    pid_t c = fork();
+    if (c == 0) {
+        siginfo_t ci;
+        int g = sigwaitinfo(&s, &ci);
+        _exit(g == SIGRTMIN && ci.si_value.sival_int == 4242 && ci.si_pid == getppid() ? 0 : 1);
+    }
+    v.sival_int = 4242;
+    sigqueue(c, SIGRTMIN, v);
+    int st = wait_status(c);
+    CHECK("rt_sigqueue_child", WIFEXITED(st) && WEXITSTATUS(st) == 0);
+
+    /* default action of a real-time signal: terminate */
+    c = fork();
+    if (c == 0) {
+        sigprocmask(SIG_SETMASK, &old, 0);
+        for (;;) pause();
+    }
+    v.sival_int = 1;
+    sigqueue(c, SIGRTMAX, v);
+    st = wait_status(c);
+    CHECK("rt_default_terminates", WIFSIGNALED(st) && WTERMSIG(st) == SIGRTMAX &&
+                                       !strcmp(strsignal_name(SIGRTMAX), "SIGRTMAX") &&
+                                       !strcmp(strsignal_name(SIGRTMIN + 5), "SIGRTMIN+5"));
+    sigprocmask(SIG_SETMASK, &old, 0);
 }
 
 static void test_fault_signal(void) {
@@ -2640,6 +2770,7 @@ int main(int argc, char** argv) {
     test_fork_memory_returned();
     test_exec();
     test_handlers();
+    test_rtsignals();
     test_fault_signal();
     test_sigaltstack();
     test_default_actions();

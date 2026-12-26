@@ -38,7 +38,7 @@ bool restarts_after_handler(int64_t nr) {
 
 // Interrupted, but no handler ran (stopped and continued): invisible to the program.
 static bool restarts_silently(int64_t nr) {
-    return restarts_after_handler(nr) || nr == SYS_SLEEP_MS || nr == SYS_POLL || nr == SYS_EPOLL_WAIT || nr == SYS_SIGSUSPEND || nr == SYS_PORT_RECV;
+    return restarts_after_handler(nr) || nr == SYS_SLEEP_MS || nr == SYS_POLL || nr == SYS_EPOLL_WAIT || nr == SYS_SIGSUSPEND || nr == SYS_PORT_RECV || nr == SYS_SIGTIMEDWAIT;
 }
 
 void rewind_syscall(arch::InterruptFrame* f, int64_t nr) {
@@ -235,6 +235,14 @@ static int64_t sys_sigpending(uint64_t set, uint64_t, uint64_t, uint64_t, uint64
 }
 static int64_t sys_sigsuspend(uint64_t mask, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
     return proc::sys_sigsuspend(mask);
+}
+
+static int64_t sys_sigqueue(uint64_t pid, uint64_t sig, uint64_t value, uint64_t, uint64_t, uint64_t) {
+    return proc::sys_sigqueue((int)pid, (int)sig, value);
+}
+
+static int64_t sys_sigtimedwait(uint64_t set, uint64_t info, uint64_t timeout, uint64_t, uint64_t, uint64_t) {
+    return proc::sys_sigtimedwait(set, info, (int64_t)timeout);
 }
 static int64_t sys_sigreturn(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
     return proc::sys_sigreturn(sched::current()->uframe);
@@ -724,6 +732,8 @@ void register_process_syscalls() {
     register_syscall(SYS_SIGALTSTACK, sys_sigaltstack);
     register_syscall(SYS_SIGPENDING, sys_sigpending);
     register_syscall(SYS_SIGSUSPEND, sys_sigsuspend);
+    register_syscall(SYS_SIGQUEUE, sys_sigqueue);
+    register_syscall(SYS_SIGTIMEDWAIT, sys_sigtimedwait);
     register_syscall(SYS_SIGRETURN, sys_sigreturn);
     register_syscall(SYS_MMAP, sys_mmap);
     register_syscall(SYS_MUNMAP, sys_munmap);

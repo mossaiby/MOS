@@ -53,6 +53,7 @@ struct Thread {
     uint64_t sig_blocked = 0;
     uint64_t sig_saved_mask = 0;  // sigsuspend: mask to restore after delivery
     bool sig_suspended = false;
+    uint64_t sig_wait_set = 0;    // sigtimedwait: signals it takes even though they are blocked
     volatile bool exit_requested = false; // another thread of the process execs: exit at once
     uint64_t altstack_base = 0;   // sigaltstack: alternate signal stack, size 0 = none
     uint64_t altstack_size = 0;

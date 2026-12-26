@@ -41,6 +41,7 @@ documented limitations; **planned** = not implemented.
 | 31 Networking 5 | TCP timestamps (RFC 7323: offered on every SYN, on every segment once agreed, an RTT sample from each echo, PAWS drops old duplicates, the MSS 12 bytes smaller); path MTU discovery for IPv4 and IPv6 (segments sent with "don't fragment", ICMP "fragmentation needed" and ICMPv6 "packet too big" checked against the connection's sequence numbers, the MSS lowered and the data in flight resent at once, a per-destination cache that ages out after 10 minutes and also sizes UDP fragments) | done on every platform |
 | 32 Security 3 | static PIE: the system's programs and SDK programs are built with `-fpie` and linked `-static -pie` at 0; the loader applies their `R_*_RELATIVE` relocations (RELA, the PLT table and RELR) and puts the image at a random page-aligned base (24 bits of pages above 4 MiB), passed to the program as `AT_BASE`; libc's startup finds its TLS image, unwind tables and image bounds through it; `db` moves a PIE's symbols and line table to where the image was loaded; fixed-address programs (built by `tcc` on MOS) still load at their address | done on every platform |
 | 33 Memory 4 | swap space on a disk partition (MBR type 0x82, `MOSSWAP1` signature): when a page fault finds memory short, pages of processes (anonymous memory, stacks, private file pages; not shared file mappings or traced processes) are written out in batches, pages not touched recently first, before the OOM killer acts; a swapped page comes back on its next touch, from user code or a system call's buffer; `fork` shares swapped pages, `mprotect` and `munmap` handle them; `swapon`/`swapoff`/`mkswap`, `free` and `/proc/meminfo` show it; init turns it on at boot; the images have a 16 MiB swap partition (`SWAP_MB`); the OOM killer no longer kills a second process while its first victim is still exiting | done on every platform |
+| 34 Signals 2 | queued real-time signals `SIGRTMIN`..`SIGRTMAX` (32..64): each instance delivered once with its own siginfo, in order, lowest signal first, up to 64 pending per process; `sigqueue` with a value (`SI_QUEUE`), `sigwaitinfo`/`sigtimedwait`/`sigwait`; `si_uid` in siginfo; `kill -l` and the shell list them | done on every platform |
 
 ## Definition-of-success checklist
 
@@ -66,8 +67,7 @@ documented limitations; **planned** = not implemented.
 ## Known limitations (selected)
 
 - Kernel: one swap device, no swap files, no swap priority or background
-  page-out (pages go out only when a fault finds memory short); no queued
-  real-time signals; kernel stacks' virtual range is not recycled; KASLR has about
+  page-out (pages go out only when a fault finds memory short); kernel stacks' virtual range is not recycled; KASLR has about
   nine bits of entropy (2 MiB slots in one GiB).
 - Security: Unix users/groups, file permissions and ACLs on MOSFS (no capabilities, no
   per-user quotas; ACLs are not copied by `cp` and not supported on FAT/ext/NTFS); default passwords must be changed; SMEP/SMAP when the CPU has

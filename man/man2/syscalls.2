@@ -107,6 +107,9 @@ SYSTEM CALLS
       117  SIGALTSTACK  (const mos_stack* new, mos_stack* old)
       122  PTRACE       (MOS_PTRACE_*, pid, addr, data): debugging, see
                         ptrace(3)
+      132  SIGQUEUE     (pid, sig, value): queue a signal with a value
+      133  SIGTIMEDWAIT (const uint64_t* set, mos_siginfo* info or 0,
+                        timeout_ms or -1): take a pending signal of set
 
    Memory
        21  MMAP         (address or 0, length, prot, flags, fd, offset)

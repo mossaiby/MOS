@@ -103,7 +103,7 @@ This list is kept up to date as features land; limitations and plans are in
   loader), KASLR (the kernel moves to a random address at every boot), validated user
   pointers.
 - POSIX processes: `fork`, `execve` (also from threaded processes), `waitpid`, signals with
-  `sigaction` and `sigaltstack`, process groups and job control, `alarm` and interval timers,
+  `sigaction` and `sigaltstack`, queued real-time signals (`sigqueue`, `sigtimedwait`), process groups and job control, `alarm` and interval timers,
   `poll`, `epoll`, pipes, PTYs, `/proc`.
 - `ptrace` with breakpoints and single-stepping on both architectures.
 - Users and groups: `/etc/passwd`, `/etc/group`, `/etc/shadow` (PBKDF2-HMAC-SHA256), Unix

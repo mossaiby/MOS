@@ -55,8 +55,10 @@ struct Process {
     ListNode all_link;
     // signals (signal.cpp); protected by the scheduler lock
     mos_sigaction sigact[MOS_NSIG];
-    mos_siginfo siginfo[MOS_NSIG];
+    mos_siginfo siginfo[MOS_NSIG]; // standard signals: the last generation's information
     uint64_t sig_pending;        // bit (sig - 1)
+    mos_siginfo rtq[MOS_SIGQUEUE_MAX]; // real-time signals, queued in arrival order
+    int rtq_n;
     int term_signal;             // signal that terminated the process (0: normal exit)
     // job control (signal.cpp); scheduler lock
     volatile bool stopped;       // threads park in deliver_signals until SIGCONT or SIGKILL
@@ -205,6 +207,8 @@ int sys_sigaltstack(arch::InterruptFrame* frame, uint64_t unew, uint64_t uold);
 int sys_sigprocmask(int how, uint64_t uset, uint64_t uold);
 int sys_sigpending(uint64_t uset);
 int sys_sigsuspend(uint64_t mask);
+int sys_sigqueue(int pid, int sig, uint64_t value);
+int sys_sigtimedwait(uint64_t uset, uint64_t uinfo, int64_t timeout_ms);
 int64_t sys_sigreturn(arch::InterruptFrame* frame);
 
 // ---- ptrace (ptrace.cpp)
@@ -224,7 +228,8 @@ void trace_wait_access(Process* p);              // before the address space goe
 // internal (scheduler lock held)
 Process* find_locked(int pid);
 void kill_locked(Process* p, int code);
-void post_signal_locked(Process* p, int sig, const mos_siginfo* info);
+// false: a real-time signal found the queue full (MOS_SIGQUEUE_MAX)
+bool post_signal_locked(Process* p, int sig, const mos_siginfo* info);
 void signal_group_locked(int pgid, int sig);  // kernel-generated (terminal): no permission check
 
 // ---- process groups, sessions, timers (jobs.cpp)

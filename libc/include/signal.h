@@ -39,7 +39,11 @@
 #define SIGPOLL   MOS_SIGIO
 #define SIGPWR    MOS_SIGPWR
 #define SIGSYS    MOS_SIGSYS
+#define SIGRTMIN  MOS_SIGRTMIN   /* real-time signals: queued, delivered lowest first */
+#define SIGRTMAX  MOS_SIGRTMAX
 #define NSIG      MOS_NSIG
+#define _NSIG     MOS_NSIG
+#define SIGQUEUE_MAX MOS_SIGQUEUE_MAX
 
 #define SA_NOCLDSTOP MOS_SA_NOCLDSTOP
 #define SA_SIGINFO   MOS_SA_SIGINFO
@@ -54,6 +58,7 @@
 
 #define SI_USER   MOS_SI_USER
 #define SI_KERNEL MOS_SI_KERNEL
+#define SI_QUEUE  MOS_SI_QUEUE
 #define TRAP_HWBKPT MOS_TRAP_HWBKPT
 
 #ifdef __cplusplus
@@ -68,6 +73,11 @@ typedef void (*sighandler_t)(int);
 typedef uint64_t sigset_t;
 typedef int sig_atomic_t;
 
+union sigval {
+    int sival_int;
+    void* sival_ptr;
+};
+
 typedef struct {
     int si_signo;
     int si_errno;
@@ -75,8 +85,14 @@ typedef struct {
     pid_t si_pid;
     void* si_addr;
     int si_status;
-    int __pad;
+    uid_t si_uid;
+    union sigval si_value;
+    long __reserved;
 } siginfo_t;
+#define si_int si_value.sival_int
+#define si_ptr si_value.sival_ptr
+
+struct timespec;
 
 typedef struct {
     void* ss_sp;
@@ -111,6 +127,10 @@ int sigaltstack(const stack_t* ss, stack_t* old);
 int pthread_sigmask(int how, const sigset_t* set, sigset_t* old);
 int sigpending(sigset_t* set);
 int sigsuspend(const sigset_t* mask);
+int sigqueue(pid_t pid, int sig, const union sigval value);
+int sigwaitinfo(const sigset_t* set, siginfo_t* info);
+int sigtimedwait(const sigset_t* set, siginfo_t* info, const struct timespec* timeout);
+int sigwait(const sigset_t* set, int* sig);
 int sigemptyset(sigset_t* set);
 int sigfillset(sigset_t* set);
 int sigaddset(sigset_t* set, int sig);

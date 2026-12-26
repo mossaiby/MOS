@@ -6,6 +6,7 @@
 #include <stdarg.h>
 #include <stdlib.h>
 #include <errno.h>
+#include <time.h>
 #include <mos/usys.h>
 #include "libc_internal.h"
 
@@ -59,6 +60,30 @@ int sigaltstack(const stack_t* ss, stack_t* old) {
     return (int)R(mos_syscall2(SYS_SIGALTSTACK, ss, old));
 }
 
+_Static_assert(sizeof(siginfo_t) == sizeof(mos_siginfo), "siginfo_t matches mos_siginfo");
+int sigqueue(pid_t pid, int sig, const union sigval value) {
+    return (int)R(mos_syscall3(SYS_SIGQUEUE, pid, sig, (uint64_t)value.sival_ptr));
+}
+
+int sigtimedwait(const sigset_t* set, siginfo_t* info, const struct timespec* ts) {
+    long ms = -1;
+    if (ts) {
+        if (ts->tv_sec < 0 || ts->tv_nsec < 0 || ts->tv_nsec >= 1000000000L) { errno = EINVAL; return -1; }
+        ms = (long)ts->tv_sec * 1000 + (ts->tv_nsec + 999999) / 1000000;
+    }
+    return (int)R(mos_syscall3(SYS_SIGTIMEDWAIT, set, info, ms));
+}
+
+int sigwaitinfo(const sigset_t* set, siginfo_t* info) { return sigtimedwait(set, info, 0); }
+
+int sigwait(const sigset_t* set, int* sig) {
+    long r;
+    do r = mos_syscall3(SYS_SIGTIMEDWAIT, set, 0, -1); while (r == -EINTR);
+    if (r < 0) return (int)-r;
+    *sig = (int)r;
+    return 0;
+}
+
 int sigpending(sigset_t* set) { return (int)R(mos_syscall1(SYS_SIGPENDING, set)); }
 int sigsuspend(const sigset_t* mask) { return (int)R(mos_syscall1(SYS_SIGSUSPEND, *mask)); }
 int pause(void) {
@@ -89,8 +114,19 @@ static const char* const k_names[NSIG] = {
     "0", "SIGHUP", "SIGINT", "SIGQUIT", "SIGILL", "SIGTRAP", "SIGABRT", "SIGBUS", "SIGFPE", "SIGKILL",
     "SIGUSR1", "SIGSEGV", "SIGUSR2", "SIGPIPE", "SIGALRM", "SIGTERM", "SIGSTKFLT", "SIGCHLD", "SIGCONT",
     "SIGSTOP", "SIGTSTP", "SIGTTIN", "SIGTTOU", "SIGURG", "SIGXCPU", "SIGXFSZ", "SIGVTALRM", "SIGPROF",
-    "SIGWINCH", "SIGIO", "SIGPWR", "SIGSYS"};
-const char* strsignal_name(int sig) { return bad(sig) ? "SIG?" : k_names[sig]; }
+    "SIGWINCH", "SIGIO", "SIGPWR", "SIGSYS", "SIGRTMIN"};
+const char* strsignal_name(int sig) {
+    static char rt[16];
+    if (bad(sig)) return "SIG?";
+    if (sig <= SIGRTMIN) return k_names[sig];
+    if (sig == SIGRTMAX) return "SIGRTMAX";
+    strcpy(rt, "SIGRTMIN+");
+    rt[9] = (char)('0' + (sig - SIGRTMIN) / 10);
+    rt[10] = (char)('0' + (sig - SIGRTMIN) % 10);
+    rt[11] = 0;
+    if (rt[9] == '0') { rt[9] = rt[10]; rt[10] = 0; }
+    return rt;
+}
 
 /* sigsetjmp/siglongjmp: the mask is saved by the sigsetjmp macro in <setjmp.h>. */
 void siglongjmp(sigjmp_buf env, int val) {

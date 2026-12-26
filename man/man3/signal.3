@@ -1,7 +1,8 @@
 NAME
        signal, sigaction, kill, killpg, raise, sigprocmask, pthread_sigmask,
        sigpending, sigsuspend, sigaltstack, sigemptyset, sigfillset,
-       sigaddset, sigdelset, sigismember, strsignal_name - POSIX signals
+       sigaddset, sigdelset, sigismember, sigqueue, sigwaitinfo,
+       sigtimedwait, sigwait, strsignal_name - POSIX signals
 
 SYNOPSIS
        #include <signal.h>
@@ -21,6 +22,11 @@ SYNOPSIS
        int sigaddset(sigset_t* set, int sig);
        int sigdelset(sigset_t* set, int sig);
        int sigismember(const sigset_t* set, int sig);
+       int sigqueue(pid_t pid, int sig, const union sigval value);
+       int sigwaitinfo(const sigset_t* set, siginfo_t* info);
+       int sigtimedwait(const sigset_t* set, siginfo_t* info,
+                        const struct timespec* timeout);
+       int sigwait(const sigset_t* set, int* sig);
        const char* strsignal_name(int sig);
 
 DESCRIPTION
@@ -31,7 +37,8 @@ DESCRIPTION
        signal installs handler (or SIG_DFL, SIG_IGN) with SA_RESTART and
        returns the previous one. sigaction gives full control:
        sa_handler or sa_sigaction (with SA_SIGINFO, the handler gets a
-       siginfo_t with si_signo, si_code, si_pid, si_status and si_addr),
+       siginfo_t with si_signo, si_code, si_pid, si_uid, si_status,
+       si_addr and si_value),
        sa_mask (blocked while the handler runs) and sa_flags:
 
        SA_RESTART     interrupted reads, writes and waits resume
@@ -60,7 +67,27 @@ DESCRIPTION
        Faults (SIGSEGV, SIGBUS, SIGILL, SIGFPE) go to the faulting
        thread.
 
-       strsignal_name returns "SIGINT" and so on (a MOS extension).
+       strsignal_name returns "SIGINT", "SIGRTMIN+3" and so on (a MOS
+       extension).
+
+REAL-TIME SIGNALS
+       Signals SIGRTMIN (32) to SIGRTMAX (64) are queued: each one sent
+       is delivered once, with its own siginfo, in the order sent, up
+       to SIGQUEUE_MAX (64) pending per process; beyond that sigqueue
+       fails with EAGAIN (kill drops the signal). Standard signals are
+       not queued: a signal already pending is merged. When several
+       signals are ready the lowest number is delivered first. Their
+       default action is to terminate. Ignoring a real-time signal
+       discards what is queued for it.
+
+       sigqueue sends sig to the process pid with a value, which the
+       receiver finds in si_value (si_code SI_QUEUE). sigwaitinfo waits
+       for a signal of set, normally blocked, takes it from the pending
+       set without running a handler and returns its number, filling
+       info if it is not null. sigtimedwait waits at most timeout (null
+       waits forever) and fails with EAGAIN when the time passes; a
+       handled signal outside set makes both fail with EINTR. sigwait
+       stores the number in *sig and returns 0 or an error number.
 
 SIGNALS
         1 SIGHUP    term   terminal hung up      17 SIGCHLD   ign
@@ -78,7 +105,7 @@ SIGNALS
        13 SIGPIPE   term   write to closed pipe  29 SIGIO     term
        14 SIGALRM   term   alarm(3), timers      30 SIGPWR    term
        15 SIGTERM   term   kill(1) default       31 SIGSYS    term
-       16 SIGSTKFLT term
+       16 SIGSTKFLT term                         32-64 SIGRTMIN..SIGRTMAX
 
        Ctrl+C sends SIGINT and Ctrl+Z SIGTSTP to the terminal's
        foreground group.

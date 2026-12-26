@@ -176,8 +176,8 @@ a stopped child (WUNTRACED) and 0xffff for a continued one (WCONTINUED).
 
 ### Signals (`kernel/proc/signal.cpp`)
 
-- Linux numbering, 31 signals; one pending set per process (non-queued, last
-  siginfo wins), a blocked mask per thread, dispositions per process.
+- Linux numbering, 31 standard signals and 33 real-time ones; one pending set per process
+  (standard signals are not queued, last siginfo wins), a blocked mask per thread, dispositions per process.
 - Generation: `kill(pid, sig)` (sig 0 probes), CPU exceptions (synchronous,
   delivered to the faulting thread; terminate if blocked or not caught), ^C, ^Z and
   ^\\ on a terminal (SIGINT, SIGTSTP, SIGQUIT to the foreground process group),
@@ -207,7 +207,15 @@ a stopped child (WUNTRACED) and 0xffff for a continued one (WCONTINUED).
   it (nested signals continue below the current stack pointer), so a stack-overflow SIGSEGV can
   still be handled. Changing the stack while on it gives `EPERM`; `ss_flags` reports `SS_ONSTACK`
   or `SS_DISABLE`.
-- Not implemented: real-time signals, ITIMER_VIRTUAL/ITIMER_PROF.
+- Real-time signals 32..64 (`SIGRTMIN`..`SIGRTMAX`): `record_locked` appends each one to the
+  process's queue (`Process::rtq`, at most `MOS_SIGQUEUE_MAX` = 64 entries, each a full
+  `mos_siginfo`); the pending bit stays set while an entry remains, and `take_locked` hands out
+  the oldest. Standard signals keep one siginfo each. `SYS_SIGQUEUE` sends a value (`SI_QUEUE`,
+  `si_value`) and fails with EAGAIN on a full queue. `SYS_SIGTIMEDWAIT` takes a pending signal of
+  a set without running a handler; while it waits, `Thread::sig_wait_set` makes generation pick
+  that thread even though it blocks the signal. Its deadline survives restarts; a timeout gives
+  EAGAIN. Ignoring a signal drops its queue.
+- Not implemented: ITIMER_VIRTUAL/ITIMER_PROF.
 
 ### ptrace (`kernel/proc/ptrace.cpp`)
 - A process has at most one tracer (`Process::tracer`, set by `PTRACE_TRACEME` or

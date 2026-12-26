@@ -1,8 +1,10 @@
 // POSIX signals: generation (kill, faults, ^C, SIGCHLD, SIGPIPE), per-thread masks,
 // delivery on return to user mode, signal frames and sigreturn.
 //
-// Model: one pending set per process (standard, non-queued signals; the last siginfo
-// wins), one blocked mask per thread. A signal is delivered to the first thread that
+// Model: one pending set per process (standard signals 1-31 are not queued: the last
+// siginfo wins; real-time signals 32-64 are queued, each with its own siginfo, up to
+// MOS_SIGQUEUE_MAX per process, and the lowest number goes first), one blocked mask per
+// thread. A signal is delivered to the first thread that
 // does not block it. Handlers run on the thread's stack with a mos_ucontext frame
 // (include/mos/syscall.h). Blocking system calls return EINTR when a deliverable signal
 // arrives; the system call dispatcher restarts them when no handler ran (the process was
@@ -17,6 +19,7 @@
 #include "arch/arch.h"
 #include "arch/sigframe.h"
 #include "core/log.h"
+#include "core/time.h"
 #include "mos_common.h"
 
 
@@ -77,13 +80,63 @@ static bool is_ignored(Process* p, int s) {
     return h == MOS_SIG_IGN || (h == MOS_SIG_DFL && default_ignores(s));
 }
 
+static bool is_rt(int s) { return s >= MOS_SIGRTMIN; }
+
+// Make sig pending with this information (queued for a real-time signal). Scheduler lock.
+static bool record_locked(Process* p, int sig, const mos_siginfo& info) {
+    if (is_rt(sig)) {
+        if (p->rtq_n >= MOS_SIGQUEUE_MAX) return false;
+        p->rtq[p->rtq_n] = info;
+        p->rtq[p->rtq_n++].si_signo = sig;
+    } else {
+        p->siginfo[sig] = info;
+    }
+    p->sig_pending |= sigbit(sig);
+    return true;
+}
+
+// Take a pending sig off the set: its information (the oldest queued one). Scheduler lock.
+static mos_siginfo take_locked(Process* p, int sig) {
+    if (!is_rt(sig)) {
+        p->sig_pending &= ~sigbit(sig);
+        return p->siginfo[sig];
+    }
+    mos_siginfo info{};
+    info.si_signo = sig;
+    info.si_code = MOS_SI_KERNEL;
+    bool found = false, more = false;
+    int w = 0;
+    for (int i = 0; i < p->rtq_n; i++) {
+        if (p->rtq[i].si_signo == sig && !found) {
+            info = p->rtq[i];
+            found = true;
+            continue;
+        }
+        if (p->rtq[i].si_signo == sig) more = true;
+        p->rtq[w++] = p->rtq[i];
+    }
+    p->rtq_n = w;
+    if (!more) p->sig_pending &= ~sigbit(sig);
+    return info;
+}
+
+// Discard every pending instance of sig. Scheduler lock.
+static void drop_locked(Process* p, int sig) {
+    p->sig_pending &= ~sigbit(sig);
+    if (!is_rt(sig)) return;
+    int w = 0;
+    for (int i = 0; i < p->rtq_n; i++)
+        if (p->rtq[i].si_signo != sig) p->rtq[w++] = p->rtq[i];
+    p->rtq_n = w;
+}
+
 // Generate a signal for a process. Scheduler lock held.
-void post_signal_locked(Process* p, int sig, const mos_siginfo* info) {
-    if (!p || p->zombie || sig <= 0 || sig >= MOS_NSIG) return;
+bool post_signal_locked(Process* p, int sig, const mos_siginfo* info) {
+    if (!p || p->zombie || sig <= 0 || sig >= MOS_NSIG) return true;
     if (sig == MOS_SIGKILL) {
         if (!p->killed) p->term_signal = MOS_SIGKILL;
         kill_locked(p, 128 + MOS_SIGKILL);
-        return;
+        return true;
     }
     if (sig == MOS_SIGCONT) {
         p->sig_pending &= ~STOP_SIGNALS;
@@ -91,31 +144,31 @@ void post_signal_locked(Process* p, int sig, const mos_siginfo* info) {
     } else if (sigbit(sig) & STOP_SIGNALS) {
         p->sig_pending &= ~sigbit(MOS_SIGCONT);
     }
-    if (is_ignored(p, sig)) return; // discarded at generation
-    p->sig_pending |= sigbit(sig);
-    if (info) p->siginfo[sig] = *info;
-    else {
-        memset(&p->siginfo[sig], 0, sizeof(mos_siginfo));
-        p->siginfo[sig].si_signo = sig;
-        p->siginfo[sig].si_code = MOS_SI_KERNEL;
-    }
+    if (is_ignored(p, sig)) return true; // discarded at generation
+    mos_siginfo k{};
+    k.si_signo = sig;
+    k.si_code = MOS_SI_KERNEL;
+    if (!record_locked(p, sig, info ? *info : k)) return false;
     // Interrupt one thread that can take it (blocked threads return EINTR; running ones see
     // it on their next return to user mode, at the latest on the next timer tick).
-    // A thread in sigsuspend is preferred, then one that is asleep: a running thread could
-    // take the signal while a sleeper that waits for it is never woken.
+    // A thread in sigtimedwait for it is preferred, then one in sigsuspend, then one that is
+    // asleep: a running thread could take the signal while a sleeper that waits for it is
+    // never woken.
     sched::Thread* pick = nullptr;
     int best = 0;
     list_for_each(n, p->threads) {
         sched::Thread* t = container_of(n, sched::Thread, proc_link);
-        if (t->sig_blocked & sigbit(sig)) continue;
+        bool waits = t->sig_wait_set & sigbit(sig);
+        if (!waits && (t->sig_blocked & sigbit(sig))) continue;
         bool asleep = t->state == sched::State::Blocked || t->state == sched::State::Sleeping;
-        int score = t->sig_suspended ? 3 : asleep ? 2 : 1;
+        int score = waits ? 4 : t->sig_suspended ? 3 : asleep ? 2 : 1;
         if (score > best) {
             best = score;
             pick = t;
         }
     }
     if (pick) sched::wake_thread_locked(pick, 2);
+    return true;
 }
 
 void signal_group_locked(int pgid, int sig) {
@@ -136,13 +189,8 @@ static bool may_signal(const Process* me, const Process* p, int sig) {
     return sig == MOS_SIGCONT && me->sid == p->sid;
 }
 
-int send_signal(int pid, int sig, int code) {
-    if (sig < 0 || sig >= MOS_NSIG) return -MOS_EINVAL;
+static int send_info(int pid, int sig, const mos_siginfo& info) {
     Process* me = current();
-    mos_siginfo info{};
-    info.si_signo = sig;
-    info.si_code = code;
-    info.si_pid = me ? me->pid : 0;
     int pgid = pid == 0 ? (me ? me->pgid : 0) : pid < -1 ? -pid : 0;
     int r = -MOS_ESRCH;
     uint64_t f = sched::lock();
@@ -154,11 +202,38 @@ int send_signal(int pid, int sig, int code) {
             if (r) r = -MOS_EPERM;
             continue;
         }
-        if (sig) post_signal_locked(p, sig, &info);
+        if (sig && !post_signal_locked(p, sig, &info)) { // a full real-time queue
+            if (pid > 0) r = -MOS_EAGAIN;
+            continue;
+        }
         r = 0; // at least one process was signalled
     }
     sched::unlock(f);
     return r;
+}
+
+int send_signal(int pid, int sig, int code) {
+    if (sig < 0 || sig >= MOS_NSIG) return -MOS_EINVAL;
+    Process* me = current();
+    mos_siginfo info{};
+    info.si_signo = sig;
+    info.si_code = code;
+    info.si_pid = me ? me->pid : 0;
+    info.si_uid = me ? me->cred.uid : 0;
+    return send_info(pid, sig, info);
+}
+
+int sys_sigqueue(int pid, int sig, uint64_t value) {
+    if (sig < 0 || sig >= MOS_NSIG) return -MOS_EINVAL;
+    if (pid <= 0) return -MOS_ESRCH;
+    Process* me = current();
+    mos_siginfo info{};
+    info.si_signo = sig;
+    info.si_code = MOS_SI_QUEUE;
+    info.si_pid = me->pid;
+    info.si_uid = me->cred.uid;
+    info.si_value = value;
+    return send_info(pid, sig, info);
 }
 
 void signal_current(int sig) {
@@ -234,8 +309,7 @@ void deliver_signals(arch::InterruptFrame* fr) {
             break;
         }
         int sig = __builtin_ctzll(ready) + 1;
-        p->sig_pending &= ~sigbit(sig);
-        mos_siginfo info = p->siginfo[sig];
+        mos_siginfo info = take_locked(p, sig);
         if (p->tracer) { // the tracer sees the signal first and decides what is delivered
             sched::unlock(f);
             int r = trace_stop(fr, sig, &info);
@@ -248,8 +322,7 @@ void deliver_signals(arch::InterruptFrame* fr) {
             sig = r;
             f = sched::lock();
             if (t->sig_blocked & sigbit(sig)) { // blocked by this thread: pending until unblocked
-                p->sig_pending |= sigbit(sig);
-                p->siginfo[sig] = info;
+                record_locked(p, sig, info);
                 sched::unlock(f);
                 continue;
             }
@@ -406,7 +479,7 @@ int sys_sigaction(int sig, uint64_t uact, uint64_t uold) {
     if (uact) {
         act.mask &= ~UNBLOCKABLE;
         p->sigact[sig] = act;
-        if (is_ignored(p, sig)) p->sig_pending &= ~sigbit(sig);
+        if (is_ignored(p, sig)) drop_locked(p, sig);
     }
     sched::unlock(f);
     if (uold && sys::copy_to_user((void*)uold, &old, sizeof old) < 0) return -MOS_EFAULT;
@@ -450,6 +523,44 @@ int sys_sigsuspend(uint64_t mask) {
     while (!interrupted()) sched::block_locked(&wq, 1000); // woken by signal generation
     sched::unlock(f);
     return -MOS_EINTR;                             // mask restored by deliver_signals
+}
+
+// sigtimedwait/sigwaitinfo/sigwait: take a signal of the set from the pending set without
+// running its handler (the set is normally blocked). EINTR when another signal is delivered.
+int sys_sigtimedwait(uint64_t uset, uint64_t uinfo, int64_t timeout_ms) {
+    uint64_t set;
+    if (sys::copy_from_user(&set, (const void*)uset, 8) < 0) return -MOS_EFAULT;
+    set &= ~UNBLOCKABLE;
+    sched::Thread* t = sched::current();
+    Process* p = current();
+    uint64_t deadline = timeout_ms > 0 ? sys::restart_deadline((uint64_t)timeout_ms) : 0;
+    static sched::WaitQueue wq;
+    int r;
+    mos_siginfo info{};
+    uint64_t f = sched::lock();
+    t->sig_wait_set = set;
+    for (;;) {
+        if (uint64_t ready = p->sig_pending & set) {
+            r = __builtin_ctzll(ready) + 1;
+            info = take_locked(p, r);
+            break;
+        }
+        if (interrupted()) {
+            r = -MOS_EINTR;
+            break;
+        }
+        uint64_t now = kern::uptime_ms();
+        if (timeout_ms == 0 || (timeout_ms > 0 && now >= deadline)) {
+            r = -MOS_EAGAIN;
+            break;
+        }
+        uint64_t wait = timeout_ms > 0 && deadline - now < 1000 ? deadline - now : 1000;
+        sched::block_locked(&wq, wait); // woken by signal generation
+    }
+    t->sig_wait_set = 0;
+    sched::unlock(f);
+    if (r > 0 && uinfo && sys::copy_to_user((void*)uinfo, &info, sizeof info) < 0) return -MOS_EFAULT;
+    return r;
 }
 
 int sys_sigaltstack(arch::InterruptFrame* fr, uint64_t unew, uint64_t uold) {
