@@ -463,7 +463,7 @@ struct RxFrame {
 };
 static RxFrame* g_rxq;
 static int g_rx_head, g_rx_count;
-static constexpr int RXQ = 128;
+static constexpr int RXQ = 256;   // a full 256 KiB TCP window of 1460-byte segments on loopback fits
 static kern::IrqSpinlock g_rx_lock;
 static sched::Semaphore g_net_wake(0);
 static volatile bool g_wake_pending;

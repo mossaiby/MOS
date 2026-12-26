@@ -31,7 +31,7 @@ source.
 ## TCP
 
 RFC 793 state machine (LISTEN, SYN_SENT, SYN_RCVD, ESTABLISHED, FIN_WAIT_1/2,
-CLOSE_WAIT, CLOSING, LAST_ACK, TIME_WAIT), MSS option, 64 KiB send and
+CLOSE_WAIT, CLOSING, LAST_ACK, TIME_WAIT), MSS option, 256 KiB send and
 receive buffers, receive-window flow control with window updates, zero-window
 probes, RFC 6298 RTO (SRTT/RTTVAR, Karn's rule, exponential backoff, abort
 after 8 retries), RFC 5681 slow start / congestion avoidance, fast retransmit
@@ -42,11 +42,24 @@ the receive ring and up to 8 ranges beyond `rcv_nxt` are remembered (overlapping
 touching ranges merge); when the gap fills, `rcv_nxt` jumps over everything that is now
 contiguous. A FIN that arrives early waits until the data before it is in. Duplicate ACKs
 for the gap make the peer fast-retransmit it.
+Window scaling (RFC 7323) and selective acknowledgements (RFC 2018) are offered in every
+SYN and used when the peer offers them too: our window is shifted by 3 (the 256 KiB buffer
+fits the 16-bit field), the peer's by what it asked for, up to 14. A SYN's own window is
+never scaled. While ranges wait out of order, each ACK lists up to four of them as SACK
+blocks, the one the latest segment joined first. As the sender, TCP keeps a scoreboard of
+up to 8 ranges the peer reported; three duplicate ACKs start fast recovery (RFC 6675 in
+outline): it remembers the highest sequence sent, and every further duplicate or partial
+ACK resends one segment of the lowest hole the peer has not reported, never data the peer
+holds. Recovery ends when everything up to the remembered sequence is acknowledged; a
+retransmission timeout forgets the scoreboard (the peer may have dropped what it reported)
+and goes back to `snd_una`. Without SACK, recovery resends the segment at `snd_una` once
+per partial ACK (NewReno).
 `connect` on a non-blocking socket returns `EINPROGRESS`; the socket becomes writable
 (`POLLOUT`, `EPOLLOUT`) when the handshake completes, or reports `POLLERR`/`POLLHUP` when
 it fails, and `SO_ERROR` then gives the error (`ECONNREFUSED`, `ETIMEDOUT`). Calling
 `connect` again meanwhile gives `EALREADY`, afterwards 0 or the error.
-Not implemented: window scaling, SACK, timestamps, Nagle, urgent data.
+Not implemented: timestamps, Nagle, urgent data, SACK-based pipe accounting (new data waits
+for the congestion window during recovery).
 
 ## Fragmentation (`kernel/net/frag.cpp`)
 

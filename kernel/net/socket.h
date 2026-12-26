@@ -27,6 +27,16 @@ struct Tcb {
     uint32_t fin_seq;
     struct { uint32_t start, end; } ooo[8];   // ranges received out of order, in the ring
     int nooo;
+    // options (RFC 7323 window scaling, RFC 2018 SACK), agreed in the handshake
+    uint8_t snd_wscale;      // the peer's window field is shifted left by this
+    uint8_t rcv_wscale;      // ours is shifted right by this (0 unless both sides scale)
+    bool sack_ok;
+    // SACK scoreboard: ranges above snd_una the peer reported holding
+    struct { uint32_t start, end; } sacked[8];
+    int nsacked;
+    bool in_recovery;        // fast recovery until snd_una reaches recover
+    uint32_t recover, rtx_next; // rtx_next: below it, holes were already retransmitted
+    uint64_t retransmits;    // segments sent again (timeouts and fast recovery)
     // congestion control / timers
     uint32_t mss, cwnd, ssthresh;
     int dupacks;
@@ -48,8 +58,12 @@ struct Tcb {
     ListNode qlink;          // parent's accept queue
 };
 
-constexpr size_t TCP_BUF = 65536;
+constexpr size_t TCP_BUF = 262144;  // send and receive buffers (window scaling past 64 KiB)
+constexpr uint8_t TCP_WSCALE = 3;  // TCP_BUF >> 3 fits the 16-bit window field
+constexpr int TCP_SACKED = 8;      // scoreboard ranges kept per connection
 constexpr int TCP_OOO = 8;       // out-of-order ranges kept per connection
+// Tests: when set, outgoing TCP segments go here instead of to the network.
+extern void (*g_tcp_tx_hook)(const uint8_t* seg, size_t len);
 constexpr uint8_t FAM_V4 = 1, FAM_V6 = 2;
 inline uint8_t family_bit(const Addr& a) { return a.is_v4() ? FAM_V4 : FAM_V6; }
 

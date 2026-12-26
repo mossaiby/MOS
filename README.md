@@ -126,7 +126,8 @@ This list is kept up to date as features land; limitations and plans are in
   layer, GPL-2.0) and virtio-net; a loopback interface on every machine.
 - IPv4 and IPv6 (SLAAC, neighbour discovery, RDNSS), ARP, ICMP and ICMPv6, fragmentation and
   reassembly, UDP, TCP (retransmission, flow and congestion control, out-of-order
-  reception, non-blocking `connect`), DHCP, DNS (A and AAAA).
+  reception, window scaling, selective acknowledgements with loss recovery, non-blocking
+  `connect`), DHCP, DNS (A and AAAA).
 - BSD sockets for IPv4, IPv6 (dual stack) and Unix domain sockets, `sendmsg`/`recvmsg`
   with descriptor passing (`SCM_RIGHTS`), socket options including `SO_PEERCRED`.
 - Utilities: `ifconfig`, `ping`, `ping6`, `nslookup`, `nc`, `udpsend`.

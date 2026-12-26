@@ -1416,6 +1416,44 @@ static void test_loopback(void) {
     if (l >= 0) close(l);
 }
 
+/* ---- a TCP transfer far larger than one window, over loopback (window scaling, SACK) */
+static void test_loopback_bulk(void) {
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(0x7F000001);
+    a.sin_port = htons(5303);
+    enum { TOTAL = 4 << 20 };
+    int l = socket(AF_INET, SOCK_STREAM, 0);
+    int ok = l >= 0 && bind(l, (struct sockaddr*)&a, sizeof a) == 0 && listen(l, 4) == 0;
+    pid_t pid = ok ? fork() : -1;
+    if (pid == 0) {
+        int c = socket(AF_INET, SOCK_STREAM, 0);
+        static unsigned char b[16384];
+        int good = c >= 0 && connect(c, (struct sockaddr*)&a, sizeof a) == 0;
+        for (long off = 0; good && off < TOTAL; off += sizeof b) {
+            for (size_t i = 0; i < sizeof b; i++) b[i] = (unsigned char)((off + i) * 7 >> 3);
+            good = send(c, b, sizeof b, 0) == (ssize_t)sizeof b;
+        }
+        close(c);
+        _exit(good ? 0 : 1);
+    }
+    int s = pid > 0 ? accept(l, 0, 0) : -1;
+    static unsigned char r[20000];
+    long got = 0;
+    int same = s >= 0;
+    for (;;) {
+        ssize_t n = s >= 0 ? recv(s, r, sizeof r, 0) : -1;
+        if (n <= 0) break;
+        for (ssize_t i = 0; i < n && same; i++) same = r[i] == (unsigned char)((got + i) * 7 >> 3);
+        got += n;
+    }
+    int st = pid > 0 ? wait_status(pid) : -1;
+    CHECK("loopback_tcp_bulk", same && got == TOTAL && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    if (s >= 0) close(s);
+    if (l >= 0) close(l);
+}
+
 /* ---- IPv6 sockets over ::1, dual stack, socket options */
 static void sa6(struct sockaddr_in6* a, const char* ip, int port) {
     memset(a, 0, sizeof *a);
@@ -2483,6 +2521,7 @@ int main(int argc, char** argv) {
     test_epoll();
     test_ipv6();
     test_loopback();
+    test_loopback_bulk();
     test_ipv6_sockets();
     test_net3();
     test_peercred_gc();
