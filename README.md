@@ -164,7 +164,7 @@ This list is kept up to date as features land; limitations and plans are in
   about 50 utilities (`ls`, `cp`, `grep`, `ps`, `kill`,
   `free`, `dmesg`, `stty`, `su`, `passwd`, ...).
 - Native development on MOS: the TinyCC C compiler (x86_64 and AArch64, rebuilds itself),
-  `make` (POSIX with common GNU extensions), `ar`, `edit` (a full-screen console editor) and
+  `make` (POSIX with common GNU extensions, parallel jobs with `-j`), `ar`, `edit` (a full-screen console editor) and
   `db`, a source-level debugger.
 - `man` with pages for every command, system call and library function, `man -k`, and the
   `more` pager.

@@ -20,4 +20,19 @@ version:
 	@echo built with $(firstword $(TCCV)) $(word 3,$(TCCV))
 
 clean:
-	rm -f calc2 calc_main.o $(OBJS) libcalc.a
+	rm -f calc2 calc_main.o $(OBJS) libcalc.a j.log
+
+# make -j: in jpar, jb's line lands between ja's two only when they run together;
+# in jfail, jbad fails while jslow runs, and make waits for jslow before it stops
+.PHONY: jpar ja jb jfail jslow jbad
+jpar: ja jb
+	@cat j.log
+ja:
+	@echo a1 >> j.log; sleep 1.5; echo a2 >> j.log
+jb:
+	@sleep 0.5; echo b >> j.log
+jfail: jslow jbad
+jslow:
+	@sleep 1; echo slow job done
+jbad:
+	@false

@@ -1082,6 +1082,13 @@ def run_shell_session(plat, results):
         ("make -f $T/Makefile version", "built with tcc 0.9.28rc"),
         ("make -f $T/Makefile T=. clean; make -n -f $T/Makefile T=.", "ar rcs libcalc.a calc.o"),
         ("make -f $T/Makefile nosuch; echo rc=$?", "No rule to make target 'nosuch'.  Stop.\nrc=2"),
+        # make -j: two recipes at once (and one at a time without -j), a parallel build of the
+        # calculator, and a failure that waits for the job still running
+        ("rm -f j.log; make -f $T/Makefile jpar; rm -f j.log; make -j2 -f $T/Makefile jpar",
+         "a1\na2\nb\na1\nb\na2"),
+        ("make -f $T/Makefile T=. clean; make -j4 -f $T/Makefile T=. calc2 && ./calc2 '2 3 *'",
+         "calc: 2 3 * = 6.00 (1 ops)"),
+        ("make -j2 -f $T/Makefile jfail; echo rc=$?", "Waiting for unfinished jobs....\nslow job done\nrc=2"),
         # the display driver: its modes, and a mode change the compositor follows
         ("display", "driver:    %s" % {"pc": "bochs", "virt": "ramfb", "rpi3": "rpi"}.get(plat.machine, "?")),
         ("display -l | grep -c 640x480", "\n1\n"),

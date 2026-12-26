@@ -2,7 +2,8 @@ NAME
        make - maintain programs from a Makefile
 
 SYNOPSIS
-       make [-f FILE] [-C DIR] [-n] [-s] [-k] [-i] [-B] [-e] [-p] [-r]
+       make [-f FILE] [-C DIR] [-j [N]] [-n] [-s] [-k] [-i] [-B] [-e]
+            [-p] [-r]
             [NAME=VALUE]... [TARGET]...
 
 DESCRIPTION
@@ -12,7 +13,15 @@ DESCRIPTION
        given. A target is remade when it does not exist, when one of
        its prerequisites is newer, or when a prerequisite was remade in
        this run. Each recipe line runs through /bin/sh -c, one line at
-       a time; make stops at the first line that fails.
+       a time; make stops at the first line that fails. A recipe is
+       expanded as a whole when it starts.
+
+       With -j, recipes of different targets run at the same time:
+       whenever a job ends, every target whose prerequisites are all
+       made starts while a job slot is free. After a failure no new
+       job starts (unless -k) and make waits for the running ones
+       ("Waiting for unfinished jobs"). There is no job server: a
+       recursive $(MAKE) runs its own jobs, with its own -j.
 
        It is a POSIX make with the GNU extensions most Makefiles use
        (user/bin/make.c).
@@ -29,7 +38,9 @@ OPTIONS
        -e          the environment overrides variables in the Makefile
        -p          print the variables and rules
        -r          no built-in rules
-       -j N, -w    accepted; make runs one job at a time
+       -j N        run up to N recipes at once (--jobs=N); -j alone:
+                   as many as are ready, up to 64
+       -l N, -w    accepted and ignored
        NAME=VALUE  set a variable; the Makefile cannot change it
                    (except with override)
 

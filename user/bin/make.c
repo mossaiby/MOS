@@ -9,8 +9,13 @@
  * notdir, suffix, basename, addprefix, addsuffix, join, wildcard, foreach, if, or, and,
  * call, eval, shell, origin, value, error, warning and info.
  *
- * Recipes run one line at a time through /bin/sh -c. MOS file times have whole seconds,
- * so a target whose prerequisite was rebuilt in this run is rebuilt as well.
+ * Recipes run one line at a time through /bin/sh -c; a recipe is expanded as a whole when it
+ * starts. -j N runs up to N recipes at once (-j alone: as many as are ready, up to 64): the
+ * dependency graph is walked again after each job ends, and every target whose prerequisites
+ * are all made starts while a job slot is free. A failed job stops new ones (unless -k) and
+ * make waits for those still running. Sub-makes get no job server: give them their own -j.
+ * MOS file times have whole seconds, so a target whose prerequisite was rebuilt in this run
+ * is rebuilt as well.
  */
 #include <ctype.h>
 #include <dirent.h>
@@ -288,14 +293,6 @@ static void export_vars(void) {
                 setenv(v->name, val, 1);
                 free(val);
             }
-}
-
-/* run cmd through the shell; returns the wait status */
-static int run_shell(const char* cmd) {
-    fflush(stdout);
-    fflush(stderr);
-    export_vars();
-    return system(cmd);
 }
 
 /* $(shell cmd): its standard output with newlines turned into spaces */
@@ -749,7 +746,15 @@ typedef struct Target {
     int ncmds;
     int has_rule;     /* named as a target in a rule */
     int phony;
-    int state;        /* 0 new, 1 being made, 2 done */
+    int state;        /* 0 new or waiting, 1 being visited, 2 done, 3 its recipe is running */
+    int pass;         /* the graph walk that last visited it */
+    int resolved;     /* xdeps/xcmds/xstem and mtime are set */
+    int circular;     /* the circular-dependency message was printed */
+    char** xdeps;     /* prerequisites, pattern rule's included */
+    int nxdeps;
+    char** xcmds;     /* the recipe (the rule's or a pattern's) */
+    int nxcmds;
+    char* xstem;
     int result;       /* 0 ok, nonzero failed */
     int remade;       /* recipe ran in this run */
     time_t mtime;     /* 0 when the file does not exist */
@@ -1438,80 +1443,220 @@ static Pattern* find_pattern(const char* name, int depth, const char** stem, siz
 
 static void set_auto(const char* name, const char* value) { var_set(name, value, 0, O_AUTO); }
 
-static int run_recipe(Target* t, char** cmds, int ncmds) {
-    for (int i = 0; i < ncmds; i++) {
-        char* cmd = expand(cmds[i]);
-        char* c = cmd;
-        int silent = g_silent, ignore = g_ignore, force = 0;
-        for (;; c++) {
-            if (*c == '@') silent = 1;
-            else if (*c == '-') ignore = 1;
-            else if (*c == '+') force = 1;
-            else if (*c != ' ' && *c != '\t') break;
-        }
-        if (!*c) { free(cmd); continue; }
-        if (!silent || g_dry) {
+/* ------------------------------------------------------------------ jobs */
+
+#define PENDING (-1)   /* make(): not finished yet (a recipe is running or waits for one) */
+#define MAX_JOBS 64
+
+typedef struct {
+    Target* t;
+    char** lines;      /* expanded recipe lines, prefixes stripped */
+    char* flags;       /* per line: 1 silent, 2 ignore errors, 4 run even with -n */
+    int nlines, next;
+    pid_t pid;
+} Job;
+
+static Job g_jobs[MAX_JOBS];
+static int g_njobs, g_maxjobs = 1, g_stop, g_pass;
+
+static void job_free(Job* j) {
+    for (int i = 0; i < j->nlines; i++) free(j->lines[i]);
+    free(j->lines);
+    free(j->flags);
+}
+
+static void target_done(Target* t, int result) {
+    t->remade = 1;
+    t->mtime = file_time(t->name);
+    if (!t->mtime) t->mtime = time(0);
+    t->state = 2;
+    t->result = result;
+}
+
+/* start j's next line; returns 1 when a process runs, 0 when the recipe is finished
+   (*code set: 0, or the failing line's exit code) */
+static int job_step(Job* j, int* code) {
+    *code = 0;
+    while (j->next < j->nlines) {
+        int i = j->next++;
+        char* c = j->lines[i];
+        if (!(j->flags[i] & 1) || g_dry) {
             puts(c);
             fflush(stdout);
         }
-        if (!g_dry || force) {
-            int st = run_shell(c);
-            int code = st < 0 ? 127 : WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
-            if (code) {
-                if (ignore) {
-                    fprintf(stderr, "make: [%s:%d: %s] Error %d (ignored)\n", t->file ? t->file : "<builtin>", t->line, t->name, code);
-                } else {
-                    fprintf(stderr, "make: *** [%s:%d: %s] Error %d\n", t->file ? t->file : "<builtin>", t->line, t->name, code);
-                    free(cmd);
-                    return code;
-                }
-            }
-        }
-        free(cmd);
+        if (g_dry && !(j->flags[i] & 4)) continue;
+        fflush(stdout);
+        fflush(stderr);
+        export_vars();
+        char* argv[] = {(char*)"sh", (char*)"-c", c, 0};
+        int stdio[3] = {0, 1, 2};
+        j->pid = mos_spawn("/bin/sh", argv, environ, stdio, 0);
+        if (j->pid > 0) return 1;
+        fprintf(stderr, "make: /bin/sh: %s\n", strerror(errno));
+        *code = 127;
+        return 0;
     }
     return 0;
 }
 
-static int make(const char* name, int depth, const char* parent) {
-    Target* t = target_get(name);
-    if (t->state == 2) return t->result;
-    if (t->state == 1) {
-        fprintf(stderr, "make: Circular %s <- dependency dropped.\n", name);
-        return 0;
+/* a line of j ended with code: report it; returns 1 when the recipe goes on */
+static int line_ended(Job* j, int code) {
+    if (!code) return 1;
+    Target* t = j->t;
+    int i = j->next - 1;
+    const char* file = t->file ? t->file : "<builtin>";
+    if (j->flags[i] & 2) {
+        fprintf(stderr, "make: [%s:%d: %s] Error %d (ignored)\n", file, t->line, t->name, code);
+        return 1;
     }
-    t->state = 1;
+    fprintf(stderr, "make: *** [%s:%d: %s] Error %d\n", file, t->line, t->name, code);
+    return 0;
+}
 
-    char** cmds = t->cmds;
-    int ncmds = t->ncmds;
-    char** deps = 0;
-    int ndeps = 0;
-    char* stem = xstrdup(t->stem ? t->stem : "");
-    if (!ncmds && !t->phony) {
+/* run the recipe of t until a line needs a process: 0 finished (t done), 1 running */
+static int job_run(Job* j) {
+    for (;;) {
+        int code;
+        if (job_step(j, &code)) return 1;
+        if (code && !line_ended(j, code)) {
+            if (!g_keep_going) g_stop = 1;
+            target_done(j->t, code);
+            return 0;
+        }
+        if (j->next >= j->nlines) {
+            target_done(j->t, 0);
+            return 0;
+        }
+    }
+}
+
+/* expand t's recipe and start it; returns 1 if it is running, 0 if it finished at once */
+static int job_start(Target* t) {
+    Job* j = &g_jobs[g_njobs];
+    memset(j, 0, sizeof *j);
+    j->t = t;
+    for (int i = 0; i < t->nxcmds; i++) {
+        char* cmd = expand(t->xcmds[i]);
+        char* c = cmd;
+        int f = (g_silent ? 1 : 0) | (g_ignore ? 2 : 0);
+        for (;; c++) {
+            if (*c == '@') f |= 1;
+            else if (*c == '-') f |= 2;
+            else if (*c == '+') f |= 4;
+            else if (*c != ' ' && *c != '\t') break;
+        }
+        if (*c) {
+            j->lines = xrealloc(j->lines, sizeof(char*) * (size_t)(j->nlines + 1));
+            j->flags = xrealloc(j->flags, (size_t)(j->nlines + 1));
+            j->lines[j->nlines] = xstrdup(c);
+            j->flags[j->nlines++] = (char)f;
+        }
+        free(cmd);
+    }
+    t->state = 3;
+    if (job_run(j)) {
+        g_njobs++;
+        return 1;
+    }
+    job_free(j);
+    return 0;
+}
+
+/* wait for one job's process to end and move that job on */
+static void reap_one(void) {
+    int st;
+    pid_t pid = waitpid(-1, &st, 0);
+    if (pid < 0) {   /* no children left (should not happen): fail the running jobs */
+        for (int i = 0; i < g_njobs; i++) {
+            target_done(g_jobs[i].t, 2);
+            job_free(&g_jobs[i]);
+        }
+        g_njobs = 0;
+        g_stop = 1;
+        return;
+    }
+    for (int i = 0; i < g_njobs; i++) {
+        Job* j = &g_jobs[i];
+        if (j->pid != pid) continue;
+        int code = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
+        int running;
+        if (!line_ended(j, code)) {
+            if (!g_keep_going) {
+                if (!g_stop && g_njobs > 1) fputs("make: *** Waiting for unfinished jobs....\n", stderr);
+                g_stop = 1;
+            }
+            target_done(j->t, code);
+            running = 0;
+        } else if (j->next >= j->nlines) {
+            target_done(j->t, 0);
+            running = 0;
+        } else {
+            running = job_run(j);
+        }
+        if (!running) {
+            job_free(j);
+            g_jobs[i] = g_jobs[--g_njobs];
+        }
+        return;
+    }
+}
+
+/* ------------------------------------------------------------------ the graph */
+
+/* find t's recipe and prerequisites (once) */
+static void resolve(Target* t) {
+    t->resolved = 1;
+    t->xcmds = t->cmds;
+    t->nxcmds = t->ncmds;
+    t->xstem = xstrdup(t->stem ? t->stem : "");
+    if (!t->ncmds && !t->phony) {
         const char* st;
         size_t sl;
-        Pattern* p = find_pattern(name, 0, &st, &sl);
+        Pattern* p = find_pattern(t->name, 0, &st, &sl);
         if (p) {
-            free(stem);
-            stem = xstrndup(st, sl);
+            free(t->xstem);
+            t->xstem = xstrndup(st, sl);
             for (int i = 0; i < p->ndeps; i++) {
                 Buf b = {0};
                 psubst(&b, p->deps[i], st, sl);
                 char* d = bdone(&b);
-                push(&deps, &ndeps, d);
+                push(&t->xdeps, &t->nxdeps, d);
                 free(d);
             }
-            cmds = p->cmds;
-            ncmds = p->ncmds;
+            t->xcmds = p->cmds;
+            t->nxcmds = p->ncmds;
         }
     }
-    for (int i = 0; i < t->ndeps; i++) push(&deps, &ndeps, t->deps[i]);
+    for (int i = 0; i < t->ndeps; i++) push(&t->xdeps, &t->nxdeps, t->deps[i]);
+    t->mtime = t->phony ? 0 : file_time(t->name);
+}
 
-    int failed = 0;
-    int newer = 0;
-    t->mtime = t->phony ? 0 : file_time(name);
+/* bring name up to date as far as possible now: its result, or PENDING while a recipe it
+   needs is running or waits for a job slot */
+static int make(const char* name, int depth, const char* parent) {
+    Target* t = target_get(name);
+    if (t->state == 2) return t->result;
+    if (t->state == 3) return PENDING;
+    if (t->state == 1) {
+        if (!t->circular) fprintf(stderr, "make: Circular %s <- dependency dropped.\n", name);
+        t->circular = 1;
+        return 0;
+    }
+    if (t->pass == g_pass) return PENDING;   /* visited in this walk already, still waiting */
+    t->pass = g_pass;
+    t->state = 1;
+    if (!t->resolved) resolve(t);
+
+    char** deps = t->xdeps;
+    int ndeps = t->nxdeps;
+    int failed = 0, pending = 0, newer = 0;
     Buf newer_list = {0}, all = {0};
     for (int i = 0; i < ndeps; i++) {
         int r = make(deps[i], depth + 1, name);
+        if (r == PENDING) {
+            pending = 1;
+            continue;
+        }
         if (r) {
             failed = r;
             if (!g_keep_going) break;
@@ -1531,39 +1676,60 @@ static int make(const char* name, int depth, const char* parent) {
     }
     for (int i = 0; i < t->norder && !failed; i++) {
         int r = make(t->order[i], depth + 1, name);
-        if (r) failed = r;
+        if (r == PENDING) pending = 1;
+        else if (r) failed = r;
     }
 
-    if (!failed) {
+    int result = failed;
+    if (pending && (!failed || g_keep_going)) {
+        result = PENDING;
+        t->state = 0;
+    } else if (!failed) {
         int need = t->phony || !t->mtime || newer || g_always;
-        if (!t->mtime && !ncmds && !t->has_rule && !t->phony && !ndeps) {
+        if (!t->mtime && !t->nxcmds && !t->has_rule && !t->phony && !ndeps) {
             if (parent) fprintf(stderr, "make: *** No rule to make target '%s', needed by '%s'.", name, parent);
             else fprintf(stderr, "make: *** No rule to make target '%s'.", name);
             fputs(g_keep_going ? "\n" : "  Stop.\n", stderr);
-            failed = 2;
-        } else if (need && ncmds) {
-            set_auto("@", name);
-            set_auto("<", ndeps ? deps[0] : "");
-            set_auto("^", all.s ? all.s : "");
-            set_auto("+", all.s ? all.s : "");
-            set_auto("?", newer_list.s ? newer_list.s : "");
-            set_auto("*", stem);
-            failed = run_recipe(t, cmds, ncmds);
-            t->remade = 1;
-            t->mtime = file_time(name);
-            if (!t->mtime) t->mtime = time(0);
+            result = 2;
+        } else if (need && t->nxcmds) {
+            if (g_stop) {
+                result = 2;           /* a job failed: start no more */
+            } else if (g_njobs >= g_maxjobs) {
+                result = PENDING;     /* wait for a free job slot */
+                t->state = 0;
+            } else {
+                set_auto("@", name);
+                set_auto("<", ndeps ? deps[0] : "");
+                set_auto("^", all.s ? all.s : "");
+                set_auto("+", all.s ? all.s : "");
+                set_auto("?", newer_list.s ? newer_list.s : "");
+                set_auto("*", t->xstem);
+                free(newer_list.s);
+                free(all.s);
+                return job_start(t) ? PENDING : t->result;
+            }
         } else if (need && !t->mtime) {
             t->remade = ndeps > 0; /* a target with no recipe and no file: its prerequisites count */
         }
     }
     free(newer_list.s);
     free(all.s);
-    for (int i = 0; i < ndeps; i++) free(deps[i]);
-    free(deps);
-    free(stem);
-    t->state = 2;
-    t->result = failed;
-    return failed;
+    if (result != PENDING) {
+        t->state = 2;
+        t->result = result;
+    }
+    return result;
+}
+
+/* make a goal: walk the graph, wait for a job, walk again, until the goal is finished */
+static int build(const char* goal) {
+    for (;;) {
+        g_pass++;
+        int r = make(goal, 0, 0);
+        if (r != PENDING) return r;
+        if (!g_njobs) return 2;   /* cannot happen: something waits, so something runs */
+        reap_one();
+    }
 }
 
 /* ------------------------------------------------------------------ main */
@@ -1599,7 +1765,7 @@ static void leave_dir(void) {
 }
 
 static void usage(void) {
-    fputs("usage: make [-f FILE] [-C DIR] [-n] [-s] [-k] [-i] [-B] [-e] [-p] [NAME=VALUE]... [TARGET]...\n", stderr);
+    fputs("usage: make [-f FILE] [-C DIR] [-j [N]] [-n] [-s] [-k] [-i] [-B] [-e] [-p] [NAME=VALUE]... [TARGET]...\n", stderr);
     exit(2);
 }
 
@@ -1644,6 +1810,11 @@ int main(int argc, char** argv) {
                 return 0;
             }
             if (!strcmp(a, "--help") || !strcmp(a, "-h")) usage();
+            if (!strncmp(a, "--jobs", 6)) {
+                g_maxjobs = a[6] == '=' ? atoi(a + 7) : MAX_JOBS;
+                if (g_maxjobs < 1 || g_maxjobs > MAX_JOBS) g_maxjobs = MAX_JOBS;
+                continue;
+            }
             for (const char* o = a + 1; *o; o++) {
                 const char* arg = 0;
                 if (strchr("fCjlI", *o)) {
@@ -1667,7 +1838,11 @@ int main(int argc, char** argv) {
                         atexit(leave_dir);
                     }
                     break;
-                case 'j': case 'l': case 'I': break; /* accepted: one job at a time */
+                case 'j':
+                    g_maxjobs = arg ? atoi(arg) : MAX_JOBS;
+                    if (g_maxjobs < 1 || g_maxjobs > MAX_JOBS) g_maxjobs = MAX_JOBS;
+                    break;
+                case 'l': case 'I': break; /* accepted, ignored */
                 case 'n': g_dry = 1; break;
                 case 's': g_silent = 1; break;
                 case 'k': g_keep_going = 1; break;
@@ -1735,7 +1910,7 @@ int main(int argc, char** argv) {
     int status = 0;
     for (int i = 0; i < ngoals; i++) {
         Target* t = target_get(goals[i]);
-        int r = make(goals[i], 0, 0);
+        int r = build(goals[i]);
         if (r) {
             status = 2;
             if (!g_keep_going) break;
@@ -1752,6 +1927,7 @@ int main(int argc, char** argv) {
             }
         }
     }
+    while (g_njobs) reap_one();   /* jobs still running after a failure */
     if (g_skew) {
         fflush(stdout);
         fputs("make: warning:  Clock skew detected.  Your build may be incomplete.\n", stderr);

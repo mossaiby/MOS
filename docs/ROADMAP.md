@@ -34,7 +34,7 @@ documented limitations; **planned** = not implemented.
 | 24 Memory 3 | coherent `MAP_SHARED`: a page cache gives every mapping of a file page the same frame (`PTE_PCACHE`), kept in step with `read`/`write`/`truncate` on MOSFS and FAT/ext/NTFS; `fork` shares the pages, the child writes back its own changes; `MAP_SHARED \| MAP_ANONYMOUS` shared with children; `FileShared` in `/proc/meminfo` | done on every platform |
 | 25 Networking 4 | TCP window scaling (256 KiB buffers, shift 3) and selective acknowledgements: SACK blocks for data held out of order, a sender scoreboard and fast recovery that resends only the holes; options negotiated in the handshake | done on every platform |
 | 26 USB 2 | hot-plug on every controller (root-port connect changes and hub status-change endpoints; a removed device is detached with everything behind it, its mass-storage I/O fails, the controller frees its slot and pipes); an EHCI driver (high-speed control, bulk and interrupt transfers; full/low-speed ports handed to the companion) | done on every platform |
-| 27 Tools 2 | `make -j` (parallel jobs) | planned |
+| 27 Tools 2 | `make -j` (parallel jobs): every target whose prerequisites are made starts while a job slot is free; after a failure make waits for the running jobs (`-k` keeps starting others); no job server for recursive makes | done on every platform |
 | 28 C++ on MOS | a cross-built GCC (`cc1plus`, libstdc++, binutils) running on MOS; see the assessment below | planned |
 
 ## Definition-of-success checklist
@@ -73,7 +73,7 @@ documented limitations; **planned** = not implemented.
 - Memory: `MAP_SHARED` pages reach the disk only at `msync`/`munmap`/`exec`/exit (no background write-back) and stay cached only while mapped; no swap; the OOM killer acts on page faults (system calls get `ENOMEM`); `madvise` read-ahead hints do nothing.
 - Native tools: tcc, `make`, `ar`, `edit` and `db` (no C++ compiler on MOS); no `-run`; `db` has
   no watchpoints or conditional breakpoints and reads line information only from tcc's stabs;
-  `make` runs one job at a time (no `-j`, VPATH or archive members); man pages are plain text (no
+  `make -j` has no job server (a recursive make runs its own jobs), and `make` has no VPATH or archive members; man pages are plain text (no
   roff); the console (shared by the screen and the serial line) does not report its size
   (`stty rows N cols M` sets it); terminal windows do.
 - C++ on MOS (assessed in phase 12): MOS libc++ is a subset (no `std::list`, `deque`, locales or
