@@ -388,7 +388,7 @@ static char* expand_ref(const char* body) {
     }
     /* automatic variables with D/F: $(@D) $(<F) ... */
     size_t len = strlen(e);
-    if (len == 2 && strchr("@<^?*", e[0]) && (e[1] == 'D' || e[1] == 'F')) {
+    if (len == 2 && strchr("@<^?*%", e[0]) && (e[1] == 'D' || e[1] == 'F')) {
         char n1[2] = {e[0], 0};
         char* val = var_value(n1);
         Buf b = {0};
@@ -758,6 +758,7 @@ typedef struct Target {
     int result;       /* 0 ok, nonzero failed */
     int remade;       /* recipe ran in this run */
     time_t mtime;     /* 0 when the file does not exist */
+    char* path;       /* where VPATH or vpath found it, when not here */
     char* stem;       /* from a static pattern rule */
     const char* file; /* where its recipe was defined */
     int line;
@@ -844,11 +845,19 @@ static int suffix_rule(const char* t, char* target, char* dep) {
     return 1;
 }
 
+static char* arch_expand(const char* s);
+static void vpath_directive(char* rest);
+
 static void add_rule(char* targets, char* deps, const char* inline_cmd) {
     g_ncur = 0;
     g_cur_pattern = 0;
     char* order = strchr(deps, '|');
     if (order) *order++ = 0;
+    /* lib.a(a.o b.o) -> lib.a(a.o) lib.a(b.o) */
+    char* xt = 0, *xd = 0, *xo = 0;
+    if (strchr(targets, '(')) targets = xt = arch_expand(targets);
+    if (strchr(deps, '(')) deps = xd = arch_expand(deps);
+    if (order && strchr(order, '(')) order = xo = arch_expand(order);
     /* static pattern rule: targets: target-pattern: prerequisite-patterns */
     char* static_pat = 0;
     char* colon = strchr(deps, ':');
@@ -952,6 +961,9 @@ static void add_rule(char* targets, char* deps, const char* inline_cmd) {
         }
         free(t);
     }
+    free(xt);
+    free(xd);
+    free(xo);
 }
 
 static int g_recipe_started; /* the current rule got recipe lines already (for override warnings) */
@@ -1286,6 +1298,11 @@ static void parse_text(char* text) {
             free(line);
             continue;
         }
+        if (keyword(s, "vpath", &rest) && !strchr("=:+?!", rest[strspn(rest, " \t")] ? rest[strspn(rest, " \t")] : '#')) {
+            vpath_directive(rest);
+            free(line);
+            continue;
+        }
         if (keyword(s, "include", &rest) || keyword(s, "-include", &rest) || keyword(s, "sinclude", &rest)) {
             int must = s[0] == 'i';
             char* files = expand(rest);
@@ -1403,15 +1420,177 @@ static time_t file_time(const char* name) {
     return st.st_mtime ? st.st_mtime : 1;
 }
 
+/* ------------------------------------------------------------------ archive members, vpath */
+
+/* is name an archive member, ARCHIVE(MEMBER)? */
+static int member_split(const char* name, size_t* alen, const char** mem, size_t* mlen) {
+    const char* o = strchr(name, '(');
+    size_t n = strlen(name);
+    if (!o || o == name || n < 3 || name[n - 1] != ')' || o + 1 >= name + n - 1) return 0;
+    *alen = (size_t)(o - name);
+    *mem = o + 1;
+    *mlen = (size_t)(name + n - 1 - (o + 1));
+    return 1;
+}
+
+/* "lib.a(a.o b.o)" in a rule stands for "lib.a(a.o) lib.a(b.o)" */
+static char* arch_expand(const char* s) {
+    Buf b = {0};
+    const char* p = s;
+    for (;;) {
+        while (*p == ' ' || *p == '\t') p++;
+        if (!*p) break;
+        const char* w = p;
+        while (*p && *p != ' ' && *p != '\t' && *p != '(') p++;
+        const char* close = *p == '(' && p > w ? strchr(p, ')') : 0;
+        if (!close) {
+            while (*p && *p != ' ' && *p != '\t') p++;
+            bword(&b, w, (size_t)(p - w));
+            continue;
+        }
+        size_t alen = (size_t)(p - w), n;
+        char* inner = xstrndup(p + 1, (size_t)(close - p - 1));
+        FOR_WORDS(m, n, inner) {
+            Buf one = {0};
+            bput(&one, w, alen);
+            bputc(&one, '(');
+            bput(&one, m, n);
+            bputc(&one, ')');
+            bword(&b, one.s, one.n);
+            free(one.s);
+        }
+        free(inner);
+        p = close + 1;
+    }
+    return b.s ? bdone(&b) : xstrdup("");
+}
+
+/* the modification time a member records in an ar archive (the archive's own when the
+   member has none), 0 when the archive or the member does not exist */
+static time_t member_time(const char* arch, const char* mem, size_t mlen) {
+    for (const char* sl = mem; sl < mem + mlen; sl++)   /* members are stored by base name */
+        if (*sl == '/') { mlen -= (size_t)(sl + 1 - mem); mem = sl + 1; sl = mem - 1; }
+    if (mlen > 15) mlen = 15;                         /* ar keeps 15 characters */
+    FILE* f = fopen(arch, "rb");
+    if (!f) return 0;
+    char hdr[60];
+    time_t t = 0;
+    if (fread(hdr, 1, 8, f) == 8 && !memcmp(hdr, "!<arch>\n", 8)) {
+        while (fread(hdr, 1, 60, f) == 60 && hdr[58] == '`') {
+            char num[13];
+            memcpy(num, hdr + 48, 10);
+            num[10] = 0;
+            long size = atol(num);
+            size_t nl = 16;
+            while (nl && (hdr[nl - 1] == ' ' || hdr[nl - 1] == '/')) nl--;
+            if (nl && hdr[0] != '/' && nl == mlen && !memcmp(hdr, mem, mlen)) {
+                memcpy(num, hdr + 16, 12);
+                num[12] = 0;
+                t = atol(num);
+                if (!t) {
+                    struct stat st;
+                    t = fstat(fileno(f), &st) == 0 && st.st_mtime ? st.st_mtime : 1;
+                }
+                break;
+            }
+            if (fseek(f, size + (size & 1), SEEK_CUR)) break;
+        }
+    }
+    fclose(f);
+    return t;
+}
+
+/* a file's or a member's time */
+static time_t name_time(const char* name) {
+    size_t alen, mlen;
+    const char* mem;
+    if (!member_split(name, &alen, &mem, &mlen)) return file_time(name);
+    char* arch = xstrndup(name, alen);
+    time_t t = member_time(arch, mem, mlen);
+    free(arch);
+    return t;
+}
+
+typedef struct VPath { char* pat; char* dirs; struct VPath* next; } VPath;
+static VPath* g_vpaths;
+
+/* the vpath directive: vpath PATTERN DIRS, vpath PATTERN (clear it), vpath (clear all) */
+static void vpath_directive(char* rest) {
+    char* e = expand(rest);
+    size_t n;
+    const char* w = next_word(e, &n);
+    if (!w) {
+        g_vpaths = 0;
+    } else {
+        char* pat = xstrndup(w, n);
+        char* dirs = trim((char*)w + n);
+        if (!*dirs) {
+            for (VPath** pp = &g_vpaths; *pp;) {
+                if (!strcmp((*pp)->pat, pat)) *pp = (*pp)->next;
+                else pp = &(*pp)->next;
+            }
+            free(pat);
+        } else {
+            VPath* v = xmalloc(sizeof *v);
+            v->pat = pat;
+            v->dirs = xstrdup(dirs);
+            v->next = 0;
+            VPath** pp = &g_vpaths;
+            while (*pp) pp = &(*pp)->next;
+            *pp = v;
+        }
+    }
+    free(e);
+}
+
+/* dir/name in one of the directories (separated by blanks or colons) that exists */
+static char* search_dirs(const char* dirs, const char* name) {
+    const char* p = dirs;
+    while (*p) {
+        while (*p == ' ' || *p == '\t' || *p == ':') p++;
+        const char* d = p;
+        while (*p && *p != ' ' && *p != '\t' && *p != ':') p++;
+        if (p == d) break;
+        Buf b = {0};
+        bput(&b, d, (size_t)(p - d));
+        if (b.s[b.n - 1] != '/') bputc(&b, '/');
+        bputs(&b, name);
+        char* path = bdone(&b);
+        struct stat st;
+        if (stat(path, &st) == 0) return path;
+        free(path);
+    }
+    return 0;
+}
+
+/* where the vpath directives, then VPATH, find a file that is not in the current directory */
+static char* vpath_find(const char* name) {
+    if (name[0] == '/' || strchr(name, '(')) return 0;
+    for (VPath* v = g_vpaths; v; v = v->next) {
+        if (!pmatch(v->pat, name, strlen(name), 0, 0)) continue;
+        char* path = search_dirs(v->dirs, name);
+        if (path) return path;
+    }
+    char* dirs = var_value("VPATH");
+    char* path = search_dirs(dirs, name);
+    free(dirs);
+    return path;
+}
+
 static int make(const char* name, int depth, const char* parent);
 
 /* can name be made: an existing file, an explicit target, or (one level) a pattern rule? */
 static Pattern* find_pattern(const char* name, int depth, const char** stem, size_t* stemlen);
 
 static int can_make(const char* name, int depth) {
-    if (file_time(name)) return 1;
+    if (name_time(name)) return 1;
     Target* t = target_find(name);
     if (t && (t->has_rule || t->phony)) return 1;
+    char* vp = vpath_find(name);
+    if (vp) {
+        free(vp);
+        return 1;
+    }
     if (depth > 1) return 0;
     const char* stem;
     size_t sl;
@@ -1436,6 +1615,15 @@ static Pattern* find_in(Pattern* list, const char* name, int depth, const char**
 }
 
 static Pattern* find_pattern(const char* name, int depth, const char** stem, size_t* stemlen) {
+    size_t alen, mlen;
+    const char* mem;
+    if (member_split(name, &alen, &mem, &mlen)) {
+        /* ARCHIVE(MEMBER) is made by a rule for (MEMBER), such as the built-in (%): % */
+        const char* m = name + alen;   /* "(MEMBER)" */
+        Pattern* p = find_in(g_patterns, m, depth, stem, stemlen);
+        if (!p) p = find_in(g_builtin, m, depth, stem, stemlen);
+        if (p) return p;
+    }
     Pattern* p = find_in(g_patterns, name, depth, stem, stemlen);
     if (!p) p = find_in(g_builtin, name, depth, stem, stemlen);
     return p;
@@ -1467,7 +1655,7 @@ static void job_free(Job* j) {
 
 static void target_done(Target* t, int result) {
     t->remade = 1;
-    t->mtime = file_time(t->name);
+    t->mtime = name_time(t->name);
     if (!t->mtime) t->mtime = time(0);
     t->state = 2;
     t->result = result;
@@ -1603,6 +1791,19 @@ static void reap_one(void) {
 
 /* ------------------------------------------------------------------ the graph */
 
+/* is a recipe for another member of name's archive running? (two ar processes writing one
+   archive at once would lose a member, so with -j members are put in one after another) */
+static int archive_busy(const char* name) {
+    size_t alen, mlen, blen, nlen;
+    const char* mem;
+    if (!member_split(name, &alen, &mem, &mlen)) return 0;
+    for (int i = 0; i < g_njobs; i++)
+        if (member_split(g_jobs[i].t->name, &blen, &mem, &nlen) && blen == alen &&
+            !memcmp(g_jobs[i].t->name, name, alen))
+            return 1;
+    return 0;
+}
+
 /* find t's recipe and prerequisites (once) */
 static void resolve(Target* t) {
     t->resolved = 1;
@@ -1628,7 +1829,14 @@ static void resolve(Target* t) {
         }
     }
     for (int i = 0; i < t->ndeps; i++) push(&t->xdeps, &t->nxdeps, t->deps[i]);
-    t->mtime = t->phony ? 0 : file_time(t->name);
+    t->mtime = t->phony ? 0 : name_time(t->name);
+    if (!t->mtime && !t->phony && (t->path = vpath_find(t->name)) != 0) t->mtime = file_time(t->path);
+}
+
+/* the name a prerequisite goes by in $<, $^ and $?: where vpath found it */
+static const char* dep_path(const char* name) {
+    Target* d = target_find(name);
+    return d && d->path ? d->path : name;
 }
 
 /* bring name up to date as far as possible now: its result, or PENDING while a recipe it
@@ -1666,13 +1874,13 @@ static int make(const char* name, int depth, const char* parent) {
         int is_newer = !t->mtime || d->remade || d->phony || (d->mtime && d->mtime > t->mtime);
         if (is_newer) {
             newer = 1;
-            bword(&newer_list, deps[i], strlen(deps[i]));
+            bword(&newer_list, dep_path(deps[i]), strlen(dep_path(deps[i])));
         }
         /* $^ lists each prerequisite once */
         int dup = 0;
         for (int j = 0; j < i; j++)
             if (!strcmp(deps[j], deps[i])) dup = 1;
-        if (!dup) bword(&all, deps[i], strlen(deps[i]));
+        if (!dup) bword(&all, dep_path(deps[i]), strlen(dep_path(deps[i])));
     }
     for (int i = 0; i < t->norder && !failed; i++) {
         int r = make(t->order[i], depth + 1, name);
@@ -1694,12 +1902,27 @@ static int make(const char* name, int depth, const char* parent) {
         } else if (need && t->nxcmds) {
             if (g_stop) {
                 result = 2;           /* a job failed: start no more */
-            } else if (g_njobs >= g_maxjobs) {
-                result = PENDING;     /* wait for a free job slot */
+            } else if (g_njobs >= g_maxjobs || archive_busy(name)) {
+                result = PENDING;     /* wait for a free job slot (or for the archive) */
                 t->state = 0;
             } else {
-                set_auto("@", name);
-                set_auto("<", ndeps ? deps[0] : "");
+                /* a target found through vpath that must be remade is made here */
+                free(t->path);
+                t->path = 0;
+                size_t alen, mlen;
+                const char* mem;
+                if (member_split(name, &alen, &mem, &mlen)) {
+                    char* arch = xstrndup(name, alen);
+                    char* m = xstrndup(mem, mlen);
+                    set_auto("@", arch);
+                    set_auto("%", m);
+                    free(arch);
+                    free(m);
+                } else {
+                    set_auto("@", name);
+                    set_auto("%", "");
+                }
+                set_auto("<", ndeps ? dep_path(deps[0]) : "");
                 set_auto("^", all.s ? all.s : "");
                 set_auto("+", all.s ? all.s : "");
                 set_auto("?", newer_list.s ? newer_list.s : "");
@@ -1751,6 +1974,8 @@ static void builtin_rules(void) {
     push(&p->cmds, &p->ncmds, "$(CC) $(ASFLAGS) -c -o $@ $<");
     p = pattern_add(&g_builtin, "%.o", "%.S");
     push(&p->cmds, &p->ncmds, "$(CC) $(ASFLAGS) $(CPPFLAGS) -c -o $@ $<");
+    p = pattern_add(&g_builtin, "(%)", "%");   /* lib.a(x.o): put x.o into lib.a */
+    push(&p->cmds, &p->ncmds, "$(AR) $(ARFLAGS) $@ $<");
     p = pattern_add(&g_builtin, "%", "%.c");
     push(&p->cmds, &p->ncmds, "$(LINK.c) -o $@ $< $(LDLIBS)");
     p = pattern_add(&g_builtin, "%", "%.o");

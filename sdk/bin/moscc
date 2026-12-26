@@ -1,5 +1,5 @@
 #!/bin/sh
-# moscc / mosc++: compile and link programs for MOS (static ELF64 executables).
+# moscc / mosc++: compile and link programs for MOS (static PIE ELF64 executables).
 #   moscc  [--arch=ARCH] hello.c -o hello.mos        C
 #   mosc++ [--arch=ARCH] hello.cpp -o hello.mos      C++ (exceptions, RTTI, MOS libc++ subset)
 #   moscc -c foo.c -o foo.o                          compile only
@@ -28,7 +28,7 @@ else
     CC=${MOS_CC:-$MOS_SDK_CC}
     LANGFLAGS=""
 fi
-CFLAGS="$LANGFLAGS -nostdinc -isystem $SDK/include -isystem $MOS_SDK_CC_INC -fno-pic -fno-pie -fno-stack-protector -D__MOS__ $MOS_SDK_CFLAGS"
+CFLAGS="$LANGFLAGS -nostdinc -isystem $SDK/include -isystem $MOS_SDK_CC_INC -fpie -fno-stack-protector -D__MOS__ $MOS_SDK_CFLAGS"
 
 # Split the command line: sources are compiled one by one, everything else is passed to the
 # compiler (options) or the linker (objects, archives, -l, -L, -Wl,).
@@ -69,7 +69,7 @@ for f in $inputs; do
 done
 [ -n "$objs" ] || { echo "$me: no input files" >&2; exit 2; }
 
-LD="$MOS_SDK_LD -nostdlib -static -z max-page-size=0x1000 --build-id=none $MOS_SDK_LDFLAGS -T $LIB/mos.ld"
+LD="$MOS_SDK_LD -nostdlib -static -pie --no-dynamic-linker -z text -z max-page-size=0x1000 --build-id=none $MOS_SDK_LDFLAGS -T $LIB/mos.ld"
 if [ $cxx = 1 ]; then
     $LD --eh-frame-hdr -o "${out:-a.out}" "$LIB/crt0.o" $objs $lopts --start-group "$LIB/libc++.a" \
         "$MOS_SDK_LIBSUPCXX" "$LIB/libmosgui.a" "$LIB/libc.a" "$MOS_SDK_LIBGCC_EH" "$MOS_SDK_LIBGCC" --end-group

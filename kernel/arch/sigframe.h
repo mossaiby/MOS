@@ -23,4 +23,12 @@ bool frame_set_regs(InterruptFrame* fr, const mos_regs* r); // false: pc or sp n
 void frame_set_step(InterruptFrame* fr, bool on);
 bool frame_step_armed(const InterruptFrame* fr);
 
+// Hardware watchpoints (ptrace MOS_PTRACE_SETWATCH), for user accesses only.
+// debug_load puts the MOS_WATCH_SLOTS entries of w into this CPU's debug registers, or turns
+// them off (w null). debug_hit, on a user trap (interrupts still disabled), tells whether it
+// was a watchpoint: the slot, or -1; *before is set when the access has not happened yet
+// (AArch64: the instruction must be stepped with the watchpoints off), clear when it has (x86).
+void debug_load(const mos_watch* w);
+int debug_hit(const InterruptFrame* fr, const mos_watch* w, bool* before);
+
 } // namespace arch

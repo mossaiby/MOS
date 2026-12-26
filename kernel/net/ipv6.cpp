@@ -22,7 +22,7 @@ namespace net {
 
 constexpr uint16_t ETH_IP6 = 0x86DD;
 constexpr uint8_t NH_ICMP6 = 58, NH_FRAG = 44;
-constexpr uint8_t ICMP6_ECHO_REQ = 128, ICMP6_ECHO_REP = 129, ND_RS = 133, ND_RA = 134, ND_NS = 135,
+constexpr uint8_t ICMP6_TOO_BIG = 2, ICMP6_ECHO_REQ = 128, ICMP6_ECHO_REP = 129, ND_RS = 133, ND_RA = 134, ND_NS = 135,
                   ND_NA = 136;
 
 struct __attribute__((packed)) Ip6Hdr {
@@ -207,8 +207,10 @@ const uint8_t* ip6_source(const uint8_t* dst) {
 }
 
 size_t ip6_mtu_payload(const uint8_t* dst) {
-    if (ip6_is_local(dst) || !g6.mtu) return MTU - sizeof(Ip6Hdr);
-    return g6.mtu - sizeof(Ip6Hdr);
+    uint32_t link = g6.mtu ? g6.mtu : MTU;  // before configuration: the Ethernet MTU
+    if (ip6_is_local(dst)) return MTU - sizeof(Ip6Hdr);
+    uint32_t p = pmtu_get(Addr::v6(dst));   // learned from a Packet Too Big
+    return (p && p < link ? p : link) - sizeof(Ip6Hdr);
 }
 
 // Send one packet of at most the MTU to `dst`, resolving the next hop through the
@@ -257,10 +259,24 @@ static int ip6_send_one(const uint8_t* dst, uint8_t next, const void* payload, s
 
 static uint32_t g_frag_id;
 
+// Packet Too Big (RFC 8201): the MTU of the next link and as much of our packet as fits. The
+// MTU is never taken below 1280, the IPv6 minimum; a TCP segment must match a connection.
+void icmp6_too_big(const uint8_t* m, size_t len) {
+    if (len < 8 + sizeof(Ip6Hdr) + 8) return;
+    uint32_t mtu = (uint32_t)m[4] << 24 | m[5] << 16 | m[6] << 8 | m[7];
+    const Ip6Hdr* in = (const Ip6Hdr*)(m + 8);
+    if ((ntohl(in->vtf) >> 28) != 6) return;
+    if (mtu < 1280) mtu = 1280;
+    if (mtu >= (g6.mtu ? g6.mtu : MTU)) return;
+    Addr dst = Addr::v6(in->dst);
+    if (in->next == PROTO_TCP && !tcp_path_mtu(dst, m + 8 + sizeof(Ip6Hdr), mtu - (uint32_t)sizeof(Ip6Hdr))) return;
+    pmtu_set(dst, mtu);
+}
+
 // Send to `dst`; a packet larger than the path MTU goes as fragments, each with a Fragment
 // header and (MTU - 48) & ~7 bytes of the payload.
 int ip6_send(const uint8_t* dst, uint8_t next, const void* payload, size_t len, const uint8_t* src) {
-    size_t room = ip6_is_local(dst) || !g6.mtu ? MTU - sizeof(Ip6Hdr) : g6.mtu - sizeof(Ip6Hdr);
+    size_t room = ip6_mtu_payload(dst);
     if (len <= room) return ip6_send_one(dst, next, payload, len, src);
     if (len > 65535) return -MOS_EMSGSIZE;   // the reassembled payload length (RFC 8200 4.5)
     if (!src) {
@@ -535,6 +551,7 @@ void ipv6_input(NetIf* nif, const uint8_t* data, size_t len) {
             }
         }
         break;
+    case ICMP6_TOO_BIG: icmp6_too_big(m, plen); break;
     case ND_RA: handle_ra(nif, h, m, plen); break;
     case ND_NS: handle_ns(nif, h, m, plen); break;
     case ND_NA: handle_na(nif, m, plen); break;

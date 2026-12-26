@@ -54,7 +54,41 @@ size_t ip_payload_max(const Addr& dst) {
 }
 
 size_t ip_mtu_payload(const Addr& dst) {
-    return dst.is_v4() ? MTU - 20 : ip6_mtu_payload(dst.b);
+    if (!dst.is_v4()) return ip6_mtu_payload(dst.b);
+    uint32_t p = is_local(dst.to_v4()) ? 0 : pmtu_get(dst);
+    return (p && p < MTU ? p : MTU) - 20;
+}
+
+// ---------------------------------------------------------------- path MTU cache
+struct PmtuEntry {
+    Addr dst;
+    uint32_t mtu;
+    uint64_t expires;   // 0: free
+};
+static PmtuEntry g_pmtu[16];
+static constexpr uint64_t PMTU_AGE_MS = 600000;
+
+uint32_t pmtu_get(const Addr& dst) {
+    uint64_t now = kern::uptime_ms();
+    for (auto& e : g_pmtu) {
+        if (!e.expires || !(e.dst == dst)) continue;
+        if (now >= e.expires) { e.expires = 0; return 0; }   // aged out: try the full MTU again
+        return e.mtu;
+    }
+    return 0;
+}
+
+void pmtu_set(const Addr& dst, uint32_t mtu) {
+    uint64_t now = kern::uptime_ms();
+    PmtuEntry* slot = nullptr;
+    for (auto& e : g_pmtu) {
+        if (e.expires && e.dst == dst) { slot = &e; break; }
+        if (!slot || !e.expires || (slot->expires && e.expires < slot->expires)) slot = &e; // free or oldest
+    }
+    if (slot->expires && slot->dst == dst && now < slot->expires && slot->mtu <= mtu) return; // only ever lower
+    slot->dst = dst;
+    slot->mtu = mtu;
+    slot->expires = now + PMTU_AGE_MS;
 }
 
 bool source_address(const Addr& dst, Addr* src) {
@@ -285,15 +319,16 @@ static int ip_deliver(NetIf* nif, bool local, ip4 dst, uint8_t* pkt, size_t tota
     return 0;
 }
 
-// Send a packet; one larger than the MTU goes as fragments of (MTU - 20) & ~7 bytes.
+// Send a packet; one larger than the path MTU goes as fragments of (MTU - 20) & ~7 bytes.
 int ip_send(ip4 dst, uint8_t proto, const void* payload, size_t len, ip4 src) {
     bool local = is_local(dst);
     NetIf* nif = local ? &g_lo : default_if();
     if (!nif || !nif->up) return -MOS_ENETUNREACH;
     if (!src) src = local_source(dst);
     if (len + sizeof(IpHdr) > 65535) return -MOS_EMSGSIZE;
-    bool fragment = len + sizeof(IpHdr) > MTU;
-    size_t chunk = fragment ? (MTU - sizeof(IpHdr)) & ~(size_t)7 : len;
+    size_t room = local ? MTU - sizeof(IpHdr) : ip_mtu_payload(Addr::v4(dst));
+    bool fragment = len > room;
+    size_t chunk = fragment ? room & ~(size_t)7 : len;
     uint16_t id = g_ip_id++;
     int result = 0;
     for (size_t off = 0; off < len || off == 0; off += chunk) {
@@ -345,6 +380,8 @@ static void icmp_input(NetIf*, ip4 src, const uint8_t* data, size_t len) {
         rh->csum = checksum(r, len);
         ip_send(src, PROTO_ICMP, r, len);
         mm::kfree(r);
+    } else if (h->type == 3 && h->code == 4) {
+        icmp_frag_needed(data, len);
     } else if (h->type == 0) {
         for (auto* w : g_ping) {
             if (w && !w->done && ntohs(h->id) == w->id && ntohs(h->seq) == w->seq) {
@@ -354,6 +391,31 @@ static void icmp_input(NetIf*, ip4 src, const uint8_t* data, size_t len) {
             }
         }
     }
+}
+
+// A router could not forward a packet of ours with "don't fragment" set: the message carries
+// the next hop's MTU (0 from old routers: then the next plateau below the packet's length,
+// RFC 1191) and the start of the packet. Values under 576 are raised to it, so a forged
+// message cannot shrink segments to nothing. A TCP segment must match a connection's
+// sequence space before the MTU is believed.
+void icmp_frag_needed(const uint8_t* icmp, size_t len) {
+    if (len < sizeof(IcmpHdr) + sizeof(IpHdr) + 8) return;
+    const IpHdr* in = (const IpHdr*)(icmp + sizeof(IcmpHdr));
+    size_t ihl = (in->ver_ihl & 0xF) * 4;
+    if ((in->ver_ihl >> 4) != 4 || ihl < sizeof(IpHdr) || len < sizeof(IcmpHdr) + ihl + 8) return;
+    uint32_t mtu = (uint32_t)(icmp[6] << 8 | icmp[7]);
+    if (!mtu) {
+        static const uint32_t plateaus[] = {1492, 1006, 576};
+        uint32_t sent = ntohs(in->len);
+        mtu = 576;
+        for (uint32_t p : plateaus) if (p < sent) { mtu = p; break; }
+    }
+    if (mtu < 576) mtu = 576;
+    if (mtu >= MTU) return;
+    Addr dst = Addr::v4(ntohl(in->dst));
+    const uint8_t* l4 = icmp + sizeof(IcmpHdr) + ihl;
+    if (in->proto == PROTO_TCP && !tcp_path_mtu(dst, l4, mtu - (uint32_t)sizeof(IpHdr))) return;
+    pmtu_set(dst, mtu);
 }
 
 int ping(ip4 dst, uint16_t seq, uint32_t timeout_ms, uint32_t* rtt_ms) {

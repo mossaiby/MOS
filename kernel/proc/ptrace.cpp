@@ -11,6 +11,11 @@
 // MDSCR_EL1.SS) on the stopped thread's user frame. A system call instruction does not
 // trap reliably, so the system call dispatcher reports a finished step itself.
 //
+// Hardware watchpoints (MOS_PTRACE_SETWATCH) belong to the process: the scheduler loads them
+// into the debug registers whenever one of its threads runs. x86 reports the access after it
+// happened; on AArch64 the watchpoint faults before it, so the kernel steps the instruction with
+// the watchpoints off and reports when the step is done (proc/signal.cpp), the same on both.
+//
 // Memory writes go through the tracee's page tables to the physical frames, so breakpoints
 // can be written into read-only code; a frame shared with another process (after fork) is
 // first copied. PTE_SHARED pages (shared memory, the framebuffer) are refused.
@@ -119,6 +124,8 @@ bool trace_fault(arch::InterruptFrame* fr, int* sig, const mos_siginfo* info) {
 // Stop tracing c; a stopped tracee resumes with signal sig.
 static void detach_locked(Process* c, int sig) {
     c->tracer = 0;
+    memset(c->watch, 0, sizeof c->watch); // its threads load the empty set at their next switch
+    c->watch_on = false;
     c->report_trace = false;
     c->report_trace_exit = false;
     list_for_each(n, c->threads) container_of(n, sched::Thread, proc_link)->trace_step = false;
@@ -296,6 +303,29 @@ int64_t sys_ptrace(int64_t req, int pid, uint64_t addr, uint64_t data) {
         int r = !p ? -MOS_ESRCH : arch::frame_set_regs(p->trace_frame, &regs) ? 0 : -MOS_EIO;
         sched::unlock(f);
         return r;
+    }
+    case MOS_PTRACE_SETWATCH: {
+        mos_watch w;
+        if (sys::copy_from_user(&w, (const void*)data, sizeof w) < 0) return -MOS_EFAULT;
+        if (addr >= MOS_WATCH_SLOTS) return -MOS_EINVAL;
+        if (w.type != MOS_WATCH_OFF) {
+            if (w.type != MOS_WATCH_WRITE && w.type != MOS_WATCH_RW) return -MOS_EINVAL;
+            if ((w.len != 1 && w.len != 2 && w.len != 4 && w.len != 8) || (w.addr & (w.len - 1)) ||
+                w.addr + w.len > arch::USER_HALF_END)
+                return -MOS_EINVAL;
+        } else {
+            w = mos_watch{};
+        }
+        uint64_t f = sched::lock();
+        Process* p = stopped_tracee_locked(me, pid);
+        if (p) { // its threads are all off the CPUs and load the set when they run again
+            p->watch[addr] = w;
+            p->watch_on = false;
+            for (int i = 0; i < MOS_WATCH_SLOTS; i++)
+                if (p->watch[i].type) p->watch_on = true;
+        }
+        sched::unlock(f);
+        return p ? 0 : -MOS_ESRCH;
     }
     case MOS_PTRACE_CONT:
     case MOS_PTRACE_SINGLESTEP:

@@ -14,9 +14,13 @@ DESCRIPTION
        ar ARGS is tcc -ar ARGS.
 
 OPERATIONS
-       r    create LIB.a from the files (an existing LIB.a is replaced,
-            not updated)
-       c, s accepted (the archive is always created and indexed)
+       r    put the files into LIB.a, creating it if needed: a member
+            of the same name is replaced, the others are kept (q is
+            the same). Each member records its file's modification
+            time, which make(1) uses for LIB.a(MEMBER) targets.
+            Member names are the files' base names, up to 15
+            characters.
+       c, s accepted (the archive is always indexed)
        t    list the members
        x    extract every member into the current directory
        v    verbose

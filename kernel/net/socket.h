@@ -31,6 +31,9 @@ struct Tcb {
     uint8_t snd_wscale;      // the peer's window field is shifted left by this
     uint8_t rcv_wscale;      // ours is shifted right by this (0 unless both sides scale)
     bool sack_ok;
+    bool ts_ok;              // RFC 7323 timestamps on every segment but RSTs
+    uint32_t ts_recent;      // the peer's latest TSval, echoed as our TSecr
+    uint32_t ts_off;         // our TSval: uptime in ms plus this (random per connection)
     // SACK scoreboard: ranges above snd_una the peer reported holding
     struct { uint32_t start, end; } sacked[8];
     int nsacked;

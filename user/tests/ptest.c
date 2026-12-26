@@ -783,7 +783,7 @@ static void test_layout(void) {
     int ok = sscanf(a, "%p %p %p", &sa, &ha, &ca) == 3 && sscanf(b, "%p %p %p", &sb, &hb, &cb) == 3;
     printf("  exec 1: %s  exec 2: %s", a, b);
     CHECK("aslr_stack_and_heap_differ", ok && sa != sb && ha != hb);
-    CHECK("aslr_code_static", ok && ca == cb); // ET_EXEC images are not relocated
+    CHECK("aslr_code_moves", ok && ca != cb); // a static PIE image is relocated too
     // fork keeps the layout (the child is a copy)
     int local = 0;
     int fds[2];

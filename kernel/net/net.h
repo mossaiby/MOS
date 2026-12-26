@@ -119,6 +119,7 @@ int ip6_send(const uint8_t* dst, uint8_t next, const void* payload, size_t len, 
 const uint8_t* ip6_source(const uint8_t* dst);  // source for dst, or null
 bool ip6_is_local(const uint8_t* a);           // ::1 or an address of this machine
 size_t ip6_mtu_payload(const uint8_t* dst);    // path MTU less the IPv6 header
+void icmp6_too_big(const uint8_t* msg, size_t len);   // an ICMPv6 Packet Too Big message
 void ipv6_timer(uint64_t now_ms);              // also starts IPv6 once the link is up
 int ping6(const uint8_t dst[16], uint16_t seq, uint32_t timeout_ms, uint32_t* rtt_ms);
 void ipv6_info(mos_netinfo6* out);
@@ -135,6 +136,16 @@ void udp_set_hook(uint16_t port, UdpHook hook);   // kernel-internal listeners (
 // TCP (tcp.cpp)
 void tcp_input(NetIf* nif, const Addr& src, const Addr& dst, const uint8_t* data, size_t len);
 void tcp_timer(uint64_t now_ms);
+// An ICMP "fragmentation needed" / "packet too big" names a TCP segment we sent to dst (the
+// first 8 bytes of its header) and `room`, the IP payload the path carries. False unless it
+// matches a connection and a sequence number in flight; else the connection's MSS shrinks.
+bool tcp_path_mtu(const Addr& dst, const uint8_t* hdr, uint32_t room);
+// Path MTU cache (RFC 1191 / RFC 8201): the MTU learned for dst, 0 if none (entries age out
+// after 10 minutes); pmtu_set records one.
+uint32_t pmtu_get(const Addr& dst);
+void pmtu_set(const Addr& dst, uint32_t mtu);
+// Handle an ICMP destination-unreachable "fragmentation needed" message (type 3 code 4).
+void icmp_frag_needed(const uint8_t* icmp, size_t len);
 // Unix domain sockets: collect in-flight descriptor cycles when asked (net thread, no locks)
 void unix_gc_poll();
 int tcp_connection_count();

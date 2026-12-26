@@ -29,6 +29,7 @@
  */
 
 #include "tcc.h"
+#include <sys/stat.h>
 
 //#define ARMAG  "!<arch>\n"
 #define ARFMAG "`\n"
@@ -70,7 +71,6 @@ ST_FUNC int tcc_tool_ar(int argc, char **argv)
     ArHdr arhdro = arhdr_init;
 
     FILE *fi, *fh = NULL, *fo = NULL;
-    const char *created_file = NULL; // must delete on error
     ElfW(Ehdr) *ehdr;
     ElfW(Shdr) *shdr;
     ElfW(Sym) *sym;
@@ -87,6 +87,7 @@ ST_FUNC int tcc_tool_ar(int argc, char **argv)
     int extract = 0;
     int table = 0;
     int verbose = 0;
+    int keep = 0;     /* MOS: r or q, keep the members not named */
 
     i_lib = 0; i_obj = 0;  // will hold the index of the lib and first obj
     for (i = 1; i < argc; i++) {
@@ -98,6 +99,8 @@ ST_FUNC int tcc_tool_ar(int argc, char **argv)
                 ret = 1;
             if (strchr(a, 'x'))
                 extract = 1;
+            if (strchr(a, 'r') || strchr(a, 'q'))
+                keep = 1;
             if (strchr(a, 't'))
                 table = 1;
             if (strchr(a, 'v'))
@@ -173,166 +176,216 @@ finish:
 	return ret;
     }
 
-    if ((fh = fopen(argv[i_lib], "wb")) == NULL)
+    /* MOS: the archive is put together in memory. With r (or q) the members named on the
+       command line replace members of the same name or are added, and the others are kept,
+       as with other ar programs; without it the archive holds just the files named. Each
+       member records its file's modification time, which make uses for lib.a(member.o). */
     {
-        fprintf(stderr, "tcc: ar: can't create file %s\n", argv[i_lib]);
-        goto the_end;
-    }
-    created_file = argv[i_lib];
+        typedef struct { char name[16]; long date; char* buf; int size; } ArMem;
+        ArMem* mem = NULL;
+        int nmem = 0, m;
 
-    sprintf(tfile, "%s.tmp", argv[i_lib]);
-    if ((fo = fopen(tfile, "wb+")) == NULL)
-    {
-        fprintf(stderr, "tcc: ar: can't create temporary file %s\n", tfile);
-        goto the_end;
-    }
+        funcmax = 250;
+        afpos = tcc_realloc(NULL, funcmax * sizeof *afpos); // 250 func
 
-    funcmax = 250;
-    afpos = tcc_realloc(NULL, funcmax * sizeof *afpos); // 250 func
-    memcpy(&arhdro.ar_mode, "100644", 6);
-
-    // i_obj = first input object file
-    while (i_obj < argc)
-    {
-        if (*argv[i_obj] == '-') {  // by now, all options start with '-'
-            i_obj++;
-            continue;
-        }
-        if ((fi = fopen(argv[i_obj], "rb")) == NULL) {
-            fprintf(stderr, "tcc: ar: can't open file %s \n", argv[i_obj]);
-            goto the_end;
-        }
-        if (verbose)
-            printf("a - %s\n", argv[i_obj]);
-
-        fseek(fi, 0, SEEK_END);
-        fsize = ftell(fi);
-        fseek(fi, 0, SEEK_SET);
-        buf = tcc_malloc(fsize + 1);
-        fread(buf, fsize, 1, fi);
-        fclose(fi);
-
-        // elf header
-        ehdr = (ElfW(Ehdr) *)buf;
-        if (ehdr->e_ident[4] != ELFCLASSW)
-        {
-            fprintf(stderr, "tcc: ar: Unsupported Elf Class: %s\n", argv[i_obj]);
-            goto the_end;
-        }
-
-        shdr = (ElfW(Shdr) *) (buf + ehdr->e_shoff + ehdr->e_shstrndx * ehdr->e_shentsize);
-        shstr = (char *)(buf + shdr->sh_offset);
-        symtab = strtab = NULL;
-        for (i = 0; i < ehdr->e_shnum; i++)
-        {
-            shdr = (ElfW(Shdr) *) (buf + ehdr->e_shoff + i * ehdr->e_shentsize);
-            if (!shdr->sh_offset)
-                continue;
-            if (shdr->sh_type == SHT_SYMTAB)
-            {
-                symtab = (char *)(buf + shdr->sh_offset);
-                symtabsize = shdr->sh_size;
-            }
-            if (shdr->sh_type == SHT_STRTAB)
-            {
-                if (!strcmp(shstr + shdr->sh_name, ".strtab"))
-                {
-                    strtab = (char *)(buf + shdr->sh_offset);
-                    //strtabsize = shdr->sh_size;
-                }
-            }
-        }
-
-        if (symtab && strtab)
-        {
-            int nsym = symtabsize / sizeof(ElfW(Sym));
-            //printf("symtab: info size shndx name\n");
-            for (i = 1; i < nsym; i++)
-            {
-                sym = (ElfW(Sym) *) (symtab + i * sizeof(ElfW(Sym)));
-                if (sym->st_shndx &&
-                    (sym->st_info == 0x10
-                    || sym->st_info == 0x11
-                    || sym->st_info == 0x12
-                    || sym->st_info == 0x20
-                    || sym->st_info == 0x21
-                    || sym->st_info == 0x22
-                    )) {
-                    //printf("symtab: %2Xh %4Xh %2Xh %s\n", sym->st_info, sym->st_size, sym->st_shndx, strtab + sym->st_name);
-                    istrlen = strlen(strtab + sym->st_name)+1;
-                    anames = tcc_realloc(anames, strpos+istrlen);
-                    strcpy(anames + strpos, strtab + sym->st_name);
-                    strpos += istrlen;
-                    if (++funccnt >= funcmax) {
-                        funcmax += 250;
-                        afpos = tcc_realloc(afpos, funcmax * sizeof *afpos); // 250 func more
+        if (keep && (fh = fopen(argv[i_lib], "rb")) != NULL) {
+            if (fread(stmp, 1, 8, fh) == 8 && !memcmp(stmp, ARMAG, 8)) {
+                while (fread(&arhdr, 1, sizeof(arhdr), fh) == sizeof(arhdr)) {
+                    char *p = arhdr.ar_name, *e;
+                    long date;
+                    if (memcmp(arhdr.ar_fmag, ARFMAG, 2))
+                        break;
+                    arhdr.ar_uid[0] = 0;   /* ends ar_date */
+                    date = atol(arhdr.ar_date);
+                    arhdr.ar_date[0] = 0;  /* ends a full-length ar_name */
+                    for (e = p + sizeof arhdr.ar_name; e > p && e[-1] == ' ';)
+                        e--;
+                    *e = '\0';
+                    arhdr.ar_size[sizeof arhdr.ar_size-1] = 0;
+                    fsize = atoi(arhdr.ar_size);
+                    buf = tcc_malloc(fsize + 1);
+                    if (fread(buf, 1, fsize, fh) != (size_t)fsize) {
+                        tcc_free(buf);
+                        break;
                     }
-                    afpos[funccnt] = fpos;
+                    if (fsize & 1)
+                        fgetc(fh);
+                    if (!strcmp(p, "/") || !strcmp(p, "//") || !strcmp(p, "/SYM64/")) {
+                        tcc_free(buf);
+                        continue;
+                    }
+                    if (e > p && e[-1] == '/')
+                        e[-1] = '\0';
+                    mem = tcc_realloc(mem, (nmem + 1) * sizeof *mem);
+                    strcpy(mem[nmem].name, p);
+                    mem[nmem].date = date;
+                    mem[nmem].buf = buf;
+                    mem[nmem].size = fsize;
+                    nmem++;
                 }
             }
+            fclose(fh);
+            fh = NULL;
         }
 
-        file = argv[i_obj];
-        for (name = strchr(file, 0);
-             name > file && name[-1] != '/' && name[-1] != '\\';
-             --name);
-        istrlen = strlen(name);
-        if (istrlen >= sizeof(arhdro.ar_name))
-            istrlen = sizeof(arhdro.ar_name) - 1;
-        memset(arhdro.ar_name, ' ', sizeof(arhdro.ar_name));
-        memcpy(arhdro.ar_name, name, istrlen);
-        arhdro.ar_name[istrlen] = '/';
-        sprintf(stmp, "%-10d", fsize);
-        memcpy(&arhdro.ar_size, stmp, 10);
-        fwrite(&arhdro, sizeof(arhdro), 1, fo);
-        fwrite(buf, fsize, 1, fo);
-        tcc_free(buf);
-        i_obj++;
-        fpos += (fsize + sizeof(arhdro));
-        if (fpos & 1)
-            fputc(0, fo), ++fpos;
+        // i_obj = first input object file
+        for (; i_obj < argc; i_obj++) {
+            struct stat st;
+            char mname[16];
+            if (*argv[i_obj] == '-')  // by now, all options start with '-'
+                continue;
+            if ((fi = fopen(argv[i_obj], "rb")) == NULL) {
+                fprintf(stderr, "tcc: ar: can't open file %s \n", argv[i_obj]);
+                goto mem_end;
+            }
+            if (verbose)
+                printf("%s - %s\n", keep ? "r" : "a", argv[i_obj]);
+            fseek(fi, 0, SEEK_END);
+            fsize = ftell(fi);
+            fseek(fi, 0, SEEK_SET);
+            buf = tcc_malloc(fsize + 1);
+            fread(buf, fsize, 1, fi);
+            fclose(fi);
+            ehdr = (ElfW(Ehdr) *)buf;
+            if (fsize < (int)sizeof *ehdr || ehdr->e_ident[4] != ELFCLASSW) {
+                fprintf(stderr, "tcc: ar: Unsupported Elf Class: %s\n", argv[i_obj]);
+                tcc_free(buf);
+                goto mem_end;
+            }
+            file = argv[i_obj];
+            for (name = strchr(file, 0);
+                 name > file && name[-1] != '/' && name[-1] != '\\';
+                 --name);
+            istrlen = strlen(name);
+            if (istrlen > 15)
+                istrlen = 15;   /* with the '/', the 16 bytes of ar_name */
+            memcpy(mname, name, istrlen);
+            mname[istrlen] = 0;
+            for (m = 0; m < nmem && strcmp(mem[m].name, mname); m++)
+                ;
+            if (m == nmem) {
+                mem = tcc_realloc(mem, (nmem + 1) * sizeof *mem);
+                strcpy(mem[nmem++].name, mname);
+            } else {
+                tcc_free(mem[m].buf);
+            }
+            mem[m].buf = buf;
+            mem[m].size = fsize;
+            mem[m].date = stat(argv[i_obj], &st) == 0 ? (long)st.st_mtime : 0;
+        }
+
+        // the symbol index: global symbols defined by each member
+        for (m = 0; m < nmem; m++) {
+            buf = mem[m].buf;
+            ehdr = (ElfW(Ehdr) *)buf;
+            symtab = strtab = NULL;
+            if (mem[m].size >= (int)sizeof *ehdr && !memcmp(buf, ELFMAG, 4) &&
+                ehdr->e_ident[4] == ELFCLASSW) {
+                shdr = (ElfW(Shdr) *) (buf + ehdr->e_shoff + ehdr->e_shstrndx * ehdr->e_shentsize);
+                shstr = (char *)(buf + shdr->sh_offset);
+                for (i = 0; i < ehdr->e_shnum; i++) {
+                    shdr = (ElfW(Shdr) *) (buf + ehdr->e_shoff + i * ehdr->e_shentsize);
+                    if (!shdr->sh_offset)
+                        continue;
+                    if (shdr->sh_type == SHT_SYMTAB) {
+                        symtab = (char *)(buf + shdr->sh_offset);
+                        symtabsize = shdr->sh_size;
+                    }
+                    if (shdr->sh_type == SHT_STRTAB && !strcmp(shstr + shdr->sh_name, ".strtab"))
+                        strtab = (char *)(buf + shdr->sh_offset);
+                }
+            }
+            if (symtab && strtab) {
+                int nsym = symtabsize / sizeof(ElfW(Sym));
+                for (i = 1; i < nsym; i++) {
+                    sym = (ElfW(Sym) *) (symtab + i * sizeof(ElfW(Sym)));
+                    if (sym->st_shndx &&
+                        (sym->st_info == 0x10
+                        || sym->st_info == 0x11
+                        || sym->st_info == 0x12
+                        || sym->st_info == 0x20
+                        || sym->st_info == 0x21
+                        || sym->st_info == 0x22
+                        )) {
+                        istrlen = strlen(strtab + sym->st_name)+1;
+                        anames = tcc_realloc(anames, strpos+istrlen);
+                        strcpy(anames + strpos, strtab + sym->st_name);
+                        strpos += istrlen;
+                        if (++funccnt >= funcmax) {
+                            funcmax += 250;
+                            afpos = tcc_realloc(afpos, funcmax * sizeof *afpos); // 250 func more
+                        }
+                        afpos[funccnt] = fpos;
+                    }
+                }
+            }
+            fpos += mem[m].size + sizeof(arhdro);
+            if (fpos & 1)
+                ++fpos;
+        }
+
+        sprintf(tfile, "%s.tmp", argv[i_lib]);
+        if ((fh = fopen(tfile, "wb")) == NULL) {
+            fprintf(stderr, "tcc: ar: can't create file %s\n", tfile);
+            goto mem_end;
+        }
+        fwrite(ARMAG, 8, 1, fh);
+        if (funccnt) {
+            int pad;
+            hofs = 8 + sizeof(arhdr) + strpos + (funccnt+1) * sizeof(int);
+            pad = hofs & 1;
+            hofs += pad;
+            sprintf(stmp, "%-10d", (int)(strpos + (funccnt+1) * sizeof(int)) + pad);
+            memcpy(&arhdr, &arhdr_init, sizeof arhdr);
+            memcpy(&arhdr.ar_size, stmp, 10);
+            fwrite(&arhdr, sizeof(arhdr), 1, fh);
+            afpos[0] = le2belong(funccnt);
+            for (i=1; i<=funccnt; i++)
+                afpos[i] = le2belong(afpos[i] + hofs);
+            fwrite(afpos, (funccnt+1) * sizeof(int), 1, fh);
+            fwrite(anames, strpos, 1, fh);
+            if (pad)
+                fwrite("", 1, 1, fh);
+        }
+        memcpy(&arhdro.ar_mode, "100644", 6);
+        for (m = 0; m < nmem; m++) {
+            char date[16];
+            memset(arhdro.ar_name, ' ', sizeof(arhdro.ar_name));
+            istrlen = strlen(mem[m].name);
+            memcpy(arhdro.ar_name, mem[m].name, istrlen);
+            arhdro.ar_name[istrlen] = '/';
+            sprintf(date, "%-12ld", mem[m].date);
+            memcpy(arhdro.ar_date, date, 12);
+            sprintf(stmp, "%-10d", mem[m].size);
+            memcpy(&arhdro.ar_size, stmp, 10);
+            fwrite(&arhdro, sizeof(arhdro), 1, fh);
+            fwrite(mem[m].buf, mem[m].size, 1, fh);
+            if (mem[m].size & 1)
+                fputc(0, fh);
+        }
+        if (fclose(fh) == 0) {
+            fh = NULL;
+            remove(argv[i_lib]);
+            if (rename(tfile, argv[i_lib]) == 0)
+                ret = 0;
+            else
+                fprintf(stderr, "tcc: ar: can't create file %s\n", argv[i_lib]);
+        }
+        if (fh) {
+            fclose(fh);
+            fh = NULL;
+        }
+        if (ret)
+            remove(tfile);
+    mem_end:
+        for (m = 0; m < nmem; m++)
+            tcc_free(mem[m].buf);
+        tcc_free(mem);
     }
-    hofs = 8 + sizeof(arhdr) + strpos + (funccnt+1) * sizeof(int);
-    fpos = 0;
-    if ((hofs & 1)) // align
-        hofs++, fpos = 1;
-    // write header
-    fwrite(ARMAG, 8, 1, fh);
-    // create an empty archive
-    if (!funccnt) {
-        ret = 0;
-        goto the_end;
-    }
-    sprintf(stmp, "%-10d", (int)(strpos + (funccnt+1) * sizeof(int)) + fpos);
-    memcpy(&arhdr.ar_size, stmp, 10);
-    fwrite(&arhdr, sizeof(arhdr), 1, fh);
-    afpos[0] = le2belong(funccnt);
-    for (i=1; i<=funccnt; i++)
-        afpos[i] = le2belong(afpos[i] + hofs);
-    fwrite(afpos, (funccnt+1) * sizeof(int), 1, fh);
-    fwrite(anames, strpos, 1, fh);
-    if (fpos)
-        fwrite("", 1, 1, fh);
-    // write objects
-    fseek(fo, 0, SEEK_END);
-    fsize = ftell(fo);
-    fseek(fo, 0, SEEK_SET);
-    buf = tcc_malloc(fsize + 1);
-    fread(buf, fsize, 1, fo);
-    fwrite(buf, fsize, 1, fh);
-    tcc_free(buf);
-    ret = 0;
-the_end:
     if (anames)
         tcc_free(anames);
     if (afpos)
         tcc_free(afpos);
-    if (fh)
-        fclose(fh);
-    if (created_file && ret != 0)
-        remove(created_file);
-    if (fo)
-        fclose(fo), remove(tfile);
     return ret;
 }
 

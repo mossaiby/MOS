@@ -260,3 +260,130 @@ KTEST("late", net_tcp_sack_recovery) {
     KEXPECT(sent && waits && first && second && nothing && repaired);
     return true;
 }
+
+// ---------------------------------------------------------------- TCP timestamps (RFC 7323)
+static uint32_t opt32(const uint8_t* p) { return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
+
+KTEST("late", net_tcp_timestamps) {
+    sched::MutexGuard g(net::g_lock);
+    g_ncap = 0;
+    net::g_tcp_tx_hook = capture;
+    net::Addr peer = net::Addr::v4(net::make_ip(192, 0, 2, 1)), us = net::Addr::v4(net::make_ip(192, 0, 2, 2));
+    net::Tcb* l = net::tcp_create();
+    KEXPECT(l && net::tcp_listen(l, 40041, 4, net::FAM_V4) == 0);
+    // a SYN offering MSS 1460, SACK, timestamps (TSval 1000) and window scale 7
+    const uint8_t syn_opt[] = {2, 4, 0x05, 0xB4, 4, 2, 8, 10, 0, 0, 0x03, 0xE8, 0, 0, 0, 0, 1, 3, 3, 7};
+    segment(peer, us, 40042, 40041, 7000, 0, 2, 65535, syn_opt, sizeof syn_opt, nullptr, 0);
+    const Captured& sa = last_cap();
+    uint8_t ol = 0;
+    const uint8_t* ts = cap_option(sa, 8, &ol);
+    bool synack = sa.flags == 0x12 && ts && ol == 10 && opt32(ts + 4) == 1000;
+    uint32_t iss = sa.seq, our_ts = ts ? opt32(ts) : 0;
+    uint8_t o[12] = {1, 1, 8, 10};
+    auto stamp = [&](uint32_t val, uint32_t ecr) { put32(o + 4, val), put32(o + 8, ecr); };
+    stamp(1001, our_ts);
+    segment(peer, us, 40042, 40041, 7001, iss + 1, 16, 1000, o, 12, nullptr, 0);
+    net::Tcb* c = nullptr;
+    KEXPECT(net::tcp_accept(l, &c, true) == 0 && c);
+    bool agreed = c->ts_ok && c->mss == 1448 && c->ts_recent == 1001;
+    // data in sequence: taken, its TSval kept; every segment we send carries a timestamp
+    stamp(1002, our_ts);
+    segment(peer, us, 40042, 40041, 7001, iss + 1, 16, 1000, o, 12, "hello", 5);
+    const Captured& a1 = last_cap();
+    const uint8_t* ts1 = cap_option(a1, 8, &ol);
+    bool data = c->rcv_nxt == 7006 && c->ts_recent == 1002 && a1.ack == 7006 && ts1 && opt32(ts1 + 4) == 1002;
+    // an old duplicate (TSval behind ts_recent) is dropped, with an ACK
+    int before = g_ncap;
+    stamp(900, our_ts);
+    segment(peer, us, 40042, 40041, 7006, iss + 1, 16, 1000, o, 12, "world", 5);
+    bool paws = c->rcv_nxt == 7006 && c->rlen == 5 && g_ncap == before + 1 && last_cap().ack == 7006;
+    // the RTT comes from the echoed timestamp: one sent "40 ms ago" gives a sample of about 40
+    KEXPECT(net::tcp_send(c, (const uint8_t*)"abc", 3, true) == 3);
+    const Captured& d = last_cap();
+    const uint8_t* ts2 = cap_option(d, 8, &ol);
+    bool stamped = d.len == 3 && d.optlen == 12 && ts2;
+    stamp(1003, (ts2 ? opt32(ts2) : 0) - 40);
+    segment(peer, us, 40042, 40041, 7006, iss + 4, 16, 1000, o, 12, nullptr, 0);
+    bool rtt = c->snd_una == iss + 4 && c->srtt >= 40 && c->srtt < 90;
+    kern::kprintf("  synack %d agreed %d data %d paws %d stamped %d rtt %d (srtt %u)\n", synack, agreed, data, paws,
+                  stamped, rtt, (unsigned)c->srtt);
+    net::g_tcp_tx_hook = nullptr;
+    c->state = net::TcpState::Closed;
+    c->rtx_deadline = 0;
+    c->user_closed = true;
+    net::tcp_close(l);
+    KEXPECT(synack && agreed && data && paws && stamped && rtt);
+    return true;
+}
+
+// ---------------------------------------------------------------- path MTU discovery
+static net::Tcb* sender(const net::Addr& lip, const net::Addr& rip, uint16_t lport, uint16_t rport) {
+    net::Tcb* t = net::tcp_create();
+    if (!t) return nullptr;
+    t->lip = lip;
+    t->rip = rip;
+    t->lport = lport;
+    t->rport = rport;
+    t->irs = 999;
+    t->rcv_nxt = 1000;
+    t->iss = 5000;
+    t->snd_una = t->snd_nxt = t->snd_max = 5001;
+    t->snd_wnd = 65535;
+    t->mss = 1460;
+    t->cwnd = 10000;
+    t->ssthresh = net::TCP_BUF;
+    t->state = net::TcpState::Established;
+    return t;
+}
+
+KTEST("late", net_tcp_path_mtu) {
+    sched::MutexGuard g(net::g_lock);
+    g_ncap = 0;
+    net::g_tcp_tx_hook = capture;
+    // IPv4: a router answers our 1500-byte segments with "fragmentation needed", MTU 1280
+    net::Addr rip = net::Addr::v4(net::make_ip(192, 0, 2, 9)), lip = net::Addr::v4(net::make_ip(192, 0, 2, 2));
+    net::Tcb* t = sender(lip, rip, 40051, 40052);
+    KEXPECT(t);
+    static uint8_t data[3000];
+    KEXPECT(net::tcp_send(t, data, sizeof data, true) == 3000);
+    bool sent = g_ncap == 3 && g_cap[0].len == 1460;
+    auto too_big = [&](uint32_t seq, uint16_t mtu) {
+        uint8_t m[8 + 20 + 8] = {3, 4, 0, 0, 0, 0, (uint8_t)(mtu >> 8), (uint8_t)mtu};
+        uint8_t* ip = m + 8;
+        ip[0] = 0x45, ip[2] = 1500 >> 8, ip[3] = 1500 & 0xFF, ip[9] = net::PROTO_TCP;
+        put32(ip + 12, lip.to_v4()), put32(ip + 16, rip.to_v4());
+        ip[20] = 40051 >> 8, ip[21] = 40051 & 0xFF, ip[22] = 40052 >> 8, ip[23] = 40052 & 0xFF;
+        put32(ip + 24, seq);
+        net::icmp_frag_needed(m, sizeof m);
+    };
+    too_big(99999, 576);   // not a sequence number in flight: ignored
+    bool forged = t->mss == 1460 && net::pmtu_get(rip) == 0 && g_ncap == 3;
+    too_big(5001, 1280);   // the MSS shrinks and what was in flight goes again at once
+    bool shrunk = t->mss == 1240 && net::pmtu_get(rip) == 1280 && net::ip_mtu_payload(rip) == 1260 && g_ncap == 6 &&
+                  g_cap[3].seq == 5001 && g_cap[3].len == 1240 && g_cap[5].len == 520 && t->snd_nxt == 8001;
+    t->state = net::TcpState::Closed;
+    t->rtx_deadline = 0;
+    t->user_closed = true;
+    // IPv6: Packet Too Big, MTU 1300
+    uint8_t a6[16] = {0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9};
+    uint8_t l6[16] = {0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2};
+    net::Addr r6 = net::Addr::v6(a6), s6 = net::Addr::v6(l6);
+    net::Tcb* t6 = sender(s6, r6, 40053, 40054);
+    KEXPECT(t6);
+    KEXPECT(net::tcp_send(t6, data, 2000, true) == 2000);
+    uint8_t m[8 + 40 + 8] = {2, 0, 0, 0, 0, 0, 1300 >> 8, 1300 & 0xFF};
+    m[8] = 0x60, m[8 + 6] = net::PROTO_TCP;
+    memcpy(m + 8 + 8, l6, 16);
+    memcpy(m + 8 + 24, a6, 16);
+    m[48] = 40053 >> 8, m[49] = 40053 & 0xFF, m[50] = 40054 >> 8, m[51] = 40054 & 0xFF;
+    put32(m + 52, 5001);
+    net::icmp6_too_big(m, sizeof m);
+    bool v6 = t6->mss == 1240 && net::pmtu_get(r6) == 1300 && net::ip_mtu_payload(r6) == 1260;
+    t6->state = net::TcpState::Closed;
+    t6->rtx_deadline = 0;
+    t6->user_closed = true;
+    kern::kprintf("  sent %d forged %d shrunk %d v6 %d (mss %u)\n", sent, forged, shrunk, v6, t6->mss);
+    net::g_tcp_tx_hook = nullptr;
+    KEXPECT(sent && forged && shrunk && v6);
+    return true;
+}

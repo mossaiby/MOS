@@ -1,4 +1,4 @@
-// SMEP/SMAP enforcement, ASLR and scheduler placement tests.
+// SMEP/SMAP enforcement and scheduler placement tests (ASLR: proc/proc_tests.cpp).
 #include "core/ktest.h"
 #include "arch/x86_64/cpu.h"
 #include "arch/x86_64/percpu.h"
@@ -56,41 +56,6 @@ KTEST("late", smep_smap_enforced) {
     }
     mm::unmap_page(mm::kernel_space(), VA);
     mm::free_page(pa);
-    return true;
-}
-
-KTEST("late", aslr_layouts_differ) {
-    if (!proc::g_aslr) return true;
-    uint64_t stacks[4], mmaps[4], tstacks[4];
-    int pids[4];
-    for (int i = 0; i < 4; i++) {
-        const char* argv[] = {"true", nullptr};
-        proc::SpawnArgs a{};
-        a.argv = argv;
-        pids[i] = proc::spawn_path("/bin/echo", a);
-        KEXPECT(pids[i] > 0);
-        proc::Process* p = proc::find(pids[i]); // stays allocated until we wait for it
-        KEXPECT(p);
-        stacks[i] = p->stack_top;
-        mmaps[i] = p->mmap_next;
-        tstacks[i] = p->thread_stack_next;
-    }
-    for (int i = 0; i < 4; i++) {
-        int st;
-        proc::wait(pids[i], &st, 0);
-    }
-    int distinct = 0;
-    for (int i = 0; i < 4; i++) {
-        KEXPECT(stacks[i] % mm::PAGE_SIZE == 0 && stacks[i] <= proc::USER_STACK_TOP &&
-                stacks[i] > proc::USER_STACK_TOP - proc::ASLR_STACK_PAGES * mm::PAGE_SIZE);
-        KEXPECT(mmaps[i] >= proc::USER_MMAP_BASE && mmaps[i] < proc::USER_THREAD_STACKS);
-        KEXPECT(tstacks[i] >= proc::USER_THREAD_STACKS && tstacks[i] < proc::USER_STACK_TOP - (2ull << 30));
-        bool unique = true;
-        for (int j = 0; j < i; j++) unique &= stacks[j] != stacks[i] && mmaps[j] != mmaps[i];
-        distinct += unique;
-    }
-    kern::kprintf("  stack tops %lx %lx %lx %lx\n", stacks[0], stacks[1], stacks[2], stacks[3]);
-    KEXPECT(distinct == 4);
     return true;
 }
 

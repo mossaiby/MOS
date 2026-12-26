@@ -90,6 +90,12 @@ void dump_frame(const InterruptFrame* f) {
 extern "C" void interrupt_dispatch(arch::InterruptFrame* f) {
     using namespace arch;
     uint64_t v = f->vector;
+    if (v == 1 && !(f->cs & 3)) {
+        // a user watchpoint matched a kernel access (a system call writing a watched buffer):
+        // only user accesses are reported
+        asm volatile("mov %0, %%db6" ::"r"(0xFFFF0FF0ull));
+        return;
+    }
     if (v == 14 && !(f->cs & 3)) {
         uint64_t cr2 = read_cr2();
         if (g_fixup.fault_rip && (f->rip == g_fixup.fault_rip)) { // test probe

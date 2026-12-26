@@ -52,9 +52,10 @@ MAKEFILES
        References     $(NAME), ${NAME}, $X, $(NAME:.c=.o),
                       $(NAME:%.c=%.o); $$ is a dollar sign.
        Automatic      $@ target, $< first prerequisite, $^ all
-                      prerequisites, $? the newer ones, $* the stem;
-                      $(@D), $(@F) and the like for the directory and
-                      file parts.
+                      prerequisites, $? the newer ones, $* the stem,
+                      $% the member of an archive member target ($@
+                      is then the archive); $(@D), $(@F) and the like
+                      for the directory and file parts.
        Rules          TARGETS: PREREQUISITES [| ORDER-ONLY] [; RECIPE],
                       recipe lines start with a tab. Pattern rules
                       (%.o: %.c), static pattern rules
@@ -65,6 +66,23 @@ MAKEFILES
        Conditionals   ifeq (A,B), ifeq "A" "B", ifneq, ifdef, ifndef,
                       else [if...], endif.
        Include        include FILE..., -include (no error if missing).
+       Search paths   VPATH = DIRS (separated by blanks or colons) and
+                      vpath PATTERN DIRS: a prerequisite or target that
+                      is not in the current directory is looked for
+                      there, first in the vpath directories whose
+                      PATTERN (with %) matches, in order, then in VPATH;
+                      $<, $^ and $? give the path where it was found.
+                      A target found that way that must be remade is
+                      made in the current directory. vpath PATTERN
+                      clears PATTERN's directories, vpath alone all.
+       Archives       LIB.a(MEMBER) names a member of an ar archive; its
+                      time is the one ar recorded for the member, and it
+                      does not exist when the member is not there.
+                      LIB.a(a.o b.o) is LIB.a(a.o) LIB.a(b.o). A member
+                      is made by a rule for it, or for (MEMBER): the
+                      built-in (%): % puts the file into the archive.
+                      With -j, members of one archive are put in one at
+                      a time.
        Functions      subst, patsubst, strip, findstring, filter,
                       filter-out, sort, word, words, wordlist,
                       firstword, lastword, dir, notdir, suffix,
@@ -78,16 +96,17 @@ BUILT-IN RULES
        %: %.c         $(CC) $(CFLAGS) $(CPPFLAGS) $(LDFLAGS) -o $@ $<
                       $(LDLIBS)
        %: %.o         $(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+       (%): %         $(AR) $(ARFLAGS) $@ $<
 
        CC is tcc, AR is ar, ARFLAGS is rcs, RM is rm -f.
 
 DIFFERENCES FROM GNU MAKE
-       No parallel jobs, no VPATH or vpath and no archive members
-       (lib.a(x.o)).
-       Target-specific variables (target: NAME = VALUE) are set for the
-       whole Makefile. Double-colon rules are ordinary rules. Recipes
-       run in the MOS shell, sh(1), which has no if, for or &&: put
-       longer logic in a script.
+       No job server, no GPATH, and archive members only of the
+       archives ar(1) writes (no long-name table: names of up to 15
+       characters). Target-specific variables (target: NAME = VALUE)
+       are set for the whole Makefile. Double-colon rules are ordinary
+       rules. Recipes run in the MOS shell, sh(1), which has no if, for
+       or &&: put longer logic in a script.
 
        A file dated in the future counts as newer, as in GNU make, with
        a warning ("Clock skew detected"). On a machine without a clock
@@ -110,6 +129,12 @@ EXAMPLES
                       $(CC) -o $@ $^
               %.o: %.c util.h
                       $(CC) $(CFLAGS) -c -o $@ $<
+
+       The sources in src/, the objects in a library:
+
+              VPATH = src
+              prog: main.o libu.a(util.o)
+                      $(CC) -o $@ main.o libu.a
 
 SEE ALSO
        tcc(1), ar(1), sh(1)

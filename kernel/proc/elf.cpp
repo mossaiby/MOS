@@ -20,9 +20,26 @@ struct __attribute__((packed)) Elf64Phdr {
     uint64_t offset, vaddr, paddr, filesz, memsz, align;
 };
 
-constexpr uint32_t PT_LOAD = 1;
+struct __attribute__((packed)) Elf64Dyn {
+    int64_t tag;
+    uint64_t val;
+};
+
+struct __attribute__((packed)) Elf64Rela {
+    uint64_t offset, info;
+    int64_t addend;
+};
+
+constexpr uint32_t PT_LOAD = 1, PT_DYNAMIC = 2;
 constexpr uint32_t PF_X = 1, PF_W = 2;
-constexpr uint64_t DYN_BASE = 0x400000;
+constexpr int64_t DT_NULL = 0, DT_PLTRELSZ = 2, DT_RELA = 7, DT_RELASZ = 8, DT_RELAENT = 9, DT_REL = 17, DT_RELSZ = 18,
+                  DT_PLTREL = 20, DT_TEXTREL = 22, DT_JMPREL = 23, DT_RELRSZ = 35, DT_RELR = 36, DT_RELRENT = 37;
+// the one relocation a static PIE needs: *where = base + addend
+#if defined(__x86_64__)
+constexpr uint32_t R_RELATIVE = 8;
+#else
+constexpr uint32_t R_RELATIVE = 1027;
+#endif
 
 bool copy_to_space(mm::AddressSpace* as, uint64_t va, const void* src, size_t n) {
     const uint8_t* s = (const uint8_t*)src;
@@ -40,7 +57,105 @@ bool copy_to_space(mm::AddressSpace* as, uint64_t va, const void* src, size_t n)
     return true;
 }
 
-int elf_load(mm::AddressSpace* as, const uint8_t* data, size_t len, ElfInfo* out) {
+// The file bytes behind [va, va + n) of the unrelocated image, or nullptr.
+static const uint8_t* file_at(const uint8_t* data, size_t len, uint64_t va, uint64_t n) {
+    auto* eh = (const Elf64Ehdr*)data;
+    auto* ph = (const Elf64Phdr*)(data + eh->phoff);
+    for (int i = 0; i < eh->phnum; i++) {
+        if (ph[i].type != PT_LOAD || va < ph[i].vaddr || va - ph[i].vaddr > ph[i].filesz ||
+            n > ph[i].filesz - (va - ph[i].vaddr))
+            continue;
+        return data + ph[i].offset + (va - ph[i].vaddr);
+    }
+    return nullptr;
+}
+
+static bool reloc_word(mm::AddressSpace* as, uint64_t base, uint64_t lo, uint64_t hi, uint64_t off,
+                       uint64_t value) {
+    if (off < lo || off > hi - 8 || (off & 7)) return false; // only inside the image, aligned
+    return copy_to_space(as, base + off, &value, 8);
+}
+
+// Applies a static PIE's relocations (all R_*_RELATIVE, as DT_RELA and/or DT_RELR) to the
+// image loaded at `base`. [lo, hi) is the image's unrelocated extent.
+static int relocate(mm::AddressSpace* as, const uint8_t* data, size_t len, const Elf64Phdr* dynph,
+                    uint64_t base, uint64_t lo, uint64_t hi) {
+    if (dynph->offset > len || dynph->filesz > len - dynph->offset) return -MOS_ENOEXEC;
+    auto* dyn = (const Elf64Dyn*)(data + dynph->offset);
+    size_t ndyn = dynph->filesz / sizeof(Elf64Dyn);
+    uint64_t rela = 0, relasz = 0, relaent = sizeof(Elf64Rela), relr = 0, relrsz = 0, relrent = 8;
+    uint64_t jmprel = 0, pltrelsz = 0, pltrel = DT_RELA;
+    for (size_t i = 0; i < ndyn && dyn[i].tag != DT_NULL; i++) {
+        switch (dyn[i].tag) {
+        case DT_RELA: rela = dyn[i].val; break;
+        case DT_RELASZ: relasz = dyn[i].val; break;
+        case DT_RELAENT: relaent = dyn[i].val; break;
+        case DT_JMPREL: jmprel = dyn[i].val; break;
+        case DT_PLTRELSZ: pltrelsz = dyn[i].val; break;
+        case DT_PLTREL: pltrel = dyn[i].val; break;
+        case DT_RELR: relr = dyn[i].val; break;
+        case DT_RELRSZ: relrsz = dyn[i].val; break;
+        case DT_RELRENT: relrent = dyn[i].val; break;
+        case DT_REL: case DT_RELSZ: case DT_TEXTREL: return -MOS_ENOEXEC; // not produced for ELF64 PIE
+        }
+    }
+    if (relaent != sizeof(Elf64Rela) || (pltrelsz && pltrel != DT_RELA)) return -MOS_ENOEXEC;
+    // DT_RELA, and DT_JMPREL too: ld may count a RELATIVE entry there (both are RELA; applying
+    // an entry twice is harmless, it stores base + addend)
+    const uint64_t tabs[2][2] = {{rela, relasz}, {jmprel, pltrelsz}};
+    for (auto& t : tabs) {
+        if (!t[1]) continue;
+        auto* r = (const Elf64Rela*)file_at(data, len, t[0], t[1]);
+        if (!r) return -MOS_ENOEXEC;
+        for (uint64_t i = 0; i < t[1] / sizeof(Elf64Rela); i++) {
+            uint32_t type = (uint32_t)r[i].info;
+            if (type == 0) continue; // R_*_NONE
+            if (type != R_RELATIVE || (r[i].info >> 32)) return -MOS_ENOEXEC; // needs a dynamic linker
+            if (!reloc_word(as, base, lo, hi, r[i].offset, base + r[i].addend)) return -MOS_ENOEXEC;
+        }
+    }
+    if (relrsz) { // packed relative relocations: an address, then bitmaps of the following words
+        if (relrent != 8) return -MOS_ENOEXEC;
+        auto* r = (const uint64_t*)file_at(data, len, relr, relrsz);
+        if (!r) return -MOS_ENOEXEC;
+        uint64_t where = 0;
+        for (uint64_t i = 0; i < relrsz / 8; i++) {
+            uint64_t e = r[i];
+            if (!(e & 1)) {
+                uint64_t v = 0;
+                if (!copy_from_space(as, base + e, &v, 8) || !reloc_word(as, base, lo, hi, e, v + base))
+                    return -MOS_ENOEXEC;
+                where = e + 8;
+                continue;
+            }
+            for (int b = 0; (e >>= 1) != 0; b++) {
+                if (!(e & 1)) continue;
+                uint64_t off = where + (uint64_t)b * 8, v = 0;
+                if (!copy_from_space(as, base + off, &v, 8) || !reloc_word(as, base, lo, hi, off, v + base))
+                    return -MOS_ENOEXEC;
+            }
+            where += 63 * 8;
+        }
+    }
+    return 0;
+}
+
+bool copy_from_space(mm::AddressSpace* as, uint64_t va, void* dst, size_t n) {
+    uint8_t* d = (uint8_t*)dst;
+    while (n) {
+        uint64_t pa = mm::translate(as, va);
+        if (!pa) return false;
+        size_t chunk = mm::PAGE_SIZE - (va & (mm::PAGE_SIZE - 1));
+        if (chunk > n) chunk = n;
+        memcpy(d, mm::phys_to_virt(pa), chunk);
+        d += chunk;
+        va += chunk;
+        n -= chunk;
+    }
+    return true;
+}
+
+int elf_load(mm::AddressSpace* as, const uint8_t* data, size_t len, ElfInfo* out, uint64_t dyn_base) {
     if (len < sizeof(Elf64Ehdr)) return -MOS_ENOEXEC;
     auto* eh = (const Elf64Ehdr*)data;
     if (memcmp(eh->ident, "\x7f" "ELF", 4) || eh->ident[4] != 2 /*64-bit*/ || eh->ident[5] != 1 /*LE*/)
@@ -49,9 +164,19 @@ int elf_load(mm::AddressSpace* as, const uint8_t* data, size_t len, ElfInfo* out
     if (eh->phentsize != sizeof(Elf64Phdr) || eh->phoff > len ||
         (uint64_t)eh->phnum * sizeof(Elf64Phdr) > len - eh->phoff) // no wrap-around
         return -MOS_ENOEXEC;
-    uint64_t base = eh->type == 3 ? DYN_BASE : 0;
-    uint64_t end = 0;
     auto* ph = (const Elf64Phdr*)(data + eh->phoff);
+    uint64_t lo = ~0ull, hi = 0;    // the image's unrelocated extent
+    const Elf64Phdr* dynph = nullptr;
+    for (int i = 0; i < eh->phnum; i++) {
+        if (ph[i].type == PT_DYNAMIC) dynph = &ph[i];
+        if (ph[i].type != PT_LOAD || ph[i].memsz == 0) continue;
+        if (ph[i].vaddr < lo) lo = ph[i].vaddr;
+        if (ph[i].vaddr + ph[i].memsz > hi) hi = ph[i].vaddr + ph[i].memsz;
+    }
+    if (hi <= lo) return -MOS_ENOEXEC;
+    // ET_DYN (a static PIE) goes wherever the caller chose; its lowest page lands on dyn_base
+    uint64_t base = eh->type == 3 ? dyn_base - mm::align_down(lo, mm::PAGE_SIZE) : 0;
+    uint64_t end = 0;
     for (int i = 0; i < eh->phnum; i++) {
         if (ph[i].type != PT_LOAD || ph[i].memsz == 0) continue;
         uint64_t va = ph[i].vaddr + base;
@@ -73,6 +198,11 @@ int elf_load(mm::AddressSpace* as, const uint8_t* data, size_t len, ElfInfo* out
         if (va + ph[i].memsz > end) end = va + ph[i].memsz;
     }
     if (!end) return -MOS_ENOEXEC;
+    if (eh->type == 3 && dynph) {
+        int r = relocate(as, data, len, dynph, base, lo, hi);
+        if (r < 0) return r;
+    }
+    out->bias = base;
     out->entry = eh->entry + base;
     out->phdrs = data + eh->phoff;
     out->phnum = eh->phnum;

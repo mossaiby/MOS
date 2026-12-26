@@ -110,6 +110,8 @@ static char** g_files;
 static int g_nfiles;
 static Var* g_globals;
 static int g_nglobals;
+static int g_pie;          /* the program is position-independent */
+static uint64_t g_bias;    /* added to every link-time address in the tables */
 
 static void* grow(void* p, int n, int* cap, size_t size) {
     if (n < *cap) return p;
@@ -238,6 +240,7 @@ static int load_program(const char* path) {
         free(img);
         return -1;
     }
+    g_pie = eh->type == 3; /* ET_DYN: a static PIE, loaded at a random base */
     const Shdr* sh = (const Shdr*)(img + eh->shoff);
     const char* shstr = eh->shstrndx < eh->shnum ? (const char*)img + sh[eh->shstrndx].offset : "";
     static int scap;
@@ -249,7 +252,7 @@ static int load_program(const char* path) {
             size_t n = sh[i].size / sizeof(Sym);
             for (size_t k = 0; k < n; k++) {
                 int type = sy[k].info & 15;
-                if ((type != STT_FUNC && type != STT_OBJECT) || !sy[k].value || !sy[k].name) continue;
+                if ((type != STT_FUNC && type != STT_OBJECT) || !sy[k].shndx || !sy[k].name) continue;
                 g_syms = grow(g_syms, g_nsyms, &scap, sizeof *g_syms);
                 g_syms[g_nsyms++] = (Symbol){ sy[k].value, sy[k].size, strdup(strs + sy[k].name),
                                               type == STT_FUNC };
@@ -355,9 +358,14 @@ static char** g_args;
 static int g_quiet;
 
 /* temp: 0 a breakpoint, 1 db's own (stepping over a call, finish), 2 a tbreak */
-typedef struct { uint64_t addr; int id, temp, enabled, inserted; uint64_t saved; } Breakpoint;
+typedef struct { uint64_t addr; int id, temp, enabled, inserted; uint64_t saved; char* cond; } Breakpoint;
 static Breakpoint g_bps[64];
 static int g_nbps, g_next_bp = 1;
+
+/* hardware watchpoints (PTRACE_SETWATCH), one per slot; numbered with the breakpoints */
+typedef struct { int id, type; uint64_t addr, len, old; char expr[64]; } Watch;
+static Watch g_watch[MOS_WATCH_SLOTS];
+static int g_nwatch;
 
 static int peek(uint64_t addr, uint64_t* out) {
     errno = 0;
@@ -411,6 +419,7 @@ static Breakpoint* bp_at(uint64_t addr) {
 }
 
 static void delete_bp_index(int i) {
+    free(g_bps[i].cond);
     memmove(&g_bps[i], &g_bps[i + 1], (size_t)(g_nbps - i - 1) * sizeof *g_bps);
     g_nbps--;
 }
@@ -442,6 +451,14 @@ static void show_stop(void) {
     }
 }
 
+/* the process ended: its watchpoints are deleted (they were on its addresses) */
+static void drop_watches(void) {
+    for (int i = 0; i < MOS_WATCH_SLOTS; i++)
+        if (g_watch[i].id) printf("Watchpoint %d deleted.\n", g_watch[i].id);
+    memset(g_watch, 0, sizeof g_watch);
+    g_nwatch = 0;
+}
+
 /* waits for the process to stop or end: 1 stopped (g_regs read), 0 gone */
 static int wait_stop(int* sig) {
     int st;
@@ -455,11 +472,13 @@ static int wait_stop(int* sig) {
         }
         if (WIFEXITED(st)) {
             printf("[process %d exited with code %d]\n", g_pid, WEXITSTATUS(st));
+            drop_watches();
             g_pid = 0;
             return 0;
         }
         if (WIFSIGNALED(st)) {
             printf("[process %d killed by %s]\n", g_pid, strsignal_name(WTERMSIG(st)));
+            drop_watches();
             g_pid = 0;
             return 0;
         }
@@ -488,50 +507,70 @@ static int step_insn(void) {
     return 1;
 }
 
-/* runs until a breakpoint, a signal or the end: 1 db's own breakpoint, 3 a user's breakpoint,
- * 2 a signal, 0 gone */
+static int cond_true(const char* e);
+static int watch_stop(void);
+
+/* runs until a breakpoint, a watchpoint, a signal or the end: 1 db's own breakpoint, 3 a
+ * user's breakpoint or watchpoint, 2 a signal, 0 gone. A breakpoint whose condition is false
+ * and a write watchpoint whose value did not change let the program go on. */
 static int run_on(void) {
-    if (bp_at(PC(g_regs))) { /* first move off the breakpoint the process sits on */
-        int r = step_insn();
-        if (r != 1) return r;
-    }
-    insert_all();
-    int sig;
-    if (ptrace(PTRACE_CONT, g_pid, NULL, (void*)(long)g_pending_sig) < 0) {
-        perror("db: ptrace");
-        remove_all();
-        return 0;
-    }
-    g_pending_sig = 0;
-    int alive = wait_stop(&sig);
-    if (!alive) {
-        for (int i = 0; i < g_nbps; i++) g_bps[i].inserted = 0;
-        return 0;
-    }
-    remove_all();
-    if (sig == SIGTRAP) {
-        uint64_t at = PC(g_regs) - BP_PC_AFTER;
-        Breakpoint* b = NULL;
-        for (int i = 0; i < g_nbps; i++) /* a user's breakpoint wins over db's own */
-            if (g_bps[i].addr == at && g_bps[i].enabled && (!b || b->temp == 1)) b = &g_bps[i];
-        if (b) {
-            PC(g_regs) = at;
-            set_regs();
-            if (b->temp != 1) {
-                printf("\n%s %d, ", b->temp ? "Temporary breakpoint" : "Breakpoint", b->id);
-                describe(PC(g_regs), 0);
-                printf("\n");
-            }
-            int user = b->temp != 1;
-            if (b->temp == 2) delete_bp_index((int)(b - g_bps));
-            return user ? 3 : 1;
+    for (;;) {
+        if (bp_at(PC(g_regs))) { /* first move off the breakpoint the process sits on */
+            int r = step_insn();
+            if (r != 1) return r;
         }
-        printf("\nProgram stopped (SIGTRAP).\n");
-        return 2;
+        insert_all();
+        int sig;
+        if (ptrace(PTRACE_CONT, g_pid, NULL, (void*)(long)g_pending_sig) < 0) {
+            perror("db: ptrace");
+            remove_all();
+            return 0;
+        }
+        g_pending_sig = 0;
+        int alive = wait_stop(&sig);
+        if (!alive) {
+            for (int i = 0; i < g_nbps; i++) g_bps[i].inserted = 0;
+            return 0;
+        }
+        remove_all();
+        if (sig != SIGTRAP) {
+            g_pending_sig = sig == SIGSTOP ? 0 : sig;
+            printf("\nProgram received signal %s.\n", strsignal_name(sig));
+            return 2;
+        }
+        int w = watch_stop();
+        if (w == 0) continue;
+        if (w > 0) return w;
+        uint64_t at = PC(g_regs) - BP_PC_AFTER;
+        Breakpoint* own = NULL;
+        int hit = 0;
+        for (int i = 0; i < g_nbps; i++)
+            if (g_bps[i].addr == at && g_bps[i].enabled) {
+                hit = 1;
+                if (g_bps[i].temp == 1) own = &g_bps[i];
+            }
+        if (!hit) {
+            printf("\nProgram stopped (SIGTRAP).\n");
+            return 2;
+        }
+        PC(g_regs) = at;
+        set_regs();
+        Breakpoint* b = NULL; /* a user's breakpoint whose condition holds wins over db's own */
+        for (int i = 0; i < g_nbps && !b; i++)
+            if (g_bps[i].addr == at && g_bps[i].enabled && g_bps[i].temp != 1 &&
+                (!g_bps[i].cond || cond_true(g_bps[i].cond)))
+                b = &g_bps[i];
+        if (!b) b = own;
+        if (!b) continue;
+        if (b->temp != 1) {
+            printf("\n%s %d, ", b->temp ? "Temporary breakpoint" : "Breakpoint", b->id);
+            describe(PC(g_regs), 0);
+            printf("\n");
+        }
+        int user = b->temp != 1;
+        if (b->temp == 2) delete_bp_index((int)(b - g_bps));
+        return user ? 3 : 1;
     }
-    g_pending_sig = sig == SIGSTOP ? 0 : sig;
-    printf("\nProgram received signal %s.\n", strsignal_name(sig));
-    return 2;
 }
 
 static int add_bp(uint64_t addr, int temp) {
@@ -540,7 +579,7 @@ static int add_bp(uint64_t addr, int temp) {
         return -1;
     }
     Breakpoint* b = &g_bps[g_nbps++];
-    *b = (Breakpoint){ addr, temp ? 0 : g_next_bp++, temp, 1, 0, 0 };
+    *b = (Breakpoint){ addr, temp ? 0 : g_next_bp++, temp, 1, 0, 0, NULL };
     return b->id;
 }
 
@@ -553,6 +592,37 @@ static int run_to(uint64_t addr, uint64_t sp_above) {
         if (r != 1) return r;
         if (SP(g_regs) > sp_above) return 1; /* not a deeper recursive call */
     }
+}
+
+/* A PIE image lands at a random base: move every address db knows (symbols, lines,
+   functions, static variables, breakpoints) by the difference to the last base. The
+   base is the start of the first "[image]" region in /proc/PID/maps (linked at 0). */
+static int is_static_kind(int k) { return k == N_STSYM || k == N_LCSYM; }
+
+static void relocate_tables(void) {
+    if (!g_pie || !g_pid) return;
+    char path[32], line[128];
+    snprintf(path, sizeof path, "/proc/%d/maps", (int)g_pid);
+    FILE* f = fopen(path, "r");
+    if (!f) return;
+    uint64_t base = 0;
+    while (fgets(line, sizeof line, f))
+        if (strstr(line, "[image]")) {
+            base = strtoull(line, NULL, 16);
+            break;
+        }
+    fclose(f);
+    if (!base || base == g_bias) return;
+    uint64_t d = base - g_bias;
+    for (int i = 0; i < g_nsyms; i++) g_syms[i].addr += d;
+    for (int i = 0; i < g_nlines; i++) g_lines[i].addr += d;
+    for (int i = 0; i < g_nfuncs; i++) g_funcs[i].lo += d, g_funcs[i].hi += d;
+    for (int i = 0; i < g_nglobals; i++)
+        if (is_static_kind(g_globals[i].kind) && g_globals[i].value) g_globals[i].value += (long)d;
+    for (int i = 0; i < g_nvars; i++)
+        if (is_static_kind(g_vars[i].kind)) g_vars[i].value += (long)d;
+    for (int i = 0; i < g_nbps; i++) g_bps[i].addr += d; /* none are inserted in a new process */
+    g_bias = base;
 }
 
 static int start_program(void) {
@@ -570,6 +640,7 @@ static int start_program(void) {
     int sig;
     if (!wait_stop(&sig)) return -1;
     if (sig != SIGTRAP) printf("db: unexpected first stop: %s\n", strsignal_name(sig));
+    relocate_tables();
     return 0;
 }
 
@@ -688,6 +759,15 @@ static int eval(const char* e, uint64_t* out, TypeInfo* ti) {
     if (ti) *ti = none;
     while (isspace((unsigned char)*e)) e++;
     if (!*e) return -1;
+    size_t n = strlen(e);
+    if (isspace((unsigned char)e[n - 1])) { /* "x " from "x == 3": names match without the blanks */
+        char buf[128];
+        while (n && isspace((unsigned char)e[n - 1])) n--;
+        if (n >= sizeof buf) return -1;
+        memcpy(buf, e, n);
+        buf[n] = 0;
+        return eval(buf, out, ti);
+    }
     if (*e == '$') return reg_value(e + 1, out);
     if (isdigit((unsigned char)*e) || *e == '-') {
         char* end;
@@ -804,32 +884,66 @@ static uint64_t location(const char* arg, int quiet) { /* FUNCTION, FILE:LINE, L
     return 0;
 }
 
-static void cmd_break(const char* arg, int temp) {
+/* "break LOC if COND": splits off the condition (NULL if none) */
+static char* split_cond(char* arg) {
+    char* c;
+    if (!strncmp(arg, "if ", 3)) {
+        c = arg + 3;
+    } else {
+        char* at = strstr(arg, " if ");
+        if (!at) return NULL;
+        c = at + 4;
+    }
+    char* e = c - 3; /* cut the location before "if" */
+    while (e > arg && isspace((unsigned char)e[-1])) e--;
+    while (isspace((unsigned char)*c)) c++;
+    char* cond = *c ? strdup(c) : NULL;
+    *e = 0;
+    return cond;
+}
+
+static void cmd_break(const char* arg0, int temp) {
+    char arg[256];
+    snprintf(arg, sizeof arg, "%s", arg0);
+    char* cond = split_cond(arg);
     uint64_t a;
     if (!*arg) {
-        if (!need_process()) return;
+        if (!need_process()) { free(cond); return; }
         a = PC(g_regs);
     } else if (!(a = location(arg, 0))) {
+        free(cond);
         return;
     }
     int id = add_bp(a, 0);
-    if (id < 0) return;
+    if (id < 0) { free(cond); return; }
     if (temp) g_bps[g_nbps - 1].temp = 2; /* removed when hit, but reported */
+    g_bps[g_nbps - 1].cond = cond;
     printf("Breakpoint %d at 0x%lx", id, (unsigned long)a);
     const Line* l = line_at(a);
     if (l) printf(": file %s, line %d.", base_name(g_files[l->file]), l->line);
     printf("\n");
 }
 
+static void clear_watch(int slot) {
+    mos_watch off = { 0, 0, MOS_WATCH_OFF };
+    if (g_pid) ptrace(PTRACE_SETWATCH, g_pid, (void*)(long)slot, &off);
+    memset(&g_watch[slot], 0, sizeof g_watch[slot]);
+    g_nwatch--;
+}
+
 static void cmd_delete(const char* arg) {
     if (!*arg) {
         for (int i = 0; i < g_nbps; i++)
             if (!g_bps[i].temp) delete_bp_index(i--);
+        for (int i = 0; i < MOS_WATCH_SLOTS; i++)
+            if (g_watch[i].id) clear_watch(i);
         return;
     }
     int id = atoi(arg);
     for (int i = 0; i < g_nbps; i++)
         if (g_bps[i].id == id) { delete_bp_index(i); return; }
+    for (int i = 0; i < MOS_WATCH_SLOTS; i++)
+        if (g_watch[i].id == id) { clear_watch(i); return; }
     printf("No breakpoint number %d.\n", id);
 }
 
@@ -841,6 +955,13 @@ static void cmd_info_break(void) {
         printf("%-4d 0x%016lx  ", g_bps[i].id, (unsigned long)g_bps[i].addr);
         describe(g_bps[i].addr, 0);
         printf("\n");
+        if (g_bps[i].cond) printf("\tstop only if %s\n", g_bps[i].cond);
+    }
+    for (int i = 0; i < MOS_WATCH_SLOTS; i++) {
+        if (!g_watch[i].id) continue;
+        if (!any++) printf("Num  Address             What\n");
+        printf("%-4d 0x%016lx  %s %s\n", g_watch[i].id, (unsigned long)g_watch[i].addr,
+               g_watch[i].type == MOS_WATCH_WRITE ? "hw watchpoint" : "acc watchpoint", g_watch[i].expr);
     }
     if (!any) printf("No breakpoints.\n");
 }
@@ -883,6 +1004,121 @@ static void cmd_print(const char* arg) {
     if (arg[0] == '$' && !hex) printf("0x%lx %ld", (unsigned long)v, (long)v);
     else print_value(v, ti, hex);
     printf("\n");
+}
+
+/* COND for a conditional breakpoint: EXPR, or EXPR OP EXPR with OP one of == != <= >= < >.
+ * An expression that cannot be evaluated counts as true, so the program stops. */
+static int cond_true(const char* e) {
+    static const char* const ops[] = { "==", "!=", "<=", ">=", "<", ">" };
+    char lhs[128];
+    const char* op = NULL;
+    int k = 0;
+    for (const char* q = e; *q && !op; q++)
+        for (k = 0; k < 6; k++)
+            if (!strncmp(q, ops[k], strlen(ops[k]))) { op = q; break; }
+    uint64_t a, b = 0;
+    TypeInfo ta, tb;
+    int bad;
+    if (!op) {
+        bad = eval(e, &a, &ta) < 0;
+    } else {
+        snprintf(lhs, sizeof lhs, "%.*s", (int)(op - e), e);
+        bad = eval(lhs, &a, &ta) < 0 || eval(op + strlen(ops[k]), &b, &tb) < 0;
+    }
+    if (bad) {
+        printf("Error in breakpoint condition \"%s\".\n", e);
+        return 1;
+    }
+    if (!op) return a != 0;
+    int sign = ta.sign || !ta.size;
+    long sa = (long)a, sb = (long)b;
+    switch (k) {
+    case 0: return a == b;
+    case 1: return a != b;
+    case 2: return sign ? sa <= sb : a <= b;
+    case 3: return sign ? sa >= sb : a >= b;
+    case 4: return sign ? sa < sb : a < b;
+    default: return sign ? sa > sb : a > b;
+    }
+}
+
+static void cmd_condition(const char* arg) {
+    char* end;
+    long id = strtol(arg, &end, 10);
+    while (isspace((unsigned char)*end)) end++;
+    for (int i = 0; i < g_nbps; i++) {
+        if (g_bps[i].id != id || g_bps[i].temp == 1) continue;
+        free(g_bps[i].cond);
+        g_bps[i].cond = *end ? strdup(end) : NULL;
+        if (!*end) printf("Breakpoint %ld now unconditional.\n", id);
+        return;
+    }
+    printf("No breakpoint number %ld.\n", id);
+}
+
+/* the value of a watchpoint's bytes, sign-extended as its variable's type says */
+static TypeInfo watch_type(const Watch* w) {
+    uint64_t addr;
+    TypeInfo ti = { (int)w->len, 1, 0, 0, 0 };
+    if (w->expr[0] != '*' && var_addr(w->expr, &addr, &ti) == 0 && ti.size == (int)w->len) return ti;
+    ti = (TypeInfo){ (int)w->len, 1, 0, 0, 0 };
+    return ti;
+}
+
+/* watch EXPR / awatch EXPR: a variable, or *ADDR (8 bytes) */
+static void cmd_watch(const char* arg, int type) {
+    if (!need_process()) return;
+    while (isspace((unsigned char)*arg)) arg++;
+    uint64_t addr, len = 8;
+    TypeInfo ti;
+    if (*arg == '*') {
+        if (eval(arg + 1, &addr, NULL) < 0) { printf("Bad address \"%s\".\n", arg + 1); return; }
+    } else {
+        if (var_addr(arg, &addr, &ti) < 0) { printf("No symbol \"%s\" in current context.\n", arg); return; }
+        if (ti.size) len = (uint64_t)ti.size;
+    }
+    if ((len != 1 && len != 2 && len != 4 && len != 8) || (addr & (len - 1))) {
+        printf("Cannot watch %s: %lu bytes at 0x%lx (1, 2, 4 or 8 aligned bytes only).\n", arg,
+               (unsigned long)len, (unsigned long)addr);
+        return;
+    }
+    int slot = 0;
+    while (slot < MOS_WATCH_SLOTS && g_watch[slot].id) slot++;
+    if (slot == MOS_WATCH_SLOTS) { printf("No free hardware watchpoint (%d in use).\n", MOS_WATCH_SLOTS); return; }
+    mos_watch mw = { addr, (uint32_t)len, (uint32_t)type };
+    if (ptrace(PTRACE_SETWATCH, g_pid, (void*)(long)slot, &mw) < 0) { perror("db: watch"); return; }
+    Watch* w = &g_watch[slot];
+    *w = (Watch){ g_next_bp++, type, addr, len, 0, "" };
+    snprintf(w->expr, sizeof w->expr, "%s", arg);
+    load_value(addr, watch_type(w), &w->old);
+    g_nwatch++;
+    printf("Hardware %swatchpoint %d: %s\n", type == MOS_WATCH_WRITE ? "" : "access (read/write) ", w->id, arg);
+}
+
+/* after a SIGTRAP: -1 not a watchpoint, 0 go on (a write that kept the value), 3 reported */
+static int watch_stop(void) {
+    if (!g_nwatch) return -1;
+    mos_siginfo si;
+    if (ptrace(PTRACE_GETSIGINFO, g_pid, NULL, &si) < 0 || si.si_code != TRAP_HWBKPT) return -1;
+    if (si.si_errno < 0 || si.si_errno >= MOS_WATCH_SLOTS || !g_watch[si.si_errno].id) return 0;
+    Watch* w = &g_watch[si.si_errno];
+    TypeInfo ti = watch_type(w);
+    uint64_t v = w->old;
+    load_value(w->addr, ti, &v);
+    if (w->type == MOS_WATCH_WRITE && v == w->old) return 0;
+    printf("\nHardware %swatchpoint %d: %s\n\n", w->type == MOS_WATCH_WRITE ? "" : "access (read/write) ", w->id,
+           w->expr);
+    if (v != w->old) {
+        printf("Old value = ");
+        print_value(w->old, ti, 0);
+        printf("\nNew value = ");
+    } else {
+        printf("Value = ");
+    }
+    print_value(v, ti, 0);
+    printf("\n");
+    w->old = v;
+    return 3;
 }
 
 static void cmd_examine(const char* arg) { /* x/Nx ADDR, x/Nw ADDR, x/s ADDR, x/Ni ADDR (hex words) */
@@ -1065,11 +1301,15 @@ static void kill_program(void) {
     }
     g_pid = 0;
     for (int i = 0; i < g_nbps; i++) g_bps[i].inserted = 0;
+    memset(g_watch, 0, sizeof g_watch);
+    g_nwatch = 0;
 }
 
 static void detach_program(void) {
     if (!g_pid) return;
     remove_all();
+    memset(g_watch, 0, sizeof g_watch); /* the kernel drops them at the detach */
+    g_nwatch = 0;
     ptrace(PTRACE_DETACH, g_pid, NULL, (void*)(long)g_pending_sig);
     printf("Detached from process %d.\n", g_pid);
     g_pid = 0;
@@ -1093,8 +1333,12 @@ static void help(void) {
     printf("Commands (an empty line repeats step, next, stepi and continue):\n"
            "  run [ARGS]        start the program (r)\n"
            "  break LOC         set a breakpoint: FUNCTION, FILE:LINE, LINE or *ADDR (b)\n"
+           "  break LOC if COND stop only when COND holds (EXPR, or EXPR OP EXPR: == != < > <= >=)\n"
+           "  condition N [COND] set or remove the condition of breakpoint N\n"
            "  tbreak LOC        a breakpoint that is deleted when hit\n"
-           "  delete [N]        delete breakpoint N, or all (d)\n"
+           "  watch EXPR        stop when a variable (or *ADDR, 8 bytes) is written and changes\n"
+           "  awatch EXPR       stop when it is read or written (hardware, up to 4 in all)\n"
+           "  delete [N]        delete breakpoint or watchpoint N, or all (d)\n"
            "  info break        list breakpoints (also: info regs, info locals)\n"
            "  continue          run until a breakpoint or signal (c)\n"
            "  step / next       one source line, into or over calls (s, n)\n"
@@ -1192,6 +1436,9 @@ static int command(char* line, int echo) {
     else if (IS("break", "b")) cmd_break(arg, 0);
     else if (IS("tbreak", "tb")) cmd_break(arg, 1);
     else if (IS("delete", "d")) cmd_delete(arg);
+    else if (IS("condition", "cond")) cmd_condition(arg);
+    else if (IS("watch", "wa")) cmd_watch(arg, MOS_WATCH_WRITE);
+    else if (IS("awatch", "aw")) cmd_watch(arg, MOS_WATCH_RW);
     else if (IS("info", "i")) {
         if (!strncmp(arg, "b", 1)) cmd_info_break();
         else if (!strncmp(arg, "r", 1)) cmd_regs();
@@ -1264,6 +1511,7 @@ int main(int argc, char** argv) {
         g_attached = 1;
         int sig;
         if (!wait_stop(&sig)) return 1;
+        relocate_tables();
         printf("Attached to process %d\n", attach);
         show_stop();
     }

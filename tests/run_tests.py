@@ -950,6 +950,9 @@ def run_shell_session(plat, results):
         ("grep -c processor /proc/cpuinfo", "\n%d\n" % plat.smp),
         ("head -n 1 /proc/self/status", "Name:\thead"),
         ("grep stack /proc/self/maps", "[stack]"),
+        # programs are static PIEs: each run of grep finds its own image somewhere else
+        ("grep image /proc/self/maps > /tmp/i1; grep image /proc/self/maps > /tmp/i2; cmp /tmp/i1 /tmp/i2 || echo moved",
+         "\nmoved"),
         ("ls /proc", "self"),
         ("grep PPid /proc/1/status", "PPid:\t0"),
         ("export MOS_TEST=1; utest hello > /tmp/u.log; grep -c FAIL /tmp/u.log", "\n0\n"),
@@ -1064,6 +1067,8 @@ def run_shell_session(plat, results):
         ("tcc -g $T/dbt.c -o dbt; db -q -batch -ex 'break square' -ex run -ex bt -ex 'p x' -ex c -ex 'p x' dbt",
          "Breakpoint 1, square () at dbt.c:7\n7\t    int r = x * x;"),
         ("db -q -batch -ex 'b square' -ex r -ex bt dbt", "in main () at dbt.c:15"),
+        # a static PIE built by gcc: db moves its symbols to where the image was loaded
+        ("db -q -batch -ex 'b main' -ex r -ex c /bin/echo hi", "in main+0\n(db) c\nhi"),
         ("db -q -batch -ex 'b square' -ex r -ex c -ex 'p x' dbt", "(db) p x\n$ = 2"),
         ("db -q -batch -ex 'b square' -ex r -ex finish dbt", "Value returned: 1"),
         ("db -q -batch -ex 'b square' -ex r -ex delete -ex c dbt", "total=14 counter=21 debug me\n[process"),
@@ -1074,6 +1079,20 @@ def run_shell_session(plat, results):
         ("db -q -batch -ex 'b 16' -ex r -ex 'set $%s = 0' -ex kill dbt" % ("rax" if plat.arch == "x86_64" else "x0"),
          "[process killed]"),
         ("echo 'list square' | db -q dbt", "6\tint square(int x) {"),
+        # conditional breakpoints and hardware watchpoints (ptrace PTRACE_SETWATCH)
+        ("db -q -batch -ex 'b square if x == 3' -ex r -ex 'p x' -ex 'info break' dbt",
+         "(db) p x\n$ = 3\n(db) info break\nNum  Address             What\n1    0x"),
+        ("db -q -batch -ex 'b square if x == 3' -ex 'info break' dbt", "\tstop only if x == 3"),
+        ("db -q -batch -ex 'b square' -ex 'condition 1 x >= 2' -ex r -ex 'p x' dbt", "(db) p x\n$ = 2"),
+        ("db -q -batch -ex 'b 14' -ex r -ex 'watch total' -ex c -ex c dbt",
+         "Hardware watchpoint 2: total\n(db) c\n\nHardware watchpoint 2: total\n\nOld value = 0\nNew value = 1\n"),
+        ("db -q -batch -ex 'b 14' -ex r -ex 'watch total' -ex c -ex c dbt", "Old value = 1\nNew value = 5\n"),
+        ("db -q -batch -ex 'b main' -ex r -ex 'watch counter' -ex c -ex c dbt",
+         "Old value = 7\nNew value = 21\n"),
+        ("db -q -batch -ex 'b main' -ex r -ex 'watch counter' -ex c -ex c dbt",
+         "exited with code 14]\nWatchpoint 2 deleted."),
+        ("db -q -batch -ex 'b main' -ex r -ex 'awatch counter' -ex c dbt",
+         "Hardware access (read/write) watchpoint 2: counter\n\n"),
         # make (user/bin/make.c) and ar (tcc -ar) build the same program from tests/tcc/Makefile
         # (copies of the sources: the Pi has no clock, so the image's files are dated in the future there)
         ("cp $T/calc.c $T/calc_main.c $T/calc.h .; make -f $T/Makefile T=.; ./calc2 '1 2 + 4 *'",
@@ -1090,6 +1109,19 @@ def run_shell_session(plat, results):
         ("make -f $T/Makefile T=. clean; make -j4 -f $T/Makefile T=. calc2 && ./calc2 '2 3 *'",
          "calc: 2 3 * = 6.00 (1 ops)"),
         ("make -j2 -f $T/Makefile jfail; echo rc=$?", "Waiting for unfinished jobs....\nslow job done\nrc=2"),
+        # VPATH and vpath find the sources in src/ and inc/ ($< is src/calc.c); lib(member)
+        # targets are dated by the member's time in the archive; ar r replaces one member and
+        # keeps the others
+        ("mkdir vp; cd vp; mkdir src inc; cp $T/calc.c $T/calc_main.c src; cp $T/calc.h inc; "
+         "make -f $T/vpath.mk; ./calc3 '3 4 +'",
+         "tcc -Iinc -c -o calc.o src/calc.c\nar rcs libcalc3.a calc.o\ntcc -o calc3 calc_main.o libcalc3.a\n"
+         "calc: 3 4 + = 7.00 (1 ops)"),
+        ("make -f $T/vpath.mk", "make: 'calc3' is up to date."),
+        ("sleep 1.2; echo >> src/calc.c; make -f $T/vpath.mk",
+         "tcc -Iinc -c -o calc.o src/calc.c\nar rcs libcalc3.a calc.o\ntcc -o calc3 calc_main.o libcalc3.a"),
+        ("make -f $T/vpath.mk both; ar t libcalc3.a; cd ..",
+         "member calc_main.o of libcalc3.a from calc_main.o\nar rcs libcalc3.a calc_main.o\n"
+         "calc.o\ncalc_main.o"),
         # the display driver: its modes, and a mode change the compositor follows
         ("display", "driver:    %s" % {"pc": "bochs", "virt": "ramfb", "rpi3": "rpi"}.get(plat.machine, "?")),
         ("display -l | grep -c 640x480", "\n1\n"),

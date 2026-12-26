@@ -60,6 +60,8 @@ struct Thread {
     int64_t restart_nr = -1;      // system call that returned EINTR and may be restarted
     bool trace_step = false;      // ptrace: resumed for one instruction (proc/ptrace.cpp)
     bool trace_exec = false;      // ptrace: execve succeeded, stop with SIGTRAP
+    bool watch_step = false;      // ptrace: stepping over a watched access, watchpoints off
+    int8_t watch_slot = -1;       // the watchpoint that access hit
     uint64_t restart_deadline = 0; // its deadline (uptime ms), kept across the restart
     char name[24];
     alignas(16) uint8_t fxstate[arch::FPU_STATE_SIZE];
@@ -69,6 +71,7 @@ void init();                       // BSP: create idle thread from the boot cont
 void init_ap(int cpu, uint64_t stack_top); // AP: boot stack becomes this CPU's idle thread
 [[noreturn]] void idle_loop();
 Thread* current();
+void reload_debug(); // the current thread's watchpoints changed (ptrace): reload this CPU's debug registers
 
 Thread* create_kernel_thread(const char* name, void (*fn)(void*), void* arg, int prio = PRIO_NORMAL);
 // User thread entering user mode at rip with stack rsp and the first argument register = arg.

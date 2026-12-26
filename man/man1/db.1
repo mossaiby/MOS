@@ -16,7 +16,10 @@ DESCRIPTION
        Source files, line numbers and the types of variables come from
        the stabs debug information that tcc -g writes, so compile the
        program on MOS with tcc -g for source-level debugging. Programs
-       without it can still be debugged by function and address.
+       without it can still be debugged by function and address. The
+       system's programs are position-independent and load at a random
+       address: once the program runs, db moves its symbols and lines
+       there (before that, a breakpoint shows the link-time address).
 
        Commands are read from standard input, one per line; commands
        from a pipe or a file are echoed after the (db) prompt. An empty
@@ -34,9 +37,21 @@ COMMANDS
        break LOC        a breakpoint at LOC (b): FUNCTION (after its
                         prologue), FILE:LINE, LINE (in the current file)
                         or *ADDRESS; no LOC: the current pc
+       break LOC if COND
+                        a breakpoint that stops only when COND holds:
+                        EXPR (not zero) or EXPR OP EXPR, OP one of ==,
+                        !=, <, >, <= and >=; evaluated where it is hit
+       condition N [COND]
+                        set the condition of breakpoint N, or remove it
        tbreak LOC       a breakpoint that is deleted when it is hit
-       delete [N]       delete breakpoint N, or all of them (d)
-       info break       list breakpoints (also info regs, info locals)
+       watch EXPR       a hardware watchpoint: stop when the variable
+                        EXPR (or the 8 bytes at *ADDRESS) is written and
+                        its value changes; db prints the old and the new
+                        value (wa)
+       awatch EXPR      stop when it is read or written (aw)
+       delete [N]       delete breakpoint or watchpoint N, or all (d)
+       info break       list breakpoints, their conditions and the
+                        watchpoints (also info regs, info locals)
        continue         run until a breakpoint, a signal or the end (c);
                         a signal the program stopped with is delivered
        step, next       run to the start of another source line,
@@ -76,13 +91,32 @@ EXAMPLE
        #1  0x4010b4 in main () at prog.c:15
        (db) finish
 
+       (db) watch counter
+       Hardware watchpoint 2: counter
+       (db) c
+
+       Hardware watchpoint 2: counter
+
+       Old value = 7
+       New value = 21
+
        In a script: db -q -batch -ex 'b main' -ex r -ex 'info locals' prog
 
 NOTES
        The call stack is found through the frame pointer, which tcc and
-       the MOS build keep. Watchpoints, conditional breakpoints, threads
-       other than the one that stopped, and the DWARF line tables of
-       programs built on the host are not supported.
+       the MOS build keep.
+
+       Watchpoints use the CPU's debug registers (PTRACE_SETWATCH in
+       ptrace(3)), so the program runs at full speed: there are four,
+       and each covers 1, 2, 4 or 8 bytes at an address aligned to the
+       size (a char, short, int, long or pointer variable). They watch
+       an address, not a scope: a watched local stays watched after its
+       function returns. They are deleted when the program ends. Only
+       stores by the program count; a system call writing a watched
+       buffer is not reported.
+
+       Threads other than the one that stopped and the DWARF line tables
+       of programs built on the host are not supported.
 
 SEE ALSO
        ptrace(3), tcc(1), signal(3), process(3)

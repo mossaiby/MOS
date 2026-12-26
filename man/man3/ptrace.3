@@ -41,6 +41,22 @@ DESCRIPTION
                           data
        PTRACE_KILL        end the tracee with SIGKILL; it need not be
                           stopped
+       PTRACE_SETWATCH    (MOS) set hardware watchpoint addr (a slot,
+                          0 to MOS_WATCH_SLOTS-1, which is 4) from the
+                          mos_watch at data: { addr, len, type }; len
+                          is 1, 2, 4 or 8 and addr a multiple of it;
+                          type MOS_WATCH_WRITE (stores), MOS_WATCH_RW
+                          (loads and stores) or MOS_WATCH_OFF (clear)
+
+       A watchpoint applies to every thread of the tracee. When the
+       tracee's own code touches the watched bytes it stops with SIGTRAP
+       after the access; PTRACE_GETSIGINFO gives si_code TRAP_HWBKPT,
+       si_addr the watched address and si_errno the slot. Accesses by the
+       kernel (a system call filling a watched buffer) are not reported.
+       Watchpoints are cleared by exec and when the tracer detaches or
+       ends. They use the debug registers: DR0-DR3 and DR7 on x86_64,
+       DBGWVR/DBGWCR on AArch64, where the access faults before it
+       happens and the kernel steps over it before reporting the stop.
 
        The registers are those of the user context: on x86_64 r15 to r8,
        rbp, rdi, rsi, rdx, rcx, rbx, rax, rip, rflags and rsp; on
@@ -66,6 +82,8 @@ ERRORS
        EIO      addr is not mapped in the tracee (or is in a shared
                 mapping), an unknown request, a bad signal number, or
                 registers that point into the kernel
+       EINVAL   PTRACE_SETWATCH with a bad slot, length, alignment or
+                type
        EFAULT   data points to memory the caller cannot access
 
 EXAMPLE

@@ -25,13 +25,15 @@ static void apply_setid(Process* p, const mos_stat* st) {
 
 // Randomised layout for a new image.
 struct Layout {
-    uint64_t stack_top, mmap_base, thread_stacks;
+    uint64_t stack_top, mmap_base, thread_stacks, image_base;
 };
 static Layout random_layout() {
     uint64_t r1 = g_aslr ? kern::random64() : 0, r2 = g_aslr ? kern::random64() : 0, r3 = g_aslr ? kern::random64() : 0;
+    uint64_t r4 = g_aslr ? kern::random64() : 0;
     return {USER_STACK_TOP - (r1 % ASLR_STACK_PAGES) * mm::PAGE_SIZE,
             USER_MMAP_BASE + (r2 % ASLR_MMAP_PAGES) * mm::PAGE_SIZE,
-            USER_THREAD_STACKS + (r3 % ASLR_TSTACK_PAGES) * mm::PAGE_SIZE};
+            USER_THREAD_STACKS + (r3 % ASLR_TSTACK_PAGES) * mm::PAGE_SIZE,
+            USER_IMAGE_BASE + (r4 % ASLR_IMAGE_PAGES) * mm::PAGE_SIZE};
 }
 static void apply_layout(Process* p, const Layout& l) {
     p->stack_top = l.stack_top;
@@ -202,7 +204,7 @@ static uint64_t setup_stack(mm::AddressSpace* as, const char* const* argv, const
     sp &= ~15ull;
     // [argc][argv...][0][envp...][0][auxv pairs...][AT_NULL 0]
     uint64_t auxv[] = {MOS_AT_PHDR, phdr_va, MOS_AT_PHENT, info.phentsize, MOS_AT_PHNUM, info.phnum,
-                       MOS_AT_PAGESZ, 4096, MOS_AT_ENTRY, info.entry, MOS_AT_NULL, 0};
+                       MOS_AT_PAGESZ, 4096, MOS_AT_ENTRY, info.entry, MOS_AT_BASE, info.bias, MOS_AT_NULL, 0};
     size_t words = 1 + argc + 1 + envc + 1 + sizeof(auxv) / 8;
     sp -= words * 8;
     sp &= ~15ull;
@@ -230,8 +232,9 @@ int spawn_image(const char* name, const uint8_t* elf, size_t len, const SpawnArg
         return -MOS_ENOMEM;
     }
     ElfInfo info;
-    apply_layout(p, random_layout());
-    int r = elf_load(p->as, elf, len, &info);
+    Layout layout = random_layout();
+    apply_layout(p, layout);
+    int r = elf_load(p->as, elf, len, &info, layout.image_base);
     uint64_t rsp = r == 0 ? setup_stack(p->as, args.argv, args.envp, info, p->stack_top) : 0;
     if (r == 0 && !rsp) r = -MOS_E2BIG;
     if (r < 0) {
@@ -240,6 +243,7 @@ int spawn_image(const char* name, const uint8_t* elf, size_t len, const SpawnArg
         return r;
     }
     p->image_end = info.image_end;
+    p->image_bias = info.bias;
     p->ppid = args.ppid;
     p->detached = args.detach;
     Process* parent = args.ppid ? find(args.ppid) : nullptr;
@@ -422,6 +426,7 @@ int fork(arch::InterruptFrame* frame) {
     strlcpy(c->name, p->name, sizeof c->name);
     strlcpy(c->cwd, p->cwd, sizeof c->cwd);
     c->image_end = p->image_end;
+    c->image_bias = p->image_bias;
     c->mmap_next = p->mmap_next;
     c->thread_stack_next = p->thread_stack_next;
     c->stack_top = p->stack_top;            // same layout as the parent (copy of its memory)
@@ -524,7 +529,7 @@ int exec(const char* path, const char* const* argv, const char* const* envp, arc
     }
     ElfInfo info;
     Layout layout = random_layout();        // a fresh layout for the new image
-    r = elf_load(as, data, len, &info);
+    r = elf_load(as, data, len, &info, layout.image_base);
     uint64_t rsp = r == 0 ? setup_stack(as, argv, envp, info, layout.stack_top) : 0;
     mm::kfree(data);
     if (r == 0 && !rsp) r = -MOS_E2BIG;
@@ -550,13 +555,18 @@ int exec(const char* path, const char* const* argv, const char* const* envp, arc
     const char* base = strrchr(path, '/');
     strlcpy(p->name, base ? base + 1 : path, sizeof p->name);
     p->image_end = info.image_end;
+    p->image_bias = info.bias;
     apply_layout(p, layout);
     if (!traced_by_unprivileged(p)) apply_setid(p, &st); // a debugger must not gain privileges
     f = sched::lock();
     for (int s = 1; s < MOS_NSIG; s++) // caught signals revert to the default, ignored stay ignored
         if (p->sigact[s].handler > MOS_SIG_IGN) memset(&p->sigact[s], 0, sizeof(mos_sigaction));
     sched::current()->altstack_size = 0;   // the old image's alternate stack is gone
+    memset(p->watch, 0, sizeof p->watch);  // watchpoints were on the old image's addresses
+    p->watch_on = false;
+    sched::current()->watch_step = false;
     sched::unlock(f);
+    sched::reload_debug();
     arch::frame_init_user(frame, info.entry, rsp, 0);
     arch::tls_write(0);
     sched::current()->fs_base = 0;

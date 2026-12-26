@@ -21,9 +21,11 @@ constexpr uint64_t USER_STACK_INITIAL = 64 * 1024;
 constexpr uint64_t USER_MMAP_BASE = 0x0000100000000000ull;
 constexpr uint64_t USER_THREAD_STACKS = 0x0000600000000000ull;
 // ASLR (per exec): the stack top moves down by up to 2^18 pages (1 GiB), the mmap and
-// thread-stack bases move up by up to 2^28 / 2^24 pages. The ELF image itself is static
-// (ET_EXEC at its link address) and is not randomised.
+// thread-stack bases move up by up to 2^28 / 2^24 pages, and a PIE program image moves too.
 constexpr uint64_t ASLR_STACK_PAGES = 1ull << 18, ASLR_MMAP_PAGES = 1ull << 28, ASLR_TSTACK_PAGES = 1ull << 24;
+// A PIE program image (ET_DYN) starts at 4 MiB plus up to 2^24 pages (64 GiB); ET_EXEC images
+// stay at their link address.
+constexpr uint64_t USER_IMAGE_BASE = 0x400000, ASLR_IMAGE_PAGES = 1ull << 24;
 extern bool g_aslr;  // default on
 
 struct Process {
@@ -48,6 +50,7 @@ struct Process {
     uint64_t thread_stack_next;
     uint64_t stack_top;          // randomised main-thread stack top
     uint64_t image_end;          // end of loaded ELF segments
+    uint64_t image_bias;         // where a PIE image went, minus its link address (0: ET_EXEC)
     uint64_t cpu_ticks;
     ListNode all_link;
     // signals (signal.cpp); protected by the scheduler lock
@@ -71,6 +74,8 @@ struct Process {
     mos_siginfo trace_info;      // why it stopped
     sched::Thread* trace_thread; // the stopped thread and its user frame
     arch::InterruptFrame* trace_frame;
+    mos_watch watch[MOS_WATCH_SLOTS]; // hardware watchpoints set by the tracer
+    bool watch_on;               // any of them in use (loaded on a switch to one of its threads)
     // ITIMER_REAL in ticks (0: disarmed)
     uint64_t alarm_at, alarm_interval;
     struct FileMap* filemaps;    // MAP_SHARED writable file mappings (filemap_lock)

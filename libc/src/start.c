@@ -80,19 +80,21 @@ static void setup_tls(char** envp) {
     while (*p) p++;
     uint64_t* auxv = (uint64_t*)(p + 1);
     const elf_phdr* ph = 0;
-    uint64_t phnum = 0;
+    uint64_t phnum = 0, bias = 0; /* bias: where a PIE image went, minus its link address */
     for (; auxv[0] != MOS_AT_NULL; auxv += 2) {
         if (auxv[0] == MOS_AT_PHDR) ph = (const elf_phdr*)auxv[1];
         if (auxv[0] == MOS_AT_PHNUM) phnum = auxv[1];
+        if (auxv[0] == MOS_AT_BASE) bias = auxv[1];
     }
     for (uint64_t i = 0; ph && i < phnum; i++) {
         if (ph[i].type == 1 /* PT_LOAD */) {
-            if (!__mos_image_start || ph[i].vaddr < __mos_image_start) __mos_image_start = ph[i].vaddr;
-            if (ph[i].vaddr + ph[i].memsz > __mos_image_end) __mos_image_end = ph[i].vaddr + ph[i].memsz;
+            uint64_t va = ph[i].vaddr + bias;
+            if (!__mos_image_start || va < __mos_image_start) __mos_image_start = va;
+            if (va + ph[i].memsz > __mos_image_end) __mos_image_end = va + ph[i].memsz;
         }
-        if (ph[i].type == 0x6474e550 /* PT_GNU_EH_FRAME */) __mos_eh_frame_hdr = ph[i].vaddr;
+        if (ph[i].type == 0x6474e550 /* PT_GNU_EH_FRAME */) __mos_eh_frame_hdr = ph[i].vaddr + bias;
         if (ph[i].type == 7 /* PT_TLS */) {
-            g_tls_image = (const void*)ph[i].vaddr;
+            g_tls_image = (const void*)(ph[i].vaddr + bias);
             g_tls_filesz = ph[i].filesz;
             g_tls_memsz = ph[i].memsz;
             g_tls_seg_align = ph[i].align ? ph[i].align : 1;

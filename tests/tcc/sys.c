@@ -8,6 +8,8 @@
 #include <pthread.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
+#include <sys/ptrace.h>
+#include <signal.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <mos/mos.h>
@@ -19,6 +21,8 @@ static void check(const char* what, int ok) {
     printf("%s %s\n", ok ? "ok  " : "FAIL", what);
     if (!ok) failed++;
 }
+
+static volatile long g_wbuf[4];
 
 static int cmp_int(const void* a, const void* b) { return *(const int*)a - *(const int*)b; }
 
@@ -120,6 +124,44 @@ int main(void) {
     mos_utsname un;
     check("raw system call and mos_uname", mos_syscall0(SYS_GETPID) == getpid() &&
           mos_uname(&un) == 0 && !strcmp(un.sysname, "MOS"));
+    /* a hardware watchpoint (ptrace): the child's own store stops it after the store; the
+       kernel filling the watched buffer for read() does not */
+    {
+        int pfd[2];
+        pipe(pfd);
+        pid_t c = fork();
+        if (c == 0) {
+            ptrace(PTRACE_TRACEME, 0, NULL, NULL);
+            kill(getpid(), SIGSTOP);
+            read(pfd[0], (void*)&g_wbuf[1], 8);
+            g_wbuf[1] = 42;
+            _exit(g_wbuf[1] == 42 ? 0 : 1);
+        }
+        int st = 0, ok = 0;
+        waitpid(c, &st, 0);
+        mos_watch w = { (unsigned long)&g_wbuf[1], 8, MOS_WATCH_WRITE };
+        int set = ptrace(PTRACE_SETWATCH, c, (void*)0, &w) == 0;
+        mos_watch bad = { (unsigned long)&g_wbuf[1] + 1, 8, MOS_WATCH_WRITE };
+        int refused = ptrace(PTRACE_SETWATCH, c, (void*)1, &bad) < 0 && errno == EINVAL;
+        write(pfd[1], "12345678", 8);
+        ptrace(PTRACE_CONT, c, NULL, NULL);
+        waitpid(c, &st, 0);
+        if (WIFSTOPPED(st) && WSTOPSIG(st) == SIGTRAP) {
+            mos_siginfo si;
+            ptrace(PTRACE_GETSIGINFO, c, NULL, &si);
+            long v = ptrace(PTRACE_PEEKDATA, c, (void*)&g_wbuf[1], NULL);
+            ok = si.si_code == TRAP_HWBKPT && si.si_addr == (unsigned long)&g_wbuf[1] && si.si_errno == 0 && v == 42;
+            if (!ok) printf("     code %d addr %lx slot %d value %ld\n", si.si_code, (unsigned long)si.si_addr, si.si_errno, v);
+            ptrace(PTRACE_CONT, c, NULL, NULL);
+            waitpid(c, &st, 0);
+        } else {
+            printf("     status %x\n", st);
+        }
+        check("hardware watchpoint", set && refused && ok && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+        close(pfd[0]);
+        close(pfd[1]);
+    }
+
     printf("sys: %d failed\n", failed);
     return failed != 0;
 }

@@ -96,8 +96,10 @@ This list is kept up to date as features land; limitations and plans are in
   on first touch), file-backed `mmap` with `msync`, coherent `MAP_SHARED` (one page cache frame per file
   page, shared by every mapping and kept in step with `read`/`write`), shared anonymous
   memory across `fork`, `mprotect`, `madvise`, an out-of-memory killer.
-- Hardening: SMEP/SMAP on x86, PAN on AArch64, ASLR for stacks and mappings, KASLR (the
-  kernel moves to a random address at every boot), validated user pointers.
+- Hardening: SMEP/SMAP on x86, PAN on AArch64, ASLR for stacks, mappings and the program
+  image (programs are static position-independent executables, relocated by the kernel's
+  loader), KASLR (the kernel moves to a random address at every boot), validated user
+  pointers.
 - POSIX processes: `fork`, `execve` (also from threaded processes), `waitpid`, signals with
   `sigaction` and `sigaltstack`, process groups and job control, `alarm` and interval timers,
   `poll`, `epoll`, pipes, PTYs, `/proc`.
@@ -125,9 +127,9 @@ This list is kept up to date as features land; limitations and plans are in
 - NIC drivers: Intel e1000, e1000e (a Linux driver adapted through a small compatibility
   layer, GPL-2.0) and virtio-net; a loopback interface on every machine.
 - IPv4 and IPv6 (SLAAC, neighbour discovery, RDNSS), ARP, ICMP and ICMPv6, fragmentation and
-  reassembly, UDP, TCP (retransmission, flow and congestion control, out-of-order
-  reception, window scaling, selective acknowledgements with loss recovery, non-blocking
-  `connect`), DHCP, DNS (A and AAAA).
+  reassembly, path MTU discovery, UDP, TCP (retransmission, flow and congestion control,
+  out-of-order reception, window scaling, selective acknowledgements with loss recovery,
+  timestamps with PAWS, non-blocking `connect`), DHCP, DNS (A and AAAA).
 - BSD sockets for IPv4, IPv6 (dual stack) and Unix domain sockets, `sendmsg`/`recvmsg`
   with descriptor passing (`SCM_RIGHTS`), socket options including `SO_PEERCRED`.
 - Utilities: `ifconfig`, `ping`, `ping6`, `nslookup`, `nc`, `udpsend`.
@@ -164,8 +166,8 @@ This list is kept up to date as features land; limitations and plans are in
   about 50 utilities (`ls`, `cp`, `grep`, `ps`, `kill`,
   `free`, `dmesg`, `stty`, `su`, `passwd`, ...).
 - Native development on MOS: the TinyCC C compiler (x86_64 and AArch64, rebuilds itself),
-  `make` (POSIX with common GNU extensions, parallel jobs with `-j`), `ar`, `edit` (a full-screen console editor) and
-  `db`, a source-level debugger.
+  `make` (POSIX with common GNU extensions, parallel jobs with `-j`, VPATH and archive members), `ar`, `edit` (a full-screen console editor) and
+  `db`, a source-level debugger with conditional breakpoints and hardware watchpoints.
 - `man` with pages for every command, system call and library function, `man -k`, and the
   `more` pager.
 

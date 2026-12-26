@@ -124,12 +124,13 @@ boot: $(BOOT_FILES)
 
 # ---------------------------------------------------------------- user space: libc, libc++, libmosgui
 UCFLAGS_COMMON := -nostdinc -isystem libc/include -isystem include -isystem libgui -isystem $(CC_INC) -Icommon \
-                  -fno-pic -fno-pie -fno-stack-protector -fno-omit-frame-pointer -O2 -g \
+                  -fpie -fno-stack-protector -fno-omit-frame-pointer -O2 -g \
                   -Wall -Wextra -Wno-unused-parameter $(UARCH_FLAGS) -DMOS_FORMAT_FLOAT -D__MOS__
 UCFLAGS   := -std=gnu11 $(UCFLAGS_COMMON)
 UCXXFLAGS := -std=c++20 -nostdinc++ -isystem libcpp/include $(UCFLAGS_COMMON) -fno-threadsafe-statics
 ULD_SCRIPT := libc/arch/$(ARCH)/mos.ld
-ULDFLAGS  := -nostdlib -static -z max-page-size=0x1000 $(ULD_ARCH) -T $(ULD_SCRIPT)
+# static PIE: position-independent code, relative relocations only, no dynamic linker
+ULDFLAGS  := -nostdlib -static -pie --no-dynamic-linker -z text -z max-page-size=0x1000 $(ULD_ARCH) -T $(ULD_SCRIPT)
 
 LIBC_C    := $(wildcard libc/src/*.c) $(COMMON_C)
 LIBC_ARCH := $(filter-out %/crt0.asm %/crt0.S,$(wildcard libc/arch/$(ARCH)/*.asm libc/arch/$(ARCH)/*.S))

@@ -54,6 +54,7 @@
 
 #define SI_USER   MOS_SI_USER
 #define SI_KERNEL MOS_SI_KERNEL
+#define TRAP_HWBKPT MOS_TRAP_HWBKPT
 
 #ifdef __cplusplus
 extern "C" {

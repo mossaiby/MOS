@@ -23,6 +23,7 @@
 #include "sched/sched.h"
 #include "proc/process.h"
 #include "arch/arch.h"
+#include "arch/sigframe.h"
 #include "core/spinlock.h"
 #include "core/time.h"
 #include "core/log.h"
@@ -53,6 +54,26 @@ static int g_next_tid = 1;
 static int g_nthreads;
 alignas(16) static uint8_t g_fx_template[arch::FPU_STATE_SIZE];
 static Thread* g_prev[arch::MAX_CPUS]; // thread switched away from, for finish_switch
+static bool g_debug_on[arch::MAX_CPUS]; // a process's watchpoints are in this CPU's debug registers
+
+// The debug registers for thread t about to run on cpu: its process's watchpoints, unless it
+// is stepping over a watched access (interrupts disabled).
+static void load_debug(int cpu, Thread* t) {
+    proc::Process* p = t->user ? t->process : nullptr;
+    if (p && p->watch_on && !t->watch_step) {
+        arch::debug_load(p->watch);
+        g_debug_on[cpu] = true;
+    } else if (g_debug_on[cpu]) {
+        arch::debug_load(nullptr);
+        g_debug_on[cpu] = false;
+    }
+}
+
+void reload_debug() {
+    uint64_t f = arch::irq_save();
+    load_debug(arch::this_cpu()->id, current());
+    arch::irq_restore(f);
+}
 
 Thread* current() { return arch::this_cpu()->current; }
 
@@ -333,6 +354,7 @@ static void reschedule(bool holding_g) {
         arch::fpu_restore(next->fxstate);
         arch::tls_write(next->fs_base);
     }
+    load_debug(c->id, next);
     g_prev[c->id] = cur;
     switch_context(&cur->rsp, next->rsp);
     finish_switch();

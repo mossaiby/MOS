@@ -304,13 +304,44 @@ static bool user_fault(arch::InterruptFrame* fr, uint64_t addr) {
     Process* p = current();
     if (!p) return false;
     int sig = fault_signal(fr);
-    arch::sti();
     sched::Thread* t = sched::current();
+    int watch = -1; // a hardware watchpoint to report to the tracer
+    if (sig == MOS_SIGTRAP && t->watch_step) {
+        // AArch64: the watched access was stepped with the watchpoints off; report it now
+        t->watch_step = false;
+        arch::frame_set_step(fr, false);
+        sched::reload_debug();
+        if (p->tracer && p->watch_on) watch = t->watch_slot;
+        else if (!t->trace_step) return true;
+    } else if (sig == MOS_SIGTRAP) {
+        bool before;
+        int slot = arch::debug_hit(fr, p->watch_on ? p->watch : nullptr, &before);
+        if (slot >= 0) {
+            if (!p->tracer || !p->watch_on) { // cleared meanwhile (detach): not for us
+                sched::reload_debug();
+                if (!t->trace_step || before) return true;
+            } else if (before) {              // let the access happen first, then report it
+                t->watch_step = true;
+                t->watch_slot = (int8_t)slot;
+                sched::reload_debug();
+                arch::frame_set_step(fr, true);
+                return true;
+            } else {
+                watch = slot;
+            }
+        }
+    }
+    arch::sti();
     {
         mos_siginfo info{};
         info.si_signo = sig;
         info.si_code = MOS_SI_KERNEL;
         info.si_addr = addr;
+        if (watch >= 0) {
+            info.si_code = MOS_TRAP_HWBKPT;
+            info.si_addr = p->watch[watch].addr;
+            info.si_errno = watch;
+        }
         if ((p->tracer || t->trace_step) && trace_fault(fr, &sig, &info)) {
             arch::cli();
             return true;

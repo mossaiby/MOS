@@ -17,6 +17,7 @@
 #define PTRACE_ATTACH     MOS_PTRACE_ATTACH
 #define PTRACE_DETACH     MOS_PTRACE_DETACH
 #define PTRACE_GETSIGINFO MOS_PTRACE_GETSIGINFO
+#define PTRACE_SETWATCH   MOS_PTRACE_SETWATCH /* MOS: addr slot, data const mos_watch* */
 
 /* The registers of PTRACE_GETREGS / PTRACE_SETREGS (mos_regs in <mos/syscall.h>). */
 typedef mos_regs ptrace_regs_t;

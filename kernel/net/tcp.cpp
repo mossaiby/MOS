@@ -4,7 +4,10 @@
 // kept in the receive ring at their place (up to TCP_OOO separate ranges) and become readable
 // once the hole before them is filled; each one is answered with a duplicate ACK listing the
 // ranges held (SACK blocks). The sender keeps the ranges the peer reported in a scoreboard
-// and, in fast recovery, resends only the holes, one segment per ACK. No timestamps.
+// and, in fast recovery, resends only the holes, one segment per ACK. RFC 7323 timestamps,
+// when both sides offer them, give an RTT sample per ACK (retransmissions included) and
+// protect against old duplicates (PAWS). Path MTU discovery (RFC 1191 / 8201): segments go
+// with "don't fragment", and an ICMP "too big" for one in flight shrinks the MSS and resends.
 // All functions run with net::g_lock held.
 #include "net/socket.h"
 #include "fs/file.h"
@@ -40,19 +43,47 @@ void (*g_tcp_tx_hook)(const uint8_t* seg, size_t len);
 
 static size_t rbuf_free(const Tcb* t) { return TCP_BUF - t->rlen; }
 
-// The options of a segment: MSS, window scale and SACK-permitted on a SYN (on a SYN-ACK
-// only those the peer offered), SACK blocks on a pure ACK while ranges wait out of order
-// (the most recent first, RFC 2018).
+static inline uint32_t ts_now(const Tcb* t) { return (uint32_t)kern::uptime_ms() + t->ts_off; }
+
+// The timestamp option (10 bytes): our clock, and the peer's latest TSval once we ACK.
+static size_t put_ts(const Tcb* t, uint16_t flags, uint8_t* o) {
+    uint32_t v[2] = {ts_now(t), (flags & ACK) ? t->ts_recent : 0};
+    o[0] = 8, o[1] = 10;
+    for (int i = 0; i < 2; i++)
+        o[2 + 4 * i] = (uint8_t)(v[i] >> 24), o[3 + 4 * i] = (uint8_t)(v[i] >> 16), o[4 + 4 * i] = (uint8_t)(v[i] >> 8),
+        o[5 + 4 * i] = (uint8_t)v[i];
+    return 10;
+}
+
+// The options of a segment: MSS, SACK-permitted, timestamps and window scale on a SYN (on a
+// SYN-ACK only those the peer offered); timestamps on every later segment but an RST once
+// agreed; SACK blocks on a pure ACK while ranges wait out of order (the most recent first,
+// RFC 2018; three of them beside a timestamp).
 static size_t build_options(const Tcb* t, uint16_t flags, size_t len, uint8_t* o) {
     size_t n = 0;
+    if (flags & RST) return 0;
     if (flags & SYN) {
         uint32_t mss = (uint32_t)ip_mtu_payload(t->rip) - sizeof(TcpHdr);
         o[n++] = 2, o[n++] = 4, o[n++] = (uint8_t)(mss >> 8), o[n++] = (uint8_t)mss;
         bool offer = !(flags & ACK); // active open: offer everything
+        bool sack = offer || t->sack_ok;
+        if (offer || t->ts_ok) {
+            if (sack) o[n++] = 4, o[n++] = 2;
+            else o[n++] = 1, o[n++] = 1;
+            n += put_ts(t, flags, o + n);
+        } else if (sack) {
+            o[n++] = 1, o[n++] = 1, o[n++] = 4, o[n++] = 2;
+        }
         if (offer || t->rcv_wscale) o[n++] = 1, o[n++] = 3, o[n++] = 3, o[n++] = TCP_WSCALE;
-        if (offer || t->sack_ok) o[n++] = 1, o[n++] = 1, o[n++] = 4, o[n++] = 2;
-    } else if ((flags & ACK) && !(flags & RST) && !len && t->sack_ok && t->nooo) {
-        int k = t->nooo < 4 ? t->nooo : 4;
+        return n;
+    }
+    if (t->ts_ok) {
+        o[n++] = 1, o[n++] = 1;
+        n += put_ts(t, flags, o + n);
+    }
+    if ((flags & ACK) && !len && t->sack_ok && t->nooo) {
+        int most = t->ts_ok ? 3 : 4;
+        int k = t->nooo < most ? t->nooo : most;
         o[n++] = 1, o[n++] = 1, o[n++] = 5, o[n++] = (uint8_t)(2 + 8 * k);
         for (int j = 0; j < k; j++) { // ooo_add puts the range a segment joined last
             int i = t->nooo - 1 - j;
@@ -102,6 +133,7 @@ static void send_rst(const Addr& src, const Addr& dst, uint16_t sport, uint16_t 
     tmp.rlen = TCP_BUF;
     tmp.rcv_wscale = 0; // an RST carries no options
     tmp.sack_ok = false;
+    tmp.ts_ok = false;
     tmp.nooo = 0;
     send_segment(&tmp, seq, RST | (with_ack ? ACK : 0), nullptr, 0);
 }
@@ -208,6 +240,20 @@ static void output(Tcb* t) {
     }
 }
 
+// Go back to snd_una: output() sends everything from there again. The peer may drop what it
+// reported holding (RFC 2018), so the scoreboard is forgotten.
+static void rewind(Tcb* t) {
+    t->nsacked = 0;
+    t->in_recovery = false;
+    t->dupacks = 0;
+    t->retransmits++;
+    t->snd_nxt = t->snd_una;
+    t->fin_sent = false;
+    if (t->state == TcpState::FinWait1) t->state = TcpState::Established;
+    else if (t->state == TcpState::LastAck) t->state = TcpState::CloseWait;
+    t->timing = false; // Karn's algorithm
+}
+
 static void retransmit(Tcb* t) {
     switch (t->state) {
     case TcpState::SynSent:
@@ -222,20 +268,10 @@ static void retransmit(Tcb* t) {
             send_segment(t, t->snd_una, ACK, t->sbuf, 1);
             break;
         }
-        // go back to snd_una; output() resends from there under the reduced cwnd. The peer
-        // may drop what it reported holding (RFC 2018): forget the scoreboard.
-        t->nsacked = 0;
-        t->in_recovery = false;
-        t->dupacks = 0;
-        t->retransmits++;
-        uint32_t flight = in_flight;
-        t->ssthresh = flight / 2 > 2 * t->mss ? flight / 2 : 2 * t->mss;
+        // go back to snd_una; output() resends from there under the reduced cwnd
+        t->ssthresh = in_flight / 2 > 2 * t->mss ? in_flight / 2 : 2 * t->mss;
         t->cwnd = t->mss;
-        t->snd_nxt = t->snd_una;
-        t->fin_sent = false;
-        if (t->state == TcpState::FinWait1) t->state = TcpState::Established;
-        else if (t->state == TcpState::LastAck) t->state = TcpState::CloseWait;
-        t->timing = false; // Karn's algorithm
+        rewind(t);
         output(t);
     }
     }
@@ -346,7 +382,7 @@ static void resend_hole(Tcb* t) {
     t->retransmits++;
 }
 
-static void process_ack(Tcb* t, uint32_t ack, uint32_t wnd) {
+static void process_ack(Tcb* t, uint32_t ack, uint32_t wnd, uint32_t tsecr) {
     if (seq_lt(t->snd_nxt, ack) && seq_le(ack, t->snd_max)) {
         // The peer received data sent before a retransmit timeout rewound snd_nxt: move forward.
         bool fin_out = t->fin_queued && t->snd_max - t->snd_una == t->slen + 1; // FIN was at snd_max - 1
@@ -366,7 +402,10 @@ static void process_ack(Tcb* t, uint32_t ack, uint32_t wnd) {
         t->slen -= data_acked;
         t->snd_una = ack;
         sack_trim(t);
-        if (t->timing && seq_lt(t->timed_seq, ack)) {
+        if (t->ts_ok && tsecr && ts_now(t) - tsecr < 60000) {
+            update_rtt(t, ts_now(t) - tsecr);   // the echo names the segment's own send time
+            t->timing = false;
+        } else if (t->timing && seq_lt(t->timed_seq, ack)) {
             update_rtt(t, kern::uptime_ms() - t->timed_at);
             t->timing = false;
         }
@@ -423,6 +462,8 @@ struct Options {
     bool sack_ok = false;
     int nsack = 0;
     uint32_t sack[4][2];
+    bool ts = false;
+    uint32_t tsval = 0, tsecr = 0;
 };
 
 static inline uint32_t get32(const uint8_t* p) { return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
@@ -437,6 +478,7 @@ static void parse_options(const TcpHdr* h, size_t hlen, Options* op) {
         if (*o == 2 && o[1] == 4) op->mss = (uint32_t)(o[2] << 8 | o[3]);
         else if (*o == 3 && o[1] == 3) op->wscale = o[2] > 14 ? 14 : o[2];
         else if (*o == 4 && o[1] == 2) op->sack_ok = true;
+        else if (*o == 8 && o[1] == 10) op->ts = true, op->tsval = get32(o + 2), op->tsecr = get32(o + 6);
         else if (*o == 5 && (o[1] - 2) % 8 == 0)
             for (int i = 0; i < (o[1] - 2) / 8 && op->nsack < 4; i++, op->nsack++) {
                 op->sack[op->nsack][0] = get32(o + 2 + 8 * i);
@@ -446,12 +488,18 @@ static void parse_options(const TcpHdr* h, size_t hlen, Options* op) {
     }
 }
 
-// What the handshake agreed: scaling only if both sides offered it, likewise SACK.
+// What the handshake agreed: scaling only if both sides offered it, likewise SACK and
+// timestamps. The 12 bytes a timestamp takes in every segment come off the MSS.
 static void agree(Tcb* t, const Options& op) {
     t->mss = clamp_mss(op.mss, t->rip);
     t->snd_wscale = op.wscale >= 0 ? (uint8_t)op.wscale : 0;
     t->rcv_wscale = op.wscale >= 0 ? TCP_WSCALE : 0;
     t->sack_ok = op.sack_ok;
+    t->ts_ok = op.ts;
+    if (op.ts) {
+        t->ts_recent = op.tsval;
+        t->mss -= 12;
+    }
 }
 
 // Record [start, end) as received out of order, absorbing the ranges it touches. False if
@@ -522,6 +570,7 @@ void tcp_input(NetIf*, const Addr& src, const Addr& dst, const uint8_t* data, si
         c->irs = seq;
         c->rcv_nxt = seq + 1;
         c->iss = new_iss();
+        c->ts_off = new_iss() * 2654435761u;
         c->snd_una = c->iss;
         c->snd_nxt = c->iss + 1;
         c->snd_max = c->snd_nxt;
@@ -582,6 +631,13 @@ void tcp_input(NetIf*, const Addr& src, const Addr& dst, const uint8_t* data, si
         return;
     }
     if (!(flags & ACK)) return;
+    if (t->ts_ok && op.ts) {
+        if (seq_lt(op.tsval, t->ts_recent)) {   // PAWS: an old duplicate; ACK and drop it
+            send_segment(t, t->snd_nxt, ACK, nullptr, 0);
+            return;
+        }
+        if (seq_le(seq, t->rcv_nxt)) t->ts_recent = op.tsval;
+    }
 
     if (t->state == TcpState::SynRcvd) {
         if (ack != t->iss + 1) {
@@ -600,7 +656,7 @@ void tcp_input(NetIf*, const Addr& src, const Addr& dst, const uint8_t* data, si
     }
     if (t->sack_ok)
         for (int i = 0; i < op.nsack; i++) sack_add(t, op.sack[i][0], op.sack[i][1]);
-    process_ack(t, ack, (uint32_t)wnd << t->snd_wscale);
+    process_ack(t, ack, (uint32_t)wnd << t->snd_wscale, t->ts_ok && op.ts ? op.tsecr : 0);
 
     bool need_ack = false;
     bool accepting = t->state == TcpState::Established || t->state == TcpState::FinWait1 ||
@@ -658,6 +714,29 @@ void tcp_input(NetIf*, const Addr& src, const Addr& dst, const uint8_t* data, si
     output(t);
 }
 
+// ---------------------------------------------------------------- path MTU
+bool tcp_path_mtu(const Addr& dst, const uint8_t* hdr, uint32_t room) {
+    uint16_t lport = (uint16_t)(hdr[0] << 8 | hdr[1]), rport = (uint16_t)(hdr[2] << 8 | hdr[3]);
+    uint32_t seq = get32(hdr + 4);
+    Tcb* t = nullptr;
+    list_for_each(n, g_tcbs) {
+        Tcb* c = container_of(n, Tcb, link);
+        if (c->lport == lport && c->rport == rport && c->rip == dst && c->state != TcpState::Listen &&
+            c->state != TcpState::Closed) { t = c; break; }
+    }
+    if (!t || seq_lt(seq, t->snd_una) || !seq_lt(seq, t->snd_max)) return false;   // not in flight: forged or stale
+    if (room <= sizeof(TcpHdr) + 12 + 64) return false;
+    uint32_t mss = room - (uint32_t)sizeof(TcpHdr) - (t->ts_ok ? 12 : 0);
+    if (mss >= t->mss) return true;
+    t->mss = mss;
+    if (t->snd_nxt != t->snd_una && t->state != TcpState::SynSent && t->state != TcpState::SynRcvd) {
+        rewind(t);   // what was sent is lost: send it again in smaller segments, at once
+        output(t);
+        if (!t->rtx_deadline) arm_rtx(t);
+    }
+    return true;
+}
+
 // ---------------------------------------------------------------- user operations
 static bool interrupted() { return proc::interrupted(); }
 
@@ -670,6 +749,7 @@ int tcp_connect(Tcb* t, const Addr& dst, uint16_t port, uint16_t lport, bool non
     t->rport = port;
     t->lport = lport ? lport : alloc_ephemeral_port(true);
     t->iss = new_iss();
+    t->ts_off = new_iss() * 2654435761u;
     t->snd_una = t->iss;
     t->snd_nxt = t->iss + 1;
     t->snd_max = t->snd_nxt;
