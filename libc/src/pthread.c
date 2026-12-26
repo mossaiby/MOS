@@ -265,3 +265,47 @@ int sem_post(sem_t* s) {
     mos_futex_wake(&s->value, 1);
     return 0;
 }
+
+/* ---- readers-writer locks, on a mutex and a condition variable */
+int pthread_rwlock_init(pthread_rwlock_t* l, const pthread_rwlockattr_t* a) {
+    (void)a;
+    pthread_rwlock_t init = PTHREAD_RWLOCK_INITIALIZER;
+    *l = init;
+    return 0;
+}
+int pthread_rwlock_destroy(pthread_rwlock_t* l) { return l->state ? EBUSY : 0; }
+
+static int rwlock_rd(pthread_rwlock_t* l, int try) {
+    pthread_mutex_lock(&l->lock);
+    while (l->state < 0 || l->writers_waiting) {
+        if (try) { pthread_mutex_unlock(&l->lock); return EBUSY; }
+        pthread_cond_wait(&l->cond, &l->lock);
+    }
+    l->state++;
+    pthread_mutex_unlock(&l->lock);
+    return 0;
+}
+static int rwlock_wr(pthread_rwlock_t* l, int try) {
+    pthread_mutex_lock(&l->lock);
+    if (l->state && try) { pthread_mutex_unlock(&l->lock); return EBUSY; }
+    l->writers_waiting++;
+    while (l->state) pthread_cond_wait(&l->cond, &l->lock);
+    l->writers_waiting--;
+    l->state = -1;
+    pthread_mutex_unlock(&l->lock);
+    return 0;
+}
+int pthread_rwlock_rdlock(pthread_rwlock_t* l) { return rwlock_rd(l, 0); }
+int pthread_rwlock_tryrdlock(pthread_rwlock_t* l) { return rwlock_rd(l, 1); }
+int pthread_rwlock_wrlock(pthread_rwlock_t* l) { return rwlock_wr(l, 0); }
+int pthread_rwlock_trywrlock(pthread_rwlock_t* l) { return rwlock_wr(l, 1); }
+int pthread_rwlock_unlock(pthread_rwlock_t* l) {
+    pthread_mutex_lock(&l->lock);
+    if (l->state < 0) l->state = 0;
+    else if (l->state > 0) l->state--;
+    if (!l->state) pthread_cond_broadcast(&l->cond);
+    pthread_mutex_unlock(&l->lock);
+    return 0;
+}
+
+int pthread_cancel(pthread_t t) { (void)t; return ENOSYS; }

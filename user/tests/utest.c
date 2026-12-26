@@ -16,8 +16,25 @@
 #include <wctype.h>
 #include <locale.h>
 #include <langinfo.h>
+#include <link.h>
 
 static int g_fail;
+
+/* dl_iterate_phdr: one object whose PT_LOAD segments hold this function, with PT_GNU_EH_FRAME */
+struct phdr_seen { int calls, has_eh, has_self; };
+static int phdr_cb(struct dl_phdr_info* info, size_t size, void* data) {
+    struct phdr_seen* s = data;
+    uintptr_t self = (uintptr_t)&phdr_cb;
+    s->calls++;
+    for (int i = 0; i < info->dlpi_phnum; i++) {
+        const Elf64_Phdr* p = &info->dlpi_phdr[i];
+        if (p->p_type == PT_GNU_EH_FRAME) s->has_eh = 1;
+        if (p->p_type == PT_LOAD && self >= info->dlpi_addr + p->p_vaddr &&
+            self < info->dlpi_addr + p->p_vaddr + p->p_memsz)
+            s->has_self = 1;
+    }
+    return size >= sizeof *info ? 0 : 1;
+}
 #define CHECK(name, cond)                                         \
     do {                                                          \
         int ok_ = (cond);                                         \
@@ -28,6 +45,26 @@ static int g_fail;
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static long g_counter;
 static __thread int t_value = 7;
+
+/* readers-writer lock: writers increment two counters that readers check are equal */
+static pthread_rwlock_t g_rw = PTHREAD_RWLOCK_INITIALIZER;
+static volatile long g_rw_a, g_rw_b;
+static volatile int g_rw_torn;
+static void* rw_worker(void* arg) {
+    for (int i = 0; i < 2000; i++) {
+        if ((long)arg) {
+            pthread_rwlock_wrlock(&g_rw);
+            g_rw_a++;
+            if ((i & 63) == 0) sched_yield();
+            g_rw_b++;
+        } else {
+            pthread_rwlock_rdlock(&g_rw);
+            if (g_rw_a != g_rw_b) g_rw_torn = 1;
+        }
+        pthread_rwlock_unlock(&g_rw);
+    }
+    return 0;
+}
 
 static void* worker(void* arg) {
     long id = (long)arg;
@@ -101,6 +138,12 @@ int main(int argc, char** argv) {
         CHECK("strtol", strtol("-0x1f", 0, 0) == -31 && strtoul("777", 0, 8) == 511);
     }
 
+    {
+        struct phdr_seen seen = {0};
+        int r = dl_iterate_phdr(phdr_cb, &seen);
+        CHECK("dl_iterate_phdr", r == 0 && seen.calls == 1 && seen.has_self);
+    }
+
     /* math */
     CHECK("math", fabs(sqrt(2.0) - 1.41421356) < 1e-6 && fabs(sin(M_PI / 2) - 1) < 1e-9 &&
                       fabs(pow(2, 10) - 1024) < 1e-9 && fabs(exp(1.0) - M_E) < 1e-9 && fabs(log(M_E) - 1) < 1e-9 &&
@@ -154,6 +197,20 @@ int main(int argc, char** argv) {
         }
         CHECK("pthread_mutex", g_counter == 80000);
         CHECK("tls", tls_ok && t_value == 7);
+    }
+
+    /* readers-writer lock: 2 writers, 2 readers */
+    {
+        pthread_t t[4];
+        for (long i = 0; i < 4; i++) pthread_create(&t[i], 0, rw_worker, (void*)(i & 1));
+        for (int i = 0; i < 4; i++) pthread_join(t[i], 0);
+        int busy = 0;
+        pthread_rwlock_rdlock(&g_rw);
+        busy = pthread_rwlock_trywrlock(&g_rw) == EBUSY && pthread_rwlock_tryrdlock(&g_rw) == 0;
+        pthread_rwlock_unlock(&g_rw);
+        pthread_rwlock_unlock(&g_rw);
+        CHECK("pthread_rwlock", !g_rw_torn && g_rw_a == 4000 && g_rw_b == 4000 && busy &&
+                                    pthread_rwlock_trywrlock(&g_rw) == 0 && pthread_rwlock_unlock(&g_rw) == 0);
     }
 
     /* condition variable ping-pong */

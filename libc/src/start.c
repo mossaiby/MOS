@@ -74,6 +74,9 @@ struct __mos_tcb* __mos_tls_init(void* mem) {
 
 static struct __mos_thread g_main_thread;
 uintptr_t __mos_image_start, __mos_image_end, __mos_eh_frame_hdr; /* for the C++ unwinder */
+/* the program headers, for dl_iterate_phdr (glibc_compat.c) */
+const void* __mos_phdr;
+uint64_t __mos_phnum, __mos_load_bias;
 
 static void setup_tls(char** envp) {
     char** p = envp;
@@ -86,6 +89,9 @@ static void setup_tls(char** envp) {
         if (auxv[0] == MOS_AT_PHNUM) phnum = auxv[1];
         if (auxv[0] == MOS_AT_BASE) bias = auxv[1];
     }
+    __mos_phdr = ph;
+    __mos_phnum = phnum;
+    __mos_load_bias = bias;
     for (uint64_t i = 0; ph && i < phnum; i++) {
         if (ph[i].type == 1 /* PT_LOAD */) {
             uint64_t va = ph[i].vaddr + bias;

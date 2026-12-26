@@ -1,0 +1,76 @@
+diff --git a/bfd/config.bfd b/bfd/config.bfd
+index 0d790117..bfe3620e 100644
+--- a/bfd/config.bfd
++++ b/bfd/config.bfd
+@@ -243,7 +243,7 @@ case "${targ}" in
+     targ_archs="$targ_archs bfd_i386_arch bfd_powerpc_arch bfd_rs6000_arch"
+     want64=true
+     ;;
+-  aarch64-*-elf | aarch64-*-rtems* | aarch64-*-genode*)
++  aarch64-*-elf | aarch64-*-rtems* | aarch64-*-genode* | aarch64-*-mos*)
+     targ_defvec=aarch64_elf64_le_vec
+     targ_selvecs="aarch64_elf64_be_vec aarch64_elf32_le_vec aarch64_elf32_be_vec arm_elf32_le_vec arm_elf32_be_vec aarch64_pei_le_vec aarch64_pe_le_vec"
+     want64=true
+@@ -681,7 +681,7 @@ case "${targ}" in
+     targ_selvecs="i386_elf32_vec iamcu_elf32_vec"
+     want64=true
+     ;;
+-  x86_64-*-elf* | x86_64-*-rtems* | x86_64-*-fuchsia | x86_64-*-genode*)
++  x86_64-*-elf* | x86_64-*-rtems* | x86_64-*-fuchsia | x86_64-*-genode* | x86_64-*-mos*)
+     targ_defvec=x86_64_elf64_vec
+     targ_selvecs="i386_elf32_vec iamcu_elf32_vec x86_64_elf32_vec"
+     case "${targ}" in
+diff --git a/config.sub b/config.sub
+index 4aaae46f..d374894e 100644
+--- a/config.sub
++++ b/config.sub
+@@ -2009,6 +2009,7 @@ case $os in
+ 	| fuchsia* \
+ 	| genix* \
+ 	| genode* \
++	| mos* \
+ 	| glidix* \
+ 	| gnu* \
+ 	| go32* \
+diff --git a/gas/configure.tgt b/gas/configure.tgt
+index 7c81bffa..a00de316 100644
+--- a/gas/configure.tgt
++++ b/gas/configure.tgt
+@@ -130,6 +130,7 @@ case ${generic_target} in
+   aarch64*-*-fuchsia*)			fmt=elf;;
+   aarch64*-*-haiku*)			fmt=elf em=haiku ;;
+   aarch64*-*-genode*)			fmt=elf;;
++  aarch64*-*-mos*)			fmt=elf;;
+   aarch64*-*-linux*)			fmt=elf em=linux
+     case ${cpu}-${os} in
+       aarch64*-linux-gnu_ilp32)		arch=aarch64:32 ;;
+@@ -232,6 +233,7 @@ case ${generic_target} in
+   i386-*-fuchsia*)			fmt=elf ;;
+   i386-*-haiku*)			fmt=elf em=haiku ;;
+   i386-*-genode*)			fmt=elf ;;
++  i386-*-mos*)				fmt=elf ;;
+   i386-*-bsd*)				fmt=aout em=386bsd ;;
+   i386-*-netbsd*-gnu* | \
+   i386-*-knetbsd*-gnu | \
+diff --git a/ld/configure.tgt b/ld/configure.tgt
+index ea01ccf9..12e7a27a 100644
+--- a/ld/configure.tgt
++++ b/ld/configure.tgt
+@@ -85,7 +85,7 @@ case "${targ}" in
+ aarch64_be-*-elf)	targ_emul=aarch64elfb
+ 			targ_extra_emuls="aarch64elf aarch64elf32 aarch64elf32b armelfb armelf"
+ 			;;
+-aarch64-*-elf | aarch64-*-rtems* | aarch64-*-genode*)
++aarch64-*-elf | aarch64-*-rtems* | aarch64-*-genode* | aarch64-*-mos*)
+ 			targ_emul=aarch64elf
+ 			targ_extra_emuls="aarch64elf32 aarch64elf32b aarch64elfb armelf armelfb"
+ 			;;
+@@ -1032,7 +1032,7 @@ x86_64-*-netbsd* | x86_64-*-openbsd*)
+ 			tdir_elf_i386=`echo ${targ_alias} | \
+ 			    sed -e 's/x86_64/i386/' -e 's/aout//'`
+ 			;;
+-x86_64-*-elf* | x86_64-*-rtems* | x86_64-*-fuchsia* | x86_64-*-genode*)
++x86_64-*-elf* | x86_64-*-rtems* | x86_64-*-fuchsia* | x86_64-*-genode* | x86_64-*-mos*)
+ 			targ_emul=elf_x86_64
+ 			targ_extra_emuls="elf_i386 elf_iamcu elf32_x86_64"
+ 			targ_extra_libpath="elf_i386 elf_iamcu elf32_x86_64"

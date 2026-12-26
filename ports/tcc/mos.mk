@@ -5,7 +5,7 @@
 #   $(TCC_ELF)      tcc for MOS, built with the MOS toolchain against MOS libc
 #   $(DEVROOT)      staging tree imported into the root file system:
 #                   usr/include          MOS libc, mos/*.h (system, libmosgui)
-#                   usr/lib              crt0.o, libc.a, libmosgui.a, libm.a, libpthread.a
+#                   usr/lib              crt0.o, mos.ld, libc.a, libmosgui.a, libm.a, libpthread.a
 #                   usr/lib/tcc          tcc's own headers (stdarg.h, tccdefs.h, ...), libtcc1.a
 #                   usr/src/tcc          the tcc sources (tcc can rebuild itself on MOS)
 #                   usr/share/tcc/tests  tests/tcc: programs the shell-session test compiles
@@ -58,7 +58,7 @@ $(TCC_ELF): $(OUT)/user/$(TCC_DIR)/tcc.o $(LIBC_A) $(CRT0)
 
 # the development tree in the root file system
 DEV_HEADERS := $(shell find libc/include include/mos libgui/mos -type f)
-$(DEVROOT_STAMP): $(LIBC_A) $(CRT0) $(MOSGUI_A) $(LIBTCC1) $(TCC_SRCS) $(DEV_HEADERS) $(TCC_DIR)/mos.mk \
+$(DEVROOT_STAMP): $(LIBC_A) $(CRT0) $(MOSGUI_A) $(LIBTCC1) $(TCC_SRCS) $(DEV_HEADERS) $(TCC_DIR)/mos.mk $(ULD_SCRIPT) \
                   $(wildcard tests/tcc/*)
 	rm -rf $(DEVROOT)
 	mkdir -p $(DEVROOT)/usr/include/mos $(DEVROOT)/usr/lib/tcc/include $(DEVROOT)/usr/src/tcc
@@ -67,6 +67,8 @@ $(DEVROOT_STAMP): $(LIBC_A) $(CRT0) $(MOSGUI_A) $(LIBTCC1) $(TCC_SRCS) $(DEV_HEA
 	$(STRIP_DEBUG) $(LIBC_A) $(DEVROOT)/usr/lib/libc.a
 	$(STRIP_DEBUG) $(MOSGUI_A) $(DEVROOT)/usr/lib/libmosgui.a
 	$(STRIP_DEBUG) $(CRT0) $(DEVROOT)/usr/lib/crt0.o
+	# the linker script of MOS programs, for GNU ld (gcc passes -T mos.ld)
+	cp $(ULD_SCRIPT) $(DEVROOT)/usr/lib/mos.ld
 	# math and threads are part of libc: -lm and -lpthread find empty archives
 	printf '!<arch>\n' > $(DEVROOT)/usr/lib/libm.a
 	printf '!<arch>\n' > $(DEVROOT)/usr/lib/libpthread.a

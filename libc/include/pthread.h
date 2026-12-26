@@ -14,6 +14,10 @@ typedef struct { volatile int seq; } pthread_cond_t;
 typedef struct { int unused; } pthread_condattr_t;
 typedef struct { volatile int done; } pthread_once_t;
 typedef unsigned pthread_key_t;
+/* readers-writer lock: state > 0 readers, -1 a writer; writers waiting block new readers */
+typedef struct { pthread_mutex_t lock; pthread_cond_t cond; int state, writers_waiting; } pthread_rwlock_t;
+typedef struct { int unused; } pthread_rwlockattr_t;
+#define PTHREAD_RWLOCK_INITIALIZER {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, 0}
 
 #define PTHREAD_MUTEX_INITIALIZER {0, 0, 0, 0}
 #define PTHREAD_RECURSIVE_MUTEX_INITIALIZER {0, 1, 0, 0}
@@ -53,6 +57,14 @@ int pthread_cond_signal(pthread_cond_t* c);
 int pthread_cond_broadcast(pthread_cond_t* c);
 
 int pthread_once(pthread_once_t* o, void (*fn)(void));
+int pthread_rwlock_init(pthread_rwlock_t* l, const pthread_rwlockattr_t* a);
+int pthread_rwlock_destroy(pthread_rwlock_t* l);
+int pthread_rwlock_rdlock(pthread_rwlock_t* l);
+int pthread_rwlock_tryrdlock(pthread_rwlock_t* l);
+int pthread_rwlock_wrlock(pthread_rwlock_t* l);
+int pthread_rwlock_trywrlock(pthread_rwlock_t* l);
+int pthread_rwlock_unlock(pthread_rwlock_t* l);
+int pthread_cancel(pthread_t t);  /* not supported: ENOSYS */
 int pthread_key_create(pthread_key_t* k, void (*dtor)(void*));
 int pthread_key_delete(pthread_key_t k);
 void* pthread_getspecific(pthread_key_t k);
