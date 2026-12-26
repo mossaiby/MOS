@@ -901,6 +901,11 @@ static int bmap(mosfs* fs, mosfs_inode* ino, uint32_t fb, int alloc, uint32_t* o
     return -MOS_EFBIG;
 }
 
+int mosfs_bmap(mosfs* fs, mosfs_inode* in, uint32_t fb, uint32_t* block) {
+    *block = 0;
+    return bmap(fs, in, fb, 0, block);
+}
+
 /* Free all blocks of the subtree with file-block index >= keep (relative to subtree start). */
 static int free_tree(mosfs* fs, mosfs_inode* ino, uint32_t* slot, int depth, uint64_t keep) {
     if (*slot == 0) return 0;

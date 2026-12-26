@@ -21,6 +21,7 @@ int* __errno_location(void);
 #define EACCES MOS_EACCES
 #define EFAULT MOS_EFAULT
 #define EBUSY MOS_EBUSY
+#define ETXTBSY MOS_ETXTBSY
 #define EEXIST MOS_EEXIST
 #define EXDEV MOS_EXDEV
 #define ENODEV MOS_ENODEV

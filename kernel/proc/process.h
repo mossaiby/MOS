@@ -131,6 +131,8 @@ int swap_in(Process* p, uint64_t va);   // 1 read back, 0 not swapped out, -1 fa
 uint64_t swap_reclaim(uint64_t want);   // pages written out and freed
 void swap_barrier();                    // exit/exec: after unhooking p->as, before freeing it
 void swap_stats(uint64_t* total, uint64_t* used);
+// The i-th swap area in use (MOS_SWAP_LIST, /proc/swaps); false past them.
+bool swap_area(int i, mos_swaparea* out);
 uint64_t swapped_pages(mm::AddressSpace* as);             // swap entries of as
 // kpaged, a kernel thread: pages out while free memory is under the low watermark (to the
 // high one), and writes dirty MAP_SHARED pages back every few seconds

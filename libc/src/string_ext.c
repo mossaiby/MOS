@@ -91,6 +91,7 @@ char* strerror(int e) {
     case EACCES: return "Permission denied";
     case EFAULT: return "Bad address";
     case EBUSY: return "Device or resource busy";
+    case ETXTBSY: return "Text file busy";
     case EEXIST: return "File exists";
     case EXDEV: return "Cross-device link";
     case ENODEV: return "No such device";

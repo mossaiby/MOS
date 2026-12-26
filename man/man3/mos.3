@@ -163,8 +163,14 @@ DESCRIPTION
               bg_pageouts, low_pages, high_pages}: bg_pageouts of the
               pageouts were written ahead of need by kpaged, which pages
               out while free memory is under low_pages, up to high_pages.
-              Root only: MOS_SWAP_ON and MOS_SWAP_OFF (arg: a device
-              name; NULL or "" for the first swap partition),
+              MOS_SWAP_LIST (arg: an index cast to a pointer) fills the
+              mos_swaparea at out {name, type, prio, total_pages,
+              used_pages, pageouts, pageins, extents, draining} for each
+              area in use, then fails with ENOENT. Root only:
+              MOS_SWAP_ON (arg: a device name, an absolute path to a
+              swap file on MOSFS, or "" for the next swap partition; out:
+              MOS_SWAP_PREFER | priority cast to a pointer, or NULL),
+              MOS_SWAP_OFF (arg: as for ON; "" for all areas),
               MOS_SWAP_MKSWAP (arg: a device name), MOS_SWAP_PAGEOUT
               (arg: a pid cast to a pointer, 0 for the caller; out: the
               most pages to write, cast likewise; returns the pages

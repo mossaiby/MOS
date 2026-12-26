@@ -89,6 +89,8 @@ int mosfs_create(mosfs* fs, const char* path, uint16_t mode, uint32_t* ino);
 int64_t mosfs_read(mosfs* fs, uint32_t ino, uint64_t off, void* buf, size_t n);
 int64_t mosfs_write(mosfs* fs, uint32_t ino, uint64_t off, const void* buf, size_t n);
 int mosfs_truncate(mosfs* fs, uint32_t ino, uint64_t size);
+/* The volume block holding file block fb of the inode (0: a hole). */
+int mosfs_bmap(mosfs* fs, mosfs_inode* in, uint32_t fb, uint32_t* block);
 int mosfs_unlink(mosfs* fs, const char* path);
 int mosfs_rmdir(mosfs* fs, const char* path);
 int mosfs_rename(mosfs* fs, const char* from, const char* to);

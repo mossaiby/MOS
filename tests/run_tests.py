@@ -955,6 +955,7 @@ def run_shell_session(plat, results):
         ("grep image /proc/self/maps > /tmp/i1; grep image /proc/self/maps > /tmp/i2; cmp /tmp/i1 /tmp/i2 || echo moved",
          "\nmoved"),
         ("ls /proc", "self"),
+        ("head -n 1 /proc/swaps", "Filename"),
         ("grep PPid /proc/1/status", "PPid:\t0"),
         ("export MOS_TEST=1; utest hello > /tmp/u.log; grep -c FAIL /tmp/u.log", "\n0\n"),
         # process model: fork/exec/signals run as a child of the shell; ^C sends SIGINT

@@ -347,8 +347,18 @@ second victim.
 
 ### Swap (`kernel/proc/swap.cpp`)
 
-With a swap partition active (MBR type 0x82, `MOSSWAP1` in its first page, slot *s* at
-sector 8*s*), the OOM path first asks `swap_reclaim` for pages: it walks the processes
+Up to 8 swap areas can be on (`Area`): a partition (MBR type 0x82, `MOSSWAP1` in its
+first page, slot *s* at sector 8*s*) or a swap file on MOSFS. For a file, `swapon` calls
+the `swap_file` file operation, which maps every page of the file to the volume's device
+(`mosfs_bmap`; a hole fails with `EINVAL`), merges the runs into extents, flushes and
+forgets the file's cached blocks and marks the inode: from then on `open`, `unlink`,
+`rename` and `truncate` of it fail with `ETXTBSY`, and `slot_io` reads and writes the
+device directly (a binary search over the extents). A global slot is the area index
+shifted by 20 plus the slot in the area. `slot_alloc` takes a free slot of the area of
+highest priority that has room and is not being turned off, round robin among areas of
+equal priority; `swapon` without `-p` gives -1, -2 and so on. `swapoff` of one area marks
+it draining and reads back only the entries of that area. With swap on, the OOM path
+first asks `swap_reclaim` for pages: it walks the processes
 round-robin (not zombies, not traced ones) and writes out user pages in batches of 32,
 skipping shared file mappings (`vma_swappable_locked`). The first pass clears accessed
 bits and takes only pages not used since; the second takes any. A page out replaces
@@ -359,9 +369,9 @@ path) reads the slot into a new frame and maps it back. `fork` copies swap entri
 counts the slot twice (16-bit counts under `g_slot_lock`); unmapping or exit drops the
 count. `g_reclaim` serialises reclaim and `swapoff`; exit and `exec` call
 `swap_barrier` before the address space is destroyed. The OOM victim's score adds its
-swapped pages. `SYS_SWAPCTL` turns swap on and off, formats a partition, reports usage
-(`/proc/meminfo`: `SwapTotal`, `SwapFree`) and writes out a process on request (for
-the tests).
+swapped pages. `SYS_SWAPCTL` turns areas on and off, formats a partition, reports usage
+(`MOS_SWAP_INFO` in all, `MOS_SWAP_LIST` per area, `/proc/swaps`, `/proc/meminfo`:
+`SwapTotal`, `SwapFree`) and writes out a process on request (for the tests).
 
 `kpaged`, a kernel thread started before `/bin/init`, wakes every 100 ms. With free
 memory under the low watermark (the user reserve plus 1/128 of memory, at least 256

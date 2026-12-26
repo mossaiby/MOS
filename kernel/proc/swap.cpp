@@ -6,10 +6,13 @@
 // second it writes those changed at least DIRTY_EXPIRE_MS ago, and all of them when more
 // than dirty_limit() pages are dirty.
 //
-// The device is a raw block device (MBR type 0x82, or the GPT Linux swap type) whose first
-// page holds MOS_SWAP_MAGIC; slot s (1 .. n) is the page at byte offset s * 4096. Swapped-out
-// pages are non-present page-table entries holding the slot (mm::make_swap_entry); a slot
-// has a reference count, as fork copies the entries.
+// Up to MOS_SWAP_AREAS swap areas are on at once. An area is a raw block device (MBR type
+// 0x82, or the GPT Linux swap type), or a file on a MOSFS volume whose pages swapon maps to
+// runs of sectors of the volume's device (the file is then locked: nothing else may write
+// it). Its first page holds MOS_SWAP_MAGIC; slot s (1 .. n) is its page s. Swapped-out pages
+// are non-present page-table entries holding a global slot, (area << AREA_SHIFT) | s
+// (mm::make_swap_entry); a slot has a reference count, as fork copies the entries. A new
+// slot comes from the area of highest priority with room, round robin among equal ones.
 //
 // Locks, outermost first:
 //   g_reclaim  reclaim and swapoff. Exit and exec pass through it (swap_barrier) after they
@@ -30,6 +33,8 @@
 #include "arch/arch.h"
 #include "mm/mm.h"
 #include "fs/pcache.h"
+#include "fs/file.h"
+#include "fs/vfs.h"
 #include "core/time.h"
 #include "mos_common.h"
 
@@ -37,32 +42,98 @@ namespace proc {
 
 static sched::Mutex g_reclaim, g_io;
 static kern::IrqSpinlock g_slot_lock;
-static dev::BlockDevice* g_dev;     // null without swap
-static uint16_t* g_count;           // per slot; slot 0 is the header
-static uint64_t g_nslots;           // including slot 0
-static uint64_t g_used, g_hint;
-static uint64_t g_pageouts, g_pageins;
-static volatile bool g_draining;    // swapoff: reclaim stops
+
+// A swap area. Its fields other than the counts change only under g_reclaim and g_io with no
+// slot in use (swapon, swapoff), so a slot holder may read them.
+struct Area {
+    dev::BlockDevice* dev;   // null: a free entry
+    fs::File* file;          // a swap file (kept open), or null for a partition
+    fs::SwapExtent* ext;     // the file's runs, by page
+    int next;
+    uint16_t* count;         // per slot; slot 0 is the header
+    uint64_t nslots;         // including slot 0
+    uint64_t used, hint, pageouts, pageins;
+    int prio;
+    bool draining;           // swapoff: no new slots here
+    char name[64];
+};
+
+constexpr int MAX_AREAS = MOS_SWAP_AREAS;
+constexpr int AREA_SHIFT = 20;            // slots per area: below 1 << AREA_SHIFT
+constexpr uint64_t MAX_SLOTS = 1u << AREA_SHIFT; // 4 GiB
+constexpr int MAX_EXTENTS = 4096;
+static Area g_area[MAX_AREAS];
+static uint64_t g_used;             // slots in use, all areas
+static int g_active;                // areas that take new slots
+static int g_next_prio = -1;        // default priorities, in swapon order
+static int g_rr;                    // the area that gave the last slot
 static int g_rr_pid;                // reclaim starts after this process
 static bool g_bg_stop;              // shutdown (set under g_reclaim): no more reclaim
 static uint64_t g_bg_pageouts;      // pages kpaged wrote out
 
 constexpr uint64_t SECTORS = mm::PAGE_SIZE / 512;
-constexpr uint64_t MAX_SLOTS = 1u << 20; // 4 GiB
+
+// The area of a global slot and its slot there (g_slot_lock held, or the slot referenced).
+static Area* area_of(uint64_t slot, uint64_t* s) {
+    uint64_t a = slot >> AREA_SHIFT;
+    *s = slot & (MAX_SLOTS - 1);
+    if (a >= MAX_AREAS || !g_area[a].count || !*s || *s >= g_area[a].nslots) return nullptr;
+    return &g_area[a];
+}
+
+static bool takes_slots(const Area& r) { return r.dev && !r.draining && r.used + 1 < r.nslots; }
 
 static uint64_t slot_alloc() {
     kern::IrqLockGuard g(g_slot_lock);
-    if (!g_count) return 0;
-    for (uint64_t i = 0; i + 1 < g_nslots; i++) {
-        uint64_t s = 1 + (g_hint + i) % (g_nslots - 1);
-        if (!g_count[s]) {
-            g_count[s] = 1;
-            g_used++;
-            g_hint = s;
-            return s;
+    int best = 0;
+    bool any = false;
+    for (int a = 0; a < MAX_AREAS; a++)
+        if (takes_slots(g_area[a]) && (!any || g_area[a].prio > best)) best = g_area[a].prio, any = true;
+    if (!any) return 0;
+    for (int i = 1; i <= MAX_AREAS; i++) { // round robin among the areas of that priority
+        int a = (g_rr + i) % MAX_AREAS;
+        Area& r = g_area[a];
+        if (!takes_slots(r) || r.prio != best) continue;
+        for (uint64_t j = 0; j + 1 < r.nslots; j++) {
+            uint64_t s = 1 + (r.hint + j) % (r.nslots - 1);
+            if (!r.count[s]) {
+                r.count[s] = 1;
+                r.used++;
+                g_used++;
+                r.hint = s;
+                g_rr = a;
+                return (uint64_t)a << AREA_SHIFT | s;
+            }
         }
     }
     return 0;
+}
+
+// The device sector of page s of an area.
+static uint64_t area_sector(const Area* r, uint64_t s) {
+    if (!r->ext) return s * SECTORS;
+    int lo = 0, hi = r->next - 1; // the last run starting at or before s
+    while (lo < hi) {
+        int mid = (lo + hi + 1) / 2;
+        if (r->ext[mid].page <= s) lo = mid;
+        else hi = mid - 1;
+    }
+    return r->ext[lo].sector + (s - r->ext[lo].page) * SECTORS;
+}
+
+// Read or write the page of a slot the caller holds.
+static int slot_io(uint64_t slot, uint8_t* buf, bool write) {
+    uint64_t s;
+    Area* r;
+    {
+        kern::IrqLockGuard g(g_slot_lock);
+        r = area_of(slot, &s);
+    }
+    if (!r) return -MOS_EIO;
+    uint64_t sec = area_sector(r, s);
+    int e = write ? dev::block_write(r->dev, sec, SECTORS, buf) : dev::block_read(r->dev, sec, SECTORS, buf);
+    if (e >= 0) __atomic_fetch_add(write ? &r->pageouts : &r->pageins, 1, __ATOMIC_RELAXED);
+    return e;
 }
 
 } // namespace proc
@@ -71,18 +142,25 @@ namespace mm {
 
 bool swap_dup(uint64_t slot) {
     kern::IrqLockGuard g(proc::g_slot_lock);
-    if (!proc::g_count || slot >= proc::g_nslots || proc::g_count[slot] == 0xFFFF) return false;
-    proc::g_count[slot]++;
+    uint64_t s;
+    proc::Area* r = proc::area_of(slot, &s);
+    if (!r || r->count[s] == 0xFFFF) return false;
+    r->count[s]++;
     return true;
 }
 
 void swap_put(uint64_t slot) {
     kern::IrqLockGuard g(proc::g_slot_lock);
-    if (!proc::g_count || slot >= proc::g_nslots || !proc::g_count[slot]) {
-        kern::kprintf("[swap] bad slot %lu released\n", slot);
+    uint64_t s;
+    proc::Area* r = proc::area_of(slot, &s);
+    if (!r || !r->count[s]) {
+        kern::kprintf("[swap] bad slot %lx released\n", slot);
         return;
     }
-    if (--proc::g_count[slot] == 0) proc::g_used--;
+    if (--r->count[s] == 0) {
+        r->used--;
+        proc::g_used--;
+    }
 }
 
 } // namespace mm
@@ -107,7 +185,9 @@ uint64_t swapped_pages(mm::AddressSpace* as) {
 
 void swap_stats(uint64_t* total, uint64_t* used) {
     kern::IrqLockGuard g(g_slot_lock);
-    *total = g_count ? g_nslots - 1 : 0;
+    *total = 0;
+    for (auto& r : g_area)
+        if (r.dev) *total += r.nslots - 1;
     *used = g_used;
 }
 
@@ -131,16 +211,15 @@ static int swap_in_as(Process* p, mm::AddressSpace* as, uint64_t va, bool may_oo
         }
         uint64_t slot = mm::swap_slot(e);
         uint8_t* k = mm::phys_to_virt<uint8_t>(pa);
-        int r = dev::block_read(g_dev, slot * SECTORS, SECTORS, k); // the entry keeps g_dev
+        int r = slot_io(slot, k, false); // the entry keeps its area
         bool ok = false;
         if (r >= 0) {
             if (!(e & mm::PTE_NX)) arch::sync_icache((uint64_t)k, mm::PAGE_SIZE);
             ok = mm::swap_in_page(as, va, e, pa);
-            if (ok) g_pageins++;
         }
         g_io.unlock();
         if (r < 0) {
-            kern::kprintf("[swap] read error %d at slot %lu (pid %d)\n", r, slot, p->pid);
+            kern::kprintf("[swap] read error %d at slot %lx (pid %d)\n", r, slot, p->pid);
             mm::free_page(pa);
             return -1;
         }
@@ -153,7 +232,7 @@ static int swap_in_as(Process* p, mm::AddressSpace* as, uint64_t va, bool may_oo
 }
 
 int swap_in(Process* p, uint64_t va) {
-    if (!g_dev && !g_used) return 0;
+    if (!g_active && !g_used) return 0;
     if (!arch::irqs_enabled()) return mm::is_swap_entry(mm::user_entry(p->as, va)) ? -1 : 0; // may not sleep
     return swap_in_as(p, p->as, va, true);
 }
@@ -187,14 +266,13 @@ static uint64_t page_out_batch(Process* p, mm::AddressSpace* as, const uint64_t*
     if (!k) return 0;
     arch::tlb_shootdown(); // other CPUs stop writing to the frames before they are copied
     for (int i = 0; i < k; i++) {
-        int r = dev::block_write(g_dev, out[i].slot * SECTORS, SECTORS, mm::phys_to_virt<uint8_t>(out[i].pa));
+        int r = slot_io(out[i].slot, mm::phys_to_virt<uint8_t>(out[i].pa), true);
         if (r >= 0) {
             mm::free_page(out[i].pa);
-            g_pageouts++;
             freed++;
             continue;
         }
-        kern::kprintf("[swap] write error %d at slot %lu\n", r, out[i].slot);
+        kern::kprintf("[swap] write error %d at slot %lx\n", r, out[i].slot);
         if (mm::swap_in_page(as, out[i].va, out[i].entry, out[i].pa)) mm::swap_put(out[i].slot);
         else mm::free_page(out[i].pa); // unmapped meanwhile (which released the slot)
     }
@@ -208,7 +286,7 @@ static uint64_t page_out_process(Process* p, mm::AddressSpace* as, uint64_t want
         if (n <= 0) break;
         from = vas[n - 1] + mm::PAGE_SIZE;
         freed += page_out_batch(p, as, vas, n, age);
-        if (!g_dev || g_draining) break;
+        if (!g_active) break;
     }
     return freed;
 }
@@ -229,9 +307,9 @@ static int snapshot_pids(int* pids) {
 }
 
 uint64_t swap_reclaim(uint64_t want) {
-    if (!g_dev || g_draining || !arch::irqs_enabled()) return 0;
+    if (!g_active || !arch::irqs_enabled()) return 0;
     sched::MutexGuard gm(g_reclaim);
-    if (!g_dev || g_draining || g_bg_stop) return 0;
+    if (!g_active || g_bg_stop) return 0;
     static int pids[MAX_PIDS]; // under g_reclaim
     int n = snapshot_pids(pids);
     uint64_t freed = 0;
@@ -254,7 +332,7 @@ uint64_t swap_reclaim(uint64_t want) {
 
 // MOS_SWAP_PAGEOUT: write pages of one process out now.
 static int64_t page_out_pid(int pid, uint64_t max) {
-    if (!g_dev) return -MOS_ENODEV;
+    if (!g_active) return -MOS_ENODEV;
     sched::MutexGuard gm(g_reclaim);
     uint64_t f = sched::lock();
     Process* p = find_locked(pid);
@@ -265,11 +343,18 @@ static int64_t page_out_pid(int pid, uint64_t max) {
     return (int64_t)page_out_process(p, as, max, false);
 }
 
+static bool device_on(dev::BlockDevice* d) {
+    for (auto& r : g_area)
+        if (r.dev == d && !r.file) return true;
+    return false;
+}
+
+// A device by name; "" is the first partition of swap type not yet on.
 static dev::BlockDevice* find_device(const char* name) {
     if (!name[0]) {
         for (int i = 0; i < dev::block_count(); i++) {
             dev::BlockDevice* d = dev::block_get(i);
-            if (d->part_type == 0x82) return d;
+            if (d->part_type == 0x82 && !device_on(d)) return d;
         }
         return nullptr;
     }
@@ -277,57 +362,137 @@ static dev::BlockDevice* find_device(const char* name) {
     return dev::block_find(name);
 }
 
-static int64_t swap_on(const char* name) {
-    dev::BlockDevice* d = find_device(name);
-    if (!d) return -MOS_ENODEV;
-    uint64_t nslots = d->sectors / SECTORS;
-    if (nslots < 2) return -MOS_EINVAL;
-    if (nslots > MAX_SLOTS) nslots = MAX_SLOTS;
+static bool is_file_name(const char* name) { return name[0] == '/' && strncmp(name, "/dev/", 5); }
+
+// Open a swap file and map its pages (*f, *ext, *next, *d, *nslots).
+static int64_t open_swap_file(const char* path, fs::File** f, fs::SwapExtent** ext, int* next,
+                              dev::BlockDevice** d, uint64_t* nslots) {
+    int64_t r = fs::open(path, MOS_O_RDONLY, 0, f);
+    if (r) return r;
+    mos_stat st;
+    if ((*f)->type != MOS_FT_FILE || !(*f)->ops->swap_file || !(*f)->ops->stat) r = -MOS_EINVAL;
+    else r = (*f)->ops->stat(*f, &st);
+    if (!r) {
+        *nslots = st.size / mm::PAGE_SIZE;
+        if (*nslots > MAX_SLOTS) *nslots = MAX_SLOTS;
+        if (*nslots < 2) r = -MOS_EINVAL;
+    }
+    if (!r && !(*ext = (fs::SwapExtent*)mm::kmalloc(MAX_EXTENTS * sizeof(fs::SwapExtent)))) r = -MOS_ENOMEM;
+    if (!r) {
+        void* bd = nullptr;
+        int n = (*f)->ops->swap_file(*f, true, *nslots, &bd, *ext, MAX_EXTENTS);
+        if (n > 0) {
+            *next = n;
+            *d = (dev::BlockDevice*)bd;
+            return 0;
+        }
+        r = n ? n : -MOS_EINVAL;
+    }
+    if (*ext) mm::kfree(*ext);
+    *ext = nullptr;
+    fs::file_unref(*f);
+    *f = nullptr;
+    return r;
+}
+
+static void close_swap_file(fs::File* f, fs::SwapExtent* ext) {
+    if (!f) return;
+    f->ops->swap_file(f, false, 0, nullptr, nullptr, 0);
+    fs::file_unref(f);
+    mm::kfree(ext);
+}
+
+static int64_t swap_on(const char* name, uint64_t flags) {
+    if (flags & ~(uint64_t)(MOS_SWAP_PREFER | 0x7FFF)) return -MOS_EINVAL;
+    dev::BlockDevice* d = nullptr;
+    fs::File* file = nullptr;
+    fs::SwapExtent* ext = nullptr;
+    int next = 0;
+    uint64_t nslots;
+    if (is_file_name(name)) {
+        if (strlen(name) >= sizeof(Area::name)) return -MOS_ENAMETOOLONG;
+        {
+            kern::IrqLockGuard g(g_slot_lock);
+            for (auto& r : g_area)
+                if (r.file && !strcmp(r.name, name)) return -MOS_EBUSY; // on already (and locked)
+        }
+        int64_t r = open_swap_file(name, &file, &ext, &next, &d, &nslots);
+        if (r) return r;
+    } else {
+        d = find_device(name);
+        if (!d) return -MOS_ENODEV;
+        nslots = d->sectors / SECTORS;
+        if (nslots < 2) return -MOS_EINVAL;
+        if (nslots > MAX_SLOTS) nslots = MAX_SLOTS;
+    }
+    Area tmp = {};
+    tmp.ext = ext;
+    tmp.next = next;
+    int64_t err = 0;
     uint8_t* hdr = (uint8_t*)mm::kmalloc(mm::PAGE_SIZE);
-    if (!hdr) return -MOS_ENOMEM;
-    int r = dev::block_read(d, 0, SECTORS, hdr);
-    bool ok = r >= 0 && !memcmp(hdr, MOS_SWAP_MAGIC, 8);
-    mm::kfree(hdr);
-    if (r < 0) return r;
-    if (!ok) return -MOS_EINVAL; // no swap header (mkswap)
-    uint16_t* count = (uint16_t*)mm::kcalloc(nslots, sizeof(uint16_t));
-    if (!count) return -MOS_ENOMEM;
-    sched::MutexGuard gm(g_reclaim);
-    sched::MutexGuard io(g_io);
-    {
+    uint16_t* count = hdr ? (uint16_t*)mm::kcalloc(nslots, sizeof(uint16_t)) : nullptr;
+    if (!count) err = -MOS_ENOMEM;
+    else if ((err = dev::block_read(d, area_sector(&tmp, 0), SECTORS, hdr)) >= 0)
+        err = memcmp(hdr, MOS_SWAP_MAGIC, 8) ? -MOS_EINVAL : 0; // no swap header (mkswap)
+    if (hdr) mm::kfree(hdr);
+    int slot = -1;
+    if (!err) {
+        sched::MutexGuard gm(g_reclaim);
+        sched::MutexGuard io(g_io);
         kern::IrqLockGuard g(g_slot_lock);
-        if (!g_dev && !g_count) {
-            g_count = count;
-            g_nslots = nslots;
-            g_used = g_hint = 0;
-            g_pageouts = g_pageins = 0;
-            g_dev = d;
-            count = nullptr;
+        if (!file && device_on(d)) err = -MOS_EBUSY;
+        for (int a = 0; a < MAX_AREAS && !err && slot < 0; a++)
+            if (!g_area[a].dev) slot = a;
+        if (!err && slot < 0) err = -MOS_ENOSPC; // MOS_SWAP_AREAS already on
+        if (!err) {
+            Area& r = g_area[slot];
+            r = {};
+            r.dev = d;
+            r.file = file;
+            r.ext = ext;
+            r.next = next ? next : 1;
+            r.count = count;
+            r.nslots = nslots;
+            r.prio = flags & MOS_SWAP_PREFER ? (int)(flags & 0x7FFF) : g_next_prio--;
+            strlcpy(r.name, file ? name : d->name, sizeof r.name);
+            g_active++;
         }
     }
-    if (count) {
-        mm::kfree(count);
-        return -MOS_EBUSY;
+    if (err) {
+        if (count) mm::kfree(count);
+        close_swap_file(file, ext);
+        return err;
     }
-    kern::kprintf("[swap] %s: %lu KiB\n", d->name, (nslots - 1) * 4);
+    kern::kprintf("[swap] %s: %lu KiB, priority %d%s\n", g_area[slot].name, (nslots - 1) * 4, g_area[slot].prio,
+                  file ? ", a file" : "");
     return 0;
 }
 
-static int64_t swap_off(const char* name) {
-    if (!g_dev) return -MOS_EINVAL;
-    if (name[0] && find_device(name) != g_dev) return -MOS_EINVAL;
-    g_draining = true;
+// Read every page of area a back and free it.
+static int64_t swap_off_area(int a) {
+    Area& r = g_area[a];
+    {
+        kern::IrqLockGuard g(g_slot_lock);
+        if (!r.dev || r.draining) return -MOS_EINVAL;
+        r.draining = true;
+        g_active--;
+    }
     sched::MutexGuard gm(g_reclaim);
     static int pids[MAX_PIDS];
     int64_t err = 0;
-    for (int tries = 0; tries < 20 && !err; tries++) {
+    bool done = false;
+    fs::File* file = nullptr;
+    fs::SwapExtent* ext = nullptr;
+    for (int tries = 0; tries < 20 && !err && !done; tries++) {
         {
             sched::MutexGuard io(g_io);
             kern::IrqLockGuard g(g_slot_lock);
-            if (!g_used) {
-                mm::kfree(g_count);
-                g_count = nullptr;
-                g_dev = nullptr;
+            if (!r.used) {
+                mm::kfree(r.count);
+                file = r.file;
+                ext = r.ext;
+                r = {};
+                done = true;
                 break;
             }
         }
@@ -339,19 +504,47 @@ static int64_t swap_off(const char* name) {
             mm::AddressSpace* as = p && !p->zombie && p->as != mm::kernel_space() ? p->as : nullptr;
             sched::unlock(f);
             if (!as) continue;
-            uint64_t vas[32];
+            uint64_t vas[32], from = 0;
             for (;;) {
-                int m = mm::scan_user_entries(as, 0, true, vas, 32);
+                int m = mm::scan_user_entries(as, from, true, vas, 32);
                 if (m <= 0) break;
-                for (int j = 0; j < m && !err; j++)
-                    if (swap_in_as(p, as, vas[j], false) < 0) err = -MOS_ENOMEM;
-                if (err) break;
+                for (int j = 0; j < m && !err; j++) {
+                    uint64_t e = mm::user_entry(as, vas[j]);
+                    if (mm::is_swap_entry(e) && mm::swap_slot(e) >> AREA_SHIFT == (uint64_t)a &&
+                        swap_in_as(p, as, vas[j], false) < 0)
+                        err = -MOS_ENOMEM;
+                }
+                if (err || m < 32) break;
+                from = vas[m - 1] + mm::PAGE_SIZE;
             }
         }
     }
-    if (!err && g_dev) err = -MOS_EBUSY;
-    g_draining = false;
-    if (!err) kern::kprintf("[swap] off\n");
+    if (done) {
+        close_swap_file(file, ext);
+        return 0;
+    }
+    if (!err) err = -MOS_EBUSY;
+    kern::IrqLockGuard g(g_slot_lock);
+    r.draining = false;
+    g_active++;
+    return err;
+}
+
+static int64_t swap_off(const char* name) {
+    int64_t err = -MOS_EINVAL;
+    bool all = !name[0], file = is_file_name(name);
+    dev::BlockDevice* d = all || file ? nullptr : find_device(name);
+    for (int a = 0; a < MAX_AREAS; a++) {
+        Area& r = g_area[a];
+        if (!r.dev) continue;
+        if (!all && (file ? !r.file || strcmp(r.name, name) : r.file || r.dev != d)) continue;
+        char shown[64];
+        strlcpy(shown, r.name, sizeof shown);
+        int64_t e = swap_off_area(a);
+        if (!e) kern::kprintf("[swap] %s off\n", shown);
+        if (err == -MOS_EINVAL || (err == 0 && e)) err = e;
+        if (!all) break;
+    }
     return err;
 }
 
@@ -359,13 +552,32 @@ static int64_t mkswap(const char* name) {
     dev::BlockDevice* d = find_device(name);
     if (!d || !name[0]) return -MOS_ENODEV;
     if (d->part_type != 0x82) return -MOS_EINVAL; // only partitions of the swap type
-    if (d == g_dev) return -MOS_EBUSY;
+    if (device_on(d)) return -MOS_EBUSY;
     uint8_t* hdr = (uint8_t*)mm::kcalloc(1, mm::PAGE_SIZE);
     if (!hdr) return -MOS_ENOMEM;
     memcpy(hdr, MOS_SWAP_MAGIC, 8);
     int r = dev::block_write(d, 0, SECTORS, hdr);
     mm::kfree(hdr);
     return r < 0 ? r : 0;
+}
+
+bool swap_area(int i, mos_swaparea* out) {
+    kern::IrqLockGuard g(g_slot_lock);
+    for (auto& r : g_area) {
+        if (!r.dev || i--) continue;
+        *out = {};
+        strlcpy(out->name, r.name, sizeof out->name);
+        out->type = r.file ? MOS_SWAP_FILE : MOS_SWAP_PARTITION;
+        out->prio = r.prio;
+        out->total_pages = r.nslots - 1;
+        out->used_pages = r.used;
+        out->pageouts = r.pageouts;
+        out->pageins = r.pageins;
+        out->extents = r.next;
+        out->draining = r.draining;
+        return true;
+    }
+    return false;
 }
 
 // ---- kpaged
@@ -420,7 +632,7 @@ static void kpaged(void*) {
             fr = mm::free_page_count();
         }
         if (backoff) backoff--;
-        else if (g_dev && !g_draining && fr < lo) {
+        else if (g_active && fr < lo) {
             uint64_t got = swap_reclaim(high_mark() - fr);
             g_bg_pageouts += got;
             if (!got) backoff = 10; // nothing pageable now: look again in a second
@@ -460,12 +672,17 @@ int64_t swapctl(uint64_t op, uint64_t arg, uint64_t out) {
         mos_swapinfo info = {};
         {
             kern::IrqLockGuard g(g_slot_lock);
-            if (!g_dev) return -MOS_ENODEV;
-            strlcpy(info.device, g_dev->name, sizeof info.device);
-            info.total_pages = g_nslots - 1;
+            const Area* top = nullptr;
+            for (auto& r : g_area) {
+                if (!r.dev) continue;
+                if (!top || r.prio > top->prio) top = &r;
+                info.total_pages += r.nslots - 1;
+                info.pageouts += r.pageouts;
+                info.pageins += r.pageins;
+            }
+            if (!top) return -MOS_ENODEV;
+            strlcpy(info.device, top->name, sizeof info.device);
             info.used_pages = g_used;
-            info.pageouts = g_pageouts;
-            info.pageins = g_pageins;
         }
         BackgroundStats bs;
         background_stats(&bs);
@@ -474,15 +691,24 @@ int64_t swapctl(uint64_t op, uint64_t arg, uint64_t out) {
         info.high_pages = bs.high;
         return sys::copy_to_user((void*)out, &info, sizeof info);
     }
+    if (op == MOS_SWAP_LIST) {
+        mos_swaparea a;
+        if (!swap_area((int)arg, &a)) return -MOS_ENOENT;
+        return sys::copy_to_user((void*)out, &a, sizeof a);
+    }
     if (!is_root(current_cred())) return -MOS_EPERM;
     if (op == MOS_SWAP_PAGEOUT) return page_out_pid(arg ? (int)arg : current()->pid, out);
-    char name[32] = "";
+    char name[256] = "";
     if (arg) {
-        int64_t r = sys::strncpy_from_user(name, (const char*)arg, sizeof name);
+        char tmp[256];
+        int64_t r = sys::strncpy_from_user(tmp, (const char*)arg, sizeof tmp);
         if (r < 0) return r;
+        if (r >= (int64_t)sizeof tmp - 1) return -MOS_ENAMETOOLONG;
+        if (tmp[0] == '/' && (r = fs::path_resolve("/", tmp, name, sizeof name)) < 0) return r;
+        if (tmp[0] != '/') strlcpy(name, tmp, sizeof name);
     }
     switch (op) {
-    case MOS_SWAP_ON: return swap_on(name);
+    case MOS_SWAP_ON: return swap_on(name, out);
     case MOS_SWAP_OFF: return swap_off(name);
     case MOS_SWAP_MKSWAP: return mkswap(name);
     }

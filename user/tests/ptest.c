@@ -2808,6 +2808,132 @@ static void test_swap(void) {
     CHECK("swap_munmap_releases", after >= 0 && after <= used - PAGES);
 }
 
+/* Make a swap file of n pages without holes; header: write the swap signature. */
+static int make_swapfile(const char* path, int pages, int header) {
+    static char page[4096];
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) return -1;
+    int ok = 1;
+    for (int i = 0; i < pages && ok; i++) {
+        memset(page, 0, sizeof page);
+        if (!i && header) memcpy(page, MOS_SWAP_MAGIC, 8);
+        ok = write(fd, page, sizeof page) == (ssize_t)sizeof page;
+    }
+    return close(fd) == 0 && ok ? 0 : -1;
+}
+
+/* The area named path (MOS_SWAP_LIST), or -1. */
+static int swap_find(const char* path, mos_swaparea* out) {
+    for (long i = 0; mos_swapctl(MOS_SWAP_LIST, (void*)i, out) == 0; i++)
+        if (!strcmp(out->name, path)) return (int)i;
+    return -1;
+}
+
+static unsigned long swap_area_used(const char* path) {
+    mos_swaparea a;
+    return swap_find(path, &a) >= 0 ? (unsigned long)a.used_pages : 0;
+}
+
+/* Swap files on MOSFS: locked while on; pages go to the area of highest priority first, in
+ * turns to areas of equal priority, and come back intact. */
+static void test_swapfile(void) {
+    if (geteuid() != 0) {
+        printf("  swapfile: skipped (not root)\n");
+        return;
+    }
+    const char* a = "/tmp/ptest-swap.a";
+    const char* b = "/tmp/ptest-swap.b";
+    const char* c = "/tmp/ptest-swap.c";
+    enum { FPAGES = 129, PAGES = 64 };
+    int made = make_swapfile(a, FPAGES, 1) == 0 && make_swapfile(b, FPAGES, 1) == 0 && make_swapfile(c, FPAGES, 1) == 0;
+    CHECK("swapfile_make", made);
+    if (!made) goto out;
+
+    /* no header, holes */
+    make_swapfile("/tmp/ptest-swap.nohdr", 8, 0);
+    errno = 0;
+    CHECK("swapfile_no_header", mos_swapctl(MOS_SWAP_ON, "/tmp/ptest-swap.nohdr", 0) < 0 && errno == EINVAL);
+    unlink("/tmp/ptest-swap.nohdr");
+    int hfd = open("/tmp/ptest-swap.holes", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (hfd >= 0) {
+        char hdr[4096] = {0};
+        memcpy(hdr, MOS_SWAP_MAGIC, 8);
+        write(hfd, hdr, sizeof hdr);
+        close(hfd);
+    }
+    truncate("/tmp/ptest-swap.holes", 64 * 4096);
+    errno = 0;
+    CHECK("swapfile_holes", mos_swapctl(MOS_SWAP_ON, "/tmp/ptest-swap.holes", 0) < 0 && errno == EINVAL);
+    unlink("/tmp/ptest-swap.holes");
+
+    /* two files at priority 20000, one at 100 */
+    long ra = mos_swapctl(MOS_SWAP_ON, a, (void*)(long)(MOS_SWAP_PREFER | 20000));
+    long rb = mos_swapctl(MOS_SWAP_ON, b, (void*)(long)(MOS_SWAP_PREFER | 20000));
+    long rc = mos_swapctl(MOS_SWAP_ON, c, (void*)(long)(MOS_SWAP_PREFER | 100));
+    mos_swaparea ar;
+    int found = swap_find(a, &ar) >= 0 && ar.type == MOS_SWAP_FILE && ar.prio == 20000 &&
+                ar.total_pages == FPAGES - 1;
+    printf("  swapfile: on %ld %ld %ld, %s type %u prio %d, %lu pages, %u extents\n", ra, rb, rc, a,
+           (unsigned)ar.type, (int)ar.prio, (unsigned long)ar.total_pages, (unsigned)ar.extents);
+    CHECK("swapfile_on", ra == 0 && rb == 0 && rc == 0 && found);
+    errno = 0;
+    CHECK("swapfile_twice", mos_swapctl(MOS_SWAP_ON, a, 0) < 0 && errno == EBUSY);
+
+    /* locked while on */
+    errno = 0;
+    int ofd = open(a, O_RDONLY);
+    int busy_open = ofd < 0 && errno == ETXTBSY;
+    if (ofd >= 0) close(ofd);
+    errno = 0;
+    int busy_unlink = unlink(a) < 0 && errno == ETXTBSY;
+    errno = 0;
+    int busy_trunc = truncate(a, 4096) < 0 && errno == ETXTBSY;
+    errno = 0;
+    int busy_rename = rename(a, "/tmp/ptest-swap.x") < 0 && errno == ETXTBSY;
+    make_swapfile("/tmp/ptest-swap.y", 1, 0);
+    errno = 0;
+    int busy_replace = rename("/tmp/ptest-swap.y", a) < 0 && errno == ETXTBSY;
+    unlink("/tmp/ptest-swap.y");
+    CHECK("swapfile_locked", busy_open && busy_unlink && busy_trunc && busy_rename && busy_replace);
+
+    /* pages go to a and b in turns, not to c */
+    unsigned char* m = mmap(0, PAGES * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (m == MAP_FAILED) {
+        CHECK("swapfile_mmap", 0);
+        goto off;
+    }
+    for (int i = 0; i < PAGES; i++)
+        for (int o = 0; o < 4096; o += 512) m[i * 4096 + o] = (unsigned char)(i * 13 + o / 512 + 7);
+    unsigned long ua = swap_area_used(a), ub = swap_area_used(b), uc = swap_area_used(c);
+    long n = mos_swapctl(MOS_SWAP_PAGEOUT, 0, (void*)(long)PAGES);
+    unsigned long da = swap_area_used(a) - ua, db = swap_area_used(b) - ub, dc = swap_area_used(c) - uc;
+    printf("  swapfile: %ld pages out: %lu to a, %lu to b, %lu to c\n", n, da, db, dc);
+    CHECK("swapfile_equal_priority", n >= PAGES / 2 && da >= 8 && db >= 8 && dc == 0);
+    CHECK("swapfile_data_back", swap_check(m, PAGES, 7));
+
+    /* a and b go off (their pages come back); c then takes the pages */
+    for (int i = 0; i < PAGES; i++) m[i * 4096] ^= 0; /* touch */
+    mos_swapctl(MOS_SWAP_PAGEOUT, 0, (void*)(long)PAGES);
+    long oa = mos_swapctl(MOS_SWAP_OFF, a, 0);
+    CHECK("swapfile_off_reads_back", oa == 0 && swap_find(a, &ar) < 0 && swap_check(m, PAGES, 7));
+    mos_swapctl(MOS_SWAP_OFF, b, 0);
+    uc = swap_area_used(c);
+    n = mos_swapctl(MOS_SWAP_PAGEOUT, 0, (void*)(long)PAGES);
+    dc = swap_area_used(c) - uc;
+    printf("  swapfile: after swapoff of a and b, %ld pages out, %lu to c\n", n, dc);
+    CHECK("swapfile_lower_priority", dc >= 8 && swap_check(m, PAGES, 7));
+    munmap(m, PAGES * 4096);
+off:
+    mos_swapctl(MOS_SWAP_OFF, a, 0);
+    mos_swapctl(MOS_SWAP_OFF, b, 0);
+    errno = 0;
+    CHECK("swapfile_off", mos_swapctl(MOS_SWAP_OFF, c, 0) == 0 && unlink(a) == 0 && unlink(b) == 0);
+out:
+    unlink(a);
+    unlink(b);
+    unlink(c);
+}
+
 static unsigned long meminfo_kb(const char* key) {
     char buf[1024];
     int fd = open("/proc/meminfo", O_RDONLY);
@@ -2906,6 +3032,7 @@ static void test_writeback(void) {
     if (ok) {
         volatile unsigned char sum = 0;
         for (unsigned long o = 0; o < len; o += 4096) sum += m[o]; /* map them first (clean) */
+        (void)sum;
         struct timespec t0, t1;
         clock_gettime(CLOCK_MONOTONIC, &t0);
         for (unsigned long o = 0; o < len; o += 4096) m[o] = 1; /* then dirty them quickly */
@@ -3066,6 +3193,7 @@ int main(int argc, char** argv) {
     test_ptrace();
     test_memory2();
     test_swap();
+    test_swapfile();
     test_swap_pressure();
     test_swap_background();
     test_writeback();

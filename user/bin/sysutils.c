@@ -6,7 +6,9 @@
 #include <string.h>
 #include <signal.h>
 #include <unistd.h>
+#include <fcntl.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <mos/mos.h>
 
 static int ps(int jobs) {
@@ -75,37 +77,89 @@ static int free_cmd(int verbose) {
     return 0;
 }
 
-/* swapon [-a | DEVICE]: no argument shows the swap space in use; -a takes the first partition
- * of swap type. swapoff [DEVICE]. mkswap DEVICE: write the swap header. */
+/* A swap file's name for the kernel: an absolute path. Device names (hd0p3, /dev/hd0p3)
+ * stay as they are. */
+static const char* swap_name(const char* arg, char* buf, size_t n) {
+    struct stat st;
+    if (arg[0] == '/' || strncmp(arg, "dev/", 4) == 0 || stat(arg, &st) || !S_ISREG(st.st_mode)) return arg;
+    if (!getcwd(buf, n)) return arg;
+    size_t l = strlen(buf);
+    snprintf(buf + l, n - l, "%s%s", l && buf[l - 1] == '/' ? "" : "/", arg);
+    return buf;
+}
+
+/* mkswap on a regular file: write the header page (the file keeps its size; it must have
+ * no holes, so make it with dd, not truncate). */
+static long mkswap_file(const char* path) {
+    char page[4096];
+    memset(page, 0, sizeof page);
+    memcpy(page, MOS_SWAP_MAGIC, 8);
+    int fd = open(path, O_WRONLY);
+    if (fd < 0) return -1;
+    struct stat st;
+    long r = fstat(fd, &st) == 0 && st.st_size >= 2 * 4096 ? 0 : (errno = EINVAL, -1);
+    if (!r && write(fd, page, sizeof page) != (ssize_t)sizeof page) r = -1;
+    if (close(fd) && !r) r = -1;
+    return r;
+}
+
+/* swapon [-p PRIO] [-a | DEVICE | FILE]: no argument lists the swap areas; -a turns on every
+ * partition of swap type. swapoff [-a | DEVICE | FILE]. mkswap DEVICE | FILE. */
 static int swap_cmd(const char* n, int argc, char** argv) {
-    const char* dev = argc > 1 ? argv[1] : "";
-    int all = !strcmp(dev, "-a");
-    if (all) dev = "";
-    long r;
-    if (!strcmp(n, "mkswap")) {
-        if (argc != 2) {
-            fprintf(stderr, "usage: mkswap DEVICE\n");
+    long prio = -1;
+    int i = 1;
+    if (!strcmp(n, "swapon") && i + 1 < argc && !strcmp(argv[i], "-p")) {
+        char* end;
+        prio = strtol(argv[i + 1], &end, 10);
+        if (*end || prio < 0 || prio > 32767) {
+            fprintf(stderr, "swapon: bad priority %s\n", argv[i + 1]);
             return 2;
         }
-        r = mos_swapctl(MOS_SWAP_MKSWAP, dev, 0);
+        i += 2;
+    }
+    char buf[256];
+    const char* dev = i < argc ? argv[i] : "";
+    int all = !strcmp(dev, "-a");
+    if (all) dev = "";
+    else if (*dev) dev = swap_name(dev, buf, sizeof buf);
+    long r;
+    if (!strcmp(n, "mkswap")) {
+        struct stat st;
+        if (argc != 2) {
+            fprintf(stderr, "usage: mkswap DEVICE | FILE\n");
+            return 2;
+        }
+        r = stat(dev, &st) == 0 && S_ISREG(st.st_mode) ? mkswap_file(dev) : mos_swapctl(MOS_SWAP_MKSWAP, dev, 0);
     } else if (!strcmp(n, "swapoff")) {
         r = mos_swapctl(MOS_SWAP_OFF, dev, 0);
-    } else if (argc < 2) {
-        mos_swapinfo sw;
-        if (mos_swapctl(MOS_SWAP_INFO, 0, &sw)) {
+    } else if (i >= argc) {
+        mos_swaparea a;
+        if (mos_swapctl(MOS_SWAP_LIST, 0, &a)) {
             printf("no swap space\n");
             return 0;
         }
-        printf("Device      Size(KiB)  Used(KiB)   Out    In Ahead\n");
-        printf("%-10s %10lu %10lu %5lu %5lu %5lu\n", sw.device, (unsigned long)sw.total_pages * 4,
-               (unsigned long)sw.used_pages * 4, (unsigned long)sw.pageouts, (unsigned long)sw.pageins,
-               (unsigned long)sw.bg_pageouts);
+        mos_swapinfo sw;
+        printf("Name                 Type  Prio  Size(KiB)  Used(KiB)    Out     In\n");
+        for (long k = 0; mos_swapctl(MOS_SWAP_LIST, (void*)k, &a) == 0; k++)
+            printf("%-20s %-5s %4d %10lu %10lu %6lu %6lu%s\n", a.name, a.type == MOS_SWAP_FILE ? "file" : "part",
+                   (int)a.prio, (unsigned long)a.total_pages * 4, (unsigned long)a.used_pages * 4,
+                   (unsigned long)a.pageouts, (unsigned long)a.pageins, a.draining ? " (going off)" : "");
+        if (mos_swapctl(MOS_SWAP_INFO, 0, &sw) == 0)
+            printf("written ahead of need by kpaged: %lu\n", (unsigned long)sw.bg_pageouts);
         return 0;
     } else {
-        r = mos_swapctl(MOS_SWAP_ON, dev, 0);
+        void* flags = prio >= 0 ? (void*)(long)(MOS_SWAP_PREFER | prio) : 0;
+        if (all) {
+            while (mos_swapctl(MOS_SWAP_ON, "", flags) == 0) {
+            }
+            if (errno == ENODEV) return 0; /* every partition of swap type is on (or none) */
+            r = -1;
+        } else {
+            r = mos_swapctl(MOS_SWAP_ON, dev, flags);
+        }
     }
     if (r < 0) {
-        if (all && (errno == ENODEV || errno == EBUSY)) return 0; /* none, or already on */
+        if (all && errno == EINVAL && !strcmp(n, "swapoff")) return 0; /* nothing was on */
         fprintf(stderr, "%s: %s: %s\n", n, *dev ? dev : "swap", strerror(errno));
         return 1;
     }

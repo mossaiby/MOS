@@ -172,6 +172,7 @@
 #define MOS_ENFILE   23
 #define MOS_EMFILE   24
 #define MOS_ENOTTY   25
+#define MOS_ETXTBSY  26
 #define MOS_EFBIG    27
 #define MOS_ENOSPC   28
 #define MOS_ESPIPE   29
@@ -546,23 +547,37 @@ typedef struct {
     char cpu_brand[48];
 } mos_sysinfo;
 
-/* SYS_SWAPCTL operations. ON, OFF, MKSWAP and PAGEOUT need root.
- *   MOS_SWAP_ON      (const char* device): page to a block device with a MOS swap header; ""
- *                    picks the first such partition of MBR/GPT swap type
- *   MOS_SWAP_OFF     (const char* device or ""): read every swapped page back, then stop
- *   MOS_SWAP_INFO    (0, mos_swapinfo* out): -ENODEV without swap
+/* SYS_SWAPCTL operations. ON, OFF, MKSWAP and PAGEOUT need root. Up to MOS_SWAP_AREAS swap
+ * areas are on at once; pages go to the area of highest priority with room, round robin among
+ * areas of equal priority.
+ *   MOS_SWAP_ON      (const char* device or file, flags): page to a block device, or to a
+ *                    file on a MOSFS volume (an absolute path outside /dev, every page
+ *                    allocated), with a MOS swap header in its first page; "" picks the first
+ *                    partition of MBR/GPT swap type not yet on. flags: MOS_SWAP_PREFER | prio
+ *                    (0 .. 32767); without it areas get -1, -2, ... in the order they come on.
+ *                    A swap file cannot be opened, written, truncated, renamed or removed
+ *                    (-ETXTBSY) while it is on, and must not be open elsewhere (-EBUSY).
+ *   MOS_SWAP_OFF     (const char* device, file or "" for all): read every page of the area
+ *                    back, then stop using it
+ *   MOS_SWAP_INFO    (0, mos_swapinfo* out): all areas together; -ENODEV without swap
  *   MOS_SWAP_MKSWAP  (const char* device): write the swap header (the device's data is lost)
  *   MOS_SWAP_PAGEOUT (pid or 0 for the caller, max pages): write that process's pages out now
- *                    (tests); returns the count */
+ *                    (tests); returns the count
+ *   MOS_SWAP_LIST    (index, mos_swaparea* out): the index-th area in use; -ENOENT past them */
 #define MOS_SWAP_ON      1
 #define MOS_SWAP_OFF     2
 #define MOS_SWAP_INFO    3
 #define MOS_SWAP_MKSWAP  4
 #define MOS_SWAP_PAGEOUT 5
+#define MOS_SWAP_LIST    6
+#define MOS_SWAP_PREFER  0x8000      /* MOS_SWAP_ON flags: the low 15 bits are the priority */
+#define MOS_SWAP_AREAS   8
+#define MOS_SWAP_PARTITION 0         /* mos_swaparea.type */
+#define MOS_SWAP_FILE      1
 #define MOS_SWAP_MAGIC   "MOSSWAP1"  /* the first 8 bytes of the device; page 0 is not used */
 
 typedef struct {
-    char device[16];
+    char device[16];        /* the area of highest priority */
     uint64_t total_pages;   /* slots (page 0, the header, not counted) */
     uint64_t used_pages;
     uint64_t pageouts;      /* pages written out since swapon */
@@ -571,6 +586,18 @@ typedef struct {
     uint64_t low_pages;     /* kpaged pages out while free memory is below this ... */
     uint64_t high_pages;    /* ... until it reaches this */
 } mos_swapinfo;
+
+typedef struct {
+    char name[64];          /* device name, or the file's path */
+    uint32_t type;          /* MOS_SWAP_PARTITION or MOS_SWAP_FILE */
+    int32_t prio;
+    uint64_t total_pages;
+    uint64_t used_pages;
+    uint64_t pageouts;
+    uint64_t pageins;
+    uint32_t extents;       /* runs of device sectors (a file; 1 for a partition) */
+    uint32_t draining;      /* swapoff in progress */
+} mos_swaparea;
 
 typedef struct {
     int32_t pid;

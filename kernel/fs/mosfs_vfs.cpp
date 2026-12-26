@@ -54,7 +54,8 @@ struct Volume {
     int dirty;
     uint64_t hits, misses, flushes, block_writes, device_writes, readaheads, readahead_blocks;
     // open inodes with their open counts: an open file keeps its inode after unlink
-    struct OpenIno { uint32_t ino, count; bool gone; }; // gone: lost a name while open
+    // gone: lost a name while open; swap: an active swap file (proc/swap.cpp)
+    struct OpenIno { uint32_t ino, count; bool gone, swap; };
     OpenIno* open;
     int nopen, capopen;
 };
@@ -77,7 +78,7 @@ static bool open_ref(Volume* v, uint32_t ino) {
         v->open = n;
         v->capopen = cap;
     }
-    v->open[v->nopen++] = {ino, 1, false};
+    v->open[v->nopen++] = {ino, 1, false, false};
     return true;
 }
 
@@ -95,6 +96,12 @@ static bool open_unref(Volume* v, uint32_t ino) {
 static void forget_ino(Volume* v, uint32_t ino) {
     pcache_forget(v, ino);
     if (auto* o = open_find(v, ino)) o->gone = true;
+}
+
+// An active swap file: the kernel writes its blocks directly, so nothing else may touch it.
+static bool swap_busy(Volume* v, uint32_t ino) {
+    auto* o = open_find(v, ino);
+    return o && o->swap;
 }
 
 static int vol_in_use(void* ctx, uint32_t ino) { return open_find((Volume*)ctx, ino) != nullptr; }
@@ -362,8 +369,44 @@ static int mf_fsync(File* f, bool) {
     return mosfs_sync(&mf->v->fs, 0);
 }
 
+static int mf_swap_file(File* f, bool on, uint64_t npages, void** bd, SwapExtent* out, int max) {
+    auto* mf = (MFile*)f->priv;
+    Volume* v = mf->v;
+    sched::MutexGuard g(v->lock);
+    auto* o = open_find(v, mf->ino);
+    if (!o || mf->dir) return -MOS_EINVAL;
+    if (!on) {
+        o->swap = false;
+        return 0;
+    }
+    if (o->swap || o->count != 1) return -MOS_EBUSY; // open elsewhere: it could still be written
+    mosfs_inode in;
+    int r = mosfs_read_inode(&v->fs, mf->ino, &in);
+    if (r) return r;
+    if (in.size < npages * MOSFS_BLOCK_SIZE) return -MOS_EINVAL;
+    int n = 0;
+    for (uint64_t p = 0; p < npages; p++) {
+        uint32_t b;
+        if ((r = mosfs_bmap(&v->fs, &in, (uint32_t)p, &b))) return r;
+        if (!b) return -MOS_EINVAL; // a hole: pages must have their blocks
+        uint64_t sec = (uint64_t)b * 8;
+        SwapExtent* last = n ? &out[n - 1] : nullptr;
+        if (last && last->page + last->count == p && last->sector + last->count * 8 == sec) {
+            last->count++;
+            continue;
+        }
+        if (n == max) return -MOS_EFBIG; // too fragmented
+        out[n++] = {p, sec, 1};
+    }
+    if ((r = cache_flush(v))) return r; // the header, and data still in the cache
+    pcache_forget(v, mf->ino);
+    o->swap = true;
+    *bd = v->bd;
+    return n;
+}
+
 static const FileOps g_file_ops = {mf_read, mf_write, mf_seek, mf_readdir, mf_stat, nullptr, mf_close, nullptr,
-                                   mf_fsync};
+                                   mf_fsync, nullptr, mf_swap_file};
 
 // ---- FsOps (with Unix permission checks for the calling process's credentials)
 static bool is_dir(const mosfs_inode& in) { return (in.mode & MOSFS_TYPE_MASK) == MOSFS_TYPE_DIR; }
@@ -470,6 +513,7 @@ static int m_open(Mount* m, const char* rel, uint32_t flags, uint32_t mode, File
         r = mosfs_read_inode(&v->fs, ino, &in);
     } else if (r == 0) {
         if ((flags & MOS_O_CREAT) && (flags & MOS_O_EXCL)) return -MOS_EEXIST;
+        if (swap_busy(v, ino)) return -MOS_ETXTBSY;
         int want = 0;
         if (flags & O_EXEC_CHECK) want |= MOS_X_OK;
         else if (acc != MOS_O_WRONLY) want |= MOS_R_OK;
@@ -549,6 +593,7 @@ static int m_unlink(Mount* m, const char* rel) {
     uint32_t ino = 0;
     mosfs_inode in;
     if (!r && get(v, rel, &ino, &in)) ino = 0;
+    if (!r && ino && swap_busy(v, ino)) r = -MOS_ETXTBSY;
     if (!r) r = mosfs_unlink(&v->fs, rel);
     if (!r && ino) forget_ino(v, ino);
     return r;
@@ -571,6 +616,10 @@ static int m_rename(Mount* m, const char* a, const char* b) {
     if ((r = search(v, b)) || (r = parent_dir(v, b, &parent))) return r;
     bool replaces = get(v, b, &ino, &existing) == 0;
     if (replaces && (r = sticky_ok(parent, existing))) return r;
+    uint32_t src;
+    mosfs_inode src_in;
+    if ((replaces && swap_busy(v, ino)) || (get(v, a, &src, &src_in) == 0 && swap_busy(v, src)))
+        return -MOS_ETXTBSY;
     r = mosfs_rename(&v->fs, a, b);
     if (!r && replaces) forget_ino(v, ino); // the file that had name b
     return r;
@@ -584,6 +633,7 @@ static int m_truncate(Mount* m, const char* rel, uint64_t len) {
     int r = search(v, rel);
     if (!r) r = get(v, rel, &ino, &in);
     if (!r) r = may(v, in, MOS_W_OK);
+    if (!r && swap_busy(v, ino)) r = -MOS_ETXTBSY;
     if (!r) r = mosfs_truncate(&v->fs, ino, len);
     if (!r) pcache_truncate(v, ino, len);
     return r;

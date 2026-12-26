@@ -1,7 +1,7 @@
 // /proc: system and process information as text files, generated when a file is opened
 // (a reader sees one consistent snapshot however it splits its reads).
 //
-//   /proc/meminfo  cpuinfo  uptime  version  mounts  stat
+//   /proc/meminfo  cpuinfo  uptime  version  mounts  stat  swaps
 //   /proc/<pid>/status  maps          /proc/self = the caller's directory
 #include "fs/vfs.h"
 #include "fs/file.h"
@@ -18,10 +18,10 @@ namespace fs {
 
 namespace {
 
-enum Node { N_ROOT, N_MEMINFO, N_CPUINFO, N_UPTIME, N_VERSION, N_MOUNTS, N_STAT, N_PIDDIR, N_STATUS, N_MAPS, N_BAD };
+enum Node { N_ROOT, N_MEMINFO, N_CPUINFO, N_UPTIME, N_VERSION, N_MOUNTS, N_STAT, N_SWAPS, N_PIDDIR, N_STATUS, N_MAPS, N_BAD };
 
-const char* const k_top[] = {"meminfo", "cpuinfo", "uptime", "version", "mounts", "stat"};
-constexpr int N_TOP = 6;
+const char* const k_top[] = {"meminfo", "cpuinfo", "uptime", "version", "mounts", "stat", "swaps"};
+constexpr int N_TOP = 7;
 const char* const k_pid[] = {"status", "maps"};
 constexpr int N_PIDFILES = 2;
 
@@ -142,6 +142,14 @@ int generate(Node n, int pid, Text** out) {
             o.printf("%s %s %s %s 0 0\n", m->type, m->prefix, m->type, m->readonly ? "ro" : "rw");
         }
         break;
+    case N_SWAPS: {
+        o.printf("%-40s %-10s %10s %10s %8s\n", "Filename", "Type", "Size", "Used", "Priority");
+        mos_swaparea a;
+        for (int i = 0; proc::swap_area(i, &a); i++)
+            o.printf("%-40s %-10s %10lu %10lu %8d\n", a.name, a.type == MOS_SWAP_FILE ? "file" : "partition",
+                     a.total_pages * 4, a.used_pages * 4, a.prio);
+        break;
+    }
     case N_STAT: {
         o.printf("cpus %d\nprocesses %d\nuptime_ms %lu\n", arch::g_cpu_count, proc::count(), kern::uptime_ms());
         break;

@@ -46,6 +46,7 @@ documented limitations; **planned** = not implemented.
 | 36 Memory 5 | `kpaged`, a kernel thread: pages out to swap space while free memory is under a low watermark (the user reserve plus 1/128 of memory), up to a high one, so allocations rarely wait for the disk (`bg_pageouts`, `low_pages`, `high_pages` in `mos_swapinfo`, an Ahead column in `swapon`); writes dirty `MAP_SHARED` pages back every 3 s without `msync` (`WrittenBack` in `/proc/meminfo`); stopped before shutdown | done on every platform |
 | 37 System interfaces 6 | `SCM_CREDENTIALS` on Unix sockets: with `SO_PASSCRED` set (inherited by accepted sockets) `recvmsg` reports each message's sender pid, uid and gid, a stream read never mixing two senders' bytes; a sender may name its own pid and any of its real, effective or saved ids (root: any), else `EPERM`; `cp -p` keeps the permission bits, the owner (as root) and an ACL, and a plain `cp` gives new files the source's mode less the umask | done on every platform |
 | 38 Memory 6 | the page cache outlives mappings: pages stay cached after `munmap` (written back first) and the next mapping finds them, dropped least recently used first when memory runs short (`kpaged` and the OOM path, before swap), beyond an eighth of memory unmapped, or when the file is removed (unlink, rename over it, last close after that); dirty `MAP_SHARED` pages written back by age (5 s, checked every second) and at once beyond a dirty limit (1/64 of memory, at least 4 MiB); `/proc/meminfo` `FileCached`, `Dirty`, `DirtyLimit` | done on every platform |
+| 39 Memory 7 | swap files on MOSFS (mapped to runs of device sectors at `swapon`, locked with `ETXTBSY` while on; holes refused) and up to 8 swap areas at once, each with a priority (`swapon -p`; the highest with room takes new pages, equal ones in turns); `swapon -a` turns on every swap partition, `swapoff` drains one area; `MOS_SWAP_LIST` and `/proc/swaps` | done on every platform |
 
 ## Definition-of-success checklist
 
@@ -70,7 +71,7 @@ documented limitations; **planned** = not implemented.
 
 ## Known limitations (selected)
 
-- Kernel: one swap device, no swap files, no swap priority; kernel stacks' virtual range is not recycled; KASLR has about
+- Kernel: swap files only on MOSFS; kernel stacks' virtual range is not recycled; KASLR has about
   nine bits of entropy (2 MiB slots in one GiB).
 - Security: Unix users/groups, file permissions and ACLs on MOSFS (no capabilities, no
   per-user quotas; ACLs are not supported on FAT/ext/NTFS); default passwords must be changed; SMEP/SMAP when the CPU has
