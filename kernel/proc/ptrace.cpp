@@ -179,7 +179,7 @@ static int access_memory(Process* t, mm::AddressSpace* as, uint64_t addr, void* 
         uint64_t fl = 0;
         uint64_t pa = mm::translate(as, addr, &fl);
         if (!pa && vma_fault(t, addr, false) > 0) pa = mm::translate(as, addr, &fl);
-        if (!pa || !(fl & mm::PTE_USER) || (fl & mm::PTE_SHARED)) return -MOS_EIO;
+        if (!pa || !(fl & mm::PTE_USER) || (fl & mm::PTE_SHARED) || (write && (fl & mm::PTE_PCACHE))) return -MOS_EIO;
         if (write) {
             uint64_t old = 0;
             if (!mm::unshare_page(as, addr, &old)) return -MOS_EIO;

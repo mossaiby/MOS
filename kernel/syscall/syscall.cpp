@@ -7,6 +7,7 @@
 #include "sched/sched.h"
 #include "fs/file.h"
 #include "fs/vfs.h"
+#include "fs/pcache.h"
 #include "arch/arch.h"
 #include "core/log.h"
 #include "core/time.h"
@@ -378,6 +379,7 @@ static int64_t sys_mmap(uint64_t addr, uint64_t len, uint64_t prot, uint64_t fla
             return -MOS_ENOMEM;
         }
         mm::unmap_user_range(p->as, va, len, true, p->live_threads > 1);
+        fs::pcache_prune();
     } else {
         uint64_t f = sched::lock();
         va = p->mmap_next;
@@ -393,6 +395,7 @@ static int64_t sys_mmap(uint64_t addr, uint64_t len, uint64_t prot, uint64_t fla
         proc::filemap_remove(p, va, len);
         proc::vma_remove(p, va, len);
         mm::unmap_user_range(p->as, va, len, true, p->live_threads > 1);
+        fs::pcache_prune();
         return err;
     }
     return (int64_t)va;
@@ -406,6 +409,7 @@ static int64_t sys_munmap(uint64_t addr, uint64_t len, uint64_t, uint64_t, uint6
     if (proc::vma_remove(p, addr, len) < 0) return -MOS_ENOMEM;
     // other CPUs may still cache the old entries: flush them before the frames are freed
     mm::unmap_user_range(p->as, addr, len, true, p->live_threads > 1);
+    fs::pcache_prune();
     return 0;
 }
 
@@ -439,6 +443,7 @@ static int64_t sys_madvise(uint64_t addr, uint64_t len, uint64_t advice, uint64_
     } else if (advice == MOS_MADV_DONTNEED) {
         proc::filemap_sync(p, addr, len); // a shared file mapping keeps its changes in the file
         mm::unmap_user_range(p->as, addr, len, true, p->live_threads > 1);
+        fs::pcache_prune();
     }
     return 0;
 }

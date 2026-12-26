@@ -276,11 +276,26 @@ reads: `meminfo`, `cpuinfo`, `uptime`, `version`, `mounts`, `stat`, and per proc
 
 ### File-backed mmap (`kernel/proc/filemap.cpp`)
 
-`MAP_PRIVATE` mappings are private copies. Writable `MAP_SHARED` mappings remember
-their file; `msync`, `munmap` and process exit write the pages the CPU marked dirty back
-to it. Limitations: two processes mapping the same file share data only through the
-file (at those points), a `fork` child gets a private copy of a shared mapping, and
-`read`/`pread` of the file can see older data until the next write-back.
+`MAP_PRIVATE` mappings are private copies, made from the file's current contents.
+Writable `MAP_SHARED` mappings remember their file; `msync`, `munmap`, `exec` and process
+exit write the pages the CPU marked dirty back to it (a `fork` child gets its own list
+and writes back what it changes).
+
+### Page cache for shared mappings (`kernel/fs/pcache.cpp`)
+
+`MAP_SHARED` file pages come from a page cache keyed by (volume, inode, page): every
+mapping of a page, in any process, maps the same frame, so stores are seen at once.
+Such entries carry `PTE_PCACHE` (x86 bit 11, AArch64 software bit 59): `fork` shares
+them as they are instead of copy-on-write, `mprotect` toggles them like shared pages,
+and unmapping drops one reference. `read` and `write` stay coherent with the cache:
+MOSFS and the FAT/ext/NTFS layer call `pcache_write` after a write (the cached pages
+take the new bytes), `pcache_read` after a read (cached pages, which may hold stores not
+yet written back, replace what the disk returned) and `pcache_truncate` (bytes past the
+new end become zeros). A fill reads the page with no lock held and is retried if the file
+was written or truncated meanwhile (a per-file generation count). Pages live only while
+mapped: `pcache_prune` drops pages no mapping holds after `munmap`, `madvise(DONTNEED)`,
+`exec` and exit; `/proc/meminfo` shows the cache as `FileShared`. `MAP_SHARED |
+MAP_ANONYMOUS` memory is marked the same way, so it is shared with `fork` children.
 
 ### Demand paging, mprotect and madvise (`kernel/proc/vma.cpp`)
 

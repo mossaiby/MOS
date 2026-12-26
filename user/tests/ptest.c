@@ -2094,6 +2094,115 @@ static void test_mmap_file(void) {
     unlink(path);
 }
 
+/* ---- memory 3: MAP_SHARED is coherent (one page cache frame per file page) */
+static int at_equals(int fd, off_t off, const char* want) {
+    char got[16] = {0};
+    size_t n = strlen(want);
+    return lseek(fd, off, SEEK_SET) == off && read(fd, got, n) == (ssize_t)n && !memcmp(got, want, n);
+}
+
+static void test_mmap_coherent(void) {
+    const char* path = "/tmp/ptest-coherent.dat";
+    unlink(path);
+    int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    char block[8192];
+    memset(block, 'a', sizeof block);
+    int ok = fd >= 0 && write(fd, block, sizeof block) == (ssize_t)sizeof block;
+    char* p = ok ? mmap(0, 8192, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
+    CHECK("coherent_setup", p != MAP_FAILED);
+    if (p == MAP_FAILED) {
+        if (fd >= 0) close(fd);
+        return;
+    }
+    /* stores show in read() before any msync, and write() shows in the mapping */
+    memcpy(p + 100, "STORE", 5);
+    CHECK("coherent_read_sees_store", at_equals(fd, 100, "STORE"));
+    lseek(fd, 200, SEEK_SET);
+    ok = write(fd, "WRITE", 5) == 5 && !memcmp(p + 200, "WRITE", 5);
+    CHECK("coherent_write_shows", ok);
+    /* two mappings of the file in one process are the same memory */
+    char* q = mmap(0, 8192, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    ok = q != MAP_FAILED && q != p && !memcmp(q + 100, "STORE", 5);
+    if (ok) {
+        q[300] = 'Q';
+        ok = p[300] == 'Q';
+    }
+    CHECK("coherent_two_mappings", ok);
+    if (q != MAP_FAILED) munmap(q, 8192);
+    /* a private mapping made later starts from the shared contents */
+    q = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+    ok = q != MAP_FAILED && q[300] == 'Q';
+    if (ok) {
+        q[300] = 'P';
+        ok = p[300] == 'Q';
+    }
+    CHECK("coherent_private_copy", ok);
+    if (q != MAP_FAILED) munmap(q, 4096);
+    /* parent and child see each other's stores while both run, through pages mapped before
+       the fork (page 0) and after it (page 1) */
+    p[0] = 'p';
+    int to_child[2], to_parent[2];
+    ok = pipe(to_child) == 0 && pipe(to_parent) == 0;
+    pid_t pid = ok ? fork() : -1;
+    if (pid == 0) {
+        char c;
+        memcpy(p + 10, "CHILD", 5);
+        memcpy(p + 4096 + 10, "KID", 3);
+        if (write(to_parent[1], "x", 1) != 1 || read(to_child[0], &c, 1) != 1) _exit(2);
+        _exit(memcmp(p + 20, "PARENT", 6) == 0 && memcmp(p + 4096 + 20, "MOM", 3) == 0 ? 0 : 1);
+    }
+    char c = 0;
+    ok = pid > 0 && read(to_parent[0], &c, 1) == 1;
+    ok = ok && !memcmp(p + 10, "CHILD", 5) && !memcmp(p + 4096 + 10, "KID", 3);
+    CHECK("coherent_fork_child_stores", ok);
+    memcpy(p + 20, "PARENT", 6);
+    memcpy(p + 4096 + 20, "MOM", 3);
+    if (pid > 0) {
+        if (write(to_child[1], "y", 1) != 1) kill(pid, SIGKILL);
+        int st = wait_status(pid);
+        CHECK("coherent_fork_parent_stores", WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    }
+    if (ok) {
+        close(to_child[0]), close(to_child[1]), close(to_parent[0]), close(to_parent[1]);
+    }
+    CHECK("coherent_child_written_back", at_equals(fd, 4096 + 10, "KID"));
+    /* truncating zeroes what lies past the new end in the mapping too */
+    ok = truncate(path, 4096) == 0 && truncate(path, 8192) == 0;
+    CHECK("coherent_truncate", ok && p[4096 + 10] == 0 && !memcmp(p + 10, "CHILD", 5));
+    munmap(p, 8192);
+    char mi[1024];
+    read_text("/proc/meminfo", mi, sizeof mi);
+    char* sh = strstr(mi, "FileShared:");
+    CHECK("coherent_cache_freed", sh && strtol(sh + 11, 0, 10) == 0);
+    CHECK("coherent_after_unmap", at_equals(fd, 100, "STORE") && at_equals(fd, 10, "CHILD"));
+    close(fd);
+    unlink(path);
+    /* MAP_SHARED | MAP_ANONYMOUS memory is shared with children */
+    volatile int* a = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    ok = a != MAP_FAILED;
+    if (ok) {
+        a[0] = 1;
+        pid = fork();
+        if (pid == 0) {
+            a[1] = a[0] + 41;
+            _exit(0);
+        }
+        int st = wait_status(pid);
+        ok = WIFEXITED(st) && a[1] == 42;
+        munmap((void*)a, 4096);
+    }
+    CHECK("shared_anonymous_fork", ok);
+    char maps[4096];
+    char* m = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (m != MAP_FAILED) m[0] = 1;
+    read_text("/proc/self/maps", maps, sizeof maps);
+    char want[32];
+    snprintf(want, sizeof want, "%012lx-", (unsigned long)m);
+    char* line = m != MAP_FAILED ? strstr(maps, want) : 0;
+    CHECK("shared_anonymous_maps", line && line[29] == 's');
+    if (m != MAP_FAILED) munmap(m, 4096);
+}
+
 /* ---- memory 2: demand paging, mprotect, madvise */
 static long vm_rss_kib(void) {
     char buf[1024];
@@ -2367,6 +2476,7 @@ int main(int argc, char** argv) {
     test_permissions();
     test_procfs();
     test_mmap_file();
+    test_mmap_coherent();
     test_fsync();
     test_unix_sockets();
     test_scm_rights();

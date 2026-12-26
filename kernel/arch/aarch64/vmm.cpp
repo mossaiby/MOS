@@ -32,6 +32,7 @@ constexpr uint64_t D_AP_EL0 = 1 << 6, D_AP_RO = 1 << 7;
 constexpr uint64_t D_SH_INNER = 3 << 8, D_AF = 1 << 10, D_NG = 1 << 11;
 constexpr uint64_t D_PXN = 1ull << 53, D_UXN = 1ull << 54;
 constexpr uint64_t D_SW_COW = 1ull << 55, D_SW_SHARED = 1ull << 56, D_SW_WRITE = 1ull << 57, D_SW_DIRTY = 1ull << 58;
+constexpr uint64_t D_SW_PCACHE = 1ull << 59; // ignored by the MMU without FEAT_HPDS2 (not enabled)
 constexpr uint64_t D_ADDR = 0x0000FFFFFFFFF000ull;
 constexpr uint64_t USER_END = 0x800000000000ull;
 
@@ -62,6 +63,7 @@ uint64_t to_hw(uint64_t pa, uint64_t fl, bool page) {
     }
     if (fl & PTE_COW) d |= D_SW_COW;
     if (fl & PTE_SHARED) d |= D_SW_SHARED;
+    if (fl & PTE_PCACHE) d |= D_SW_PCACHE;
     return d;
 }
 
@@ -84,6 +86,7 @@ uint64_t to_logical(uint64_t d, int level) {
     else if (a == D_ATTR_NC) e |= PTE_PWT;
     if (d & D_SW_COW) e |= PTE_COW;
     if (d & D_SW_SHARED) e |= PTE_SHARED;
+    if (d & D_SW_PCACHE) e |= PTE_PCACHE;
     return e;
 }
 
@@ -389,13 +392,14 @@ AddressSpace* clone_address_space(AddressSpace* src) {
                     uint64_t va = ((uint64_t)i0 << 39) | ((uint64_t)i1 << 30) | ((uint64_t)i2 << 21) | ((uint64_t)i3 << 12);
                     uint64_t pa = d & D_ADDR;
                     uint64_t cd = d;
-                    if (d & (D_SW_WRITE | D_SW_COW)) cd = (d & ~(D_SW_WRITE | D_SW_DIRTY)) | D_AP_RO | D_SW_COW;
+                    if (d & D_SW_PCACHE) cd = (d & D_SW_WRITE) ? (d & ~D_SW_DIRTY) | D_AP_RO : d; // shared, clean in the child
+                    else if (d & (D_SW_WRITE | D_SW_COW)) cd = (d & ~(D_SW_WRITE | D_SW_DIRTY)) | D_AP_RO | D_SW_COW;
                     uint64_t* cpte = walk(as->pml4_phys, va, true);
                     if (!cpte || !page_ref(pa)) {
                         destroy_address_space(as);
                         return nullptr;
                     }
-                    __atomic_store_n(&l3[i3], cd, __ATOMIC_RELAXED);  // TLB flushed by the caller
+                    if (!(d & D_SW_PCACHE)) __atomic_store_n(&l3[i3], cd, __ATOMIC_RELAXED); // TLB flushed by the caller
                     *cpte = cd;
                 }
             }
@@ -435,7 +439,7 @@ bool unshare_page(AddressSpace* as, uint64_t va, uint64_t* old_frame) {
     *old_frame = 0;
     kern::IrqLockGuard g(as->lock);
     uint64_t* pte = walk(as->pml4_phys, va, false);
-    if (!pte || !(*pte & D_VALID) || (*pte & D_SW_SHARED)) return false;
+    if (!pte || !(*pte & D_VALID) || (*pte & (D_SW_SHARED | D_SW_PCACHE))) return false;
     uint64_t d = *pte, pa = d & D_ADDR;
     if (page_owners(pa) <= 1) return true;
     uint64_t np = alloc_user_page();

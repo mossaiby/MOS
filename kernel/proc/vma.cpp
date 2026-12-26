@@ -7,6 +7,7 @@
 // no region shrank or changed meanwhile (vma_gen): a page never appears in a hole munmap made.
 #include "proc/process.h"
 #include "fs/file.h"
+#include "fs/pcache.h"
 #include "arch/arch.h"
 #include "mm/mm.h"
 #include "mos_common.h"
@@ -198,7 +199,23 @@ int vma_fault(Process* p, uint64_t addr, bool write) {
             fs::file_unref(v.file);
             return -1;
         }
-        uint64_t frame = mm::alloc_user_page(); // zeroed
+        uint64_t frame = 0;
+        uint64_t extra = 0;
+        if (v.shared) extra = mm::PTE_PCACHE; // one frame for every process that shares the mapping
+        if (v.file && v.shared && v.file->cache_dev) {
+            int r = fs::pcache_get(v.file, (v.off + (pg - v.va)) / mm::PAGE_SIZE, &frame);
+            fs::file_unref(v.file);
+            if (r == -MOS_ENOMEM) {
+                if (!oom_recover(p)) return -1;
+                continue;
+            }
+            if (r < 0) return -1;
+            if (!(v.flags & mm::PTE_NX)) arch::sync_icache((uint64_t)mm::phys_to_virt<uint8_t>(frame), mm::PAGE_SIZE);
+            v.file = nullptr; // filled
+        } else if (v.file && v.shared) {
+            extra = 0; // a file without a page cache: a copy per process, written back on sync
+        }
+        if (!frame) frame = mm::alloc_user_page(); // zeroed
         if (!frame) {
             fs::file_unref(v.file);
             if (!oom_recover(p)) return -1;
@@ -215,7 +232,7 @@ int vma_fault(Process* p, uint64_t addr, bool write) {
             if (r > 0 && !(v.flags & mm::PTE_NX)) arch::sync_icache((uint64_t)k, (size_t)r);
         }
         // a write fault dirties the page at once: no second fault to set the dirty state
-        uint64_t fl = v.flags | (write ? (uint64_t)mm::PTE_DIRTY : 0);
+        uint64_t fl = v.flags | extra | (write ? (uint64_t)mm::PTE_DIRTY : 0);
         int m = -2;
         {
             kern::IrqLockGuard g(p->vma_lock);
@@ -223,6 +240,7 @@ int vma_fault(Process* p, uint64_t addr, bool write) {
         }
         if (m == 1) return 1;
         mm::free_page(frame);
+        if (extra) fs::pcache_prune();             // the page may have no mapping left
         if (m == 0) return 1;                      // another thread filled it first
         if (m == -1 && !oom_recover(p)) return -1; // no memory for a page table
     }

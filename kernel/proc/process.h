@@ -83,12 +83,15 @@ struct Process {
     sched::WaitQueue exec_wq;    // the exec'ing thread waits here for the others to go
 };
 
-// MAP_SHARED file mappings (filemap.cpp). Pages are filled when mapped; dirty pages go back to
-// the file on msync, munmap, fork, exec and exit (not while another process reads the file).
+// MAP_SHARED file mappings (filemap.cpp). Their pages come from the page cache (fs/pcache.h),
+// one frame for every mapping and for read()/write(); dirty pages go back to the file on
+// msync, munmap, exec and exit.
 int filemap_add(Process* p, uint64_t va, uint64_t len, fs::File* f, uint64_t off); // takes a file ref
 int filemap_sync(Process* p, uint64_t va, uint64_t len);   // write back dirty pages in the range
 void filemap_remove(Process* p, uint64_t va, uint64_t len); // write back, then forget the range
 void filemap_release_all(Process* p);                       // exit / exec
+int filemap_copy(Process* child, Process* parent);          // fork (shared pages stay shared)
+void filemap_discard(Process* p);                           // forget without writing back
 
 // mmap regions (vma.cpp). Their pages are filled on first touch (demand paging): zeroed, or
 // read from the file. flags: mm::PTE_USER (readable: not PROT_NONE), mm::PTE_WRITE and mm::PTE_NX. maywrite: mprotect may add write

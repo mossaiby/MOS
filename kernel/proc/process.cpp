@@ -2,6 +2,7 @@
 #include "proc/elf.h"
 #include "fs/file.h"
 #include "fs/vfs.h"
+#include "fs/pcache.h"
 #include "drivers/console.h"
 #include "ipc/ipc.h"
 #include "arch/arch.h"
@@ -330,6 +331,7 @@ void on_thread_exit(sched::Thread* t) {
     p->as = mm::kernel_space(); // nothing of this process runs any more
     sched::unlock(f);
     mm::destroy_address_space(as);
+    fs::pcache_prune(); // pages only this process mapped
 
     f = sched::lock();
     p->zombie = true;
@@ -436,11 +438,12 @@ int fork(arch::InterruptFrame* frame) {
     uint64_t f = sched::lock();
     memcpy(c->sigact, p->sigact, sizeof c->sigact); // dispositions inherited, pending signals not
     sched::unlock(f);
-    // the copy-on-write split below loses dirty bits: write shared file pages back first
-    // (the child gets a private copy of them)
+    // shared file pages stay shared (PTE_PCACHE) and the child writes back what it changes;
+    // write the parent's changes back first, which also covers files without a page cache
+    // (the child gets a private copy of those)
     filemap_sync(p, 0, USER_THREAD_STACKS);
     // the regions first: a page a thread fills meanwhile is either copied or filled again
-    c->as = vma_copy(c, p) == 0 ? mm::clone_address_space(p->as) : nullptr;
+    c->as = vma_copy(c, p) == 0 && filemap_copy(c, p) == 0 ? mm::clone_address_space(p->as) : nullptr;
     sched::Thread* ct = nullptr;
     if (c->as) {
         // the parent's writable pages just became read-only: drop stale TLB entries
@@ -456,7 +459,9 @@ int fork(arch::InterruptFrame* frame) {
         for (int i = 0; i < MAX_FDS; i++)
             if (c->fds[i]) fs::file_unref(c->fds[i]);
         if (c->as) mm::destroy_address_space(c->as);
+        filemap_discard(c);
         vma_release_all(c);
+        fs::pcache_prune();
         free_process(c);
         return -MOS_ENOMEM;
     }
@@ -541,6 +546,7 @@ int exec(const char* path, const char* const* argv, const char* const* envp, arc
     mm::switch_space(as);
     trace_wait_access(p);
     mm::destroy_address_space(old);
+    fs::pcache_prune();
     const char* base = strrchr(path, '/');
     strlcpy(p->name, base ? base + 1 : path, sizeof p->name);
     p->image_end = info.image_end;
@@ -718,7 +724,7 @@ void maps_flush(MapsCtx* c) {
     else if (c->start >= USER_MMAP_BASE) what = "[mmap]";
     c->len += kern::ksnprintf(c->buf + c->len, c->cap - c->len, "%012lx-%012lx %c%c%c%c %6lu %s\n", c->start, c->end,
                         'r', c->flags & mm::PTE_WRITE ? 'w' : '-', c->flags & mm::PTE_NX ? '-' : 'x',
-                        c->flags & mm::PTE_SHARED ? 's' : c->flags & mm::PTE_COW ? 'c' : 'p',
+                        c->flags & (mm::PTE_SHARED | mm::PTE_PCACHE) ? 's' : c->flags & mm::PTE_COW ? 'c' : 'p',
                         (c->end - c->start) / mm::PAGE_SIZE, what);
     c->end = 0;
 }
@@ -776,7 +782,7 @@ int64_t maps_text(int pid, char** out) {
                 maps_region(c, c->next_vma++);
             }
             if (maps_region_of(c, va) >= 0) return; // printed with its region
-            uint64_t fl = pte & (mm::PTE_WRITE | mm::PTE_NX | mm::PTE_SHARED | mm::PTE_COW);
+            uint64_t fl = pte & (mm::PTE_WRITE | mm::PTE_NX | mm::PTE_SHARED | mm::PTE_PCACHE | mm::PTE_COW);
             if (c->end == va && c->flags == fl) {
                 c->end += mm::PAGE_SIZE;
                 return;

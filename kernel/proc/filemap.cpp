@@ -116,6 +116,30 @@ void filemap_remove(Process* p, uint64_t va, uint64_t len) {
     }
 }
 
+int filemap_copy(Process* c, Process* p) {
+    sched::MutexGuard g(p->filemap_lock);
+    FileMap** tail = &c->filemaps;
+    for (FileMap* m = p->filemaps; m; m = m->next) {
+        FileMap* d = (FileMap*)mm::kcalloc(1, sizeof(FileMap));
+        if (!d) return -MOS_ENOMEM; // the caller discards what was copied
+        *d = *m;
+        d->next = nullptr;
+        fs::file_ref(d->file);
+        *tail = d;
+        tail = &d->next;
+    }
+    return 0;
+}
+
+void filemap_discard(Process* p) {
+    sched::MutexGuard g(p->filemap_lock);
+    while (FileMap* m = p->filemaps) {
+        p->filemaps = m->next;
+        fs::file_unref(m->file);
+        mm::kfree(m);
+    }
+}
+
 void filemap_release_all(Process* p) {
     sched::MutexGuard g(p->filemap_lock);
     while (FileMap* m = p->filemaps) {

@@ -8,6 +8,7 @@
 // when the cache runs out of clean blocks, and every FLUSH_INTERVAL_MS by the "fsflush"
 // thread; consecutive blocks are merged into larger device writes.
 #include "fs/vfs.h"
+#include "fs/pcache.h"
 #include "fs/file.h"
 #include "drivers/block.h"
 #include "drivers/rtc.h"
@@ -269,7 +270,10 @@ static int64_t mf_read(File* f, void* buf, size_t n) {
     if (mf->dir) return -MOS_EISDIR;
     sched::MutexGuard g(mf->v->lock);
     int64_t r = mosfs_read(&mf->v->fs, mf->ino, f->offset, buf, n);
-    if (r > 0) f->offset += r;
+    if (r > 0) {
+        pcache_read(mf->v, mf->ino, f->offset, buf, (size_t)r); // stores into shared mappings
+        f->offset += r;
+    }
     return r;
 }
 
@@ -282,7 +286,10 @@ static int64_t mf_write(File* f, const void* buf, size_t n) {
         if (mosfs_read_inode(&mf->v->fs, mf->ino, &in) == 0) f->offset = in.size;
     }
     int64_t r = mosfs_write(&mf->v->fs, mf->ino, f->offset, buf, n);
-    if (r > 0) f->offset += r;
+    if (r > 0) {
+        pcache_write(mf->v, mf->ino, f->offset, buf, (size_t)r);
+        f->offset += r;
+    }
     return r;
 }
 
@@ -468,6 +475,7 @@ static int m_open(Mount* m, const char* rel, uint32_t flags, uint32_t mode, File
     if (!dir && (flags & MOS_O_DIRECTORY)) return -MOS_ENOTDIR;
     if (!dir && (flags & MOS_O_TRUNC) && acc != MOS_O_RDONLY) {
         if ((r = mosfs_truncate(&v->fs, ino, 0))) return r;
+        pcache_truncate(v, ino, 0);
     }
     auto* mf = (MFile*)mm::kcalloc(1, sizeof(MFile));
     if (!mf) return -MOS_ENOMEM;
@@ -483,6 +491,10 @@ static int m_open(Mount* m, const char* rel, uint32_t flags, uint32_t mode, File
         open_unref(v, ino);
         mm::kfree(mf);
         return -MOS_ENOMEM;
+    }
+    if (!dir) {
+        f->cache_dev = v;
+        f->cache_ino = ino;
     }
     *out = f;
     return 0;
@@ -556,7 +568,9 @@ static int m_truncate(Mount* m, const char* rel, uint64_t len) {
     int r = search(v, rel);
     if (!r) r = get(v, rel, &ino, &in);
     if (!r) r = may(v, in, MOS_W_OK);
-    return r ? r : mosfs_truncate(&v->fs, ino, len);
+    if (!r) r = mosfs_truncate(&v->fs, ino, len);
+    if (!r) pcache_truncate(v, ino, len);
+    return r;
 }
 
 static int m_chmod(Mount* m, const char* rel, uint32_t mode) {

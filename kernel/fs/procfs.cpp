@@ -5,6 +5,7 @@
 //   /proc/<pid>/status  maps          /proc/self = the caller's directory
 #include "fs/vfs.h"
 #include "fs/file.h"
+#include "fs/pcache.h"
 #include "proc/process.h"
 #include "mm/mm.h"
 #include "core/log.h"
@@ -106,6 +107,9 @@ int generate(Node n, int pid, Text** out) {
         o.printf("MemAvailable: %10lu kB\n", free > reserve ? free - reserve : 0);
         o.printf("KernelHeap:   %10lu kB\n", mm::heap_stats().used_bytes / 1024);
         o.printf("UserReserve:  %10lu kB\n", reserve);
+        pcache_stats pc;
+        pcache_info(&pc);
+        o.printf("FileShared:   %10lu kB\n", pc.pages * 4); // page cache of MAP_SHARED file mappings
         break;
     }
     case N_CPUINFO: {

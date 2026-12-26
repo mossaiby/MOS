@@ -29,6 +29,8 @@ struct File {
     uint64_t offset;
     uint32_t flags;       // MOS_O_*
     uint32_t type;        // MOS_FT_*
+    void* cache_dev;      // page cache identity of a regular file (fs/pcache.h); null: none
+    uint64_t cache_ino;
 };
 
 File* file_new(const FileOps* ops, void* priv, uint32_t flags, uint32_t type);

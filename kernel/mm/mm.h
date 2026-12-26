@@ -79,6 +79,8 @@ enum PageFlags : uint64_t {
     PTE_GLOBAL = 1ull << 8,
     PTE_COW = 1ull << 9,   // software: copy-on-write (read-only until the first write)
     PTE_SHARED = 1ull << 10, // software: frame not owned by this space (not copied or freed)
+    PTE_PCACHE = 1ull << 11, // software: a shared frame with one owner per mapping (page cache,
+                             // shared anonymous memory): shared by fork, never copy-on-write
     PTE_NX = 1ull << 63,
 };
 constexpr uint64_t PTE_ADDR_MASK = 0x000FFFFFFFFFF000ull;
@@ -109,7 +111,8 @@ void* map_mmio(uint64_t phys, uint64_t len);
 void* map_framebuffer(uint64_t phys, uint64_t len);
 uint64_t framebuffer_cache_bits();  // PTE cache bits for framebuffer mappings (also user ones)
 // Copy-on-write clone of a user address space (fork). Writable pages become read-only +
-// PTE_COW in both spaces and share their frame; PTE_SHARED mappings are not inherited.
+// PTE_COW in both spaces and share their frame; PTE_SHARED mappings are not inherited;
+// PTE_PCACHE pages are shared as they are (one more owner).
 // The caller must flush the source's TLB entries (its CPU and any CPU running its threads).
 AddressSpace* clone_address_space(AddressSpace* src);
 // Resolve a write fault on a PTE_COW page. Returns false if va is not a COW page.
@@ -142,7 +145,7 @@ void protect_user_range(AddressSpace* as, uint64_t va, uint64_t len, bool access
 inline uint64_t protect_entry(uint64_t e, bool access, bool write, bool exec) {
     if (access) e |= PTE_USER;
     else e &= ~PTE_USER, write = exec = false;
-    if (e & PTE_SHARED) e = write ? e | PTE_WRITE : e & ~PTE_WRITE;
+    if (e & (PTE_SHARED | PTE_PCACHE)) e = write ? e | PTE_WRITE : e & ~PTE_WRITE;
     else if (!(write && (e & PTE_WRITE))) e = (e & ~PTE_WRITE) | PTE_COW;
     return exec ? e & ~PTE_NX : e | PTE_NX;
 }

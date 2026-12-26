@@ -7,6 +7,7 @@
 // (like a umask=0 mount on other systems): the read-only attribute still removes write access.
 #include "fs/vfs.h"
 #include "fs/file.h"
+#include "fs/pcache.h"
 #include "drivers/block.h"
 #include "drivers/rtc.h"
 #include "sched/sched.h"
@@ -239,7 +240,10 @@ static int64_t xf_read(File* f, void* buf, size_t n) {
         return r;
     }
     int64_t r = v->fv.ops->read(v->fv.fs, xf->ino, f->offset, buf, n);
-    if (r > 0) f->offset += r;
+    if (r > 0) {
+        pcache_read(v, xf->ino, f->offset, buf, (size_t)r); // stores into shared mappings
+        f->offset += r;
+    }
     return r;
 }
 
@@ -257,6 +261,7 @@ static int64_t xf_write(File* f, const void* buf, size_t n) {
     }
     int64_t r = v->fv.ops->write(v->fv.fs, xf->ino, f->offset, buf, n);
     if (r > 0) {
+        pcache_write(v, xf->ino, f->offset, buf, (size_t)r);
         f->offset += r;
         v->dirty = true;
     }
@@ -376,6 +381,7 @@ static int x_open(Mount* m, const char* rel, uint32_t flags, uint32_t mode, File
     if (type != MOS_FT_DIR && (flags & MOS_O_DIRECTORY)) return -MOS_ENOTDIR;
     if (type == MOS_FT_FILE && (flags & MOS_O_TRUNC) && acc != MOS_O_RDONLY && st.size) {
         if ((r = v->fv.ops->truncate(v->fv.fs, ino, 0))) return r;
+        pcache_truncate(v, ino, 0);
         v->dirty = true;
     }
     auto* xf = (XFile*)mm::kcalloc(1, sizeof(XFile));
@@ -392,6 +398,10 @@ static int x_open(Mount* m, const char* rel, uint32_t flags, uint32_t mode, File
         open_unref(v, ino);
         mm::kfree(xf);
         return -MOS_ENOMEM;
+    }
+    if (type == MOS_FT_FILE) {
+        f->cache_dev = v;
+        f->cache_ino = ino;
     }
     *out = f;
     return 0;
@@ -476,7 +486,10 @@ static int x_truncate(Mount* m, const char* rel, uint64_t len) {
     if (!r) r = may(v, st, MOS_W_OK);
     if (!r && is_dir(st)) r = -MOS_EISDIR;
     if (!r) r = v->fv.ops->truncate(v->fv.fs, ino, len);
-    if (!r) v->dirty = true;
+    if (!r) {
+        pcache_truncate(v, ino, len);
+        v->dirty = true;
+    }
     return r;
 }
 

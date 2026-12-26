@@ -315,7 +315,7 @@ AddressSpace* clone_address_space(AddressSpace* src) {
                     uint64_t va = ((uint64_t)i4 << 39) | ((uint64_t)i3 << 30) | ((uint64_t)i2 << 21) | ((uint64_t)i1 << 12);
                     uint64_t pa = e & PTE_ADDR_MASK;
                     uint64_t ce = e;
-                    if (e & (PTE_WRITE | PTE_COW)) ce = (e & ~PTE_WRITE) | PTE_COW;
+                    if ((e & (PTE_WRITE | PTE_COW)) && !(e & PTE_PCACHE)) ce = (e & ~PTE_WRITE) | PTE_COW;
                     uint64_t* cpte = walk(as->pml4_phys, va, true, true);
                     if (!cpte || !page_ref(pa)) {
                         destroy_address_space(as);
@@ -360,7 +360,7 @@ bool unshare_page(AddressSpace* as, uint64_t va, uint64_t* old_frame) {
     *old_frame = 0;
     kern::IrqLockGuard g(as->lock);
     uint64_t* pte = walk(as->pml4_phys, va, false, false);
-    if (!pte || !(*pte & PTE_PRESENT) || !(*pte & PTE_USER) || (*pte & PTE_SHARED)) return false;
+    if (!pte || !(*pte & PTE_PRESENT) || !(*pte & PTE_USER) || (*pte & (PTE_SHARED | PTE_PCACHE))) return false;
     uint64_t e = *pte, pa = e & PTE_ADDR_MASK;
     if (page_owners(pa) <= 1) return true;
     uint64_t np = alloc_user_page();
