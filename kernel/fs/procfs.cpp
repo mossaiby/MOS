@@ -110,6 +110,7 @@ int generate(Node n, int pid, Text** out) {
         pcache_stats pc;
         pcache_info(&pc);
         o.printf("FileShared:   %10lu kB\n", pc.pages * 4); // page cache of MAP_SHARED file mappings
+        o.printf("FileCached:   %10lu kB\n", pc.unmapped * 4); // of it, pages kept after munmap
         uint64_t st, su;
         proc::swap_stats(&st, &su);
         o.printf("SwapTotal:    %10lu kB\n", st * 4);
@@ -117,6 +118,9 @@ int generate(Node n, int pid, Text** out) {
         proc::BackgroundStats bs;
         proc::background_stats(&bs);
         o.printf("WrittenBack:  %10lu kB\n", bs.written * 4); // MAP_SHARED pages kpaged wrote
+        o.printf("Dirty:        %10lu kB\n", bs.dirty * 4);
+        o.printf("DirtyLimit:   %10lu kB\n", bs.dirty_limit * 4);
+        o.printf("DirtyLimitHits: %8lu\n", bs.limit_passes); // passes that wrote everything at once
         break;
     }
     case N_CPUINFO: {

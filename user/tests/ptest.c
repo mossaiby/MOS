@@ -2404,6 +2404,8 @@ static int at_equals(int fd, off_t off, const char* want) {
     return lseek(fd, off, SEEK_SET) == off && read(fd, got, n) == (ssize_t)n && !memcmp(got, want, n);
 }
 
+static unsigned long meminfo_kb(const char* key);
+
 static void test_mmap_coherent(void) {
     const char* path = "/tmp/ptest-coherent.dat";
     unlink(path);
@@ -2473,13 +2475,20 @@ static void test_mmap_coherent(void) {
     ok = truncate(path, 4096) == 0 && truncate(path, 8192) == 0;
     CHECK("coherent_truncate", ok && p[4096 + 10] == 0 && !memcmp(p + 10, "CHILD", 5));
     munmap(p, 8192);
-    char mi[1024];
-    read_text("/proc/meminfo", mi, sizeof mi);
-    char* sh = strstr(mi, "FileShared:");
-    CHECK("coherent_cache_freed", sh && strtol(sh + 11, 0, 10) == 0);
+    /* the pages stay cached after munmap (clean: written back first) */
+    unsigned long shared = meminfo_kb("FileShared:");
+    CHECK("coherent_cache_kept", meminfo_kb("FileCached:") >= 8 && shared >= 8);
     CHECK("coherent_after_unmap", at_equals(fd, 100, "STORE") && at_equals(fd, 10, "CHILD"));
+    /* a write() while unmapped updates the kept page; mapping again finds it */
+    ok = lseek(fd, 400, SEEK_SET) == 400 && write(fd, "LATER", 5) == 5;
+    p = ok ? mmap(0, 8192, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
+    ok = p != MAP_FAILED && !memcmp(p + 10, "CHILD", 5) && !memcmp(p + 400, "LATER", 5) &&
+         meminfo_kb("FileShared:") == shared;
+    CHECK("coherent_cache_remap", ok);
+    if (p != MAP_FAILED) munmap(p, 8192);
     close(fd);
-    unlink(path);
+    unlink(path); /* the inode may be reused: its pages go */
+    CHECK("coherent_cache_forgotten", meminfo_kb("FileShared:") + 8 <= shared);
     /* MAP_SHARED | MAP_ANONYMOUS memory is shared with children */
     volatile int* a = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     ok = a != MAP_FAILED;
@@ -2859,10 +2868,15 @@ static void test_writeback(void) {
     int ok = fd >= 0 && write(fd, zero, sizeof zero) == (ssize_t)sizeof zero;
     char* m = ok ? mmap(0, 3 * 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
     ok = m != MAP_FAILED;
-    unsigned long before = meminfo_kb("WrittenBack:"), now = before;
+    unsigned long before = meminfo_kb("WrittenBack:"), now = before, young = 0;
     if (ok) {
         for (int i = 0; i < 3; i++) memcpy(m + i * 4096, "BACKGROUND", 10);
-        for (int t = 0; t < 40 && now < before + 12; t++) { /* up to 8 s */
+        usleep(2500000); /* pages are written once they have been dirty for 5 s */
+        young = meminfo_kb("WrittenBack:") - before;
+        unsigned long dirty = meminfo_kb("Dirty:");
+        printf("  writeback: after 2.5 s %lu kB written, %lu kB dirty\n", young, dirty);
+        CHECK("writeback_waits", young == 0 && dirty >= 12);
+        for (int t = 0; t < 50 && now < before + 12; t++) { /* up to 12.5 s in all */
             usleep(200000);
             now = meminfo_kb("WrittenBack:");
         }
@@ -2873,6 +2887,44 @@ static void test_writeback(void) {
     ok = ok && lseek(fd, 8192, SEEK_SET) == 8192 && read(fd, rd, 10) == 10;
     CHECK("writeback_contents", ok && !memcmp(rd, "BACKGROUND", 10));
     if (m != MAP_FAILED) munmap(m, 3 * 4096);
+    if (fd >= 0) close(fd);
+    unlink(path);
+    /* more dirty pages than the limit: written at once, before they are old enough */
+    unsigned long limit = meminfo_kb("DirtyLimit:"), len = (limit + 1024) * 1024;
+    if (limit > 16384) { /* the file would not fit on the test disk */
+        printf("  writeback_limit: skipped (%lu kB limit)\n", limit);
+        return;
+    }
+    fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    ok = fd >= 0 && limit > 0;
+    for (unsigned long o = 0; ok && o < len; o += sizeof zero) ok = write(fd, zero, sizeof zero) == (ssize_t)sizeof zero;
+    m = ok ? mmap(0, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
+    ok = m != MAP_FAILED;
+    CHECK("writeback_limit_setup", ok);
+    before = now = meminfo_kb("WrittenBack:");
+    unsigned long hits0 = meminfo_kb("DirtyLimitHits:"), hits = hits0;
+    if (ok) {
+        volatile unsigned char sum = 0;
+        for (unsigned long o = 0; o < len; o += 4096) sum += m[o]; /* map them first (clean) */
+        struct timespec t0, t1;
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+        for (unsigned long o = 0; o < len; o += 4096) m[o] = 1; /* then dirty them quickly */
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        printf("  writeback: %lu pages dirtied in %ld ms\n", len / 4096,
+               (long)((t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000));
+        for (int t = 0; t < 20 && hits == hits0; t++) { /* up to 4 s: before they age */
+            usleep(200000);
+            hits = meminfo_kb("DirtyLimitHits:");
+        }
+        for (int t = 0; t < 300 && now < before + limit; t++) { /* the pass may take a while */
+            usleep(200000);
+            now = meminfo_kb("WrittenBack:");
+        }
+    }
+    printf("  writeback: %lu kB dirty over a %lu kB limit, %lu limit passes, %lu kB written\n", len / 1024,
+           limit, hits - hits0, now - before);
+    CHECK("writeback_limit", ok && hits > hits0 && now >= before + limit);
+    if (m != MAP_FAILED) munmap(m, len);
     if (fd >= 0) close(fd);
     unlink(path);
 }

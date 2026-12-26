@@ -33,7 +33,7 @@ struct FsxVolume {
     bool dirty;      // written since the last sync
     bool down;       // unmounted at shutdown: every operation fails
     char prefix[32];
-    struct OpenIno { uint64_t ino; uint32_t count; };
+    struct OpenIno { uint64_t ino; uint32_t count; bool gone; }; // gone: lost a name while open
     OpenIno* open;
     int nopen, capopen;
 };
@@ -92,15 +92,23 @@ static bool open_ref(FsxVolume* v, uint64_t ino) {
         v->open = n;
         v->capopen = cap;
     }
-    v->open[v->nopen++] = {ino, 1};
+    v->open[v->nopen++] = {ino, 1, false};
     return true;
 }
 
 static bool open_unref(FsxVolume* v, uint64_t ino) {
     auto* o = open_find(v, ino);
     if (!o || --o->count) return false;
+    bool gone = o->gone;
     *o = v->open[--v->nopen];
+    if (gone) pcache_forget(v, ino); // the inode may be freed now and its number reused
     return true;
+}
+
+// ino lost a name: its page-cache pages must not outlive it (the number may be reused).
+static void forget_ino(FsxVolume* v, uint64_t ino) {
+    pcache_forget(v, ino);
+    if (auto* o = open_find(v, ino)) o->gone = true;
 }
 
 // ---- attributes
@@ -452,8 +460,12 @@ static int x_remove(Mount* m, const char* rel, int is_dir_wanted) {
     sched::MutexGuard g(v->lock);
     if (v->down) return -MOS_EIO;
     int r = remove_check(v, rel);
+    uint64_t ino = 0;
+    fsx_stat st;
+    if (!r && get(v, rel, &ino, &st)) ino = 0;
     if (!r) r = fsx_remove(&v->fv, rel, is_dir_wanted);
     if (!r) v->dirty = true;
+    if (!r && ino) forget_ino(v, ino);
     return r;
 }
 
@@ -469,9 +481,11 @@ static int x_rename(Mount* m, const char* a, const char* b) {
     fsx_stat parent, existing;
     uint64_t ino;
     if ((r = search(v, b)) || (r = parent_dir(v, b, &parent))) return r;
-    if (get(v, b, &ino, &existing) == 0 && (r = sticky_ok(v, parent, existing))) return r;
+    bool replaces = get(v, b, &ino, &existing) == 0;
+    if (replaces && (r = sticky_ok(v, parent, existing))) return r;
     r = fsx_rename(&v->fv, a, b);
     if (!r) v->dirty = true;
+    if (!r && replaces) forget_ino(v, ino); // the file that had name b
     return r;
 }
 

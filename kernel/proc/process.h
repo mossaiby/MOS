@@ -99,7 +99,9 @@ void filemap_remove(Process* p, uint64_t va, uint64_t len); // write back, then 
 void filemap_release_all(Process* p);                       // exit / exec
 int filemap_copy(Process* child, Process* parent);          // fork (shared pages stay shared)
 void filemap_discard(Process* p);                           // forget without writing back
-uint64_t filemap_writeback(Process* p); // kpaged: all of p's dirty pages; p's threads may run
+// kpaged: p's dirty pages changed at least expire_ms before now (0: all), the others counted in
+// *young; p's threads may run.
+uint64_t filemap_writeback(Process* p, uint64_t now, uint64_t expire_ms, uint64_t* young);
 extern uint64_t g_bg_written;           // pages filemap_writeback wrote
 
 // mmap regions (vma.cpp). Their pages are filled on first touch (demand paging): zeroed, or
@@ -138,6 +140,9 @@ struct BackgroundStats {
     uint64_t low, high;    // watermarks (pages)
     uint64_t pageouts;     // pages kpaged wrote to swap space
     uint64_t written;      // pages kpaged wrote back to files
+    uint64_t dirty;        // dirty MAP_SHARED pages not yet old enough (last pass)
+    uint64_t dirty_limit;  // beyond this many, kpaged writes them all at once
+    uint64_t limit_passes; // passes that did
 };
 void background_stats(BackgroundStats* out);
 int64_t swapctl(uint64_t op, uint64_t arg, uint64_t out); // SYS_SWAPCTL

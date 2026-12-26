@@ -63,9 +63,13 @@ DESCRIPTION
        mmap with MAP_ANONYMOUS (fd -1) gives zeroed memory. With a file
        it maps the file: MAP_PRIVATE sees a copy-on-write image,
        MAP_SHARED writes back to the file (at msync with MS_SYNC or
-       MS_ASYNC, munmap or exit, and every 3 seconds from the kernel
-       thread kpaged; WrittenBack in /proc/meminfo counts the pages it
-       wrote). prot is PROT_READ, PROT_WRITE,
+       MS_ASYNC, munmap or exit, and from the kernel thread kpaged once
+       a page has been dirty for 5 seconds, or at once when more pages
+       than the dirty limit wait; WrittenBack, Dirty, DirtyLimit and
+       DirtyLimitHits in /proc/meminfo show it). After munmap the pages
+       stay cached (FileCached) until memory runs short or the file is
+       removed.
+       prot is PROT_READ, PROT_WRITE,
        PROT_EXEC or PROT_NONE. MAP_FIXED places the mapping at addr.
        mmap returns MAP_FAILED on failure.
 

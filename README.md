@@ -94,8 +94,9 @@ This list is kept up to date as features land; limitations and plans are in
 - Memory: physical bitmap allocator using all RAM, 4-level paging, per-process address
   spaces, copy-on-write `fork`, demand paging (stacks and `mmap` memory, file pages read
   on first touch), file-backed `mmap` with `msync`, coherent `MAP_SHARED` (one page cache frame per file
-  page, shared by every mapping and kept in step with `read`/`write`; dirty pages written
-  back every 3 s), shared anonymous memory across `fork`, `mprotect`, `madvise`, swap
+  page, shared by every mapping and kept in step with `read`/`write`, and kept after
+  `munmap` until memory runs short; dirty pages written back once 5 s old, or at once past
+  a dirty-page limit), shared anonymous memory across `fork`, `mprotect`, `madvise`, swap
   space on a disk partition (pages written out ahead of need by a background thread
   below a low watermark, and under memory pressure before the out-of-memory killer
   acts; read back on touch; `swapon`, `swapoff`, `mkswap`), an out-of-memory killer.

@@ -140,8 +140,11 @@ bool oom_recover(Process* me) {
             wait_gone(dying);
             continue;
         }
-        // write pages to swap space first
+        // drop unmapped page-cache pages, then write pages to swap space
         uint64_t target = mm::user_reserve_pages() + 80, fr = mm::free_page_count();
+        if (fr < target && fs::pcache_shrink(target - fr) && mm::free_page_count() > mm::user_reserve_pages() + 16)
+            return true;
+        fr = mm::free_page_count();
         if (fr < target && swap_reclaim(target - fr) && mm::free_page_count() > mm::user_reserve_pages() + 16)
             return true;
         Process* victim = nullptr;

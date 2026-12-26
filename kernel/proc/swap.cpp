@@ -1,8 +1,10 @@
 // Swap space: anonymous user pages are written to a swap partition when memory runs out
 // (oom_recover tries this before it kills a process) and read back on their next touch.
 // kpaged, a kernel thread, also pages out ahead of need: while free memory is under a low
-// watermark it writes pages out until it reaches a high one. The same thread writes dirty
-// MAP_SHARED file pages back every few seconds.
+// watermark it frees pages until it reaches a high one, unmapped page-cache pages first and
+// then by writing pages out. The same thread writes dirty MAP_SHARED file pages back: once a
+// second it writes those changed at least DIRTY_EXPIRE_MS ago, and all of them when more
+// than dirty_limit() pages are dirty.
 //
 // The device is a raw block device (MBR type 0x82, or the GPT Linux swap type) whose first
 // page holds MOS_SWAP_MAGIC; slot s (1 .. n) is the page at byte offset s * 4096. Swapped-out
@@ -27,6 +29,8 @@
 #include "core/log.h"
 #include "arch/arch.h"
 #include "mm/mm.h"
+#include "fs/pcache.h"
+#include "core/time.h"
 #include "mos_common.h"
 
 namespace proc {
@@ -376,9 +380,18 @@ static uint64_t high_mark() {
     return low_mark() + (step < 256 ? 256 : step);
 }
 
-// Write every process's dirty shared file pages back. A process seen here cannot finish
-// exiting while g_reclaim is held (swap_barrier).
-static void writeback_all() {
+// Dirty shared file pages beyond this are written back at once: 1/64 of memory, at least 4 MiB.
+static uint64_t dirty_limit() {
+    uint64_t l = mm::total_pages() / 64;
+    return l < 1024 ? 1024 : l;
+}
+static uint64_t g_dirty;        // dirty shared pages left by the last write-back pass
+static uint64_t g_limit_passes; // passes that wrote everything because of dirty_limit
+
+// Write every process's dirty shared file pages back, those changed at least expire_ms ago
+// (0: all); *young counts the others. A process seen here cannot finish exiting while
+// g_reclaim is held (swap_barrier).
+static void writeback_all(uint64_t expire_ms, uint64_t* young) {
     sched::MutexGuard gm(g_reclaim);
     if (g_bg_stop) return;
     static int pids[MAX_PIDS]; // under g_reclaim
@@ -388,11 +401,12 @@ static void writeback_all() {
         Process* p = find_locked(pids[i]);
         bool any = p && !p->zombie && p->as != mm::kernel_space() && p->filemaps;
         sched::unlock(f);
-        if (any) filemap_writeback(p);
+        if (any) filemap_writeback(p, kern::uptime_ms(), expire_ms, young);
     }
 }
 
-constexpr uint64_t TICK_MS = 100, WRITEBACK_TICKS = 30; // write back every 3 s
+constexpr uint64_t TICK_MS = 100, WRITEBACK_TICKS = 10; // a write-back pass every second
+constexpr uint64_t DIRTY_EXPIRE_MS = 5000;
 
 static void kpaged(void*) {
     uint64_t ticks = 0;
@@ -400,16 +414,27 @@ static void kpaged(void*) {
     while (!g_bg_stop) {
         sched::sleep_ms(TICK_MS);
         ticks++;
-        if (backoff) backoff--;
-        else if (g_dev && !g_draining) {
-            uint64_t fr = mm::free_page_count(), lo = low_mark();
-            if (fr < lo) {
-                uint64_t got = swap_reclaim(high_mark() - fr);
-                g_bg_pageouts += got;
-                if (!got) backoff = 10; // nothing pageable now: look again in a second
-            }
+        uint64_t fr = mm::free_page_count(), lo = low_mark();
+        if (fr < lo) { // clean cached pages cost nothing to drop: before any page-out
+            fs::pcache_shrink(high_mark() - fr);
+            fr = mm::free_page_count();
         }
-        if (ticks % WRITEBACK_TICKS == 0) writeback_all();
+        if (backoff) backoff--;
+        else if (g_dev && !g_draining && fr < lo) {
+            uint64_t got = swap_reclaim(high_mark() - fr);
+            g_bg_pageouts += got;
+            if (!got) backoff = 10; // nothing pageable now: look again in a second
+        }
+        if (ticks % WRITEBACK_TICKS == 0) {
+            uint64_t young = 0;
+            writeback_all(DIRTY_EXPIRE_MS, &young);
+            if (young > dirty_limit()) { // too much unwritten: do not wait for it to age
+                g_limit_passes++;
+                young = 0;
+                writeback_all(0, &young);
+            }
+            g_dirty = young;
+        }
     }
 }
 
@@ -425,6 +450,9 @@ void background_stats(BackgroundStats* out) {
     out->high = high_mark();
     out->pageouts = g_bg_pageouts;
     out->written = g_bg_written;
+    out->dirty = g_dirty;
+    out->dirty_limit = dirty_limit();
+    out->limit_passes = g_limit_passes;
 }
 
 int64_t swapctl(uint64_t op, uint64_t arg, uint64_t out) {

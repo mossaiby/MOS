@@ -54,7 +54,7 @@ struct Volume {
     int dirty;
     uint64_t hits, misses, flushes, block_writes, device_writes, readaheads, readahead_blocks;
     // open inodes with their open counts: an open file keeps its inode after unlink
-    struct OpenIno { uint32_t ino, count; };
+    struct OpenIno { uint32_t ino, count; bool gone; }; // gone: lost a name while open
     OpenIno* open;
     int nopen, capopen;
 };
@@ -77,7 +77,7 @@ static bool open_ref(Volume* v, uint32_t ino) {
         v->open = n;
         v->capopen = cap;
     }
-    v->open[v->nopen++] = {ino, 1};
+    v->open[v->nopen++] = {ino, 1, false};
     return true;
 }
 
@@ -85,8 +85,16 @@ static bool open_ref(Volume* v, uint32_t ino) {
 static bool open_unref(Volume* v, uint32_t ino) {
     auto* o = open_find(v, ino);
     if (!o || --o->count) return false;
+    bool gone = o->gone;
     *o = v->open[--v->nopen];
+    if (gone) pcache_forget(v, ino); // the inode may be freed now and its number reused
     return true;
+}
+
+// ino lost a name: its page-cache pages must not outlive it (the number may be reused).
+static void forget_ino(Volume* v, uint32_t ino) {
+    pcache_forget(v, ino);
+    if (auto* o = open_find(v, ino)) o->gone = true;
 }
 
 static int vol_in_use(void* ctx, uint32_t ino) { return open_find((Volume*)ctx, ino) != nullptr; }
@@ -538,7 +546,12 @@ static int m_unlink(Mount* m, const char* rel) {
     Volume* v = vol(m);
     sched::MutexGuard g(v->lock);
     int r = remove_check(v, rel);
-    return r ? r : mosfs_unlink(&v->fs, rel);
+    uint32_t ino = 0;
+    mosfs_inode in;
+    if (!r && get(v, rel, &ino, &in)) ino = 0;
+    if (!r) r = mosfs_unlink(&v->fs, rel);
+    if (!r && ino) forget_ino(v, ino);
+    return r;
 }
 
 static int m_rmdir(Mount* m, const char* rel) {
@@ -556,8 +569,11 @@ static int m_rename(Mount* m, const char* a, const char* b) {
     mosfs_inode parent, existing;
     uint32_t ino;
     if ((r = search(v, b)) || (r = parent_dir(v, b, &parent))) return r;
-    if (get(v, b, &ino, &existing) == 0 && (r = sticky_ok(parent, existing))) return r;
-    return mosfs_rename(&v->fs, a, b);
+    bool replaces = get(v, b, &ino, &existing) == 0;
+    if (replaces && (r = sticky_ok(parent, existing))) return r;
+    r = mosfs_rename(&v->fs, a, b);
+    if (!r && replaces) forget_ino(v, ino); // the file that had name b
+    return r;
 }
 
 static int m_truncate(Mount* m, const char* rel, uint64_t len) {

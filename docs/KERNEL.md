@@ -300,9 +300,16 @@ MOSFS and the FAT/ext/NTFS layer call `pcache_write` after a write (the cached p
 take the new bytes), `pcache_read` after a read (cached pages, which may hold stores not
 yet written back, replace what the disk returned) and `pcache_truncate` (bytes past the
 new end become zeros). A fill reads the page with no lock held and is retried if the file
-was written or truncated meanwhile (a per-file generation count). Pages live only while
-mapped: `pcache_prune` drops pages no mapping holds after `munmap`, `madvise(DONTNEED)`,
-`exec` and exit; `/proc/meminfo` shows the cache as `FileShared`. `MAP_SHARED |
+was written or truncated meanwhile (a per-file generation count). A page no mapping
+holds any more is clean (`munmap`, `exec` and exit write it back first) and stays
+cached, so mapping the file again finds it. It goes when memory runs short
+(`pcache_shrink`, called by `kpaged` below its low watermark and by the OOM path before
+it writes anything to swap: a clock sweep over the hash buckets, a page used since the
+hand last passed getting another round), when more than an eighth of memory is cached
+unmapped (`pcache_prune`, after each unmap), and when its file loses a name or its last
+open goes after that (`pcache_forget`, from unlink and rename in MOSFS and the
+FAT/ext/NTFS layer), since the inode number may then be reused. `/proc/meminfo` shows
+the cache as `FileShared` and the unmapped part of it as `FileCached`. `MAP_SHARED |
 MAP_ANONYMOUS` memory is marked the same way, so it is shared with `fork` children.
 
 ### Demand paging, mprotect and madvise (`kernel/proc/vma.cpp`)
@@ -356,11 +363,17 @@ swapped pages. `SYS_SWAPCTL` turns swap on and off, formats a partition, reports
 (`/proc/meminfo`: `SwapTotal`, `SwapFree`) and writes out a process on request (for
 the tests).
 
-`kpaged`, a kernel thread started before `/bin/init`, wakes every 100 ms. With swap on
-and free memory under the low watermark (the user reserve plus 1/128 of memory, at
-least 256 pages) it calls `swap_reclaim` for enough pages to reach the high watermark
-(one more step); when nothing could be written out it waits a second. Every 3 s it also
-writes back every process's dirty `MAP_SHARED` pages (`filemap_writeback`): under
+`kpaged`, a kernel thread started before `/bin/init`, wakes every 100 ms. With free
+memory under the low watermark (the user reserve plus 1/128 of memory, at least 256
+pages) it first drops unmapped page-cache pages (`pcache_shrink`) and then, with swap
+on, calls `swap_reclaim` for enough pages to reach the high watermark (one more step);
+when nothing could be written out it waits a second. Once a second it also writes back
+dirty `MAP_SHARED` pages (`filemap_writeback`). A page's age starts when a pass first
+sees its dirty bit (kept in the page cache, `pcache_dirty_since`); pages dirty for 5 s
+are written, and when more pages than the dirty limit (1/64 of memory, at least 4 MiB)
+are still waiting, all of them are written in the same pass (`Dirty`, `DirtyLimit` and `DirtyLimitHits`
+in `/proc/meminfo`). Mappings of files without a page cache have no age and are
+written in every pass. The write-back runs under
 `g_reclaim`, so a process it found cannot finish exiting, and with a TLB shootdown
 after clearing the dirty bits, since the process may be running on another CPU.
 `background_stop` (at shutdown, under `g_reclaim`) ends both before the file systems
