@@ -101,6 +101,7 @@ struct Controller {
     uint32_t chunk;      // bytes per command (MDTS permitting)
     bool vwc;            // volatile write cache: FLUSH after writes
     bool irq;
+    bool msix;           // MSI-X vector 0 (INTMS/INTMC are not used then)
     sched::Mutex lock;   // one transfer (or admin command) at a time
     sched::Semaphore wake{0};
     uint8_t* rmw;        // CHUNK_MAX bytes for partial-block reads and writes
@@ -182,10 +183,10 @@ static int reap(Controller* c, Queue& q) {
 static void nvme_irq(void* ctx) {
     auto* c = (Controller*)ctx;
     // Shared INTx: only claim it when one of our queues has something new.
-    volatile Cqe* a = &c->io.cq[c->io.cq_head];
+    volatile Cqe* a = c->io.cq ? &c->io.cq[c->io.cq_head] : nullptr;
     volatile Cqe* b = c->admin.cq ? &c->admin.cq[c->admin.cq_head] : nullptr;
-    if ((a->status & 1) != c->io.phase && !(b && (b->status & 1) == c->admin.phase)) return;
-    wr32(c, R_INTMS, 1);      // mask vector 0 until the waiting thread has reaped the queue
+    if (!(a && (a->status & 1) == c->io.phase) && !(b && (b->status & 1) == c->admin.phase)) return;
+    if (!c->msix) wr32(c, R_INTMS, 1);   // mask vector 0 until the waiting thread has reaped the queue
     c->irqs++;
     c->wake.up_from_irq();
 }
@@ -201,14 +202,14 @@ static int wait_slot(Controller* c, Queue& q, Slot& s) {
         }
         c->wake.down_timeout(2);
         reap(c, q);
-        if (c->irq) wr32(c, R_INTMC, 1);
+        if (c->irq && !c->msix) wr32(c, R_INTMC, 1);
         if (!s.done && (waited += 2) > c->timeout_ms + 30000) {
             LOG("nvme", "nvme%d: command timed out", c->index);
             c->errors++;
             return -MOS_EIO;   // the slot stays busy: the device may still own its buffers
         }
     }
-    if (c->irq) wr32(c, R_INTMC, 1);
+    if (c->irq && !c->msix) wr32(c, R_INTMC, 1);
     if (s.status) {
         c->errors++;
         LOG("nvme", "nvme%d: command failed, status %03x", c->index, s.status);
@@ -440,7 +441,10 @@ static void probe(const pci::Device& pd) {
     wr32(c, R_AQA, (adepth - 1) << 16 | (adepth - 1));
     wr64(c, R_ASQ, c->admin.sq_phys);
     wr64(c, R_ACQ, c->admin.cq_phys);
-    wr32(c, R_INTMS, 0xFFFFFFFF);
+    // MSI-X before the controller is enabled: a completion queue is tied to its vector when it
+    // is created (QEMU's controller ignores the vector of a queue created while MSI-X was off).
+    c->msix = c->irq = pci::register_msix(pd, nvme_irq, c);
+    if (!c->msix) wr32(c, R_INTMS, 0xFFFFFFFF);
     wr32(c, R_CC, CC_IOSQES | CC_IOCQES | CC_EN);   // NVM command set, 4 KiB pages, round robin
     if (!wait_csts(c, CSTS_RDY | CSTS_CFS, CSTS_RDY)) {
         LOG("nvme", "nvme%d: controller did not become ready (csts %08x)", c->index, rd32(c, R_CSTS));
@@ -480,8 +484,10 @@ static void probe(const pci::Device& pd) {
         return;
     }
     g_ctrls[g_nctrls++] = c;
-    c->irq = pci::register_irq_msi(pd, nvme_irq, c);
-    if (c->irq) wr32(c, R_INTMC, 1);
+    if (!c->msix) {
+        c->irq = pci::register_irq_msi(pd, nvme_irq, c);   // MSI, else INTx
+        if (c->irq) wr32(c, R_INTMC, 1);
+    }
     LOG("nvme", "nvme%d: %02x:%02x.%u %04x:%04x '%s', NVMe %u.%u, %u namespace(s), queue depth %u, %u KiB per "
         "command%s%s", c->index, pd.bus, pd.slot, pd.func, pd.vendor, pd.device, model, vs >> 16, (vs >> 8) & 0xFF,
         nn, iodepth, c->chunk >> 10, c->vwc ? ", write cache" : "", c->irq ? "" : ", polling");

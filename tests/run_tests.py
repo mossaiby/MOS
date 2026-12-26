@@ -343,8 +343,9 @@ def run_qemu(image, smp, mem, timeout, log_path, extra, results, label, variant=
         ok = ok and "ehci0: EHCI" in log
     if variant == "ramdisk":
         ok = ok and "root file system on rd0" in log
-    if variant == "virtio":
+    if variant == "virtio":   # virtio-blk and virtio-net on MSI-X
         ok = ok and "[display] virtio-gpu, 1280x800, flushed, hardware cursor" in log
+        ok = ok and re.search(r"MSI-X functions [2-9]", log) is not None
     if variant is None:
         ok = ok and "[display] bochs, 1024x768" in log
     detail = "%.1fs" % dt

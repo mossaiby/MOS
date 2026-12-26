@@ -36,7 +36,7 @@ ways QEMU hides, so the bring-up added:
   - **Timer calibration:** uses the ACPI PM timer (FADT `PM_TMR_BLK`, also when the 8254 PIT is gated off). The PIT is the fallback. Both waits are bounded.
   - **x2APIC** is used whenever the CPU has it, or when the firmware already enabled it. The MADT x2APIC entries are parsed. The AP trampoline is position independent and runs from the page the loader provides.
   - **MMIO** always gets its own uncached mapping. MMIO inside or above RAM (for example 64-bit BARs) was previously reached through the cached direct map. The framebuffer is mapped write-combining (PAT entry 1).
-  - **PCI MSI** is used for AHCI and e1000. On ACPI machines, INTx routing lives in AML (`_PRT`), which MOS does not interpret.
+  - **PCI MSI-X** (NVMe, virtio) and **MSI** (AHCI, e1000) are preferred to INTx. On ACPI machines, INTx routing lives in AML (`_PRT`), which MOS does not interpret.
   - **AHCI:** BIOS/OS handoff.
   - **xHCI:**
     - One driver instance per controller.

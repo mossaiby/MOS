@@ -2,8 +2,9 @@
 // virtio-mmio version 2 transport (section 4.2, AArch64 device-tree machines), and split
 // virtqueues. Used by the virtio-blk and virtio-net drivers.
 //
-// Interrupts: PCI devices raise legacy INTx (MSI-X is left disabled; shared via
-// dev::pci::register_irq) and reading the ISR register acknowledges them. MMIO devices have
+// Interrupts: PCI devices use one MSI-X vector for every queue and configuration changes when
+// they have the capability (read_isr() then reports both causes), else legacy INTx shared via
+// dev::pci::register_irq, acknowledged by reading the ISR register. MMIO devices have
 // their own interrupt line; read_isr() reads and acknowledges InterruptStatus. Drivers also poll.
 #pragma once
 #include <stdint.h>
@@ -85,6 +86,8 @@ struct Handle {
     int irq;                                       // MMIO: interrupt number
 };
 
+using IrqHandler = void (*)(void* ctx);
+
 class Device {
 public:
     // Locate the transport registers, reset the device and acknowledge it.
@@ -94,6 +97,9 @@ public:
     uint64_t negotiate(uint64_t wanted);
     // Allocate and enable virtqueue `index` with at most `max_size` entries.
     bool setup_queue(uint16_t index, uint16_t max_size, Queue& q);
+    // Interrupt handler: MSI-X (PCI, all queues set up so far) or the INTx/MMIO line.
+    bool register_irq(IrqHandler fn, void* ctx);
+    bool msix() const { return m_msix; }
     void driver_ok();
     void fail();
     void reset();                                  // stop the device: no more DMA after it returns
@@ -121,6 +127,8 @@ private:
     volatile uint8_t* m_device = nullptr;
     volatile uint8_t* m_notify = nullptr;
     uint32_t m_notify_mult = 0;
+    uint64_t m_queue_mask = 0;                     // queues set up (MSI-X vectors to assign)
+    bool m_msix = false;
 };
 
 // PCI ids: transitional devices use 0x1000 + (type - 1) style ids, modern ones 0x1040 + type.
@@ -128,7 +136,6 @@ constexpr uint16_t VENDOR = 0x1AF4;
 constexpr uint16_t TYPE_NET = 1, TYPE_BLOCK = 2;
 // n-th device implementing type `type` (PCI functions first, then virtio-mmio windows).
 const Handle* find(uint16_t type, int n = 0);
-using IrqHandler = void (*)(void* ctx);
 bool register_irq(const Handle* h, IrqHandler fn, void* ctx);
 // "00:04.0 irq 11" or "mmio a003e00 irq 79", for log lines
 void describe(const Handle* h, char* buf, size_t len);

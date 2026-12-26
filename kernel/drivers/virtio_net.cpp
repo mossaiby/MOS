@@ -81,8 +81,9 @@ static void vnet_irq(void* ctx) {
     uint8_t isr = v->dev.read_isr();
     if (isr & 1) rx_poll(v);
     if ((isr & 2) && v->has_status) {
-        v->nif.up = v->dev.cfg16(6) & 1;
-        LOG("virtio-net", "%s: link %s", v->nif.name, v->nif.up ? "up" : "down");
+        bool up = v->dev.cfg16(6) & 1;
+        if (up != v->nif.up) LOG("virtio-net", "%s: link %s", v->nif.name, up ? "up" : "down");
+        v->nif.up = up;
     }
 }
 
@@ -115,7 +116,7 @@ static void probe(const dev::virtio::Handle* h) {
     v->nif.poll = vnet_poll;
     v->nif.priv = v;
     v->nif.up = v->has_status ? (v->dev.cfg16(6) & 1) : true;
-    dev::virtio::register_irq(h, vnet_irq, v);
+    v->dev.register_irq(vnet_irq, v);
     v->dev.driver_ok();
     v->rxq.kick();
     g_vnet[g_nvnet++] = v;

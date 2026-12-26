@@ -276,7 +276,7 @@ static void probe(const virtio::Handle* h) {
         d->free_mask |= 1u << i;
         d->free_slots.up();
     }
-    virtio::register_irq(h, blk_irq, d);
+    d->dev.register_irq(blk_irq, d);
     d->dev.driver_ok();
     kern::ksnprintf(d->bd.name, sizeof d->bd.name, "vd%c", 'a' + g_ndisks);
     d->bd.sectors = d->dev.cfg64(0); // capacity in 512-byte sectors

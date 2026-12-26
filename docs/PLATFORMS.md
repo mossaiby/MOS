@@ -69,11 +69,11 @@ table of `tests/run_tests.py`.
 | Boot | BIOS (stage1/2) and UEFI, one hybrid image | UEFI (`BOOTAA64.EFI` on the ESP), or the Linux `Image` loaded by QEMU or a bootloader | Pi firmware (`kernel8.img`) |
 | Test mode | image flag (`mkimage --flags 1`) | kernel command line `test` (`BOOT.CFG` under UEFI) | `CMDLINE.TXT` (`test`) |
 | SMP | ACPI MADT, INIT-SIPI | PSCI | spin table |
-| Interrupts | Local APIC, I/O APIC, MSI | GICv2, GICv2m MSI | BCM2836 per-core + BCM2835 |
+| Interrupts | Local APIC, I/O APIC, MSI, MSI-X | GICv2, GICv2m MSI and MSI-X | BCM2836 per-core + BCM2835 |
 | Timer, clock | APIC timer, CMOS RTC | generic timer, PL031 RTC | generic timer |
 | Console | 16550 UART, VGA/framebuffer | PL011 | mini UART |
 | Screen | VBE / GOP framebuffer | `ramfb` | VideoCore framebuffer (mailbox) |
-| PCI | PCI/PCIe (configuration ports), BIOS-assigned BARs, INTx and MSI | PCIe (ECAM root bus), BARs assigned by MOS, INTx (`interrupt-map`) and MSI | none on the board |
+| PCI | PCI/PCIe (configuration ports), BIOS-assigned BARs, INTx, MSI and MSI-X | PCIe (ECAM root bus), BARs assigned by MOS, INTx (`interrupt-map`), MSI and MSI-X | none on the board |
 | Keyboard, mouse | PS/2, USB HID (UHCI, xHCI), virtio-input | USB HID (UHCI, xHCI), virtio-input | USB HID (DWC2) |
 | Storage | IDE, AHCI, NVMe, virtio-blk, USB mass storage, RAM disk | AHCI, NVMe, PCI IDE (native mode), virtio-blk, USB mass storage, RAM disk | SD card (SDHCI), USB mass storage |
 | Network | e1000, e1000e, virtio-net; loopback | e1000, e1000e, virtio-net; loopback | loopback only (no NIC driver yet) |
@@ -162,7 +162,7 @@ built-in one. The firmware passes `cmdline.txt` (if present) as the kernel comma
 
 ## PCI on every platform
 
-`drivers/pci.cpp` (enumeration, capabilities, shared INTx lines, MSI programming) and every PCI
+`drivers/pci.cpp` (enumeration, capabilities, shared INTx lines, MSI and MSI-X programming) and every PCI
 driver are generic. Each architecture supplies the host bridge (`drivers/pci_host.h`), in
 `arch/<arch>/pci_host.cpp`:
 
@@ -172,7 +172,7 @@ driver are generic. Each architecture supplies the host bridge (`drivers/pci_hos
 | BARs | assigned by the firmware | sized and assigned by MOS from the `ranges` windows (I/O, 32- and 64-bit memory) |
 | Port I/O (`inb`/`outb`) | CPU I/O instructions | the bridge's I/O window, memory-mapped |
 | INTx | `irq_line` routed through the I/O APIC | the `interrupt-map` (swizzled by slot) to a GIC SPI |
-| MSI | Local APIC address `0xFEE00000`, vector in the data | GICv2m frame `MSI_SETSPI_NS`, SPI number in the data (edge-triggered) |
+| MSI, MSI-X | Local APIC address `0xFEE00000`, vector in the data | GICv2m frame `MSI_SETSPI_NS`, SPI number in the data (edge-triggered) |
 
 Driver register access goes through `arch::mmio_read32`/`mmio_write32`, which order device
 accesses against DMA memory (`dmb osh*` on ARM, compiler barriers on x86) as Linux's

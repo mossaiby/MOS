@@ -22,9 +22,12 @@ devices to device-independent layers:
 
 `dev::virtio::Device` finds the vendor capabilities (common, notify, ISR, device
 config), resets the device, negotiates features (`VIRTIO_F_VERSION_1` required) and
-sets up split virtqueues in physically contiguous memory. MSI-X stays disabled, so
-devices raise legacy INTx; the handler reads the ISR register (which acknowledges it),
-and several devices may share one line through `dev::pci::register_irq`.
+sets up split virtqueues in physically contiguous memory. `Device::register_irq` gives a PCI
+device one MSI-X vector for its configuration changes and every queue set up so far (the
+device must read the vector back); the device then no longer sets the ISR register, so
+`read_isr()` reports both causes. Without MSI-X the device raises legacy INTx, the handler
+reads the ISR register (which acknowledges it), and several devices may share one line
+through `dev::pci::register_irq`. virtio-mmio devices have their own interrupt line.
 
 - **virtio-blk** registers `vda`, `vdb`, ... Up to 8 requests in flight per disk
   (slots; queue of 256 descriptors, each slot may use `seg_max` + 2). Large
@@ -138,8 +141,12 @@ Otherwise the kernel console is redrawn in the new mode.
 ### Platform support for real machines
 
 See [HARDWARE.md](HARDWARE.md). Besides the drivers above: PCI **MSI** (`pci::register_msi`,
-one edge-triggered message to the boot CPU; AHCI and e1000 prefer it, INTx is the fallback,
-because INTx routing on ACPI machines needs the AML `_PRT` methods), PCI power state D0,
+one edge-triggered message to the boot CPU) and **MSI-X** (`pci::register_msix`: entry 0 of
+the vector table in a memory BAR, the other entries masked, MSI and INTx turned off), so that
+every source of the function shares one vector. `pci::register_irq_msi` tries MSI-X, then MSI,
+then INTx (AHCI, e1000 and NVMe use it; INTx routing on ACPI machines needs the AML `_PRT`
+methods). NVMe turns MSI-X on before it enables the controller, because a completion queue is
+bound to its vector when it is created. PCI power state D0,
 **x2APIC**, the **ACPI PM timer** for calibration, separate uncached mappings for all MMIO, a
 write-combining framebuffer (PAT), the AHCI BIOS/OS handoff, and an IDE probe only when a PCI
 IDE controller exists.

@@ -87,7 +87,7 @@ This list is kept up to date as features land; limitations and plans are in
 **Kernel**
 - Modular monolithic C++ kernel with an architecture layer (`kernel/arch/x86_64`,
   `kernel/arch/aarch64`).
-- SMP (tested with 4 CPUs): LAPIC/IOAPIC, x2APIC and MSI on x86; GICv2 with MSI on `virt`,
+- SMP (tested with 4 CPUs): LAPIC/IOAPIC, x2APIC, MSI and MSI-X on x86; GICv2 with MSI and MSI-X on `virt`,
   the BCM2836/BCM2835 interrupt controllers on the Pi.
 - Preemptive priority scheduler with per-CPU run queues, a lock per run queue and load
   balancing, kernel and user threads, futexes, mutexes, semaphores and condition variables.

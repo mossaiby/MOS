@@ -3,6 +3,7 @@
 #include "arch/arch.h"
 #include "core/log.h"
 #include "core/spinlock.h"
+#include "mm/mm.h"
 
 namespace dev::pci {
 
@@ -192,10 +193,57 @@ bool register_msi(const Device& d, IrqHandler h, void* ctx) {
     return true;
 }
 
+// ---- MSI-X: the vector table lives in a memory BAR. MOS uses one vector (table entry 0) per
+// device, so every interrupt source of the function (all NVMe queues, all virtqueues) shares
+// it; the other entries stay masked.
+static int g_msix_devices;
+
+int msix_vectors(const Device& d) {
+    uint8_t cap = find_capability(d, 0x11);
+    return cap ? (read16(d, cap + 2) & 0x7FF) + 1 : 0;
+}
+
+bool register_msix(const Device& d, IrqHandler h, void* ctx) {
+    uint8_t cap = find_capability(d, 0x11);
+    if (!cap) return false;
+    uint16_t ctl = read16(d, cap + 2);
+    uint32_t table = read32(d, (uint8_t)(cap + 4));
+    int bir = table & 7, entries = (ctl & 0x7FF) + 1;
+    if (bir > 5 || (d.bar[bir] & 1)) return false;   // must be a memory BAR
+    uint64_t base = bar_address(d, bir);
+    if (!base) return false;
+    auto* t = (volatile uint32_t*)mm::map_mmio(base + (table & ~7u), (uint64_t)entries * 16);
+    if (!t) return false;
+    int n;
+    {
+        kern::IrqLockGuard g(g_irq_lock);
+        if (g_msi_used >= arch::pci_msi_max()) return false;
+        n = g_msi_used++;
+    }
+    uint64_t addr;
+    uint32_t data;
+    if (!arch::pci_msi_alloc(n, h, ctx, &addr, &data)) return false;
+    uint8_t msi = find_capability(d, 0x05);
+    if (msi) write16(d, msi + 2, (uint16_t)(read16(d, msi + 2) & ~1u));   // MSI off
+    write16(d, cap + 2, (uint16_t)(ctl | 0xC000));          // enable, function masked
+    for (int i = 0; i < entries; i++) t[i * 4 + 3] = 1;     // mask every vector
+    t[0] = (uint32_t)addr;
+    t[1] = (uint32_t)(addr >> 32);
+    t[2] = data;
+    t[3] = 0;                                               // entry 0 unmasked
+    (void)t[3];
+    write16(d, cap + 2, (uint16_t)((ctl | 0x8000) & ~0x4000));   // enable, unmask the function
+    write16(d, 0x04, read16(d, 0x04) | (1u << 10));          // INTx disable
+    __atomic_add_fetch(&g_msix_devices, 1, __ATOMIC_RELAXED);
+    LOG("pci", "%02x:%02x.%u: MSI-X %#x (%d-entry table in BAR %d)", d.bus, d.slot, d.func, data, entries, bir);
+    return true;
+}
+
 bool register_irq_msi(const Device& d, IrqHandler h, void* ctx) {
-    return register_msi(d, h, ctx) || register_irq(d, h, ctx);
+    return register_msix(d, h, ctx) || register_msi(d, h, ctx) || register_irq(d, h, ctx);
 }
 
 int msi_count() { return g_msi_used; }
+int msix_count() { return g_msix_devices; }
 
 } // namespace dev::pci

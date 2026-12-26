@@ -266,7 +266,32 @@ bool Device::setup_queue(uint16_t index, uint16_t max_size, Queue& q) {
     wr<uint64_t>(m_common, C_QDRIVER, phys + 16u * n);
     wr<uint64_t>(m_common, C_QDEVICE, phys + used_off);
     wr<uint16_t>(m_common, C_QENABLE, 1);
+    if (index < 64) m_queue_mask |= 1ull << index;
     return true;
+}
+
+// PCI: MSI-X vector 0 for the configuration change and every queue set up so far, else INTx.
+// With MSI-X the device no longer sets the ISR register, so read_isr() reports both causes.
+bool Device::register_irq(IrqHandler fn, void* ctx) {
+#if MOS_VIRTIO_PCI
+    if (!mmio() && m_handle && m_handle->kind == Handle::PCI && pci::register_msix(*m_handle->pci, fn, ctx)) {
+        wr<uint16_t>(m_common, C_MSIX, 0);
+        bool ok = rd<uint16_t>(m_common, C_MSIX) == 0;
+        for (uint16_t i = 0; i < 64; i++) {
+            if (!(m_queue_mask & (1ull << i))) continue;
+            wr<uint16_t>(m_common, C_QSELECT, i);
+            wr<uint16_t>(m_common, C_QMSIX, 0);
+            ok = ok && rd<uint16_t>(m_common, C_QMSIX) == 0;
+        }
+        if (ok) {
+            m_msix = true;
+            return true;
+        }
+        LOG("virtio", "MSI-X vector refused by the device");
+        return false;
+    }
+#endif
+    return dev::virtio::register_irq(m_handle, fn, ctx);
 }
 
 void Device::driver_ok() { set_status(status() | ST_DRIVER_OK); }
@@ -277,6 +302,7 @@ void Device::reset() {
 
 void Device::fail() { set_status(status() | ST_FAILED); }
 uint8_t Device::read_isr() {
+    if (m_msix) return 3;   // queue and configuration: the vector does not say which
     if (!mmio()) return *m_isr;
     uint32_t st = rd<uint32_t>(m_mmio, M_INT_STATUS);
     if (st) wr<uint32_t>(m_mmio, M_INT_ACK, st);

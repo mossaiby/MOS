@@ -37,7 +37,11 @@ using IrqHandler = void (*)(void* ctx);
 bool register_irq(const Device& d, IrqHandler h, void* ctx);
 // Message-signalled interrupt (MSI capability) instead of INTx; false if the device has none.
 bool register_msi(const Device& d, IrqHandler h, void* ctx);
-bool register_irq_msi(const Device& d, IrqHandler h, void* ctx); // MSI, else INTx
-int msi_count();
+// MSI-X capability: one vector (table entry 0) for the whole function; false if none.
+bool register_msix(const Device& d, IrqHandler h, void* ctx);
+int msix_vectors(const Device& d);                                 // table size, 0 = no MSI-X
+bool register_irq_msi(const Device& d, IrqHandler h, void* ctx); // MSI-X, else MSI, else INTx
+int msi_count();    // message vectors in use (MSI and MSI-X)
+int msix_count();   // functions using MSI-X
 
 } // namespace dev::pci

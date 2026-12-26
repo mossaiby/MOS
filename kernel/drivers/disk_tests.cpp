@@ -20,6 +20,7 @@ bool ata_dma_stats(const char* name, uint64_t* zero_copy, uint64_t* bounced);
 uint64_t ahci_stats(int disk, uint64_t* irqs);
 bool ahci_dma_stats(int disk, uint64_t* zero_copy, uint64_t* bounced, uint64_t* queued, int* max_inflight,
                     int* slots);
+bool nvme_stats(int ctrl, uint64_t* commands, uint64_t* irqs, uint64_t* zero_copy, uint64_t* bounced);
 }
 
 // Four threads read different 256 KiB regions at once; each result must equal a single-
@@ -127,6 +128,18 @@ KTEST("late", platform_interrupts_and_timers) {
     bool msi_cap = ahci && dev::pci::find_capability(*ahci, 0x05);
     kern::kprintf("  MSI vectors %d (AHCI MSI capability %d)\n", dev::pci::msi_count(), msi_cap);
     if (msi_cap) KEXPECT(dev::pci::msi_count() > 0);
+    // MSI-X: an NVMe controller that has it (QEMU's has MSI-X only) completes its commands
+    // through interrupts on the MSI-X vector, not by polling.
+    const dev::pci::Device* nvme = dev::pci::find_class(0x01, 0x08, 0x02);
+    int nvme_msix = nvme ? dev::pci::msix_vectors(*nvme) : 0;
+    uint64_t cmds = 0, irqs = 0, zc = 0, bounced = 0;
+    bool have_nvme = dev::nvme_stats(0, &cmds, &irqs, &zc, &bounced);
+    kern::kprintf("  MSI-X functions %d (NVMe table %d entries, %lu commands, %lu interrupts)\n",
+                  dev::pci::msix_count(), nvme_msix, cmds, irqs);
+    if (nvme_msix && have_nvme) {
+        KEXPECT(dev::pci::msix_count() > 0);
+        KEXPECT(cmds > 0 && irqs > 0);
+    }
 #if defined(__x86_64__)
     uint32_t a, b, c, d;
     arch::cpuid(1, 0, a, b, c, d);

@@ -147,7 +147,7 @@ static void probe(const Handle* h) {
     if (!v->phys) return;
     v->ev = mm::phys_to_virt<Event>(v->phys);
     for (uint16_t i = 0; i < v->q.size() && i < mm::PAGE_SIZE / sizeof(Event); i++) post(v, i);
-    register_irq(h, vin_irq, v);
+    v->dev.register_irq(vin_irq, v);
     v->dev.driver_ok();
     v->q.kick();
     g_vin[g_nvin++] = v;
