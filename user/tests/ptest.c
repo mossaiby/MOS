@@ -1821,6 +1821,141 @@ static int hup_within(int fd, int ms) {
     return poll(&p, 1, ms) == 1 && (p.revents & POLLHUP);
 }
 
+/* recvmsg one message; *cr receives SCM_CREDENTIALS (pid -1 when there were none) */
+static ssize_t recv_cred(int s, char* buf, size_t n, struct ucred* cr, int* fd, size_t ctl_room, int* mflags) {
+    union { struct cmsghdr h; char b[256]; } ctl;
+    struct iovec iv = {buf, n};
+    struct msghdr m;
+    memset(&m, 0, sizeof m);
+    m.msg_iov = &iv;
+    m.msg_iovlen = 1;
+    m.msg_control = ctl.b;
+    m.msg_controllen = ctl_room;
+    cr->pid = -1;
+    if (fd) *fd = -1;
+    ssize_t r = recvmsg(s, &m, 0);
+    if (mflags) *mflags = m.msg_flags;
+    for (struct cmsghdr* c = CMSG_FIRSTHDR(&m); r >= 0 && c; c = CMSG_NXTHDR(&m, c)) {
+        if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_CREDENTIALS) memcpy(cr, CMSG_DATA(c), sizeof *cr);
+        if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_RIGHTS && fd) memcpy(fd, CMSG_DATA(c), sizeof(int));
+    }
+    return r;
+}
+
+/* sendmsg with an explicit SCM_CREDENTIALS record */
+static ssize_t send_cred(int s, const char* data, size_t n, const struct ucred* cr) {
+    union { struct cmsghdr h; char b[CMSG_SPACE(sizeof(struct ucred))]; } ctl;
+    struct iovec iv = {(void*)data, n};
+    struct msghdr m;
+    memset(&m, 0, sizeof m);
+    memset(&ctl, 0, sizeof ctl);
+    m.msg_iov = &iv;
+    m.msg_iovlen = 1;
+    m.msg_control = ctl.b;
+    m.msg_controllen = sizeof ctl.b;
+    struct cmsghdr* c = CMSG_FIRSTHDR(&m);
+    c->cmsg_level = SOL_SOCKET;
+    c->cmsg_type = SCM_CREDENTIALS;
+    c->cmsg_len = CMSG_LEN(sizeof *cr);
+    memcpy(CMSG_DATA(c), cr, sizeof *cr);
+    return sendmsg(s, &m, 0);
+}
+
+static void test_scm_credentials(void) {
+    int sv[2], one = 1, v = 0;
+    socklen_t vl = sizeof v;
+    char buf[32];
+    struct ucred cr;
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) < 0) { CHECK("scmcred_setup", 0); return; }
+    /* without SO_PASSCRED nothing is reported */
+    int ok = write(sv[0], "a", 1) == 1 && recv_cred(sv[1], buf, sizeof buf, &cr, 0, 256, 0) == 1 && cr.pid == -1;
+    CHECK("scmcred_off_by_default", ok);
+    ok = setsockopt(sv[1], SOL_SOCKET, SO_PASSCRED, &one, sizeof one) == 0 &&
+         getsockopt(sv[1], SOL_SOCKET, SO_PASSCRED, &v, &vl) == 0 && v == 1;
+    CHECK("scmcred_passcred_opt", ok);
+    /* a plain write carries the sender's pid, euid and egid */
+    ok = write(sv[0], "bc", 2) == 2 && recv_cred(sv[1], buf, sizeof buf, &cr, 0, 256, 0) == 2 &&
+         cr.pid == getpid() && cr.uid == geteuid() && cr.gid == getegid();
+    CHECK("scmcred_stream_default", ok);
+
+    /* bytes from a child and from us are not merged into one read */
+    pid_t pid = fork();
+    if (pid == 0) _exit(write(sv[0], "kid", 3) == 3 ? 0 : 1);
+    int st = wait_status(pid);
+    ok = WIFEXITED(st) && WEXITSTATUS(st) == 0 && write(sv[0], "me", 2) == 2;
+    ok = ok && recv_cred(sv[1], buf, sizeof buf, &cr, 0, 256, 0) == 3 && !memcmp(buf, "kid", 3) && cr.pid == pid;
+    ok = ok && recv_cred(sv[1], buf, sizeof buf, &cr, 0, 256, 0) == 2 && !memcmp(buf, "me", 2) && cr.pid == getpid();
+    CHECK("scmcred_stream_boundary", ok);
+
+    /* an explicit record naming our own ids is accepted; a foreign pid is refused unless root */
+    struct ucred mine = {getpid(), getuid(), getgid()};
+    ok = send_cred(sv[0], "x", 1, &mine) == 1 && recv_cred(sv[1], buf, sizeof buf, &cr, 0, 256, 0) == 1 &&
+         cr.pid == mine.pid && cr.uid == mine.uid && cr.gid == mine.gid;
+    CHECK("scmcred_explicit", ok);
+    if (geteuid() != 0) {
+        struct ucred other = {1, getuid(), getgid()};
+        CHECK("scmcred_forged_eperm", send_cred(sv[0], "y", 1, &other) == -1 && errno == EPERM);
+    } else {
+        struct ucred other = {1, 0, 0};
+        ok = send_cred(sv[0], "y", 1, &other) == 1 && recv_cred(sv[1], buf, sizeof buf, &cr, 0, 256, 0) == 1 &&
+             cr.pid == 1;
+        CHECK("scmcred_root_any", ok);
+        /* once it is no longer root, a child may not name pid 1 or uid 0 */
+        pid = fork();
+        if (pid == 0) {
+            struct ucred me = {getpid(), 1000, 1000}, pid1 = {1, 1000, 1000}, uid0 = {getpid(), 0, 1000};
+            if (setgid(1000) || setuid(1000)) _exit(2);
+            int r = send_cred(sv[0], "u", 1, &pid1) == -1 && errno == EPERM &&
+                    send_cred(sv[0], "v", 1, &uid0) == -1 && errno == EPERM && send_cred(sv[0], "w", 1, &me) == 1;
+            _exit(r ? 0 : 1);
+        }
+        st = wait_status(pid);
+        ok = WIFEXITED(st) && WEXITSTATUS(st) == 0 && recv_cred(sv[1], buf, sizeof buf, &cr, 0, 256, 0) == 1 &&
+             buf[0] == 'w' && cr.pid == pid && cr.uid == 1000 && cr.gid == 1000;
+        CHECK("scmcred_forged_eperm", ok);
+    }
+
+    /* together with SCM_RIGHTS, credentials first; too little room sets MSG_CTRUNC */
+    int pf[2], fd = -1, mf = 0;
+    ok = pipe(pf) == 0 && send_fds(sv[0], "f", 1, &pf[1], 1) == 1 &&
+         recv_cred(sv[1], buf, sizeof buf, &cr, &fd, 256, 0) == 1 && cr.pid == getpid() && fd >= 0 &&
+         write(fd, "!", 1) == 1 && read(pf[0], buf, 1) == 1 && buf[0] == '!';
+    if (fd >= 0) close(fd);
+    CHECK("scmcred_with_rights", ok);
+    ok = write(sv[0], "t", 1) == 1 && recv_cred(sv[1], buf, sizeof buf, &cr, 0, 8, &mf) == 1 &&
+         cr.pid == -1 && (mf & MSG_CTRUNC);
+    CHECK("scmcred_ctrunc", ok);
+    close(pf[0]);
+    close(pf[1]);
+    close(sv[0]);
+    close(sv[1]);
+
+    /* datagrams carry credentials each */
+    if (socketpair(AF_UNIX, SOCK_DGRAM, 0, sv) == 0) {
+        ok = setsockopt(sv[1], SOL_SOCKET, SO_PASSCRED, &one, sizeof one) == 0 && send(sv[0], "d", 1, 0) == 1 &&
+             recv_cred(sv[1], buf, sizeof buf, &cr, 0, 256, 0) == 1 && cr.pid == getpid() && cr.uid == geteuid();
+        CHECK("scmcred_dgram", ok);
+        close(sv[0]);
+        close(sv[1]);
+    }
+
+    /* an accepted socket inherits SO_PASSCRED from the listener */
+    struct sockaddr_un a;
+    socklen_t al = un_addr(&a, "p37-cred", 1);
+    int l = socket(AF_UNIX, SOCK_STREAM, 0), c = socket(AF_UNIX, SOCK_STREAM, 0), s = -1;
+    ok = l >= 0 && c >= 0 && setsockopt(l, SOL_SOCKET, SO_PASSCRED, &one, sizeof one) == 0 &&
+         bind(l, (struct sockaddr*)&a, al) == 0 && listen(l, 1) == 0 && connect(c, (struct sockaddr*)&a, al) == 0 &&
+         (s = accept(l, 0, 0)) >= 0;
+    v = 0;
+    vl = sizeof v;
+    ok = ok && getsockopt(s, SOL_SOCKET, SO_PASSCRED, &v, &vl) == 0 && v == 1 && write(c, "z", 1) == 1 &&
+         recv_cred(s, buf, sizeof buf, &cr, 0, 256, 0) == 1 && cr.pid == getpid();
+    CHECK("scmcred_accept_inherits", ok);
+    if (s >= 0) close(s);
+    if (c >= 0) close(c);
+    if (l >= 0) close(l);
+}
+
 static void test_peercred_gc(void) {
     int sv[2];
     struct ucred cr;
@@ -2716,6 +2851,80 @@ static void test_swap_pressure(void) {
     CHECK("swap_pressure_paged", sw.pageouts - out0 >= 1024);
 }
 
+/* kpaged writes dirty MAP_SHARED pages back by itself, without msync or munmap. */
+static void test_writeback(void) {
+    const char* path = "/tmp/ptest-wb.dat";
+    int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    static char zero[3 * 4096];
+    int ok = fd >= 0 && write(fd, zero, sizeof zero) == (ssize_t)sizeof zero;
+    char* m = ok ? mmap(0, 3 * 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
+    ok = m != MAP_FAILED;
+    unsigned long before = meminfo_kb("WrittenBack:"), now = before;
+    if (ok) {
+        for (int i = 0; i < 3; i++) memcpy(m + i * 4096, "BACKGROUND", 10);
+        for (int t = 0; t < 40 && now < before + 12; t++) { /* up to 8 s */
+            usleep(200000);
+            now = meminfo_kb("WrittenBack:");
+        }
+    }
+    printf("  writeback: %lu kB written back in the background\n", now - before);
+    CHECK("writeback_background", ok && now >= before + 12);
+    char rd[10] = {0};
+    ok = ok && lseek(fd, 8192, SEEK_SET) == 8192 && read(fd, rd, 10) == 10;
+    CHECK("writeback_contents", ok && !memcmp(rd, "BACKGROUND", 10));
+    if (m != MAP_FAILED) munmap(m, 3 * 4096);
+    if (fd >= 0) close(fd);
+    unlink(path);
+}
+
+/* Free memory under kpaged's low watermark: it pages out until the high one, before any
+ * allocation has to wait for it. */
+static void test_swap_background(void) {
+    mos_swapinfo sw;
+    mos_sysinfo si;
+    mos_get_sysinfo(&si);
+    /* room in swap for a few refills from the low to the high watermark */
+    if (mos_swapctl(MOS_SWAP_INFO, 0, &sw) || si.total_mem > (1ull << 30) || sw.total_pages < 2048 ||
+        sw.total_pages - sw.used_pages < 4 * (sw.high_pages - sw.low_pages)) {
+        printf("  swap_background: skipped\n");
+        return;
+    }
+    unsigned long bg0 = (unsigned long)sw.bg_pageouts;
+    unsigned long low = (unsigned long)sw.low_pages * 4096;
+    pid_t c = fork();
+    if (c == 0) {
+        enum { CHUNK = 1 << 20, MAXC = 1024 };
+        int n = 0;
+        mos_sysinfo now;
+        for (;;) { /* fill memory until it is under the low watermark or kpaged has started */
+            mos_swapinfo s1;
+            mos_swapctl(MOS_SWAP_INFO, 0, &s1);
+            mos_get_sysinfo(&now);
+            /* once kpaged pages out it keeps free memory above the low mark: filling on would
+               only fill swap space and end in the OOM killer */
+            if (now.free_mem < low || s1.bg_pageouts > bg0) break;
+            if (n == MAXC) _exit(10);
+            unsigned char* m = mmap(0, CHUNK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (m == MAP_FAILED) _exit(11);
+            for (int o = 0; o < CHUNK; o += 4096) m[o] = (unsigned char)(n + o / 4096);
+            n++;
+        }
+        for (int t = 0; t < 50; t++) { /* up to 5 s for kpaged */
+            mos_swapinfo s2;
+            mos_swapctl(MOS_SWAP_INFO, 0, &s2);
+            mos_get_sysinfo(&now);
+            if (s2.bg_pageouts > bg0 && now.free_mem >= low) _exit(0);
+            usleep(100000);
+        }
+        _exit(12);
+    }
+    int st = wait_status(c);
+    mos_swapctl(MOS_SWAP_INFO, 0, &sw);
+    printf("  swap_background: child status %x, %lu pages written out by kpaged (low %lu, high %lu)\n",
+           st, (unsigned long)sw.bg_pageouts - bg0, (unsigned long)sw.low_pages, (unsigned long)sw.high_pages);
+    CHECK("swap_background", WIFEXITED(st) && WEXITSTATUS(st) == 0);
+}
+
 static void test_oom(void) {
     mos_sysinfo si;
     mos_get_sysinfo(&si);
@@ -2800,11 +3009,14 @@ int main(int argc, char** argv) {
     test_ipv6_sockets();
     test_net3();
     test_peercred_gc();
+    test_scm_credentials();
     test_exec_threads();
     test_ptrace();
     test_memory2();
     test_swap();
     test_swap_pressure();
+    test_swap_background();
+    test_writeback();
     test_oom();
     printf("PTEST-DONE fail=%d\n", g_fail);
     return g_fail;

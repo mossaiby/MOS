@@ -17,14 +17,22 @@ DESCRIPTION
        system call that reads or writes it. fork shares swapped pages
        with the child.
 
+       The kernel thread kpaged also writes pages out ahead of need:
+       while free memory is under a low watermark (the user reserve
+       plus about 1/128 of memory, at least 1 MiB) it writes them out
+       until free memory reaches a high one (the same step higher), so
+       most allocations do not wait for the disk.
+
        A swap partition has MBR type 0x82 and the MOSSWAP1 signature in
        its first 4 KiB; each further 4 KiB holds one page. One device can
        be active.
 
        swapon Without an argument, print the active device with its size,
-              the pages in use and the number of pages written out and
-              read back in. -a turns on the first partition of type 0x82
-              (init runs it at boot; it is quiet if there is none).
+              the pages in use, the number of pages written out and read
+              back in, and of those written out the ones kpaged wrote
+              ahead of need (Ahead). -a turns on the first partition of
+              type 0x82 (init runs it at boot; it is quiet if there is
+              none).
               DEVICE (hd0p3 or /dev/hd0p3) turns on that partition.
 
        swapoff

@@ -96,9 +96,10 @@ static int swap_cmd(const char* n, int argc, char** argv) {
             printf("no swap space\n");
             return 0;
         }
-        printf("Device      Size(KiB)  Used(KiB)   Out    In\n");
-        printf("%-10s %10lu %10lu %5lu %5lu\n", sw.device, (unsigned long)sw.total_pages * 4,
-               (unsigned long)sw.used_pages * 4, (unsigned long)sw.pageouts, (unsigned long)sw.pageins);
+        printf("Device      Size(KiB)  Used(KiB)   Out    In Ahead\n");
+        printf("%-10s %10lu %10lu %5lu %5lu %5lu\n", sw.device, (unsigned long)sw.total_pages * 4,
+               (unsigned long)sw.used_pages * 4, (unsigned long)sw.pageouts, (unsigned long)sw.pageins,
+               (unsigned long)sw.bg_pageouts);
         return 0;
     } else {
         r = mos_swapctl(MOS_SWAP_ON, dev, 0);

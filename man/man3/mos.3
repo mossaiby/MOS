@@ -159,7 +159,10 @@ DESCRIPTION
               permissions become the file's mode bits. See setfacl(1).
        long mos_swapctl(int op, const void* arg, void* out);
               Swap space. MOS_SWAP_INFO fills the mos_swapinfo at out
-              {device, total_pages, used_pages, pageouts, pageins}.
+              {device, total_pages, used_pages, pageouts, pageins,
+              bg_pageouts, low_pages, high_pages}: bg_pageouts of the
+              pageouts were written ahead of need by kpaged, which pages
+              out while free memory is under low_pages, up to high_pages.
               Root only: MOS_SWAP_ON and MOS_SWAP_OFF (arg: a device
               name; NULL or "" for the first swap partition),
               MOS_SWAP_MKSWAP (arg: a device name), MOS_SWAP_PAGEOUT

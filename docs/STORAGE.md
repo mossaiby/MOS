@@ -144,6 +144,6 @@ plus all programs and checks it. Opening an image replays its journal, so
 - File data is not journaled (ordered mode): an interrupted overwrite of existing
   file contents can leave a mix of old and new data in that file.
 - A file that is unlinked while open loses its blocks immediately.
-- Permissions are Unix mode bits plus ACLs on MOSFS (not on FAT/ext/NTFS; `cp` does not
-  copy them); inode uid/gid are 16-bit.
+- Permissions are Unix mode bits plus ACLs on MOSFS (not on FAT/ext/NTFS; only `cp -p`
+  copies them); inode uid/gid are 16-bit.
 - No hard-link creation call; `rename` across mounts returns `EXDEV`.

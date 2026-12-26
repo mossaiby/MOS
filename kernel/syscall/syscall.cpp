@@ -644,6 +644,7 @@ static int64_t sys_umask(uint64_t mask, uint64_t, uint64_t, uint64_t, uint64_t, 
 }
 
 void system_halt(bool reboot, uint32_t code) {
+    proc::background_stop();         // kpaged writes nothing more
     fs::sync_all();                  // write-back cache and journal checkpoint
     fs::fsx_shutdown();
     dev::devices_shutdown();

@@ -356,6 +356,16 @@ swapped pages. `SYS_SWAPCTL` turns swap on and off, formats a partition, reports
 (`/proc/meminfo`: `SwapTotal`, `SwapFree`) and writes out a process on request (for
 the tests).
 
+`kpaged`, a kernel thread started before `/bin/init`, wakes every 100 ms. With swap on
+and free memory under the low watermark (the user reserve plus 1/128 of memory, at
+least 256 pages) it calls `swap_reclaim` for enough pages to reach the high watermark
+(one more step); when nothing could be written out it waits a second. Every 3 s it also
+writes back every process's dirty `MAP_SHARED` pages (`filemap_writeback`): under
+`g_reclaim`, so a process it found cannot finish exiting, and with a TLB shootdown
+after clearing the dirty bits, since the process may be running on another CPU.
+`background_stop` (at shutdown, under `g_reclaim`) ends both before the file systems
+are flushed.
+
 ### Power (`kernel/arch/x86_64/acpi.cpp`)
 
 `poweroff` (root or `wheel`) flushes the file systems and disks and enters S5 with the

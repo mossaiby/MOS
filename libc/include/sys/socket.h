@@ -46,18 +46,20 @@ struct sockaddr_storage {
 #define SO_SNDBUF MOS_SO_SNDBUF
 #define SO_RCVBUF MOS_SO_RCVBUF
 #define SO_KEEPALIVE MOS_SO_KEEPALIVE
+#define SO_PASSCRED MOS_SO_PASSCRED
 #define SO_PEERCRED MOS_SO_PEERCRED
 #define SO_RCVTIMEO MOS_SO_RCVTIMEO
 #define SO_SNDTIMEO MOS_SO_SNDTIMEO
 #define SO_ACCEPTCONN MOS_SO_ACCEPTCONN
 #define SO_DOMAIN MOS_SO_DOMAIN
-/* SO_PEERCRED */
+/* SO_PEERCRED, SCM_CREDENTIALS */
 struct ucred {
     pid_t pid;
     uid_t uid;
     gid_t gid;
 };
 #define SCM_RIGHTS MOS_SCM_RIGHTS
+#define SCM_CREDENTIALS MOS_SCM_CREDENTIALS
 
 struct msghdr {
     void* msg_name;

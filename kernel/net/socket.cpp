@@ -3,6 +3,7 @@
 #include "net/unix.h"
 #include "fs/file.h"
 #include "proc/process.h"
+#include "proc/cred.h"
 #include "syscall/syscall.h"
 #include "syscall/uaccess.h"
 #include "core/time.h"
@@ -460,11 +461,21 @@ static int64_t sys_recvfrom(uint64_t fd, uint64_t ubuf, uint64_t len, uint64_t f
     return n;
 }
 
-// ---- sendmsg / recvmsg: scatter-gather and (Unix sockets) SCM_RIGHTS descriptor passing
+// ---- sendmsg / recvmsg: scatter-gather and (Unix sockets) SCM_RIGHTS descriptor passing and
+// SCM_CREDENTIALS
 static constexpr size_t MSG_MAX = 65536;
 static constexpr size_t CTL_MAX = 4096;
 
 static size_t cmsg_align(size_t n) { return (n + 7) & ~(size_t)7; }
+
+// SCM_CREDENTIALS from the sender: its own pid, and one of its real, effective or saved user
+// and group ids; root may name any.
+static bool cred_allowed(const mos_ucred& c) {
+    const proc::Cred* me = proc::current_cred();
+    if (proc::is_root(me)) return true;
+    return c.pid == proc::current()->pid && (c.uid == me->uid || c.uid == me->euid || c.uid == me->suid) &&
+           (c.gid == me->gid || c.gid == me->egid || c.gid == me->sgid);
+}
 
 // Read the iovec array of m; *total is the byte count (capped at cap).
 static mos_iovec* read_iov(const mos_msghdr& m, size_t cap, size_t* total) {
@@ -498,16 +509,26 @@ static int64_t sys_sendmsg(uint64_t fd, uint64_t umsg, uint64_t flags, uint64_t,
     uint8_t* ctl = m.controllen ? (uint8_t*)mm::kmalloc(m.controllen) : nullptr;
     fs::File* files[MOS_SCM_MAX_FD];
     int nfiles = 0;
+    mos_ucred cred;
+    bool has_cred = false;
     int64_t res = 0;
     if (!tmp || (m.controllen && !ctl)) res = -MOS_ENOMEM;
     for (size_t i = 0, off = 0; !res && i < m.iovlen; off += iov[i].len, i++)
         if (copy_from_user(tmp + off, (const void*)iov[i].base, iov[i].len) < 0) res = -MOS_EFAULT;
     if (!res && ctl && copy_from_user(ctl, (const void*)m.control, m.controllen) < 0) res = -MOS_EFAULT;
-    // control records: only SOL_SOCKET/SCM_RIGHTS, only on Unix sockets
+    // control records: only SOL_SOCKET/SCM_RIGHTS and SCM_CREDENTIALS, only on Unix sockets
     for (size_t off = 0; !res && ctl && off + sizeof(mos_cmsghdr) <= m.controllen;) {
         mos_cmsghdr h;
         memcpy(&h, ctl + off, sizeof h);
         if (h.len < sizeof h || h.len > m.controllen - off) { res = -MOS_EINVAL; break; }
+        if (h.level == MOS_SOL_SOCKET && h.type == MOS_SCM_CREDENTIALS && u.f) {
+            if (h.len < sizeof h + sizeof cred) { res = -MOS_EINVAL; break; }
+            memcpy(&cred, ctl + off + sizeof h, sizeof cred);
+            if (!cred_allowed(cred)) { res = -MOS_EPERM; break; }
+            has_cred = true;
+            off += cmsg_align(h.len);
+            continue;
+        }
         if (h.level != MOS_SOL_SOCKET || h.type != MOS_SCM_RIGHTS || !u.f) { res = -MOS_EINVAL; break; }
         size_t n = (h.len - sizeof h) / sizeof(int);
         for (size_t k = 0; k < n && !res; k++) {
@@ -523,7 +544,8 @@ static int64_t sys_sendmsg(uint64_t fd, uint64_t umsg, uint64_t flags, uint64_t,
     if (res) {
         for (int i = 0; i < nfiles; i++) fs::file_unref(files[i]);
     } else if (u.f) {
-        res = unix_sendmsg(u.f, tmp, len, flags, m.name, m.namelen, files, nfiles); // takes the files
+        res = unix_sendmsg(u.f, tmp, len, flags, m.name, m.namelen, files, nfiles, // takes the files
+                           has_cred ? &cred : nullptr);
     } else {
         res = inet_send(r, tmp, len, flags, m.name);
     }
@@ -549,10 +571,11 @@ static int64_t sys_recvmsg(uint64_t fd, uint64_t umsg, uint64_t flags, uint64_t,
     uint64_t unamelen = m.name ? umsg + __builtin_offsetof(mos_msghdr, namelen) : 0;
     fs::File* files[MOS_SCM_MAX_FD];
     int nfiles = 0;
-    bool trunc = false;
+    bool trunc = false, has_cred = false;
+    mos_ucred cred;
     int64_t n;
     if (u.f) {
-        n = unix_recvmsg(u.f, tmp, len, flags, m.name, unamelen, files, &nfiles, &trunc);
+        n = unix_recvmsg(u.f, tmp, len, flags, m.name, unamelen, files, &nfiles, &trunc, &cred, &has_cred);
     } else {
         Addr src{};
         uint16_t sport = 0;
@@ -567,8 +590,21 @@ static int64_t sys_recvmsg(uint64_t fd, uint64_t umsg, uint64_t flags, uint64_t,
     mm::kfree(iov);
     int32_t mflags = trunc ? MOS_MSG_TRUNC : 0;
     uint64_t ctl_used = 0;
+    if (n >= 0 && has_cred) { // the sender's credentials come first
+        mos_cmsghdr h = {sizeof(mos_cmsghdr) + sizeof cred, MOS_SOL_SOCKET, MOS_SCM_CREDENTIALS};
+        if (m.controllen < h.len) {
+            mflags |= MOS_MSG_CTRUNC;
+        } else if (copy_to_user((void*)m.control, &h, sizeof h) < 0 ||
+                   copy_to_user((void*)(m.control + sizeof h), &cred, sizeof cred) < 0) {
+            n = -MOS_EFAULT;
+        } else {
+            ctl_used = cmsg_align(h.len);
+            if (ctl_used > m.controllen) ctl_used = m.controllen;
+        }
+    }
     if (n >= 0 && nfiles) { // install the received descriptors in the room the control buffer has
-        size_t room = m.controllen >= sizeof(mos_cmsghdr) ? (m.controllen - sizeof(mos_cmsghdr)) / sizeof(int) : 0;
+        size_t left = m.controllen - ctl_used;
+        size_t room = left >= sizeof(mos_cmsghdr) ? (left - sizeof(mos_cmsghdr)) / sizeof(int) : 0;
         int fds[MOS_SCM_MAX_FD];
         int k = 0;
         for (int i = 0; i < nfiles; i++) {
@@ -582,12 +618,13 @@ static int64_t sys_recvmsg(uint64_t fd, uint64_t umsg, uint64_t flags, uint64_t,
         }
         if (k) {
             mos_cmsghdr h = {sizeof(mos_cmsghdr) + k * sizeof(int), MOS_SOL_SOCKET, MOS_SCM_RIGHTS};
-            if (copy_to_user((void*)m.control, &h, sizeof h) < 0 ||
-                copy_to_user((void*)(m.control + sizeof h), fds, k * sizeof(int)) < 0) {
+            uint64_t at = m.control + ctl_used;
+            if (copy_to_user((void*)at, &h, sizeof h) < 0 ||
+                copy_to_user((void*)(at + sizeof h), fds, k * sizeof(int)) < 0) {
                 for (int i = 0; i < k; i++) proc::fd_close(proc::current(), fds[i]);
                 n = -MOS_EFAULT;
             }
-            ctl_used = cmsg_align(h.len);
+            ctl_used += cmsg_align(h.len);
             if (ctl_used > m.controllen) ctl_used = m.controllen;
         }
         nfiles = 0;
@@ -663,6 +700,10 @@ static int64_t sys_setsockopt(uint64_t fd, uint64_t level, uint64_t name, uint64
     }
     {
         UnixRef u((int)fd);
+        if (u.f && level == MOS_SOL_SOCKET && name == MOS_SO_PASSCRED) {
+            if (len < sizeof v) return -MOS_EINVAL;
+            return unix_setsockopt(u.f, (int)name, v);
+        }
         if (u.f) return option_ignored(level, name) && level == MOS_SOL_SOCKET ? 0 : -MOS_ENOPROTOOPT;
     }
     SockRef r((int)fd);

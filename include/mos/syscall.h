@@ -567,6 +567,9 @@ typedef struct {
     uint64_t used_pages;
     uint64_t pageouts;      /* pages written out since swapon */
     uint64_t pageins;       /* pages read back */
+    uint64_t bg_pageouts;   /* of pageouts, those kpaged wrote ahead of need */
+    uint64_t low_pages;     /* kpaged pages out while free memory is below this ... */
+    uint64_t high_pages;    /* ... until it reaches this */
 } mos_swapinfo;
 
 typedef struct {

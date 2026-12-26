@@ -105,6 +105,15 @@ DESCRIPTION
        MSG_CMSG_CLOEXEC they arrive close-on-exec; MSG_CTRUNC reports
        descriptors that did not fit.
 
+       Each AF_UNIX message also carries its sender's credentials: its
+       pid, effective uid and effective gid, or a struct ucred the
+       sender passed in an SCM_CREDENTIALS control message. That ucred
+       must name the sender's own pid and one of its real, effective or
+       saved ids (root may name any); otherwise sendmsg fails with
+       EPERM. When the receiver has set SO_PASSCRED, recvmsg returns
+       them as an SCM_CREDENTIALS control message ahead of any
+       SCM_RIGHTS. A stream read never returns bytes from two senders.
+
    Options
        setsockopt and getsockopt take an int value unless noted:
 
@@ -119,6 +128,9 @@ DESCRIPTION
                  the peer's pid and effective ids when it connected (for
                  socketpair, the creator's); ENOPROTOOPT on other
                  sockets.
+       SOL_SOCKET SO_PASSCRED
+                 AF_UNIX: 1 makes recvmsg report SCM_CREDENTIALS; an
+                 accepted socket inherits the listener's setting.
        IPPROTO_IPV6 IPV6_V6ONLY
                  AF_INET6: 1 refuses IPv4 peers; set before listen or
                  connect (EINVAL after).

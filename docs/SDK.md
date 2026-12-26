@@ -85,7 +85,7 @@ program in `/bin` or a `SYS_*` call has no page; the test suite runs it on every
 | unistd.h, fcntl.h, sys/stat.h, dirent.h | files, directories, pipes, cwd |
 | pthread.h, semaphore.h | threads, mutexes (recursive), condvars (timed), once, TLS keys, semaphores |
 | time.h | time (RTC), clock_gettime, nanosleep, gmtime/localtime, strftime |
-| sys/socket.h, sys/un.h, netinet/in.h, netinet/tcp.h, arpa/inet.h, netdb.h | BSD sockets (`AF_INET`, `AF_INET6`, `AF_UNIX`, `socketpair`, `getsockopt`/`setsockopt`, `SO_PEERCRED`), address conversion (IPv4 and IPv6 text forms), DNS, `getaddrinfo` |
+| sys/socket.h, sys/un.h, netinet/in.h, netinet/tcp.h, arpa/inet.h, netdb.h | BSD sockets (`AF_INET`, `AF_INET6`, `AF_UNIX`, `socketpair`, `getsockopt`/`setsockopt`, `SO_PEERCRED`, `SCM_CREDENTIALS`), address conversion (IPv4 and IPv6 text forms), DNS, `getaddrinfo` |
 | sys/epoll.h, sys/mman.h | `epoll_create1`/`epoll_ctl`/`epoll_wait`; `mmap` of files, `msync` |
 | unistd.h, sys/wait.h | fork, execve/execv/execvp/execvpe/execl/execlp/execle, pause, wait/waitpid with POSIX status macros |
 | signal.h | sigaction (SA_SIGINFO, SA_NODEFER, SA_RESETHAND), signal, kill, raise, sigprocmask, pthread_sigmask, sigpending, sigsuspend, sigset operations |

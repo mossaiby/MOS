@@ -1,5 +1,8 @@
 // Swap space: anonymous user pages are written to a swap partition when memory runs out
 // (oom_recover tries this before it kills a process) and read back on their next touch.
+// kpaged, a kernel thread, also pages out ahead of need: while free memory is under a low
+// watermark it writes pages out until it reaches a high one. The same thread writes dirty
+// MAP_SHARED file pages back every few seconds.
 //
 // The device is a raw block device (MBR type 0x82, or the GPT Linux swap type) whose first
 // page holds MOS_SWAP_MAGIC; slot s (1 .. n) is the page at byte offset s * 4096. Swapped-out
@@ -37,6 +40,8 @@ static uint64_t g_used, g_hint;
 static uint64_t g_pageouts, g_pageins;
 static volatile bool g_draining;    // swapoff: reclaim stops
 static int g_rr_pid;                // reclaim starts after this process
+static bool g_bg_stop;              // shutdown (set under g_reclaim): no more reclaim
+static uint64_t g_bg_pageouts;      // pages kpaged wrote out
 
 constexpr uint64_t SECTORS = mm::PAGE_SIZE / 512;
 constexpr uint64_t MAX_SLOTS = 1u << 20; // 4 GiB
@@ -222,7 +227,7 @@ static int snapshot_pids(int* pids) {
 uint64_t swap_reclaim(uint64_t want) {
     if (!g_dev || g_draining || !arch::irqs_enabled()) return 0;
     sched::MutexGuard gm(g_reclaim);
-    if (!g_dev || g_draining) return 0;
+    if (!g_dev || g_draining || g_bg_stop) return 0;
     static int pids[MAX_PIDS]; // under g_reclaim
     int n = snapshot_pids(pids);
     uint64_t freed = 0;
@@ -359,6 +364,69 @@ static int64_t mkswap(const char* name) {
     return r < 0 ? r : 0;
 }
 
+// ---- kpaged
+
+// Watermarks above the user reserve: about 1/128 of memory each (at least 1 MiB).
+static uint64_t low_mark() {
+    uint64_t step = mm::total_pages() / 128;
+    return mm::user_reserve_pages() + (step < 256 ? 256 : step);
+}
+static uint64_t high_mark() {
+    uint64_t step = mm::total_pages() / 128;
+    return low_mark() + (step < 256 ? 256 : step);
+}
+
+// Write every process's dirty shared file pages back. A process seen here cannot finish
+// exiting while g_reclaim is held (swap_barrier).
+static void writeback_all() {
+    sched::MutexGuard gm(g_reclaim);
+    if (g_bg_stop) return;
+    static int pids[MAX_PIDS]; // under g_reclaim
+    int n = snapshot_pids(pids);
+    for (int i = 0; i < n; i++) {
+        uint64_t f = sched::lock();
+        Process* p = find_locked(pids[i]);
+        bool any = p && !p->zombie && p->as != mm::kernel_space() && p->filemaps;
+        sched::unlock(f);
+        if (any) filemap_writeback(p);
+    }
+}
+
+constexpr uint64_t TICK_MS = 100, WRITEBACK_TICKS = 30; // write back every 3 s
+
+static void kpaged(void*) {
+    uint64_t ticks = 0;
+    int backoff = 0;
+    while (!g_bg_stop) {
+        sched::sleep_ms(TICK_MS);
+        ticks++;
+        if (backoff) backoff--;
+        else if (g_dev && !g_draining) {
+            uint64_t fr = mm::free_page_count(), lo = low_mark();
+            if (fr < lo) {
+                uint64_t got = swap_reclaim(high_mark() - fr);
+                g_bg_pageouts += got;
+                if (!got) backoff = 10; // nothing pageable now: look again in a second
+            }
+        }
+        if (ticks % WRITEBACK_TICKS == 0) writeback_all();
+    }
+}
+
+void background_start() { sched::start(sched::create_kernel_thread("kpaged", kpaged, nullptr)); }
+
+void background_stop() {
+    sched::MutexGuard gm(g_reclaim); // a page-out or write-back in progress finishes first
+    g_bg_stop = true;
+}
+
+void background_stats(BackgroundStats* out) {
+    out->low = low_mark();
+    out->high = high_mark();
+    out->pageouts = g_bg_pageouts;
+    out->written = g_bg_written;
+}
+
 int64_t swapctl(uint64_t op, uint64_t arg, uint64_t out) {
     if (op == MOS_SWAP_INFO) {
         mos_swapinfo info = {};
@@ -371,6 +439,11 @@ int64_t swapctl(uint64_t op, uint64_t arg, uint64_t out) {
             info.pageouts = g_pageouts;
             info.pageins = g_pageins;
         }
+        BackgroundStats bs;
+        background_stats(&bs);
+        info.bg_pageouts = bs.pageouts;
+        info.low_pages = bs.low;
+        info.high_pages = bs.high;
         return sys::copy_to_user((void*)out, &info, sizeof info);
     }
     if (!is_root(current_cred())) return -MOS_EPERM;

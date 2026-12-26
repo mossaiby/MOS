@@ -58,23 +58,52 @@ static int same_file(const char* a, const char* b) {
            sa.st_ctime == sb.st_ctime && sa.st_mode == sb.st_mode;
 }
 
-static int copy_file(const char* src, const char* dst) {
+/* cp -p: the owner (root only; others keep their own), the permission bits and an extended
+ * ACL (more than the three entries the mode already gives). The ACL comes last: setting it
+ * also sets the group bits from its MASK. */
+static int preserve(const char* src, const char* dst, const struct stat* st) {
+    int r = 0;
+    if (geteuid() == 0 && chown(dst, st->st_uid, st->st_gid)) r |= err(dst);
+    if (chmod(dst, st->st_mode & 07777)) r |= err(dst);
+    mos_acl_entry acl[MOS_ACL_MAX];
+    int n = mos_acl_get(src, acl, MOS_ACL_MAX);
+    if (n > 3 && mos_acl_set(dst, acl, n)) {
+        fprintf(stderr, "%s: %s: cannot keep the ACL: %s\n", g_prog, dst, strerror(errno));
+        r = 1;
+    }
+    return r;
+}
+
+static int copy_file(const char* src, const char* dst, int keep) {
     if (same_file(src, dst)) {
         fprintf(stderr, "%s: %s and %s are the same file\n", g_prog, src, dst);
         return 1;
     }
+    struct stat st;
     int in = open(src, O_RDONLY);
     if (in < 0) return err(src);
-    int out = open(dst, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fstat(in, &st)) { close(in); return err(src); }
+    /* a new file gets the source's permission bits less the umask, as POSIX asks */
+    int out = open(dst, O_WRONLY | O_CREAT | O_TRUNC, st.st_mode & 0777);
     if (out < 0) { close(in); return err(dst); }
     int r = copy_fd(in, out) ? err(dst) : 0;
     close(in);
     close(out);
+    if (!r && keep) r = preserve(src, dst, &st);
     return r;
 }
 
 static int cp_mv(int argc, char** argv, int move) {
-    if (argc < 3) { fprintf(stderr, "usage: %s SRC... DEST\n", g_prog); return 2; }
+    int keep = 0;
+    if (!move && argc > 1 && !strcmp(argv[1], "-p")) {
+        keep = 1;
+        argv++;
+        argc--;
+    }
+    if (argc < 3) {
+        fprintf(stderr, move ? "usage: %s SRC... DEST\n" : "usage: %s [-p] SRC... DEST\n", g_prog);
+        return 2;
+    }
     const char* dest = argv[argc - 1];
     int dest_dir = is_dir(dest);
     if (argc > 3 && !dest_dir) { fprintf(stderr, "%s: %s is not a directory\n", g_prog, dest); return 1; }
@@ -87,7 +116,7 @@ static int cp_mv(int argc, char** argv, int move) {
             if (rename(argv[i], target)) r |= err(argv[i]);
         } else {
             if (is_dir(argv[i])) { fprintf(stderr, "cp: %s is a directory\n", argv[i]); r = 1; continue; }
-            r |= copy_file(argv[i], target);
+            r |= copy_file(argv[i], target, keep);
         }
     }
     return r;

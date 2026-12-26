@@ -5,7 +5,7 @@ NAME
 
 SYNOPSIS
        cat [FILE...]
-       cp SRC... DEST
+       cp [-p] SRC... DEST
        mv SRC... DEST
        rm [-r] [-f] FILE...
        mkdir [-p] DIR...
@@ -31,8 +31,13 @@ DESCRIPTION
        cat    Copy each FILE, or standard input, to standard output.
 
        cp     Copy SRC to DEST, or several SRCs into the directory DEST.
-              New files get mode 0644. Directories are not copied, and a
-              file is never copied onto itself.
+              A new file gets the permission bits of SRC less the umask.
+              -p also keeps the permission bits exactly, the owner and
+              group (when run by root) and an access control list (see
+              getfacl); a destination whose file system has no ACLs is
+              reported and makes the exit status 1. Times are not kept.
+              Directories are not copied, and a file is never copied onto
+              itself.
 
        mv     Rename SRC to DEST, or move several SRCs into the directory
               DEST.

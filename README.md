@@ -94,10 +94,11 @@ This list is kept up to date as features land; limitations and plans are in
 - Memory: physical bitmap allocator using all RAM, 4-level paging, per-process address
   spaces, copy-on-write `fork`, demand paging (stacks and `mmap` memory, file pages read
   on first touch), file-backed `mmap` with `msync`, coherent `MAP_SHARED` (one page cache frame per file
-  page, shared by every mapping and kept in step with `read`/`write`), shared anonymous
-  memory across `fork`, `mprotect`, `madvise`, swap space on a disk partition (pages
-  written out under memory pressure before the out-of-memory killer acts, read back on
-  touch; `swapon`, `swapoff`, `mkswap`), an out-of-memory killer.
+  page, shared by every mapping and kept in step with `read`/`write`; dirty pages written
+  back every 3 s), shared anonymous memory across `fork`, `mprotect`, `madvise`, swap
+  space on a disk partition (pages written out ahead of need by a background thread
+  below a low watermark, and under memory pressure before the out-of-memory killer
+  acts; read back on touch; `swapon`, `swapoff`, `mkswap`), an out-of-memory killer.
 - Hardening: SMEP/SMAP on x86, PAN on AArch64, ASLR for stacks, mappings and the program
   image (programs are static position-independent executables, relocated by the kernel's
   loader), KASLR (the kernel moves to a random address at every boot), validated user
@@ -110,7 +111,7 @@ This list is kept up to date as features land; limitations and plans are in
   permissions with setuid/setgid and the sticky bit; `useradd`, `userdel`, `groupadd`,
   `groupdel`, `passwd`, `su`.
 - Access control lists on MOSFS (named users and groups, a mask; `getfacl`, `setfacl`,
-  `+` in `ls -l`) and lock-out after repeated failed logins (`/etc/faillock.conf`,
+  `+` in `ls -l`, kept by `cp -p`) and lock-out after repeated failed logins (`/etc/faillock.conf`,
   `faillock`) for the console, graphical login, `su` and `passwd`.
 - ACPI power-off, reboot and power button on x86.
 
@@ -133,7 +134,8 @@ This list is kept up to date as features land; limitations and plans are in
   out-of-order reception, window scaling, selective acknowledgements with loss recovery,
   timestamps with PAWS, non-blocking `connect`), DHCP, DNS (A and AAAA).
 - BSD sockets for IPv4, IPv6 (dual stack) and Unix domain sockets, `sendmsg`/`recvmsg`
-  with descriptor passing (`SCM_RIGHTS`), socket options including `SO_PEERCRED`.
+  with descriptor passing (`SCM_RIGHTS`) and sender credentials (`SCM_CREDENTIALS`,
+  `SO_PASSCRED`), socket options including `SO_PEERCRED`.
 - Utilities: `ifconfig`, `ping`, `ping6`, `nslookup`, `nc`, `udpsend`.
 
 **Input and USB**

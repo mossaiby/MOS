@@ -75,6 +75,7 @@ typedef struct {
 
 #define MOS_SOL_SOCKET 1
 #define MOS_SCM_RIGHTS 1     /* data: int descriptors (AF_UNIX) */
+#define MOS_SCM_CREDENTIALS 2 /* data: mos_ucred (AF_UNIX); sent: the sender's own ids */
 #define MOS_SCM_MAX_FD 16    /* descriptors per message */
 
 /* SYS_SETSOCKOPT / SYS_GETSOCKOPT: levels and options (Linux numbers) */
@@ -86,6 +87,7 @@ typedef struct {
 #define MOS_SO_SNDBUF 7      /* accepted (fixed sizes) */
 #define MOS_SO_RCVBUF 8
 #define MOS_SO_KEEPALIVE 9   /* accepted, no keepalive probes */
+#define MOS_SO_PASSCRED 16   /* AF_UNIX: 1 = recvmsg reports SCM_CREDENTIALS */
 #define MOS_SO_PEERCRED 17   /* get, AF_UNIX: mos_ucred of the peer when it connected */
 #define MOS_SO_RCVTIMEO 20   /* accepted, not applied (see mos_recvfrom_timeout) */
 #define MOS_SO_SNDTIMEO 21

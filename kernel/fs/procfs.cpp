@@ -114,6 +114,9 @@ int generate(Node n, int pid, Text** out) {
         proc::swap_stats(&st, &su);
         o.printf("SwapTotal:    %10lu kB\n", st * 4);
         o.printf("SwapFree:     %10lu kB\n", (st - su) * 4);
+        proc::BackgroundStats bs;
+        proc::background_stats(&bs);
+        o.printf("WrittenBack:  %10lu kB\n", bs.written * 4); // MAP_SHARED pages kpaged wrote
         break;
     }
     case N_CPUINFO: {

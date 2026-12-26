@@ -22,6 +22,11 @@
 // SO_PEERCRED: each end of a connection records the credentials (pid, euid, egid) of the
 // other end when it connected: the listener's from listen(), the connector's from connect(),
 // the creator's for both ends of a socketpair.
+//
+// SCM_CREDENTIALS: every message carries the credentials of its sender (pid, euid, egid, or
+// the ones it named in an SCM_CREDENTIALS record, which sendmsg checked). A datagram holds
+// them; a stream queues a mark (UCredMark) at the offset where they change, and a read does
+// not cross a mark. recvmsg reports them when the receiver set SO_PASSCRED.
 #include "net/unix.h"
 #include "net/net.h"
 #include "fs/file.h"
@@ -61,9 +66,16 @@ struct URights {
     fs::File* f[MOS_SCM_MAX_FD];
 };
 
+struct UCredMark {
+    ListNode link;
+    uint64_t off;                // stream offset from which these credentials apply
+    mos_ucred cred;
+};
+
 struct UDgram {
     ListNode link;
     URights* rights;
+    mos_ucred cred;              // the sender's
     UName from;
     size_t len;
     uint8_t data[];
@@ -83,6 +95,9 @@ struct USock {
     size_t head, count;
     uint64_t rx_off, tx_off;     // stream bytes ever consumed from / written into the ring
     List rights;                 // stream: descriptor batches in offset order
+    List creds;                  // stream: UCredMarks in offset order (the first applies now)
+    mos_ucred tx_cred;           // stream: the credentials of the last mark queued
+    bool passcred;               // SO_PASSCRED: recvmsg reports the sender's credentials
     List dq;                     // datagram receive queue
     int dq_n;
     List pending;                // listener: connected endpoints not yet accepted
@@ -145,6 +160,7 @@ static USock* usock_new(int type) {
     s->dq.init();
     s->pending.init();
     s->rights.init();
+    s->creds.init();
     g_all.push_back(&s->all_link);
     return s;
 }
@@ -237,6 +253,7 @@ static void usock_destroy(USock* s) {
         mm::kfree(d);
     }
     while (ListNode* n = s->rights.pop_front()) rights_discard(container_of(n, URights, link));
+    while (ListNode* n = s->creds.pop_front()) mm::kfree(container_of(n, UCredMark, link));
     if (s->buf) mm::kfree(s->buf);
     s->~USock();
     mm::kfree(s);
@@ -245,8 +262,15 @@ static void usock_destroy(USock* s) {
 }
 
 // ---------------------------------------------------------------- stream data
-// *rights (may be null) is queued with the first byte written and then cleared.
-static int64_t stream_send(USock* s, const uint8_t* data, size_t n, bool nb, bool nosignal, URights** rights) {
+static bool same_cred(const mos_ucred& a, const mos_ucred& b) {
+    return a.pid == b.pid && a.uid == b.uid && a.gid == b.gid;
+}
+
+// *rights (may be null) is queued with the first byte written and then cleared. cred: the
+// sender's credentials (null: the caller's).
+static int64_t stream_send(USock* s, const uint8_t* data, size_t n, bool nb, bool nosignal, URights** rights,
+                           const mos_ucred* cred = nullptr) {
+    mos_ucred me = cred ? *cred : my_cred();
     size_t done = 0;
     while (done < n) {
         USock* p = s->peer;
@@ -264,6 +288,17 @@ static int64_t stream_send(USock* s, const uint8_t* data, size_t n, bool nb, boo
             continue;
         }
         size_t c = n - done < space ? n - done : space;
+        if (p->creds.empty() || !same_cred(p->tx_cred, me)) { // these bytes have new credentials
+            UCredMark* m = (UCredMark*)mm::kmalloc(sizeof(UCredMark));
+            if (!m) {
+                if (done) break;
+                return -MOS_ENOMEM;
+            }
+            m->off = p->tx_off;
+            m->cred = me;
+            p->creds.push_back(&m->link);
+            p->tx_cred = me;
+        }
         if (rights && *rights) {
             (*rights)->off = p->tx_off;
             p->rights.push_back(&(*rights)->link);
@@ -283,7 +318,9 @@ static int64_t stream_send(USock* s, const uint8_t* data, size_t n, bool nb, boo
 }
 
 // *got receives the descriptor batch sent with these bytes, if any; with got null it is dropped.
-static int64_t stream_recv(USock* s, uint8_t* out, size_t n, bool nb, bool peek, URights** got) {
+// cred (may be null) receives the credentials of the bytes read.
+static int64_t stream_recv(USock* s, uint8_t* out, size_t n, bool nb, bool peek, URights** got,
+                           mos_ucred* cred = nullptr) {
     if (s->state != U_CONNECTED) return -MOS_ENOTCONN;
     while (s->count == 0) {
         if (s->eof || s->shut_rd || !n) return 0;
@@ -292,6 +329,25 @@ static int64_t stream_recv(USock* s, uint8_t* out, size_t n, bool nb, bool peek,
         if (interrupted()) return -MOS_EINTR;
     }
     size_t c = n < s->count ? n : s->count;
+    // credentials: drop marks a later one at or before rx_off replaced, stop at the next one
+    while (!s->creds.empty()) {
+        ListNode* next = s->creds.front()->next;
+        if (next == &s->creds.head || container_of(next, UCredMark, link)->off > s->rx_off) break;
+        mm::kfree(container_of(s->creds.pop_front(), UCredMark, link));
+    }
+    if (!s->creds.empty()) {
+        UCredMark* m = container_of(s->creds.front(), UCredMark, link);
+        ListNode* next = m->link.next;
+        if (m->off > s->rx_off) { // not expected: every write queues a mark first
+            if (c > m->off - s->rx_off) c = (size_t)(m->off - s->rx_off);
+        } else {
+            if (cred) *cred = m->cred;
+            if (next != &s->creds.head) {
+                uint64_t lim = container_of(next, UCredMark, link)->off - s->rx_off;
+                if (c > lim) c = (size_t)lim;
+            }
+        }
+    }
     if (!s->rights.empty()) { // do not read across a batch boundary
         URights* r = container_of(s->rights.front(), URights, link);
         if (r->off == s->rx_off) {
@@ -323,8 +379,9 @@ static int64_t stream_recv(USock* s, uint8_t* out, size_t n, bool nb, bool peek,
 }
 
 // ---------------------------------------------------------------- datagrams
-// *rights (may be null) travels with the datagram and is then cleared.
-static int64_t dgram_send(USock* s, const uint8_t* data, size_t n, bool nb, const UName* dest, URights** rights) {
+// *rights (may be null) travels with the datagram and is then cleared. cred: as for stream_send.
+static int64_t dgram_send(USock* s, const uint8_t* data, size_t n, bool nb, const UName* dest, URights** rights,
+                          const mos_ucred* cred = nullptr) {
     if (n > DGRAM_MAX) return -MOS_EMSGSIZE;
     if (s->shut_wr) return -MOS_EPIPE;
     for (;;) {
@@ -343,6 +400,7 @@ static int64_t dgram_send(USock* s, const uint8_t* data, size_t n, bool nb, cons
             UDgram* d = (UDgram*)mm::kmalloc(sizeof(UDgram) + (n ? n : 1));
             if (!d) return -MOS_ENOMEM;
             d->from = s->name;
+            d->cred = cred ? *cred : my_cred();
             d->rights = rights ? *rights : nullptr;
             if (rights) *rights = nullptr;
             d->len = n;
@@ -360,7 +418,7 @@ static int64_t dgram_send(USock* s, const uint8_t* data, size_t n, bool nb, cons
 }
 
 static int64_t dgram_recv(USock* s, uint8_t* out, size_t n, bool nb, bool peek, UName* from, URights** got,
-                          bool* trunc) {
+                          bool* trunc, mos_ucred* cred = nullptr) {
     while (s->dq.empty()) {
         if (s->shut_rd) return 0;
         if (nb) return -MOS_EAGAIN;
@@ -371,6 +429,7 @@ static int64_t dgram_recv(USock* s, uint8_t* out, size_t n, bool nb, bool peek, 
     size_t c = n < d->len ? n : d->len; // the rest of a long datagram is discarded
     memcpy(out, d->data, c);
     if (from) *from = d->from;
+    if (cred) *cred = d->cred;
     if (trunc) *trunc = c < d->len;
     if (!peek) {
         if (got) *got = d->rights;
@@ -615,6 +674,7 @@ int64_t unix_accept(fs::File* f, uint64_t uaddr, uint64_t ulen, uint64_t flags) 
         c = container_of(l->pending.pop_front(), USock, pend_link);
         l->npending--;
         c->listener = nullptr;
+        c->passcred = l->passcred; // inherited, as on Linux
         l->wcv.broadcast();
         memset(&peer, 0, sizeof peer);
         if (c->peer) peer = c->peer->name;
@@ -626,7 +686,7 @@ int64_t unix_accept(fs::File* f, uint64_t uaddr, uint64_t ulen, uint64_t flags) 
 }
 
 int64_t unix_sendmsg(fs::File* f, const uint8_t* data, size_t n, uint64_t flags, uint64_t uaddr, uint64_t alen,
-                     fs::File** files, int nfiles) {
+                     fs::File** files, int nfiles, const mos_ucred* cred) {
     USock* s = us_of(f);
     bool nb = (f->flags & MOS_O_NONBLOCK) || (flags & MOS_MSG_DONTWAIT);
     URights* rights = nullptr;
@@ -653,8 +713,8 @@ int64_t unix_sendmsg(fs::File* f, const uint8_t* data, size_t n, uint64_t flags,
     int64_t r;
     {
         sched::MutexGuard g(g_ulock);
-        if (s->type == MOS_SOCK_STREAM) r = stream_send(s, data, n, nb, flags & MOS_MSG_NOSIGNAL, &rights);
-        else r = dgram_send(s, data, n, nb, uaddr ? &dest : nullptr, &rights);
+        if (s->type == MOS_SOCK_STREAM) r = stream_send(s, data, n, nb, flags & MOS_MSG_NOSIGNAL, &rights, cred);
+        else r = dgram_send(s, data, n, nb, uaddr ? &dest : nullptr, &rights, cred);
         rights_discard(rights); // not sent
     }
     reap();
@@ -662,11 +722,11 @@ int64_t unix_sendmsg(fs::File* f, const uint8_t* data, size_t n, uint64_t flags,
 }
 
 int64_t unix_sendto(fs::File* f, const uint8_t* data, size_t n, uint64_t flags, uint64_t uaddr, uint64_t alen) {
-    return unix_sendmsg(f, data, n, flags, uaddr, alen, nullptr, 0);
+    return unix_sendmsg(f, data, n, flags, uaddr, alen, nullptr, 0, nullptr);
 }
 
 int64_t unix_recvmsg(fs::File* f, uint8_t* out, size_t n, uint64_t flags, uint64_t uaddr, uint64_t ulen,
-                     fs::File** files, int* nfiles, bool* trunc) {
+                     fs::File** files, int* nfiles, bool* trunc, mos_ucred* cred, bool* has_cred) {
     USock* s = us_of(f);
     bool nb = (f->flags & MOS_O_NONBLOCK) || (flags & MOS_MSG_DONTWAIT);
     bool peek = flags & MOS_MSG_PEEK;
@@ -679,12 +739,15 @@ int64_t unix_recvmsg(fs::File* f, uint8_t* out, size_t n, uint64_t flags, uint64
     {
         sched::MutexGuard g(g_ulock);
         URights** gp = files ? &got : nullptr;
+        mos_ucred c = {0, (uint32_t)-1, (uint32_t)-1};
         if (s->type == MOS_SOCK_STREAM) {
-            r = stream_recv(s, out, n, nb, peek, gp);
+            r = stream_recv(s, out, n, nb, peek, gp, &c);
             if (s->peer) from = s->peer->name;
         } else {
-            r = dgram_recv(s, out, n, nb, peek, &from, gp, trunc);
+            r = dgram_recv(s, out, n, nb, peek, &from, gp, trunc, &c);
         }
+        if (has_cred) *has_cred = s->passcred && r >= 0;
+        if (cred) *cred = c;
     }
     reap();
     if (got) { // the caller installs the files (it owns these references now)
@@ -701,7 +764,7 @@ int64_t unix_recvmsg(fs::File* f, uint8_t* out, size_t n, uint64_t flags, uint64
 }
 
 int64_t unix_recvfrom(fs::File* f, uint8_t* out, size_t n, uint64_t flags, uint64_t uaddr, uint64_t ulen) {
-    return unix_recvmsg(f, out, n, flags, uaddr, ulen, nullptr, nullptr, nullptr);
+    return unix_recvmsg(f, out, n, flags, uaddr, ulen, nullptr, nullptr, nullptr, nullptr, nullptr);
 }
 
 int64_t unix_shutdown(fs::File* f, uint64_t how) {
@@ -743,6 +806,7 @@ int unix_getsockopt(fs::File* f, int name, void* out, uint32_t* len) {
     case MOS_SO_DOMAIN: v = MOS_AF_UNIX; break;
     case MOS_SO_ERROR: v = 0; break;
     case MOS_SO_ACCEPTCONN: v = s->state == U_LISTEN; break;
+    case MOS_SO_PASSCRED: v = s->passcred; break;
     case MOS_SO_PEERCRED: {
         mos_ucred c = s->has_peer_cred ? s->peer_cred : mos_ucred{0, (uint32_t)-1, (uint32_t)-1};
         memcpy(out, &c, sizeof c);
@@ -753,6 +817,13 @@ int unix_getsockopt(fs::File* f, int name, void* out, uint32_t* len) {
     }
     memcpy(out, &v, sizeof v);
     *len = sizeof v;
+    return 0;
+}
+
+int unix_setsockopt(fs::File* f, int name, int32_t v) {
+    if (name != MOS_SO_PASSCRED) return -MOS_ENOPROTOOPT;
+    sched::MutexGuard g(g_ulock);
+    us_of(f)->passcred = v != 0;
     return 0;
 }
 

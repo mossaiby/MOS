@@ -958,7 +958,7 @@ def run_shell_session(plat, results):
         ("grep PPid /proc/1/status", "PPid:\t0"),
         ("export MOS_TEST=1; utest hello > /tmp/u.log; grep -c FAIL /tmp/u.log", "\n0\n"),
         # process model: fork/exec/signals run as a child of the shell; ^C sends SIGINT
-        ("ptest > /tmp/p.log; grep -c FAIL /tmp/p.log", "\n0\n", 60),   # ~90 s on the emulated Pi (its OOM test)
+        ("ptest > /tmp/p.log; grep FAIL /tmp/p.log; grep -c FAIL /tmp/p.log", "\n0\n", 60),   # ~90 s on the emulated Pi (its OOM test)
         ("cxxtest > /tmp/x.log; grep -c FAIL /tmp/x.log", "\n0\n"),
         ("kill -l", "15 SIGTERM"),
         # users and permissions (root shell; passwords typed at the prompts, not echoed)
@@ -995,7 +995,11 @@ def run_shell_session(plat, results):
         ("su user -c 'setfacl -b /tmp/acl'", "Operation not permitted"),
         ("setfacl -b /tmp/acl; ls -l /tmp/acl; getfacl /tmp/acl | grep -c :", "-rw------- root"),
         ("setfacl -m u:user:r /proc/version", "Operation not supported"),
-        ("rm /tmp/acl", "root@mos"),
+        # cp -p keeps the mode, the owner and the ACL; a plain cp keeps neither the ACL nor the owner
+        ("setfacl -m u:user:r /tmp/acl; chown user /tmp/acl; cp -p /tmp/acl /tmp/acl2; getfacl /tmp/acl2; "
+         "ls -l /tmp/acl2", "user::rw-\nuser:user:r--\ngroup::---\nmask::r--\nother::---\n\n-rw-r-----+ user   root"),
+        ("cp /tmp/acl /tmp/acl3; getfacl /tmp/acl3 | grep -c user:user; ls -l /tmp/acl3", "0\n-rw-r----- root"),
+        ("rm /tmp/acl /tmp/acl2 /tmp/acl3", "root@mos"),
         # account management: useradd/userdel/groupadd/groupdel rewrite passwd, group and shadow
         ("groupadd devs; useradd -m -G devs,wheel -c Tester alice; grep alice /etc/passwd",
          "alice:x:1001:100:Tester:/home/alice:/bin/sh"),

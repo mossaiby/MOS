@@ -74,8 +74,10 @@ static void kinit(void*) {
     arch::power_button_init(sys::power_button_pressed);
     fs::fsx_automount();       // FAT, ext and NTFS partitions at /mnt/<device>
     subsystems_late_init();
+    proc::background_start();   // kpaged: page-out ahead of need, MAP_SHARED write-back
     if (test_mode()) {
         int failed = ktest_run_all("late");
+        proc::background_stop();
         fs::sync_all();
         fs::fsx_shutdown();
         dev::devices_shutdown();
@@ -98,6 +100,7 @@ static void kinit(void*) {
     int status;
     proc::wait(pid, &status, 0);
     kprintf("[init] init exited with status %d\n", status);
+    proc::background_stop();
     fs::sync_all();
     fs::fsx_shutdown();
     dev::devices_shutdown();

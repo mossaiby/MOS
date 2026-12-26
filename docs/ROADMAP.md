@@ -43,6 +43,8 @@ documented limitations; **planned** = not implemented.
 | 33 Memory 4 | swap space on a disk partition (MBR type 0x82, `MOSSWAP1` signature): when a page fault finds memory short, pages of processes (anonymous memory, stacks, private file pages; not shared file mappings or traced processes) are written out in batches, pages not touched recently first, before the OOM killer acts; a swapped page comes back on its next touch, from user code or a system call's buffer; `fork` shares swapped pages, `mprotect` and `munmap` handle them; `swapon`/`swapoff`/`mkswap`, `free` and `/proc/meminfo` show it; init turns it on at boot; the images have a 16 MiB swap partition (`SWAP_MB`); the OOM killer no longer kills a second process while its first victim is still exiting | done on every platform |
 | 34 Signals 2 | queued real-time signals `SIGRTMIN`..`SIGRTMAX` (32..64): each instance delivered once with its own siginfo, in order, lowest signal first, up to 64 pending per process; `sigqueue` with a value (`SI_QUEUE`), `sigwaitinfo`/`sigtimedwait`/`sigwait`; `si_uid` in siginfo; `kill -l` and the shell list them | done on every platform |
 | 35 Interrupts 2 | PCI MSI-X: one vector (table entry 0, the others masked) per function, tried before MSI and INTx; NVMe enables it before the controller and completes its commands through it (QEMU's NVMe has MSI-X but no MSI); virtio-pci block, network and input devices map their configuration and queue interrupts to it; works through the local APIC on x86 and GICv2m on `virt`; a kernel test checks NVMe interrupts on MSI-X | done on every platform with PCI |
+| 36 Memory 5 | `kpaged`, a kernel thread: pages out to swap space while free memory is under a low watermark (the user reserve plus 1/128 of memory), up to a high one, so allocations rarely wait for the disk (`bg_pageouts`, `low_pages`, `high_pages` in `mos_swapinfo`, an Ahead column in `swapon`); writes dirty `MAP_SHARED` pages back every 3 s without `msync` (`WrittenBack` in `/proc/meminfo`); stopped before shutdown | done on every platform |
+| 37 System interfaces 6 | `SCM_CREDENTIALS` on Unix sockets: with `SO_PASSCRED` set (inherited by accepted sockets) `recvmsg` reports each message's sender pid, uid and gid, a stream read never mixing two senders' bytes; a sender may name its own pid and any of its real, effective or saved ids (root: any), else `EPERM`; `cp -p` keeps the permission bits, the owner (as root) and an ACL, and a plain `cp` gives new files the source's mode less the umask | done on every platform |
 
 ## Definition-of-success checklist
 
@@ -67,18 +69,17 @@ documented limitations; **planned** = not implemented.
 
 ## Known limitations (selected)
 
-- Kernel: one swap device, no swap files, no swap priority or background
-  page-out (pages go out only when a fault finds memory short); kernel stacks' virtual range is not recycled; KASLR has about
+- Kernel: one swap device, no swap files, no swap priority; kernel stacks' virtual range is not recycled; KASLR has about
   nine bits of entropy (2 MiB slots in one GiB).
 - Security: Unix users/groups, file permissions and ACLs on MOSFS (no capabilities, no
-  per-user quotas; ACLs are not copied by `cp` and not supported on FAT/ext/NTFS); default passwords must be changed; SMEP/SMAP when the CPU has
+  per-user quotas; ACLs are not supported on FAT/ext/NTFS); default passwords must be changed; SMEP/SMAP when the CPU has
   them; ASLR for stack, mmap, thread stacks and the program image, but programs that
   `tcc` builds on MOS are fixed-address and their image does not move.
 - Storage: up to 8 requests in flight on virtio-blk and AHCI (NCQ), one per IDE channel; zero-copy DMA with bounce-buffer fallback; the MOSFS cache issues its I/O synchronously (sequential read-ahead, no concurrent requests from the cache); metadata journal with ordered data, 5 s write-back; `fsync` checkpoints the whole volume (no per-file flush).
 - GUI: user-space compositor with alpha blending but no blur; display drivers for QEMU's std VGA/bochs-display and virtio-gpu (2D only, no 3D acceleration) and the firmware framebuffers, no drivers for real GPUs (Intel, AMD, NVIDIA), one screen; TrueType without hinting/kerning; libmosgui single-threaded.
 - USB: UHCI, EHCI and xHCI (several controllers) with hubs and hot-plug; HID and mass storage (bulk-only, xHCI only); no isochronous transfers.
-- Network: e1000e without offloads/jumbo frames; TCP path MTU discovery only from ICMP (no PLPMTUD probing, and a lowered MSS is not raised again on a live connection); IPv6 without extension headers other than Fragment; Unix sockets report peer credentials (`SO_PEERCRED`) but do not pass them as messages (`SCM_CREDENTIALS`); `EPOLLET` approximate.
-- Memory: `MAP_SHARED` pages reach the disk only at `msync`/`munmap`/`exec`/exit (no background write-back) and stay cached only while mapped; swap and the OOM killer act on page faults (system calls get `ENOMEM`); `madvise` read-ahead hints do nothing.
+- Network: e1000e without offloads/jumbo frames; TCP path MTU discovery only from ICMP (no PLPMTUD probing, and a lowered MSS is not raised again on a live connection); IPv6 without extension headers other than Fragment; `EPOLLET` approximate.
+- Memory: `MAP_SHARED` pages are written back every 3 s, not by age or dirty-page limits, and stay cached only while mapped; swap and the OOM killer act on page faults (system calls get `ENOMEM`); `madvise` read-ahead hints do nothing.
 - Native tools: tcc, `make`, `ar`, `edit` and `db` (no C++ compiler on MOS); no `-run`; `db` has
   four hardware watchpoints of up to 8 bytes (no software watchpoints for larger objects) and reads line information only from tcc's stabs;
   `make -j` has no job server (a recursive make runs its own jobs), and `make` has no GPATH and reads only short-name archives (members of up to 15 characters); man pages are plain text (no

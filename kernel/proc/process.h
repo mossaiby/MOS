@@ -92,13 +92,15 @@ struct Process {
 
 // MAP_SHARED file mappings (filemap.cpp). Their pages come from the page cache (fs/pcache.h),
 // one frame for every mapping and for read()/write(); dirty pages go back to the file on
-// msync, munmap, exec and exit.
+// msync, munmap, exec and exit, and every few seconds from kpaged (swap.cpp).
 int filemap_add(Process* p, uint64_t va, uint64_t len, fs::File* f, uint64_t off); // takes a file ref
 int filemap_sync(Process* p, uint64_t va, uint64_t len);   // write back dirty pages in the range
 void filemap_remove(Process* p, uint64_t va, uint64_t len); // write back, then forget the range
 void filemap_release_all(Process* p);                       // exit / exec
 int filemap_copy(Process* child, Process* parent);          // fork (shared pages stay shared)
 void filemap_discard(Process* p);                           // forget without writing back
+uint64_t filemap_writeback(Process* p); // kpaged: all of p's dirty pages; p's threads may run
+extern uint64_t g_bg_written;           // pages filemap_writeback wrote
 
 // mmap regions (vma.cpp). Their pages are filled on first touch (demand paging): zeroed, or
 // read from the file. flags: mm::PTE_USER (readable: not PROT_NONE), mm::PTE_WRITE and mm::PTE_NX. maywrite: mprotect may add write
@@ -128,6 +130,16 @@ uint64_t swap_reclaim(uint64_t want);   // pages written out and freed
 void swap_barrier();                    // exit/exec: after unhooking p->as, before freeing it
 void swap_stats(uint64_t* total, uint64_t* used);
 uint64_t swapped_pages(mm::AddressSpace* as);             // swap entries of as
+// kpaged, a kernel thread: pages out while free memory is under the low watermark (to the
+// high one), and writes dirty MAP_SHARED pages back every few seconds
+void background_start();
+void background_stop();    // shutdown: no more page-outs or write-backs once this returns
+struct BackgroundStats {
+    uint64_t low, high;    // watermarks (pages)
+    uint64_t pageouts;     // pages kpaged wrote to swap space
+    uint64_t written;      // pages kpaged wrote back to files
+};
+void background_stats(BackgroundStats* out);
 int64_t swapctl(uint64_t op, uint64_t arg, uint64_t out); // SYS_SWAPCTL
 
 void init();

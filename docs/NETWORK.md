@@ -162,14 +162,24 @@ effective uid/gid (`struct ucred`) as they were when the connection was made: th
 listener's at `listen`, the connector's at `connect`, the creator's for both ends of a
 `socketpair`; `{0, -1, -1}` on an unconnected socket.
 
-Not implemented: `SCM_CREDENTIALS`, `SOCK_SEQPACKET`, `accept4` flags.
+`SCM_CREDENTIALS` carries them with each message instead. Every message records its
+sender's pid, effective uid and effective gid, or the values the sender put in its own
+`SOL_SOCKET`/`SCM_CREDENTIALS` record. Such a record may name only the sender's pid and
+one of its real, effective or saved ids (root may name any); otherwise `sendmsg` fails
+with `EPERM`. A receiver that set `SO_PASSCRED` (an accepted socket inherits it from the
+listener) gets them as an `SCM_CREDENTIALS` control message, placed before any
+`SCM_RIGHTS`. A stream read stops where the sender changes, so the bytes of one read always
+come from one sender. Without room for the record `MSG_CTRUNC` is set.
+
+Not implemented: `SOCK_SEQPACKET`, `accept4` flags.
 
 ## Socket options
 
 `setsockopt`/`getsockopt` (`SYS_SETSOCKOPT` 120, `SYS_GETSOCKOPT` 121) on every socket.
 Get: `SO_TYPE`, `SO_DOMAIN`, `SO_ACCEPTCONN`, `SO_ERROR` (pending TCP error as a
-positive errno), `SO_PEERCRED` (Unix only), `IPV6_V6ONLY`. Set: `IPV6_V6ONLY` on
-`AF_INET6` sockets before `listen`/`connect`. Accepted without effect: `SO_REUSEADDR`,
+positive errno), `SO_PEERCRED` and `SO_PASSCRED` (Unix only), `IPV6_V6ONLY`. Set:
+`SO_PASSCRED` on Unix sockets, `IPV6_V6ONLY` on `AF_INET6` sockets before
+`listen`/`connect`. Accepted without effect: `SO_REUSEADDR`,
 `SO_KEEPALIVE`, `SO_SNDBUF`, `SO_RCVBUF`, `SO_RCVTIMEO`, `SO_SNDTIMEO` and `TCP_NODELAY`
 (ports are reusable at once, buffers are fixed, segments go out at once). Anything else:
 `ENOPROTOOPT`.

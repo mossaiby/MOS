@@ -35,9 +35,13 @@ int filemap_add(Process* p, uint64_t va, uint64_t len, fs::File* f, uint64_t off
     return 0;
 }
 
+uint64_t g_bg_written; // pages kpaged wrote back (swap.cpp reports it)
+
 // Write back the dirty pages of m inside [s, e). Pages past the end of the file are not
-// written (the file does not grow). Returns 0 or the first error.
-static int sync_one(Process* p, FileMap* m, uint64_t s, uint64_t e) {
+// written (the file does not grow). Returns 0 or the first error. foreign: p's threads may be
+// running elsewhere (kpaged), so every CPU drops the dirty entries before the copy.
+static int sync_one(Process* p, FileMap* m, uint64_t s, uint64_t e, bool foreign = false,
+                    uint64_t* written = nullptr) {
     if (s < m->va) s = m->va;
     if (e > m->va + m->len) e = m->va + m->len;
     if (s >= e) return 0;
@@ -52,7 +56,7 @@ static int sync_one(Process* p, FileMap* m, uint64_t s, uint64_t e) {
         if (!n) continue;
         // other threads' CPUs must see the clean bit before the copy, so a write that races
         // with it marks the page dirty again
-        if (p->live_threads > 1) arch::tlb_shootdown();
+        if (foreign || p->live_threads > 1) arch::tlb_shootdown();
         for (int i = 0; i < n; i++) {
             uint64_t fo = m->off + (vas[i] - m->va);
             if (fo >= size) continue;
@@ -61,6 +65,7 @@ static int sync_one(Process* p, FileMap* m, uint64_t s, uint64_t e) {
             size_t k = size - fo < mm::PAGE_SIZE ? (size_t)(size - fo) : mm::PAGE_SIZE;
             int64_t w = fs::file_pwrite(m->file, mm::phys_to_virt<uint8_t>(pa & mm::PTE_ADDR_MASK), k, fo);
             if (w < 0 && !err) err = (int)w;
+            if (w >= 0 && written) ++*written;
         }
     }
     return err;
@@ -74,6 +79,14 @@ int filemap_sync(Process* p, uint64_t va, uint64_t len) {
         if (r && !err) err = r;
     }
     return err;
+}
+
+uint64_t filemap_writeback(Process* p) {
+    sched::MutexGuard g(p->filemap_lock);
+    uint64_t n = 0;
+    for (FileMap* m = p->filemaps; m; m = m->next) sync_one(p, m, m->va, m->va + m->len, true, &n);
+    g_bg_written += n;
+    return n;
 }
 
 void filemap_remove(Process* p, uint64_t va, uint64_t len) {
