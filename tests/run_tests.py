@@ -1059,6 +1059,7 @@ def run_shell_session(plat, results):
         ("tcc -c $T/calc.c; tcc -c $T/calc_main.c; tcc calc_main.o calc.o -o calc; ./calc '1 2 + 4 *'",
          "calc: 1 2 + 4 * = 12.00 (2 ops)"),
         ("tcc $T/sys.c -o sys -lm -lpthread; ./sys", "sys: 0 failed"),
+        ("tcc $T/wide.c -o wide; ./wide", "[GR\u00dc\u00df \u0391\u0392 \u4e2d] 9 chars 10 columns utf-8"),
         # db (user/bin/db.c, ptrace): breakpoints, stepping and variables in a tcc -g program
         ("tcc -g $T/dbt.c -o dbt; db -q -batch -ex 'break square' -ex run -ex bt -ex 'p x' -ex c -ex 'p x' dbt",
          "Breakpoint 1, square () at dbt.c:7\n7\t    int r = x * x;"),

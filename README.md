@@ -170,7 +170,8 @@ This list is kept up to date as features land; limitations and plans are in
   `more` pager.
 
 **Libraries and SDK**
-- MOS libc (stdio, stdlib, string, math, pthreads, sockets, DNS, time, signals, `glob`) and MOS
+- MOS libc (stdio, stdlib, string, math, pthreads, sockets, DNS, time, signals, `glob`, wide
+  characters and UTF-8, a "C" locale) and MOS
   libc++ (containers, strings, iostream, threads, exceptions, RTTI).
 - libmosgui for windows, drawing, TrueType text and images.
 - An SDK for Linux hosts: `moscc` and `mosc++` cross-compile C and C++ programs for any

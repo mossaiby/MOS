@@ -35,7 +35,7 @@ documented limitations; **planned** = not implemented.
 | 25 Networking 4 | TCP window scaling (256 KiB buffers, shift 3) and selective acknowledgements: SACK blocks for data held out of order, a sender scoreboard and fast recovery that resends only the holes; options negotiated in the handshake | done on every platform |
 | 26 USB 2 | hot-plug on every controller (root-port connect changes and hub status-change endpoints; a removed device is detached with everything behind it, its mass-storage I/O fails, the controller frees its slot and pipes); an EHCI driver (high-speed control, bulk and interrupt transfers; full/low-speed ports handed to the companion) | done on every platform |
 | 27 Tools 2 | `make -j` (parallel jobs): every target whose prerequisites are made starts while a job slot is free; after a failure make waits for the running jobs (`-k` keeps starting others); no job server for recursive makes | done on every platform |
-| 28 C++ on MOS | a cross-built GCC (`cc1plus`, libstdc++, binutils) running on MOS; see the assessment below | planned |
+| 28 C++ on MOS | step 1 done: wide characters (UTF-8 `mbrtowc`/`wcrtomb` and the string conversions, `wcs*`/`wmem*`, `wcsto*`, `isw*`/`tow*`, `wcwidth`, wide stdio and `swprintf`) and a "C" locale with UTF-8 (`setlocale`, `localeconv`, `newlocale`, `nl_langinfo`), with `<cwchar>`, `<cwctype>` and `<clocale>`; steps 2–4 (libstdc++, binutils, `cc1plus`) not started, see the assessment below | step 1 of 4 done |
 
 ## Definition-of-success checklist
 
@@ -76,12 +76,18 @@ documented limitations; **planned** = not implemented.
   `make -j` has no job server (a recursive make runs its own jobs), and `make` has no VPATH or archive members; man pages are plain text (no
   roff); the console (shared by the screen and the serial line) does not report its size
   (`stty rows N cols M` sets it); terminal windows do.
-- C++ on MOS (assessed in phase 12): MOS libc++ is a subset (no `std::list`, `deque`, locales or
-  iostream formatting), so no C++ compiler builds against it. The path is a cross-built GCC:
-  (1) wide characters and a "C" locale in libc; (2) GCC's libstdc++ built for MOS, next to or in
-  place of libc++; (3) binutils (`as`, `ld`) for MOS, since tcc's assembler cannot take GCC's
-  output on AArch64; (4) `cc1plus` and the driver, statically linked, which needs about 100–200 MB
-  of memory per compile and file-backed `mmap`.
+- C++ on MOS (assessed in phases 12 and 28): MOS libc++ is a subset (no `std::list`, `deque`,
+  locales or iostream formatting), so no C++ compiler builds against it. The path is a
+  cross-built GCC: (1) ~~wide characters and a "C" locale in libc~~ done in phase 28 (one
+  locale, UTF-8; case mapping for Latin, Greek and Cyrillic only); (2) GCC's libstdc++ built for
+  MOS, next to or in place of libc++; (3) binutils (`as`, `ld`) for MOS, since tcc's assembler
+  cannot take GCC's output on AArch64; (4) `cc1plus` and the driver, statically linked, which
+  needs about 100–200 MB of memory per compile and file-backed `mmap`. How hard the rest is:
+  each of steps 2–4 is a port of a large GNU package (GCC alone is millions of lines, and
+  libstdc++ needs a working `configure` against MOS's libc), so each is a project of its own
+  rather than a phase, and none can start until the GCC and binutils sources are available to
+  the build (they are not vendored, and the development sandbox could not download them).
+  Expect gaps in libc to turn up during step 2 (`iconv`, `<fenv.h>`, the `_l` locale variants).
 - Boot: BIOS and UEFI on x86 (hybrid image), UEFI or a Linux-style `Image` load on AArch64; x86 kernel image limited to ~1 MiB by the disk layout (LBA 64–2047); no Secure Boot.
 - Real hardware (see HARDWARE.md): NVMe untested on the laptop; no I2C HID touchpads, Wi-Fi, USB NICs, GPU drivers or ACPI AML (battery, thermal, sleep, lid; the power button works only as a fixed-feature button); root file system from a USB stick or the loader's RAM copy.
 

@@ -20,6 +20,8 @@ DESCRIPTION
        stdio(3)     streams, printf and scanf
        string(3)    strings and memory
        ctype(3)     character classes
+       wchar(3)     wide characters and UTF-8
+       locale(3)    the locale
        stdlib(3)    conversions, environment, exit, sorting, random
        malloc(3)    memory allocation
        math(3)      floating-point functions
@@ -60,9 +62,9 @@ PROGRAM START
        main calls exit() with its value.
 
 NOT AVAILABLE
-       Shared libraries and dlopen, locales (only the C locale), wide
-       characters, termios (use the MOS_TTY_* ioctls, mos(3)), and
-       file-system links.
+       Shared libraries and dlopen, locales other than "C" (which uses
+       UTF-8, see locale(3) and wchar(3)), termios (use the MOS_TTY_*
+       ioctls, mos(3)), and file-system links.
 
 SEE ALSO
        tcc(1), sdk(7), mos(7)

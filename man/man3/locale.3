@@ -1,0 +1,34 @@
+NAME
+       locale, setlocale, localeconv, newlocale, duplocale, freelocale,
+       uselocale, nl_langinfo - the locale
+
+SYNOPSIS
+       #include <locale.h>          (<langinfo.h> for nl_langinfo)
+
+       char* setlocale(int category, const char* name);
+       struct lconv* localeconv(void);
+       locale_t newlocale(int mask, const char* name, locale_t base);
+       locale_t duplocale(locale_t l);
+       void freelocale(locale_t l);
+       locale_t uselocale(locale_t l);
+       char* nl_langinfo(nl_item item);
+
+DESCRIPTION
+       MOS has one locale: "C" (also "POSIX"), whose character encoding
+       is UTF-8 (wchar(3)), whose decimal point is "." and which has no
+       grouping or currency.
+
+       setlocale accepts "C", "POSIX", any name ending in UTF-8 or
+       utf8 (reported as "C.UTF-8") and "" (the name in LC_ALL or LANG,
+       else "C"); every category gets the same locale. Other names
+       return NULL. A null name returns the current name.
+
+       newlocale returns a locale object for the same names (ENOENT
+       for others); uselocale and duplocale accept it, freelocale
+       does nothing.
+
+       nl_langinfo knows CODESET ("UTF-8"), RADIXCHAR, D_T_FMT, D_FMT,
+       T_FMT, YESEXPR and NOEXPR.
+
+SEE ALSO
+       wchar(3), string(3)

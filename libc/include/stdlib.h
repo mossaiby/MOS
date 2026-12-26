@@ -37,6 +37,14 @@ float strtof(const char* s, char** end);
 long double strtold(const char* s, char** end);
 char* realpath(const char* path, char* resolved);
 
+/* multibyte characters: UTF-8 (see wchar.h) */
+#define MB_CUR_MAX ((size_t)4)
+int mblen(const char* s, size_t n);
+int mbtowc(wchar_t* pwc, const char* s, size_t n);
+int wctomb(char* s, wchar_t wc);
+size_t mbstowcs(wchar_t* d, const char* s, size_t n);
+size_t wcstombs(char* d, const wchar_t* s, size_t n);
+
 int abs(int x);
 long labs(long x);
 long long llabs(long long x);

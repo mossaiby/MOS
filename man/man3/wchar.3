@@ -1,0 +1,69 @@
+NAME
+       wchar, wcslen, wcsnlen, wcscpy, wcsncpy, wcscat, wcsncat, wcscmp,
+       wcsncmp, wcscoll, wcsxfrm, wcschr, wcsrchr, wcsstr, wcsspn, wcscspn,
+       wcspbrk, wcstok, wcsdup, wcscasecmp, wmemchr, wmemcmp, wmemcpy,
+       wmemmove, wmemset, wcstol, wcstoul, wcstoll, wcstoull, wcstod,
+       wcstof, wcstold, btowc, wctob, mbsinit, mbrlen, mbrtowc, wcrtomb,
+       mbsrtowcs, mbsnrtowcs, wcsrtombs, wcsnrtombs, mblen, mbtowc, wctomb,
+       mbstowcs, wcstombs, wcwidth, wcswidth, fgetwc, getwc, getwchar,
+       fputwc, putwc, putwchar, ungetwc, fgetws, fputws, fwide, swprintf,
+       vswprintf, fwprintf, vfwprintf, wprintf, vwprintf, iswalnum,
+       iswalpha, iswblank, iswcntrl, iswdigit, iswgraph, iswlower,
+       iswprint, iswpunct, iswspace, iswupper, iswxdigit, towlower,
+       towupper, wctype, iswctype, wctrans, towctrans - wide characters
+       and UTF-8
+
+SYNOPSIS
+       #include <wchar.h>           (<wctype.h> for isw*, tow*, wctype,
+                                     wctrans; <stdlib.h> for mblen,
+                                     mbtowc, wctomb, mbstowcs, wcstombs)
+
+       size_t mbrtowc(wchar_t* pwc, const char* s, size_t n,
+                      mbstate_t* ps);
+       size_t wcrtomb(char* s, wchar_t wc, mbstate_t* ps);
+       size_t mbstowcs(wchar_t* d, const char* s, size_t n);
+       size_t wcstombs(char* d, const wchar_t* s, size_t n);
+       int swprintf(wchar_t* s, size_t n, const wchar_t* fmt, ...);
+       wint_t towupper(wint_t c);
+       int wcwidth(wchar_t c);
+
+DESCRIPTION
+       wchar_t holds a Unicode code point (32 bits). The multibyte
+       encoding is UTF-8 in every locale (see locale(3)); MB_CUR_MAX
+       is 4.
+
+       mbrtowc decodes one character from at most n bytes. It returns
+       the number of bytes used, 0 for the null character, (size_t)-2
+       when the bytes end inside a character (the state in *ps keeps
+       what was read, and the next call goes on), or (size_t)-1 with
+       errno EILSEQ for bytes that are not UTF-8: overlong forms,
+       UTF-16 surrogates and values above U+10FFFF are refused.
+       wcrtomb writes the UTF-8 form of wc (1 to 4 bytes). The string
+       versions (mbsrtowcs, wcsrtombs, mbstowcs, wcstombs) convert
+       whole strings; with a null destination they return the length
+       the result would have. A null mbstate_t pointer uses an internal
+       state.
+
+       The wcs* and wmem* functions are the wide versions of the
+       string(3) functions; wcstol and the like parse numbers like
+       strtol(3).
+
+       The classification functions know ASCII, Latin-1, Latin
+       Extended-A, Greek and Cyrillic case pairs; other letters are
+       alphabetic without case, and symbol and punctuation blocks are
+       iswpunct. wcwidth gives the terminal columns: 0 for combining
+       marks, 2 for East Asian wide characters and emoji, -1 when not
+       printable.
+
+       Wide I/O (fgetwc, fputwc, fputws, ...) reads and writes UTF-8 on
+       the byte stream; ungetwc takes back ASCII characters only.
+       fwide does not change a stream's orientation.
+
+       swprintf and the other wide printf functions take the
+       conversions of printf(3). %s converts a UTF-8 argument, %ls and
+       %lc take wide strings and characters; width and precision count
+       characters. swprintf returns -1 when the result does not fit in
+       n characters.
+
+SEE ALSO
+       locale(3), string(3), ctype(3), stdio(3)

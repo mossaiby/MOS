@@ -12,6 +12,10 @@
 #include <glob.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <wchar.h>
+#include <wctype.h>
+#include <locale.h>
+#include <langinfo.h>
 
 static int g_fail;
 #define CHECK(name, cond)                                         \
@@ -223,6 +227,42 @@ int main(int argc, char** argv) {
              !strcmp(g.gl_pathv[2], "/tmp/gt/.h.c") && !g.gl_pathv[3];
         globfree(&g);
         CHECK("glob_dirs", ok);
+    }
+
+    /* wide characters: UTF-8 both ways, classification, wide formatting, the locale */
+    {
+        const char* u = "a\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80";   /* a e-acute euro-sign emoji */
+        wchar_t w[8];
+        size_t n = mbstowcs(w, u, 8);
+        int ok = n == 4 && w[0] == L'a' && w[1] == 0xE9 && w[2] == 0x20AC && w[3] == 0x1F600 && !w[4];
+        char back[16];
+        ok = ok && wcstombs(back, w, sizeof back) == 10 && !strcmp(back, u);
+        mbstate_t st;
+        memset(&st, 0, sizeof st);
+        wchar_t wc = 0;   /* a character fed one byte at a time */
+        ok = ok && mbrtowc(&wc, "\xe2", 1, &st) == (size_t)-2 && mbrtowc(&wc, "\x82", 1, &st) == (size_t)-2 &&
+             mbrtowc(&wc, "\xac", 1, &st) == 1 && wc == 0x20AC && mbsinit(&st);
+        ok = ok && mbtowc(&wc, "\xc0\x80", 2) == -1 && mbtowc(&wc, "\xed\xa0\x80", 3) == -1;   /* overlong, surrogate */
+        ok = ok && mblen("\xf0\x9f\x98\x80", 4) == 4 && wctomb(back, 0x10FFFF) == 4 && MB_CUR_MAX == 4;
+        CHECK("utf8", ok);
+        ok = towupper(0xE9) == 0xC9 && towlower(0x416) == 0x436 && towupper(0x3C9) == 0x3A9 && towupper(L'q') == L'Q' &&
+             iswalpha(0xE9) && iswupper(0xC9) && !iswalpha(0x20AC) && iswpunct(0x20AC) && iswspace(0x3000) &&
+             iswdigit(L'7') && !iswdigit(0x0661) && wcwidth(0x4E2D) == 2 && wcwidth(0x301) == 0 && wcwidth(L'x') == 1 &&
+             iswctype(0x436, wctype("lower")) && towctrans(L'a', wctrans("toupper")) == L'A';
+        CHECK("wctype", ok);
+        wchar_t buf[64];
+        int r = swprintf(buf, 64, L"%d|%5ls|%-3lc|%s|%.2f|%x", -42, L"\u00e9t\u00e9", (wint_t)0x20AC, "na\xc3\xafve", 3.14159, 255);
+        ok = r > 0 && !wcscmp(buf, L"-42|  \u00e9t\u00e9|\u20ac  |na\u00efve|3.14|ff");
+        ok = ok && swprintf(buf, 4, L"%s", "toolong") == -1;
+        wchar_t* end;
+        ok = ok && wcstol(L"  123xyz", &end, 10) == 123 && !wcscmp(end, L"xyz") && wcstod(L"2.5e1", 0) == 25.0;
+        ok = ok && wcslen(L"\u00e9t\u00e9") == 3 && wcschr(L"abc", L'c') && !wcscmp(wcsstr(L"hello", L"ll"), L"llo") &&
+             wcscasecmp(L"\u00c9T\u00c9", L"\u00e9t\u00e9") == 0 && wcsncmp(L"abc", L"abd", 2) == 0;
+        CHECK("wchar_strings", ok);
+        ok = setlocale(LC_ALL, "C") && !strcmp(setlocale(LC_ALL, 0), "C") && setlocale(LC_CTYPE, "C.UTF-8") &&
+             !strcmp(setlocale(LC_CTYPE, 0), "C.UTF-8") && setlocale(LC_ALL, "en_US.UTF-8") && !setlocale(LC_ALL, "de_DE") &&
+             !strcmp(localeconv()->decimal_point, ".") && !strcmp(nl_langinfo(CODESET), "UTF-8") && setlocale(LC_ALL, "");
+        CHECK("locale", ok);
     }
 
     printf("UTEST-DONE fail=%d\n", g_fail);
