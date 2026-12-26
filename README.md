@@ -95,7 +95,9 @@ This list is kept up to date as features land; limitations and plans are in
   spaces, copy-on-write `fork`, demand paging (stacks and `mmap` memory, file pages read
   on first touch), file-backed `mmap` with `msync`, coherent `MAP_SHARED` (one page cache frame per file
   page, shared by every mapping and kept in step with `read`/`write`), shared anonymous
-  memory across `fork`, `mprotect`, `madvise`, an out-of-memory killer.
+  memory across `fork`, `mprotect`, `madvise`, swap space on a disk partition (pages
+  written out under memory pressure before the out-of-memory killer acts, read back on
+  touch; `swapon`, `swapoff`, `mkswap`), an out-of-memory killer.
 - Hardening: SMEP/SMAP on x86, PAN on AArch64, ASLR for stacks, mappings and the program
   image (programs are static position-independent executables, relocated by the kernel's
   loader), KASLR (the kernel moves to a random address at every boot), validated user

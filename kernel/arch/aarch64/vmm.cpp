@@ -71,9 +71,10 @@ uint64_t to_hw(uint64_t pa, uint64_t fl, bool page) {
 uint64_t to_logical(uint64_t d, int level) {
     if (!(d & D_VALID)) return 0;
     uint64_t e = d & D_ADDR;
-    e |= PTE_PRESENT | PTE_ACCESSED;
+    e |= PTE_PRESENT;
     bool leaf = level == 3 || !(d & D_TABLE);
-    if (!leaf) return e | PTE_WRITE | PTE_USER;        // table: permissions come from the leaf
+    if (!leaf) return e | PTE_ACCESSED | PTE_WRITE | PTE_USER; // table: permissions come from the leaf
+    if (d & D_AF) e |= PTE_ACCESSED;                   // cleared by swap aging (arm_access_fault)
     if (level < 3) e |= PTE_HUGE;
     bool user = d & D_AP_EL0;
     if (user) e |= PTE_USER;
@@ -152,6 +153,11 @@ bool map_locked(AddressSpace* as, uint64_t va, uint64_t pa, uint64_t flags) {
 
 uint64_t unmap_locked(AddressSpace* as, uint64_t va, uint64_t* flags_out = nullptr) {
     uint64_t* pte = walk(as->pml4_phys, va, false);
+    if (pte && is_swap_entry(*pte)) { // a swapped-out page: its slot goes
+        swap_put(swap_slot(*pte));
+        __atomic_store_n(pte, 0, __ATOMIC_RELAXED);
+        return 0;
+    }
     if (!pte || !(*pte & D_VALID)) return 0;
     uint64_t e = to_logical(*pte, 3);
     if (flags_out) *flags_out = e & ~PTE_ADDR_MASK;
@@ -249,7 +255,10 @@ static void free_level(uint64_t tphys, int level) {
     uint64_t* t = table(tphys);
     for (int i = 0; i < 512; i++) {
         uint64_t e = t[i];
-        if (!(e & D_VALID)) continue;
+        if (!(e & D_VALID)) {
+            if (level == 3 && is_swap_entry(e)) swap_put(swap_slot(e));
+            continue;
+        }
         if (level == 3) {
             if (!(e & D_SW_SHARED)) free_page(e & D_ADDR);
         } else if (e & D_TABLE) {
@@ -307,11 +316,18 @@ int walk_entries(AddressSpace* as, uint64_t va, uint64_t out[4]) {
     return n;
 }
 
+// A page or a swapped-out page at user va (callers hold the space's lock).
+static bool occupied(AddressSpace* as, uint64_t va) {
+    if (translate(as, va)) return true;
+    uint64_t* pte = walk(as->pml4_phys, va, false);
+    return pte && is_swap_entry(*pte);
+}
+
 bool map_user_range(AddressSpace* as, uint64_t va, uint64_t len, uint64_t flags) {
     uint64_t s = align_down(va, PAGE_SIZE), e = align_up(va + len, PAGE_SIZE);
     for (uint64_t p = s; p < e; p += PAGE_SIZE) {
         kern::IrqLockGuard g(as->lock);
-        if (translate(as, p)) continue;
+        if (occupied(as, p)) continue;
         uint64_t f = alloc_user_page();
         if (!f) return false;
         if (!map_locked(as, p, f, flags | PTE_USER)) {
@@ -388,8 +404,17 @@ AddressSpace* clone_address_space(AddressSpace* src) {
                 uint64_t* l3 = table(l2[i2]);
                 for (int i3 = 0; i3 < 512; i3++) {
                     uint64_t d = l3[i3];
-                    if (!(d & D_VALID) || (d & D_SW_SHARED)) continue;
                     uint64_t va = ((uint64_t)i0 << 39) | ((uint64_t)i1 << 30) | ((uint64_t)i2 << 21) | ((uint64_t)i3 << 12);
+                    if (is_swap_entry(d)) { // both spaces refer to the slot
+                        uint64_t* cpte = walk(as->pml4_phys, va, true);
+                        if (!cpte || !swap_dup(swap_slot(d))) {
+                            destroy_address_space(as);
+                            return nullptr;
+                        }
+                        *cpte = d;
+                        continue;
+                    }
+                    if (!(d & D_VALID) || (d & D_SW_SHARED)) continue;
                     uint64_t pa = d & D_ADDR;
                     uint64_t cd = d;
                     if (d & D_SW_PCACHE) cd = (d & D_SW_WRITE) ? (d & ~D_SW_DIRTY) | D_AP_RO : d; // shared, clean in the child
@@ -473,6 +498,33 @@ void walk_user_pages(AddressSpace* as, void (*fn)(void* ctx, uint64_t va, uint64
     }
 }
 
+int scan_user_entries(AddressSpace* as, uint64_t from, bool swapped, uint64_t* out, int max) {
+    kern::IrqLockGuard g(as->lock);
+    uint64_t* l0 = table(as->pml4_phys);
+    int n = 0;
+    for (int i0 = (int)((from >> 39) & 511); i0 < 256; i0++) {
+        if (!(l0[i0] & D_VALID)) continue;
+        uint64_t* l1 = table(l0[i0]);
+        for (int i1 = 0; i1 < 512; i1++) {
+            uint64_t b1 = ((uint64_t)i0 << 39) | ((uint64_t)i1 << 30);
+            if (b1 + (1ull << 30) <= from || !(l1[i1] & D_VALID) || !(l1[i1] & D_TABLE)) continue;
+            uint64_t* l2 = table(l1[i1]);
+            for (int i2 = 0; i2 < 512; i2++) {
+                uint64_t b2 = b1 | ((uint64_t)i2 << 21);
+                if (b2 + (1ull << 21) <= from || !(l2[i2] & D_VALID) || !(l2[i2] & D_TABLE)) continue;
+                uint64_t* l3 = table(l2[i2]);
+                for (int i3 = 0; i3 < 512; i3++) {
+                    uint64_t va = b2 | ((uint64_t)i3 << 12), e = l3[i3];
+                    if (va < from || !(swapped ? is_swap_entry(e) : (e & D_VALID) != 0)) continue;
+                    out[n++] = va;
+                    if (n == max) return n;
+                }
+            }
+        }
+    }
+    return n;
+}
+
 uint64_t count_user_pages(AddressSpace* as) {
     if (!as || as == &g_kernel_space) return 0;
     uint64_t n = 0;
@@ -516,9 +568,65 @@ bool arm_dirty_fault(uint64_t va) {
     return true;
 }
 
+// Access flag fault at a user address in the current TTBR0 space (swap aging cleared the flag):
+// set it again. Lock-free like arm_dirty_fault.
+bool arm_access_fault(uint64_t va) {
+    if (!is_user_va(va)) return false;
+    uint64_t* pte = walk(read_ttbr0(), va, false);
+    if (!pte) return false;
+    uint64_t d = __atomic_load_n(pte, __ATOMIC_RELAXED);
+    for (;;) {
+        if (!(d & D_VALID)) return false;
+        if (d & D_AF) break;
+        if (__atomic_compare_exchange_n(pte, &d, d | D_AF, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) break;
+    }
+    arch::invlpg(align_down(va, PAGE_SIZE));
+    return true;
+}
+
+uint64_t user_entry(AddressSpace* as, uint64_t va) {
+    kern::IrqLockGuard g(as->lock);
+    uint64_t* pte = walk(as->pml4_phys, align_down(va, PAGE_SIZE), false);
+    if (!pte) return 0;
+    uint64_t d = *pte;
+    if (is_swap_entry(d)) return d;
+    return to_logical(d, 3);
+}
+
+int swap_out_page(AddressSpace* as, uint64_t va, uint64_t slot, bool age, uint64_t* pa, uint64_t* entry) {
+    kern::IrqLockGuard g(as->lock);
+    uint64_t* pte = walk(as->pml4_phys, va, false);
+    if (!pte) return 0;
+    uint64_t d = __atomic_load_n(pte, __ATOMIC_RELAXED);
+    if (!(d & D_VALID) || (d & (D_SW_SHARED | D_SW_PCACHE))) return 0;
+    if (age && (d & D_AF)) { // second chance: the next access faults and sets the flag again
+        __atomic_fetch_and(pte, ~D_AF, __ATOMIC_RELAXED);
+        arch::invlpg(va);
+        return 2;
+    }
+    uint64_t f = d & D_ADDR;
+    if (page_owners(f) != 1) return 0;
+    uint64_t e = make_swap_entry(slot, to_logical(d, 3));
+    // exchange: arm_dirty_fault/arm_access_fault on other CPUs use compare-and-swap
+    __atomic_exchange_n(pte, e, __ATOMIC_RELAXED);
+    arch::invlpg(va);
+    *entry = e;
+    *pa = f;
+    return 1;
+}
+
+bool swap_in_page(AddressSpace* as, uint64_t va, uint64_t entry, uint64_t pa) {
+    kern::IrqLockGuard g(as->lock);
+    uint64_t* pte = walk(as->pml4_phys, va, false);
+    if (!pte || *pte != entry) return false;
+    barrier_pte(); // the frame's contents first
+    set_pte(pte, to_hw(pa, (entry & SWAP_KEEP) | PTE_ACCESSED, true), va);
+    return true;
+}
+
 int map_user_page_new(AddressSpace* as, uint64_t va, uint64_t pa, uint64_t flags) {
     kern::IrqLockGuard g(as->lock);
-    if (translate(as, va)) return 0;
+    if (occupied(as, va)) return 0;
     return map_locked(as, va, pa, flags | PTE_USER) ? 1 : -1;
 }
 
@@ -527,6 +635,10 @@ void protect_user_range(AddressSpace* as, uint64_t va, uint64_t len, bool access
     for (uint64_t p = s; p < e; p += PAGE_SIZE) {
         kern::IrqLockGuard g(as->lock);
         uint64_t* pte = walk(as->pml4_phys, p, false);
+        if (pte && is_swap_entry(*pte)) { // the page comes back with the new protection
+            *pte = (*pte & ~SWAP_KEEP) | (protect_entry(*pte & SWAP_KEEP, access, write, exec) & SWAP_KEEP);
+            continue;
+        }
         if (!pte || !(*pte & D_VALID)) {
             if (uint64_t h = hole_size(as->pml4_phys, p)) p = align_down(p, h) + h - PAGE_SIZE; // skip it
             continue;

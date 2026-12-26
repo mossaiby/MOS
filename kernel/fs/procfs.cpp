@@ -110,6 +110,10 @@ int generate(Node n, int pid, Text** out) {
         pcache_stats pc;
         pcache_info(&pc);
         o.printf("FileShared:   %10lu kB\n", pc.pages * 4); // page cache of MAP_SHARED file mappings
+        uint64_t st, su;
+        proc::swap_stats(&st, &su);
+        o.printf("SwapTotal:    %10lu kB\n", st * 4);
+        o.printf("SwapFree:     %10lu kB\n", (st - su) * 4);
         break;
     }
     case N_CPUINFO: {

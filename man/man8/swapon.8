@@ -1,0 +1,44 @@
+NAME
+       swapon, swapoff, mkswap - swap space
+
+SYNOPSIS
+       swapon [-a | DEVICE]
+       swapoff [DEVICE]
+       mkswap DEVICE
+
+DESCRIPTION
+       Swap space is a disk partition that holds pages of process memory
+       while memory is short. When a page fault cannot get a frame, the
+       kernel first writes pages of the processes (anonymous memory, the
+       stack and private file pages; not shared file mappings, not
+       traced processes) to the swap partition, pages not touched
+       recently first, and only then kills a process (the OOM killer).
+       A page written out is read back on its next touch, also by a
+       system call that reads or writes it. fork shares swapped pages
+       with the child.
+
+       A swap partition has MBR type 0x82 and the MOSSWAP1 signature in
+       its first 4 KiB; each further 4 KiB holds one page. One device can
+       be active.
+
+       swapon Without an argument, print the active device with its size,
+              the pages in use and the number of pages written out and
+              read back in. -a turns on the first partition of type 0x82
+              (init runs it at boot; it is quiet if there is none).
+              DEVICE (hd0p3 or /dev/hd0p3) turns on that partition.
+
+       swapoff
+              Read every swapped page back into memory and turn swap off.
+              Fails with ENOMEM if memory cannot hold them.
+
+       mkswap Write the signature to DEVICE, which must have type 0x82
+              and not be active.
+
+       All of them need root, except swapon without arguments. free and
+       /proc/meminfo show the swap space too (SwapTotal, SwapFree).
+
+       The images the build makes have a 16 MiB swap partition at the end
+       of the disk (make SWAP_MB=N changes its size).
+
+SEE ALSO
+       sysutils(1), init(8), syscalls(2)

@@ -2442,6 +2442,150 @@ static void test_memory2(void) {
 /* Out of memory: a process that copies a parent holding nearly all memory is killed (it is
  * the largest); the parent survives. Only on small machines. Pages are filled on first touch,
  * so the parent touches every page until little memory is left. */
+/* Swap space (swapon -a at boot): pages written out on demand come back intact, through
+ * faults, system calls, fork (shared slots), mprotect and munmap (slots released). */
+static int swap_used(void) {
+    mos_swapinfo sw;
+    return mos_swapctl(MOS_SWAP_INFO, 0, &sw) ? -1 : (int)sw.used_pages;
+}
+
+static long swap_pageout(void) { return mos_swapctl(MOS_SWAP_PAGEOUT, 0, (void*)100000L); }
+
+static int swap_check(const unsigned char* m, int pages, int salt) {
+    for (int i = 0; i < pages; i++)
+        for (int o = 0; o < 4096; o += 512)
+            if (m[i * 4096 + o] != (unsigned char)(i * 13 + o / 512 + salt)) return 0;
+    return 1;
+}
+
+static void test_swap(void) {
+    mos_swapinfo sw;
+    if (mos_swapctl(MOS_SWAP_INFO, 0, &sw) || geteuid() != 0) {
+        printf("  swap: skipped (no swap space or not root)\n");
+        return;
+    }
+    enum { PAGES = 256 };
+    unsigned char* m = mmap(0, PAGES * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (m == MAP_FAILED) {
+        CHECK("swap_mmap", 0);
+        return;
+    }
+    for (int i = 0; i < PAGES; i++)
+        for (int o = 0; o < 4096; o += 512) m[i * 4096 + o] = (unsigned char)(i * 13 + o / 512);
+    int before = swap_used();
+    long out = swap_pageout();
+    int used = swap_used();
+    printf("  swap: %ld pages out, %d -> %d slots in use of %lu\n", out, before, used,
+           (unsigned long)sw.total_pages);
+    CHECK("swap_pageout", out >= PAGES && used >= before + PAGES);
+    CHECK("swap_data_back", swap_check(m, PAGES, 0));
+    mos_swapctl(MOS_SWAP_INFO, 0, &sw);
+    CHECK("swap_pageins_counted", sw.pageins >= PAGES);
+
+    /* a system call reads a swapped-out buffer and writes into another one */
+    swap_pageout();
+    int fd = open("/tmp/swaptest", O_RDWR | O_CREAT | O_TRUNC, 0600);
+    long w = fd >= 0 ? (long)write(fd, m, 8 * 4096) : -2;
+    swap_pageout();
+    long r = w == 8 * 4096 && lseek(fd, 0, SEEK_SET) == 0 ? 0 : -2;
+    while (r >= 0 && r < 8 * 4096) { /* read returns up to one transfer chunk */
+        long g = (long)read(fd, m + 64 * 4096 + r, 8 * 4096 - r);
+        if (g <= 0) break;
+        r += g;
+    }
+    if (fd >= 0) close(fd);
+    unlink("/tmp/swaptest");
+    int ok = r == 8 * 4096, bad = -1;
+    for (int i = 0; ok && i < 8; i++)
+        if (memcmp(m + i * 4096, m + (64 + i) * 4096, 4096)) ok = 0, bad = i;
+    if (!ok) printf("  swap: write %ld read %ld errno %d, page %d differs\n", w, r, errno, bad);
+    CHECK("swap_syscall_buffers", ok);
+    for (int i = 0; i < 8; i++) /* restore the pattern */
+        for (int o = 0; o < 4096; o += 512) m[(64 + i) * 4096 + o] = (unsigned char)((64 + i) * 13 + o / 512);
+
+    /* fork shares the slots; each side then has its own copy */
+    swap_pageout();
+    pid_t c = fork();
+    if (c == 0) {
+        if (!swap_check(m, PAGES, 0)) _exit(1);
+        for (int i = 0; i < PAGES; i++) m[i * 4096] = 0x55;
+        swap_pageout();
+        for (int i = 0; i < PAGES; i++)
+            if (m[i * 4096] != 0x55) _exit(2);
+        _exit(0);
+    }
+    int st = c > 0 ? wait_status(c) : -1;
+    CHECK("swap_fork_child", c > 0 && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    CHECK("swap_fork_parent_intact", swap_check(m, PAGES, 0));
+
+    /* write protection survives a trip to swap space and back */
+    mprotect(m, PAGES * 4096, PROT_READ);
+    swap_pageout();
+    int good = swap_check(m, PAGES, 0);
+    mprotect(m, PAGES * 4096, PROT_READ | PROT_WRITE);
+    CHECK("swap_mprotect", good);
+
+    /* unmapping swapped-out pages releases their slots */
+    swap_pageout();
+    used = swap_used();
+    munmap(m, PAGES * 4096);
+    int after = swap_used();
+    printf("  swap: %d slots in use, %d after munmap\n", used, after);
+    CHECK("swap_munmap_releases", after >= 0 && after <= used - PAGES);
+}
+
+static unsigned long meminfo_kb(const char* key) {
+    char buf[1024];
+    int fd = open("/proc/meminfo", O_RDONLY);
+    if (fd < 0) return 0;
+    int n = (int)read(fd, buf, sizeof buf - 1);
+    close(fd);
+    buf[n > 0 ? n : 0] = 0;
+    char* at = strstr(buf, key);
+    return at ? strtoul(at + strlen(key) + 1, 0, 10) : 0;
+}
+
+/* Memory runs out: pages go to swap space instead of a process being killed. */
+static void test_swap_pressure(void) {
+    mos_swapinfo sw;
+    mos_sysinfo si;
+    mos_get_sysinfo(&si);
+    if (mos_swapctl(MOS_SWAP_INFO, 0, &sw) || si.total_mem > (1ull << 30) || sw.total_pages < 2048) {
+        printf("  swap_pressure: skipped\n");
+        return;
+    }
+    unsigned long out0 = (unsigned long)sw.pageouts;
+    pid_t c = fork();
+    if (c == 0) {
+        enum { CHUNK = 1 << 20, MAXC = 1024 };
+        static unsigned char* chunks[MAXC];
+        unsigned long reserve = meminfo_kb("UserReserve:");
+        int n = 0, extra = -1;
+        /* fill memory to just above the reserve, then 6 MiB more than is free */
+        while (n < MAXC) {
+            mos_sysinfo now;
+            mos_get_sysinfo(&now);
+            if (extra < 0 && (now.free_mem >> 10) < reserve + 6 * 1024) extra = n + 12;
+            if (extra >= 0 && n >= extra) break;
+            unsigned char* m = mmap(0, CHUNK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (m == MAP_FAILED) _exit(10);
+            for (int o = 0; o < CHUNK; o += 4096) m[o] = (unsigned char)(n * 7 + o / 4096);
+            chunks[n++] = m;
+        }
+        if (extra < 0) _exit(11);
+        for (int i = 0; i < n; i++)
+            for (int o = 0; o < CHUNK; o += 4096)
+                if (chunks[i][o] != (unsigned char)(i * 7 + o / 4096)) _exit(12);
+        _exit(0);
+    }
+    int st = wait_status(c);
+    mos_swapctl(MOS_SWAP_INFO, 0, &sw);
+    printf("  swap_pressure: child status %x, %lu pages written out\n", st,
+           (unsigned long)sw.pageouts - out0);
+    CHECK("swap_pressure_no_kill", WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    CHECK("swap_pressure_paged", sw.pageouts - out0 >= 1024);
+}
+
 static void test_oom(void) {
     mos_sysinfo si;
     mos_get_sysinfo(&si);
@@ -2528,6 +2672,8 @@ int main(int argc, char** argv) {
     test_exec_threads();
     test_ptrace();
     test_memory2();
+    test_swap();
+    test_swap_pressure();
     test_oom();
     printf("PTEST-DONE fail=%d\n", g_fail);
     return g_fail;

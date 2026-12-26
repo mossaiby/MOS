@@ -118,6 +118,11 @@ SYSTEM CALLS
                         mmap pages
       124  MADVISE      (address, length, MOS_MADV_*): WILLNEED fills
                         pages now, DONTNEED drops them
+      131  SWAPCTL      (MOS_SWAP_*, arg, out): ON/OFF (device name),
+                        INFO (mos_swapinfo* out), MKSWAP (name),
+                        PAGEOUT (pid or 0, max pages: values)
+                        -> pages written;
+                        root only except INFO; see swapon(8)
 
    Synchronisation and waiting
        25  FUTEX_WAIT   (address, expected value, timeout_ms)

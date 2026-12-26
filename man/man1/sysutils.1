@@ -1,6 +1,6 @@
 NAME
        sysutils, ps, kill, free, meminfo, cpuinfo, uname, poweroff, reboot,
-       env, dmesg, stty - system utilities
+       env, dmesg, stty, swapon, swapoff, mkswap - system utilities
 
 SYNOPSIS
        ps [-j]
@@ -15,6 +15,7 @@ SYNOPSIS
        env
        dmesg
        stty [size] [rows N] [cols N] [raw | -raw]
+       swapon [-a | DEVICE], swapoff [DEVICE], mkswap DEVICE
 
 DESCRIPTION
        One executable (/bin/sysutils) installed under each name.
@@ -28,10 +29,14 @@ DESCRIPTION
               kill -9 12). kill -l lists the signals. The shell's kill
               builtin also takes job numbers (%N).
 
-       free   Total, used and free memory in KiB.
+       free   Total, used and free memory in KiB, and the swap space.
 
        meminfo
-              Memory, kernel heap, number of processes and uptime.
+              Memory, swap space, kernel heap, number of processes and
+              uptime.
+
+       swapon, swapoff, mkswap
+              Swap space, see swapon(8).
 
        cpuinfo
               Number of CPUs, vendor and model.
@@ -65,4 +70,4 @@ FILES
               PID/status, PID/maps).
 
 SEE ALSO
-       signal(3), mos(3), mos(7)
+       signal(3), mos(3), mos(7), swapon(8)

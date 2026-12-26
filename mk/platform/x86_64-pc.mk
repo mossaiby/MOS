@@ -17,7 +17,7 @@ $(POUT)/esp-test.img: $(UEFI_DIR)/$(EFI_APP) $(KERNEL_IMG) tools/mkfat.py
 
 IMAGE_DEPS := $(OUT)/boot/stage1.bin $(OUT)/boot/stage2.bin $(KERNEL_IMG) tools/mkimage.py $(ROOTFS)
 MKIMAGE    = $(PY) tools/mkimage.py --stage1 $(OUT)/boot/stage1.bin --stage2 $(OUT)/boot/stage2.bin \
-             --kernel $(KERNEL_IMG) --vbe $(VBE) --size-mb $(IMG_MB) --mosfs $(ROOTFS)
+             --kernel $(KERNEL_IMG) --vbe $(VBE) --size-mb $(IMG_MB) --swap-mb $(SWAP_MB) --mosfs $(ROOTFS)
 
 $(IMAGE): $(IMAGE_DEPS) $(POUT)/esp.img
 	$(MKIMAGE) --esp $(POUT)/esp.img --out $@

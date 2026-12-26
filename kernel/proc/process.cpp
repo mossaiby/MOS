@@ -59,6 +59,21 @@ Process* find_locked(int pid) {
     return nullptr;
 }
 
+int list_pids_locked(int* out, int max) {
+    int n = 0;
+    list_for_each(nd, g_procs) {
+        if (n == max) break;
+        out[n++] = container_of(nd, Process, all_link)->pid;
+    }
+    for (int i = 1; i < n; i++) // the list is in creation order; keep it sorted anyway
+        for (int j = i; j > 0 && out[j - 1] > out[j]; j--) {
+            int t = out[j];
+            out[j] = out[j - 1];
+            out[j - 1] = t;
+        }
+    return n;
+}
+
 Process* find(int pid) {
     uint64_t f = sched::lock();
     Process* p = find_locked(pid);
@@ -91,18 +106,51 @@ void init() {
 // Returns true when the fault may be retried; false when nothing could be freed or the
 // faulting process itself was chosen.
 uint64_t g_oom_kills;
+static bool wait_gone(int vpid) { // up to 3 s for the process to release its memory
+    for (int t = 0; t < 300; t++) {
+        uint64_t f = sched::lock();
+        Process* v = find_locked(vpid);
+        bool gone = !v || v->zombie;
+        sched::unlock(f);
+        if (gone) return true;
+        sched::sleep_ms(10);
+    }
+    return false;
+}
+
 bool oom_recover(Process* me) {
+    if (me && me->killed) return false; // on its way out: needs no memory
     static sched::Mutex lock; // one killer at a time: concurrent faults wait for its result
     sched::MutexGuard g(lock);
     for (int round = 0; round < 4; round++) {
         if (mm::free_page_count() > mm::user_reserve_pages() + 16) return true; // freed meanwhile
+        // a process killed earlier (perhaps the last victim, which then left this function at
+        // once) is still releasing its memory: wait for it rather than choose another victim
+        int dying = 0;
+        uint64_t df = sched::lock();
+        list_for_each(n, g_procs) {
+            Process* p = container_of(n, Process, all_link);
+            if (p != me && p->pid > 1 && p->killed && !p->zombie && p->as != mm::kernel_space()) {
+                dying = p->pid;
+                break;
+            }
+        }
+        sched::unlock(df);
+        if (dying) {
+            wait_gone(dying);
+            continue;
+        }
+        // write pages to swap space first
+        uint64_t target = mm::user_reserve_pages() + 80, fr = mm::free_page_count();
+        if (fr < target && swap_reclaim(target - fr) && mm::free_page_count() > mm::user_reserve_pages() + 16)
+            return true;
         Process* victim = nullptr;
         uint64_t most = 0;
         uint64_t f = sched::lock();
         list_for_each(n, g_procs) {
             Process* p = container_of(n, Process, all_link);
             if (p->pid <= 1 || p->zombie || p->killed || p->as == mm::kernel_space()) continue;
-            uint64_t pages = mm::count_user_pages(p->as);
+            uint64_t pages = mm::count_user_pages(p->as) + swapped_pages(p->as); // killing frees both
             if (pages > most || (pages == most && victim && p->pid > victim->pid)) {
                 most = pages;
                 victim = p;
@@ -119,17 +167,10 @@ bool oom_recover(Process* me) {
         kill_locked(victim, 128 + MOS_SIGKILL);
         sched::unlock(f);
         g_oom_kills++;
-        kern::kprintf("[oom] out of memory: killed pid %d (%s), %lu KiB\n", vpid, name, most * 4);
+        kern::kprintf("[oom] out of memory: killed pid %d (%s), %lu KiB (free %lu KiB, round %d)\n", vpid, name,
+                      most * 4, mm::free_page_count() * 4, round);
         if (victim == me) return false;
-        // its memory is freed when its last thread has left (the process becomes a zombie)
-        for (int t = 0; t < 300; t++) {
-            f = sched::lock();
-            Process* v = find_locked(vpid);
-            bool gone = !v || v->zombie;
-            sched::unlock(f);
-            if (gone) break;
-            sched::sleep_ms(10);
-        }
+        wait_gone(vpid); // its memory is freed when its last thread has left (it becomes a zombie)
     }
     return mm::free_page_count() > mm::user_reserve_pages();
 }
@@ -157,6 +198,8 @@ bool handle_user_page_fault(uint64_t addr, uint64_t err) {
     Process* p = current();
     if (!p) return false;
     if (err & arch::PF_PRESENT) return (err & arch::PF_WRITE) && resolve_cow(p, addr); // write to a present page
+    // written to swap space: read it back (a write then retried may take the copy-on-write fault)
+    if (int r = swap_in(p, addr)) return r > 0;
     if (addr >= USER_MMAP_BASE && addr < USER_THREAD_STACKS) {
         int r = vma_fault(p, addr, err & arch::PF_WRITE); // first touch of an mmap page
         if (r) return r > 0;
@@ -334,6 +377,7 @@ void on_thread_exit(sched::Thread* t) {
     f = sched::lock();
     p->as = mm::kernel_space(); // nothing of this process runs any more
     sched::unlock(f);
+    swap_barrier(); // a page-out of this address space finishes first
     mm::destroy_address_space(as);
     fs::pcache_prune(); // pages only this process mapped
 
@@ -550,6 +594,7 @@ int exec(const char* path, const char* const* argv, const char* const* envp, arc
     sched::unlock(f);
     mm::switch_space(as);
     trace_wait_access(p);
+    swap_barrier();
     mm::destroy_address_space(old);
     fs::pcache_prune();
     const char* base = strrchr(path, '/');

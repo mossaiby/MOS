@@ -17,7 +17,7 @@ extern "C" void spin_entry();
 extern "C" const uint64_t user_copy_fixup_table[];
 extern "C" uint64_t g_secondary_ttbr1, g_secondary_stack, g_secondary_idx;
 
-namespace mm { bool arm_dirty_fault(uint64_t va); }
+namespace mm { bool arm_dirty_fault(uint64_t va); bool arm_access_fault(uint64_t va); }
 
 namespace arch {
 
@@ -163,6 +163,8 @@ static bool handle_sync(InterruptFrame* f) {
         // Writable user pages start read-only so the first store can mark them dirty.
         if ((code & PF_WRITE) && (fsc & 0x3C) == 0x0C && far < USER_HALF_END && mm::arm_dirty_fault(far))
             return true;
+        // swap aging cleared the access flag of a user page
+        if ((fsc & 0x3C) == 0x08 && far < USER_HALF_END && mm::arm_access_fault(far)) return true;
         if (!user && g_fixup.fault_rip && f->elr == g_fixup.fault_rip) {   // test probe
             g_fixup.hits = g_fixup.hits + 1;
             f->elr = g_fixup.resume_rip ? g_fixup.resume_rip : f->x[30];

@@ -15,11 +15,11 @@ $(POUT)/esp-test.img: $(UEFI_DIR)/$(EFI_APP) $(KERNEL_IMG) tools/mkfat.py
 	$(PY) tools/mkfat.py $@ 14336 2048 /EFI/BOOT/$(EFI_APP)=$< /MOS/KERNEL.BIN=$(KERNEL_IMG) /EFI/MOS/BOOT.CFG=$(POUT)/boot-test.cfg
 
 $(IMAGE): $(POUT)/esp.img $(ROOTFS) tools/mkdisk.py
-	$(PY) tools/mkdisk.py --out $@ --size-mb $(IMG_MB) --part ef:$(POUT)/esp.img:14336 --part 4d:$(ROOTFS)
+	$(PY) tools/mkdisk.py --out $@ --size-mb $(IMG_MB) --part ef:$(POUT)/esp.img:14336 --part 4d:$(ROOTFS) --part 82:swap:$(SWAP_SECTORS)
 
 # test image: the ESP asks for the self-tests; with -kernel, QEMU_TEST_ARGS passes 'test'
 $(TEST_IMAGE): $(POUT)/esp-test.img $(ROOTFS) tools/mkdisk.py
-	$(PY) tools/mkdisk.py --out $@ --size-mb $(IMG_MB) --part ef:$(POUT)/esp-test.img:14336 --part 4d:$(ROOTFS)
+	$(PY) tools/mkdisk.py --out $@ --size-mb $(IMG_MB) --part ef:$(POUT)/esp-test.img:14336 --part 4d:$(ROOTFS) --part 82:swap:$(SWAP_SECTORS)
 
 # -nodefaults: QEMU's default devices are not needed (and some distro builds crash loading
 # their modules).

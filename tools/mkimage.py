@@ -3,7 +3,8 @@
 
 Layout (docs/BOOT.md): LBA 0 stage1 + MBR, LBA 1..63 stage2, LBA 64.. kernel,
 LBA 2048..16383 EFI system partition (FAT16, MBR entry 1, type 0xEF; with --esp),
-LBA 16384.. MOSFS partition (MBR entry 0, type 0x4D).
+LBA 16384.. MOSFS partition (MBR entry 0, type 0x4D), then with --swap-mb a swap partition
+at the end (MBR entry 2, type 0x82, with the MOS swap header).
 The same image boots with a BIOS (MBR -> stage 2) and with UEFI (ESP -> BOOTX64.EFI)."""
 import argparse
 import struct
@@ -18,6 +19,8 @@ MOSFS_TYPE = 0x4D
 ESP_LBA = 2048
 ESP_SECTORS = MOSFS_LBA - ESP_LBA
 ESP_TYPE = 0xEF
+SWAP_TYPE = 0x82
+SWAP_MAGIC = b"MOSSWAP1"  # include/mos/syscall.h MOS_SWAP_MAGIC
 
 
 def main():
@@ -30,6 +33,7 @@ def main():
     ap.add_argument("--size-mb", type=int, default=64)
     ap.add_argument("--vbe", default="1024x768", help="WxH or 'text'")
     ap.add_argument("--flags", type=int, default=0)
+    ap.add_argument("--swap-mb", type=int, default=0, help="swap partition at the end of the disk")
     ap.add_argument("--esp", help="FAT image of the EFI system partition (LBA %d, %d sectors)" % (ESP_LBA, ESP_SECTORS))
     a = ap.parse_args()
 
@@ -54,12 +58,17 @@ def main():
     struct.pack_into("<IIHHHH", s2, 8, KERNEL_LBA, ksectors, w, h, 32, a.flags)
 
     total = a.size_mb * 1024 * 1024 // SECTOR
-    if total <= MOSFS_LBA:
+    swap = a.swap_mb * 1024 * 1024 // SECTOR
+    swap_lba = total - swap
+    if swap_lba <= MOSFS_LBA:
         sys.exit("mkimage: image too small")
     # MBR partition entry 0: MOSFS
     part = struct.pack("<B3sB3sII", 0x00, b"\xfe\xff\xff", MOSFS_TYPE, b"\xfe\xff\xff",
-                       MOSFS_LBA, total - MOSFS_LBA)
+                       MOSFS_LBA, swap_lba - MOSFS_LBA)
     s1[446:462] = part
+    if swap:  # MBR partition entry 2: swap space
+        s1[478:494] = struct.pack("<B3sB3sII", 0x00, b"\xfe\xff\xff", SWAP_TYPE, b"\xfe\xff\xff",
+                                  swap_lba, swap)
     if a.esp:  # MBR partition entry 1: EFI system partition
         s1[462:478] = struct.pack("<B3sB3sII", 0x00, b"\xfe\xff\xff", ESP_TYPE, b"\xfe\xff\xff",
                                   ESP_LBA, ESP_SECTORS)
@@ -76,13 +85,16 @@ def main():
         img[ESP_LBA * SECTOR:ESP_LBA * SECTOR + len(esp)] = esp
     if a.mosfs:
         fs = open(a.mosfs, "rb").read()
-        if len(fs) > (total - MOSFS_LBA) * SECTOR:
+        if len(fs) > (swap_lba - MOSFS_LBA) * SECTOR:
             sys.exit("mkimage: MOSFS image larger than partition")
         img[MOSFS_LBA * SECTOR:MOSFS_LBA * SECTOR + len(fs)] = fs
+    if swap:
+        img[swap_lba * SECTOR:swap_lba * SECTOR + len(SWAP_MAGIC)] = SWAP_MAGIC
     with open(a.out, "wb") as f:
         f.write(img)
-    print("mkimage: %s (%d MiB, kernel %d sectors, vbe %s, flags %d%s)"
-          % (a.out, a.size_mb, ksectors, a.vbe, a.flags, ", BIOS + UEFI" if a.esp else ""))
+    print("mkimage: %s (%d MiB, kernel %d sectors, vbe %s, flags %d%s%s)"
+          % (a.out, a.size_mb, ksectors, a.vbe, a.flags, ", BIOS + UEFI" if a.esp else "",
+             ", swap %d MiB" % a.swap_mb if swap else ""))
 
 
 if __name__ == "__main__":

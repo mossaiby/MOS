@@ -142,6 +142,7 @@
 #define SYS_ACL_GET       129  /* (path, mos_acl_entry* out, max): the access control list; entries,
                                   -ERANGE if more than max, -EOPNOTSUPP off MOSFS */
 #define SYS_ACL_SET       130  /* (path, const mos_acl_entry*, n): owner or root; replaces the list */
+#define SYS_SWAPCTL       131  /* (MOS_SWAP_*, arg, out): swap space, see mos_swapinfo */
 #define SYS_COUNT         136
 
 /* error codes (returned negated) */
@@ -535,6 +536,29 @@ typedef struct {
     char cpu_vendor[16];
     char cpu_brand[48];
 } mos_sysinfo;
+
+/* SYS_SWAPCTL operations. ON, OFF, MKSWAP and PAGEOUT need root.
+ *   MOS_SWAP_ON      (const char* device): page to a block device with a MOS swap header; ""
+ *                    picks the first such partition of MBR/GPT swap type
+ *   MOS_SWAP_OFF     (const char* device or ""): read every swapped page back, then stop
+ *   MOS_SWAP_INFO    (0, mos_swapinfo* out): -ENODEV without swap
+ *   MOS_SWAP_MKSWAP  (const char* device): write the swap header (the device's data is lost)
+ *   MOS_SWAP_PAGEOUT (pid or 0 for the caller, max pages): write that process's pages out now
+ *                    (tests); returns the count */
+#define MOS_SWAP_ON      1
+#define MOS_SWAP_OFF     2
+#define MOS_SWAP_INFO    3
+#define MOS_SWAP_MKSWAP  4
+#define MOS_SWAP_PAGEOUT 5
+#define MOS_SWAP_MAGIC   "MOSSWAP1"  /* the first 8 bytes of the device; page 0 is not used */
+
+typedef struct {
+    char device[16];
+    uint64_t total_pages;   /* slots (page 0, the header, not counted) */
+    uint64_t used_pages;
+    uint64_t pageouts;      /* pages written out since swapon */
+    uint64_t pageins;       /* pages read back */
+} mos_swapinfo;
 
 typedef struct {
     int32_t pid;

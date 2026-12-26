@@ -145,7 +145,10 @@ static void free_level(uint64_t tphys, int level) {
     uint64_t* t = table(tphys);
     for (int i = 0; i < 512; i++) {
         uint64_t e = t[i];
-        if (!(e & PTE_PRESENT)) continue;
+        if (!(e & PTE_PRESENT)) {
+            if (level == 1 && is_swap_entry(e)) swap_put(swap_slot(e));
+            continue;
+        }
         if (level == 1) {
             if (!(e & PTE_SHARED)) free_page(e & PTE_ADDR_MASK);
         } else if (!(e & PTE_HUGE)) {
@@ -185,6 +188,11 @@ bool map_page(AddressSpace* as, uint64_t va, uint64_t pa, uint64_t flags) {
 
 static uint64_t unmap_locked(AddressSpace* as, uint64_t va, uint64_t* flags_out = nullptr) {
     uint64_t* pte = walk(as->pml4_phys, va, false, false);
+    if (pte && is_swap_entry(*pte)) { // a swapped-out page: its slot goes
+        swap_put(swap_slot(*pte));
+        *pte = 0;
+        return 0;
+    }
     if (!pte || !(*pte & PTE_PRESENT)) return 0;
     uint64_t pa = *pte & PTE_ADDR_MASK;
     if (flags_out) *flags_out = *pte & ~PTE_ADDR_MASK;
@@ -225,11 +233,18 @@ int walk_entries(AddressSpace* as, uint64_t va, uint64_t out[4]) {
     return n;
 }
 
+// A page or a swapped-out page at user va (callers hold the space's lock).
+static bool occupied(AddressSpace* as, uint64_t va) {
+    if (translate(as, va)) return true;
+    uint64_t* pte = walk(as->pml4_phys, va, false, false);
+    return pte && is_swap_entry(*pte);
+}
+
 bool map_user_range(AddressSpace* as, uint64_t va, uint64_t len, uint64_t flags) {
     uint64_t s = align_down(va, PAGE_SIZE), e = align_up(va + len, PAGE_SIZE);
     for (uint64_t p = s; p < e; p += PAGE_SIZE) {
         kern::IrqLockGuard g(as->lock); // per page: a large range must not keep interrupts off
-        if (translate(as, p)) continue; // already mapped (overlapping segments)
+        if (occupied(as, p)) continue; // already mapped (overlapping segments)
         uint64_t f = alloc_user_page();
         if (!f) return false;
         if (!map_locked(as, p, f, flags | PTE_USER)) {
@@ -310,9 +325,18 @@ AddressSpace* clone_address_space(AddressSpace* src) {
                 uint64_t* p1 = table(p2[i2]);
                 for (int i1 = 0; i1 < 512; i1++) {
                     uint64_t e = p1[i1];
+                    uint64_t va = ((uint64_t)i4 << 39) | ((uint64_t)i3 << 30) | ((uint64_t)i2 << 21) | ((uint64_t)i1 << 12);
+                    if (is_swap_entry(e)) { // both spaces refer to the slot
+                        uint64_t* cpte = walk(as->pml4_phys, va, true, true);
+                        if (!cpte || !swap_dup(swap_slot(e))) {
+                            destroy_address_space(as);
+                            return nullptr;
+                        }
+                        *cpte = e;
+                        continue;
+                    }
                     if (!(e & PTE_PRESENT)) continue;
                     if (e & PTE_SHARED) continue;
-                    uint64_t va = ((uint64_t)i4 << 39) | ((uint64_t)i3 << 30) | ((uint64_t)i2 << 21) | ((uint64_t)i1 << 12);
                     uint64_t pa = e & PTE_ADDR_MASK;
                     uint64_t ce = e;
                     if ((e & (PTE_WRITE | PTE_COW)) && !(e & PTE_PCACHE)) ce = (e & ~PTE_WRITE) | PTE_COW;
@@ -416,7 +440,7 @@ bool test_and_clear_dirty(AddressSpace* as, uint64_t va, uint64_t* pa) {
 
 int map_user_page_new(AddressSpace* as, uint64_t va, uint64_t pa, uint64_t flags) {
     kern::IrqLockGuard g(as->lock);
-    if (translate(as, va)) return 0;
+    if (occupied(as, va)) return 0;
     return map_locked(as, va, pa, flags | PTE_USER) ? 1 : -1;
 }
 
@@ -425,6 +449,10 @@ void protect_user_range(AddressSpace* as, uint64_t va, uint64_t len, bool access
     for (uint64_t p = s; p < e; p += PAGE_SIZE) {
         kern::IrqLockGuard g(as->lock);
         uint64_t* pte = walk(as->pml4_phys, p, false, false);
+        if (pte && is_swap_entry(*pte)) { // the page comes back with the new protection
+            *pte = (*pte & ~SWAP_KEEP) | (protect_entry(*pte & SWAP_KEEP, access, write, exec) & SWAP_KEEP);
+            continue;
+        }
         if (!pte || !(*pte & PTE_PRESENT)) {
             if (uint64_t h = hole_size(as->pml4_phys, p)) p = align_down(p, h) + h - PAGE_SIZE; // skip it
             continue;
@@ -457,6 +485,70 @@ void free_kernel_stack(uint64_t base, size_t pages) {
         uint64_t pa = unmap_page(&g_kernel_space, base + i * PAGE_SIZE);
         if (pa) free_page(pa);
     }
+}
+
+uint64_t user_entry(AddressSpace* as, uint64_t va) {
+    kern::IrqLockGuard g(as->lock);
+    uint64_t* pte = walk(as->pml4_phys, align_down(va, PAGE_SIZE), false, false);
+    if (!pte) return 0;
+    uint64_t e = *pte;
+    return (e & PTE_PRESENT) || is_swap_entry(e) ? e : 0;
+}
+
+int swap_out_page(AddressSpace* as, uint64_t va, uint64_t slot, bool age, uint64_t* pa, uint64_t* entry) {
+    kern::IrqLockGuard g(as->lock);
+    uint64_t* pte = walk(as->pml4_phys, va, false, false);
+    if (!pte) return 0;
+    uint64_t e = *pte;
+    if (!(e & PTE_PRESENT) || (e & (PTE_HUGE | PTE_SHARED | PTE_PCACHE))) return 0;
+    if (age && (e & PTE_ACCESSED)) { // second chance (stale TLB entries only delay the next mark)
+        __atomic_fetch_and(pte, ~(uint64_t)PTE_ACCESSED, __ATOMIC_RELAXED);
+        arch::invlpg(va);
+        return 2;
+    }
+    uint64_t f = e & PTE_ADDR_MASK;
+    if (page_owners(f) != 1) return 0;
+    *entry = make_swap_entry(slot, e);
+    __atomic_store_n(pte, *entry, __ATOMIC_RELAXED);
+    arch::invlpg(va);
+    *pa = f;
+    return 1;
+}
+
+bool swap_in_page(AddressSpace* as, uint64_t va, uint64_t entry, uint64_t pa) {
+    kern::IrqLockGuard g(as->lock);
+    uint64_t* pte = walk(as->pml4_phys, va, false, false);
+    if (!pte || *pte != entry) return false;
+    *pte = (pa & PTE_ADDR_MASK) | (entry & SWAP_KEEP) | PTE_PRESENT | PTE_ACCESSED;
+    arch::invlpg(va);
+    return true;
+}
+
+int scan_user_entries(AddressSpace* as, uint64_t from, bool swapped, uint64_t* out, int max) {
+    kern::IrqLockGuard g(as->lock);
+    uint64_t* p4 = table(as->pml4_phys);
+    int n = 0;
+    for (int i4 = (int)((from >> 39) & 511); i4 < 256; i4++) {
+        if (!(p4[i4] & PTE_PRESENT)) continue;
+        uint64_t* p3 = table(p4[i4]);
+        for (int i3 = 0; i3 < 512; i3++) {
+            uint64_t b3 = ((uint64_t)i4 << 39) | ((uint64_t)i3 << 30);
+            if (b3 + (1ull << 30) <= from || !(p3[i3] & PTE_PRESENT) || (p3[i3] & PTE_HUGE)) continue;
+            uint64_t* p2 = table(p3[i3]);
+            for (int i2 = 0; i2 < 512; i2++) {
+                uint64_t b2 = b3 | ((uint64_t)i2 << 21);
+                if (b2 + (1ull << 21) <= from || !(p2[i2] & PTE_PRESENT) || (p2[i2] & PTE_HUGE)) continue;
+                uint64_t* p1 = table(p2[i2]);
+                for (int i1 = 0; i1 < 512; i1++) {
+                    uint64_t va = b2 | ((uint64_t)i1 << 12), e = p1[i1];
+                    if (va < from || !(swapped ? is_swap_entry(e) : (e & PTE_PRESENT) != 0)) continue;
+                    out[n++] = va;
+                    if (n == max) return n;
+                }
+            }
+        }
+    }
+    return n;
 }
 
 } // namespace mm

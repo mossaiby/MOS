@@ -27,8 +27,10 @@ BUILD    ?= debug
 VBE      ?= 1024x768
 SMP      ?= 4
 MEM      ?= 512M
-IMG_MB   ?= 64
-FS_MB    := $(shell echo $$(( $(IMG_MB) - 8 )))
+IMG_MB   ?= 80
+SWAP_MB  ?= 16
+FS_MB    := $(shell echo $$(( $(IMG_MB) - 8 - $(SWAP_MB) )))
+SWAP_SECTORS := $(shell echo $$(( $(SWAP_MB) * 2048 )))
 
 ARCHES   := $(patsubst mk/arch/%.mk,%,$(wildcard mk/arch/*.mk))
 ifeq ($(filter $(ARCH),$(ARCHES)),)
@@ -286,7 +288,7 @@ include ports/tcc/mos.mk
 USER_BIN_SRC := $(wildcard user/bin/*.c)
 USER_BINS    := $(patsubst user/bin/%.c,$(OUT)/user/bin/%.elf,$(USER_BIN_SRC))
 FILEUTILS    := cat cp mv rm mkdir rmdir touch echo wc head grep hexdump sleep cmp chmod chown getfacl setfacl
-SYSUTILS     := ps kill free meminfo cpuinfo uname poweroff reboot env dmesg stty
+SYSUTILS     := ps kill free meminfo cpuinfo uname poweroff reboot env dmesg stty swapon swapoff mkswap
 NETUTILS     := ifconfig ping ping6 nslookup nc udpsend
 ACCOUNTUTILS := login su passwd id whoami useradd userdel groupadd groupdel faillock
 # Default passwords of the built-in accounts (change them in MOS with passwd).

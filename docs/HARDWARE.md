@@ -59,7 +59,7 @@ ways QEMU hides, so the bring-up added:
 
 ## Booting the laptop from a USB stick
 
-1. **Build:** run `make` in WSL. The result is `build/x86_64-debug/pc/mos.img`, a 64 MiB hybrid BIOS/UEFI image. Its BOOT.CFG sets `video=native` and `ramdisk=1`.
+1. **Build:** run `make` in WSL. The result is `build/x86_64-debug/pc/mos.img`, an 80 MiB hybrid BIOS/UEFI image (with a 16 MiB swap partition at the end). Its BOOT.CFG sets `video=native` and `ramdisk=1`.
 2. **Write the stick:** this erases the stick. In an elevated PowerShell, run:
    ```
    powershell -ExecutionPolicy Bypass -File scripts\write-usb.ps1

@@ -671,6 +671,10 @@ static int64_t sys_reboot(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint
     system_halt(true, 0);
 }
 
+static int64_t sys_swapctl(uint64_t op, uint64_t arg, uint64_t out, uint64_t, uint64_t, uint64_t) {
+    return proc::swapctl(op, arg, out);
+}
+
 static int64_t sys_set_tls(uint64_t base, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
     if (base >= mm::USER_TOP) return -MOS_EINVAL;
     sched::current()->fs_base = base;
@@ -687,6 +691,7 @@ void register_process_syscalls() {
     register_syscall(SYS_SET_TLS, sys_set_tls);
     register_syscall(SYS_EXIT, sys_exit);
     register_syscall(SYS_REBOOT, sys_reboot);
+    register_syscall(SYS_SWAPCTL, sys_swapctl);
     register_syscall(SYS_GETPID, sys_getpid);
     register_syscall(SYS_GETPPID, sys_getppid);
     register_syscall(SYS_GETTID, sys_gettid);

@@ -1,5 +1,6 @@
 /* Multi-call system utilities (argv[0] selects): ps kill free meminfo cpuinfo uname poweroff reboot env dmesg
-   stty */
+   stty swapon swapoff mkswap */
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -53,17 +54,60 @@ static int free_cmd(int verbose) {
     mos_sysinfo s;
     if (mos_get_sysinfo(&s)) { perror("sysinfo"); return 1; }
     unsigned long total = s.total_mem >> 10, freek = s.free_mem >> 10;
+    mos_swapinfo sw;
+    int has_swap = mos_swapctl(MOS_SWAP_INFO, 0, &sw) == 0;
+    unsigned long st = has_swap ? (unsigned long)sw.total_pages * 4 : 0;
+    unsigned long su = has_swap ? (unsigned long)sw.used_pages * 4 : 0;
     if (!verbose) {
         printf("            total       used       free\n");
         printf("Mem: %12lu %10lu %10lu  KiB\n", total, total - freek, freek);
+        printf("Swap:%12lu %10lu %10lu  KiB\n", st, su, st - su);
         return 0;
     }
     printf("MemTotal:     %10lu KiB\n", total);
     printf("MemFree:      %10lu KiB\n", freek);
     printf("MemUsed:      %10lu KiB\n", total - freek);
     printf("KernelHeap:   %10lu KiB\n", (unsigned long)(s.kernel_heap >> 10));
+    printf("SwapTotal:    %10lu KiB\n", st);
+    printf("SwapFree:     %10lu KiB\n", st - su);
     printf("Processes:    %10u\n", s.procs);
     printf("Uptime:       %10lu s\n", (unsigned long)(s.uptime_ms / 1000));
+    return 0;
+}
+
+/* swapon [-a | DEVICE]: no argument shows the swap space in use; -a takes the first partition
+ * of swap type. swapoff [DEVICE]. mkswap DEVICE: write the swap header. */
+static int swap_cmd(const char* n, int argc, char** argv) {
+    const char* dev = argc > 1 ? argv[1] : "";
+    int all = !strcmp(dev, "-a");
+    if (all) dev = "";
+    long r;
+    if (!strcmp(n, "mkswap")) {
+        if (argc != 2) {
+            fprintf(stderr, "usage: mkswap DEVICE\n");
+            return 2;
+        }
+        r = mos_swapctl(MOS_SWAP_MKSWAP, dev, 0);
+    } else if (!strcmp(n, "swapoff")) {
+        r = mos_swapctl(MOS_SWAP_OFF, dev, 0);
+    } else if (argc < 2) {
+        mos_swapinfo sw;
+        if (mos_swapctl(MOS_SWAP_INFO, 0, &sw)) {
+            printf("no swap space\n");
+            return 0;
+        }
+        printf("Device      Size(KiB)  Used(KiB)   Out    In\n");
+        printf("%-10s %10lu %10lu %5lu %5lu\n", sw.device, (unsigned long)sw.total_pages * 4,
+               (unsigned long)sw.used_pages * 4, (unsigned long)sw.pageouts, (unsigned long)sw.pageins);
+        return 0;
+    } else {
+        r = mos_swapctl(MOS_SWAP_ON, dev, 0);
+    }
+    if (r < 0) {
+        if (all && (errno == ENODEV || errno == EBUSY)) return 0; /* none, or already on */
+        fprintf(stderr, "%s: %s: %s\n", n, *dev ? dev : "swap", strerror(errno));
+        return 1;
+    }
     return 0;
 }
 
@@ -156,6 +200,7 @@ int main(int argc, char** argv) {
     if (!strcmp(n, "free")) return free_cmd(0);
     if (!strcmp(n, "meminfo")) return free_cmd(1);
     if (!strcmp(n, "cpuinfo")) return cpuinfo();
+    if (!strcmp(n, "swapon") || !strcmp(n, "swapoff") || !strcmp(n, "mkswap")) return swap_cmd(n, argc, argv);
     if (!strcmp(n, "uname")) return uname_cmd(argc, argv);
     if (!strcmp(n, "dmesg")) return dmesg();
     if (!strcmp(n, "stty")) return stty(argc, argv);

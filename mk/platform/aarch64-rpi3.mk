@@ -31,10 +31,10 @@ $(POUT)/boot-test.img: $(KERNEL_IMG) boot/aarch64/rpi3/config.txt tools/mkfat.py
 
 # the SD card size must be a power of two for QEMU
 $(IMAGE): $(POUT)/boot.img $(ROOTFS) tools/mkdisk.py
-	$(PY) tools/mkdisk.py --out $@ --size-mb $(RPI_SD_MB) --part 0e:$(POUT)/boot.img:65536 --part 4d:$(ROOTFS)
+	$(PY) tools/mkdisk.py --out $@ --size-mb $(RPI_SD_MB) --part 0e:$(POUT)/boot.img:65536 --part 4d:$(ROOTFS) --part 82:swap:$(SWAP_SECTORS)
 
 $(TEST_IMAGE): $(POUT)/boot-test.img $(ROOTFS) tools/mkdisk.py
-	$(PY) tools/mkdisk.py --out $@ --size-mb $(RPI_SD_MB) --part 0e:$(POUT)/boot-test.img:65536 --part 4d:$(ROOTFS)
+	$(PY) tools/mkdisk.py --out $@ --size-mb $(RPI_SD_MB) --part 0e:$(POUT)/boot-test.img:65536 --part 4d:$(ROOTFS) --part 82:swap:$(SWAP_SECTORS)
 
 # The mini UART (the console the Pi's serial0 alias names) is QEMU's second serial port.
 # USB hub with keyboard and tablet on the DWC2 controller. QEMU cannot read cmdline.txt: the

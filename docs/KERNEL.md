@@ -326,7 +326,27 @@ user page allocations may not take. When a page fault (demand paging, copy-on-wr
 cannot get a frame, the OOM killer kills the process with the most user pages (never
 init), waits for its memory to come back and retries the fault; if the faulting
 process is the largest, it is the one killed. The kill is logged (`[oom]` in the kernel
-log). Allocations made inside system calls fail with `ENOMEM` instead.
+log). Allocations made inside system calls fail with `ENOMEM` instead. A process that
+was killed but has not yet released its memory is waited for instead of choosing a
+second victim.
+
+### Swap (`kernel/proc/swap.cpp`)
+
+With a swap partition active (MBR type 0x82, `MOSSWAP1` in its first page, slot *s* at
+sector 8*s*), the OOM path first asks `swap_reclaim` for pages: it walks the processes
+round-robin (not zombies, not traced ones) and writes out user pages in batches of 32,
+skipping shared file mappings (`vma_swappable_locked`). The first pass clears accessed
+bits and takes only pages not used since; the second takes any. A page out replaces
+the PTE with a swap entry (not present, bit 52, the slot in bits 12-51, and the user,
+write, NX and copy-on-write flags kept), shoots down the TLB, writes the batch and frees
+the frames. A fault on a swap entry (also from `user_range_ok` and the `vma_fault`
+path) reads the slot into a new frame and maps it back. `fork` copies swap entries and
+counts the slot twice (16-bit counts under `g_slot_lock`); unmapping or exit drops the
+count. `g_reclaim` serialises reclaim and `swapoff`; exit and `exec` call
+`swap_barrier` before the address space is destroyed. The OOM victim's score adds its
+swapped pages. `SYS_SWAPCTL` turns swap on and off, formats a partition, reports usage
+(`/proc/meminfo`: `SwapTotal`, `SwapFree`) and writes out a process on request (for
+the tests).
 
 ### Power (`kernel/arch/x86_64/acpi.cpp`)
 

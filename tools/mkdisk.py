@@ -5,8 +5,9 @@ usage: mkdisk.py --out disk.img [--size-mb N] --part TYPE:IMAGE[:SECTORS] [--par
 
 Partitions are placed in order from LBA 2048, each aligned to 1 MiB; SECTORS (optional)
 reserves more room than the image needs. TYPE is the MBR type byte (hex), e.g. 0c for a
-FAT32 boot partition (Raspberry Pi firmware), 4d for MOSFS. The first partition is marked
-active. Used for the AArch64 images (QEMU virt disk, Raspberry Pi SD card).
+FAT32 boot partition (Raspberry Pi firmware), 4d for MOSFS. IMAGE "swap" (with SECTORS)
+makes an empty swap partition with the MOS swap header (type 82). The first partition is
+marked active. Used for the AArch64 images (QEMU virt disk, Raspberry Pi SD card).
 """
 import argparse, os, struct, sys
 
@@ -24,7 +25,9 @@ def main():
     for spec in a.part:
         f = spec.split(":")
         ptype, img = int(f[0], 16), f[1]
-        size = os.path.getsize(img)
+        if img == "swap" and len(f) < 3:
+            sys.exit("mkdisk: a swap partition needs SECTORS")
+        size = 0 if img == "swap" else os.path.getsize(img)
         sectors = (size + 511) // 512
         if len(f) > 2:
             if int(f[2]) < sectors:
@@ -47,6 +50,9 @@ def main():
         out.write(mbr)
         for ptype, img, start, sectors in parts:
             out.seek(start * 512)
+            if img == "swap":
+                out.write(b"MOSSWAP1")  # include/mos/syscall.h MOS_SWAP_MAGIC
+                continue
             with open(img, "rb") as src:
                 while True:
                     b = src.read(1 << 20)

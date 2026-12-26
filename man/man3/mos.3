@@ -6,7 +6,7 @@ NAME
        mos_shm_create, mos_shm_map, mos_shm_unmap, mos_shm_grant,
        mos_shm_release, mos_fb_acquire, mos_input_attach, mos_proc_watch,
        mos_display_get_info, mos_display_set_mode, mos_display_flush,
-       mos_display_cursor, mos_acl_get, mos_acl_set,
+       mos_display_cursor, mos_acl_get, mos_acl_set, mos_swapctl,
        mos_set_affinity, mos_get_affinity, mos_get_affinity_mask,
        mos_futex_wait, mos_futex_wake, mos_mmap, mos_munmap, mos_ioctl,
        mos_readdir, mos_debug_log, mos_poweroff, mos_reboot, mos_klog,
@@ -157,6 +157,15 @@ DESCRIPTION
               group (up to MOS_ACL_NAMED_MAX), and a MASK when there are
               named entries. The owner, mask (or owning group) and other
               permissions become the file's mode bits. See setfacl(1).
+       long mos_swapctl(int op, const void* arg, void* out);
+              Swap space. MOS_SWAP_INFO fills the mos_swapinfo at out
+              {device, total_pages, used_pages, pageouts, pageins}.
+              Root only: MOS_SWAP_ON and MOS_SWAP_OFF (arg: a device
+              name; NULL or "" for the first swap partition),
+              MOS_SWAP_MKSWAP (arg: a device name), MOS_SWAP_PAGEOUT
+              (arg: a pid cast to a pointer, 0 for the caller; out: the
+              most pages to write, cast likewise; returns the pages
+              written). See swapon(8).
 
    Network
        int mos_net_info(mos_netinfo* out);

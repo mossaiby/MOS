@@ -182,6 +182,7 @@ int vma_copy(Process* c, Process* p) {
 
 int vma_fault(Process* p, uint64_t addr, bool write) {
     uint64_t pg = mm::align_down(addr, mm::PAGE_SIZE);
+    if (int s = swap_in(p, pg)) return s; // written to swap space: read it back
     for (;;) {
         Vma v;
         uint64_t gen;
@@ -300,6 +301,11 @@ int vma_protect(Process* p, uint64_t va, uint64_t len, uint64_t flags) {
     mm::kfree(spare[0]);
     mm::kfree(spare[1]);
     return err;
+}
+
+bool vma_swappable_locked(Process* p, uint64_t va) {
+    Vma* v = vma_find_locked(p, va);
+    return !v || !v->file || !v->shared; // shared file pages are written back from their frames
 }
 
 int vma_list(Process* p, VmaInfo* out, int max) {

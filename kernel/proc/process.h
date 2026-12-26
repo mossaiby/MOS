@@ -118,6 +118,15 @@ struct VmaInfo {
 };
 int vma_list(Process* p, VmaInfo* out, int max);            // a snapshot, in address order
 bool oom_recover(Process* me);                              // process.cpp
+bool vma_swappable_locked(Process* p, uint64_t va);         // vma_lock held: not a shared file page
+int list_pids_locked(int* out, int max);                    // ascending (scheduler lock held)
+// Swap space (swap.cpp)
+int swap_in(Process* p, uint64_t va);   // 1 read back, 0 not swapped out, -1 failed
+uint64_t swap_reclaim(uint64_t want);   // pages written out and freed
+void swap_barrier();                    // exit/exec: after unhooking p->as, before freeing it
+void swap_stats(uint64_t* total, uint64_t* used);
+uint64_t swapped_pages(mm::AddressSpace* as);             // swap entries of as
+int64_t swapctl(uint64_t op, uint64_t arg, uint64_t out); // SYS_SWAPCTL
 
 void init();
 Process* current();          // process of the running thread (null for kernel threads)

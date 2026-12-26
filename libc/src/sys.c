@@ -302,6 +302,7 @@ int mos_readdir(int fd, mos_dirent* out, int max) { return (int)R(mos_syscall3(S
 void mos_debug_log(const char* s) { mos_syscall1(SYS_DEBUG_LOG, s); }
 int mos_poweroff(int code) { return (int)R(mos_syscall1(SYS_POWEROFF, code)); }
 int mos_reboot(void) { return (int)R(mos_syscall0(SYS_REBOOT)); }
+long mos_swapctl(int op, const void* arg, void* out) { return R(mos_syscall3(SYS_SWAPCTL, op, arg, out)); }
 long mos_klog(unsigned long from, char* buf, unsigned long len, unsigned long* next) {
     return (long)R(mos_syscall4(SYS_KLOG, from, buf, len, next));
 }

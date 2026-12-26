@@ -150,6 +150,30 @@ inline uint64_t protect_entry(uint64_t e, bool access, bool write, bool exec) {
     return exec ? e & ~PTE_NX : e | PTE_NX;
 }
 
+// ---- swap (proc/swap.cpp; the arch vmm keeps the entries)
+// A swapped-out user page leaves a non-present entry: PTE_SWAP, the slot number in the address
+// bits and the page's USER/WRITE/NX/COW flags. Unmapping or destroying the space drops the
+// slot's reference (swap_put), fork shares it (swap_dup).
+constexpr uint64_t PTE_SWAP = 1ull << 52;
+constexpr uint64_t SWAP_KEEP = PTE_USER | PTE_WRITE | PTE_NX | PTE_COW;
+inline bool is_swap_entry(uint64_t e) { return (e & (PTE_PRESENT | PTE_SWAP)) == PTE_SWAP; }
+inline uint64_t swap_slot(uint64_t e) { return (e & PTE_ADDR_MASK) >> 12; }
+inline uint64_t make_swap_entry(uint64_t slot, uint64_t fl) { return (slot << 12) | PTE_SWAP | (fl & SWAP_KEEP); }
+bool swap_dup(uint64_t slot);  // one more entry refers to the slot; false if the count is full
+void swap_put(uint64_t slot);  // one entry fewer (callable under page-table locks)
+// The entry at user va: a present page's logical entry, a swap entry, or 0.
+uint64_t user_entry(AddressSpace* as, uint64_t va);
+// Replace the present page at va by make_swap_entry(slot, its flags) if this space alone owns
+// it (no PTE_SHARED or PTE_PCACHE, one owner). With age, a recently accessed page only loses
+// its accessed bit. 1: done (*pa: the frame, still allocated; *entry: the swap entry);
+// 0: not swappable; 2: young. The caller flushes all TLBs before reusing the frame.
+int swap_out_page(AddressSpace* as, uint64_t va, uint64_t slot, bool age, uint64_t* pa, uint64_t* entry);
+// Put frame pa back at va if the entry there is still `entry`; true if installed.
+bool swap_in_page(AddressSpace* as, uint64_t va, uint64_t entry, uint64_t pa);
+// Up to max user addresses >= from, in order, whose entry is present (swapped false) or a swap
+// entry (swapped true). Returns the count.
+int scan_user_entries(AddressSpace* as, uint64_t from, bool swapped, uint64_t* out, int max);
+
 // Kernel stacks with an unmapped guard page below.
 uint64_t alloc_kernel_stack(size_t pages, uint64_t* base_out = nullptr); // returns top
 void free_kernel_stack(uint64_t base, size_t pages);
