@@ -476,6 +476,7 @@ typedef struct {
 #define MOS_SPAWN_FOREGROUND 4 /* with PGROUP: the group gets the terminal before the child runs */
 #define MOS_SPAWN_SETSID 8   /* new session */
 #define MOS_SPAWN_CTTY   16  /* with SETSID: the child's stdin becomes its controlling terminal */
+#define MOS_SPAWN_INHERIT 32 /* the child also gets the caller's fds 3 and up that are not close-on-exec */
 
 /* file types (mos_stat.type) */
 #define MOS_FT_FILE 1

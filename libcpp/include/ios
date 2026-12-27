@@ -1,0 +1,3 @@
+// MOS libc++ <ios>: the stream classes are all declared in <iostream>.
+#pragma once
+#include <iostream>

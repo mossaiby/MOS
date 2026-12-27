@@ -166,6 +166,17 @@ editor and tables use the 8×16 bitmap font for their character grid.
 
 ## libmosgui
 
+**Threads.** Every call may be made from any thread. The process has one reply
+port, and at most one thread at a time receives from it; the others wait on a
+condition variable. The receiving thread files what arrives (events into the
+local queue, replies into a list the waiting caller takes its own sequence
+number from) and wakes the rest. `mgui_post_event` queues an event (usually
+`MOS_EV_USER`) for a window and, if another thread is blocked receiving, sends
+a small message to the port so it wakes up: a worker thread uses it to tell the
+event loop that results are ready. The TrueType glyph cache is shared under a
+lock. A window's pixels are the application's to share: do not draw into a
+window while another thread presents or resizes it.
+
 `<mos/mosgui.h>`: window creation/resize/present/events (compositor protocol),
 double-buffered windows (`win->px` is the private buffer, `mgui_present` /
 `mgui_present_rect` publish it), canvas drawing (pixels, lines, rectangles,
@@ -227,5 +238,5 @@ corrupted copies, and it has been run under AddressSanitizer and UBSan.
 
 UEFI GOP framebuffer provider, alpha-blended windows and shadows, hardware
 cursor, vsync (no display here reports vertical blank, so a frame can still
-tear across a rectangle while it is copied), EHCI, USB hot-plug, multi-threaded clients (libmosgui is single-threaded), the
+tear across a rectangle while it is copied), EHCI, USB hot-plug, the
 fonts' own TrueType hinting instructions and horizontal hinting.

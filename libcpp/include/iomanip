@@ -1,0 +1,73 @@
+// MOS libc++ <iomanip>: setw, setprecision, setfill, setbase, setiosflags, resetiosflags, quoted.
+#pragma once
+#include <iostream>
+
+namespace std {
+
+namespace detail {
+struct setw_t { int n; };
+struct setprecision_t { int n; };
+struct setfill_t { char c; };
+struct setbase_t { int b; };
+struct setiosflags_t { ios_base::fmtflags f; };
+struct resetiosflags_t { ios_base::fmtflags f; };
+struct quoted_out_t { string_view s; char delim, esc; };
+struct quoted_in_t { string* s; char delim, esc; };
+inline void apply_base(ios_base& s, int b) {
+    s.setf(b == 8 ? ios_base::oct : b == 16 ? ios_base::hex : b == 10 ? ios_base::dec : 0, ios_base::basefield);
+}
+} // namespace detail
+
+inline detail::setw_t setw(int n) { return {n}; }
+inline detail::setprecision_t setprecision(int n) { return {n}; }
+inline detail::setfill_t setfill(char c) { return {c}; }
+inline detail::setbase_t setbase(int b) { return {b}; }
+inline detail::setiosflags_t setiosflags(ios_base::fmtflags f) { return {f}; }
+inline detail::resetiosflags_t resetiosflags(ios_base::fmtflags f) { return {f}; }
+inline detail::quoted_out_t quoted(string_view s, char delim = '"', char esc = '\\') { return {s, delim, esc}; }
+inline detail::quoted_out_t quoted(const char* s, char delim = '"', char esc = '\\') { return {s, delim, esc}; }
+inline detail::quoted_out_t quoted(const string& s, char delim = '"', char esc = '\\') { return {s, delim, esc}; }
+inline detail::quoted_in_t quoted(string& s, char delim = '"', char esc = '\\') { return {&s, delim, esc}; }
+
+inline ostream& operator<<(ostream& o, detail::setw_t m) { o.width(m.n); return o; }
+inline ostream& operator<<(ostream& o, detail::setprecision_t m) { o.precision(m.n); return o; }
+inline ostream& operator<<(ostream& o, detail::setfill_t m) { o.fill(m.c); return o; }
+inline ostream& operator<<(ostream& o, detail::setbase_t m) { detail::apply_base(o, m.b); return o; }
+inline ostream& operator<<(ostream& o, detail::setiosflags_t m) { o.setf(m.f); return o; }
+inline ostream& operator<<(ostream& o, detail::resetiosflags_t m) { o.unsetf(m.f); return o; }
+inline istream& operator>>(istream& i, detail::setw_t m) { i.width(m.n); return i; }
+inline istream& operator>>(istream& i, detail::setprecision_t m) { i.precision(m.n); return i; }
+inline istream& operator>>(istream& i, detail::setfill_t m) { i.fill(m.c); return i; }
+inline istream& operator>>(istream& i, detail::setbase_t m) { detail::apply_base(i, m.b); return i; }
+inline istream& operator>>(istream& i, detail::setiosflags_t m) { i.setf(m.f); return i; }
+inline istream& operator>>(istream& i, detail::resetiosflags_t m) { i.unsetf(m.f); return i; }
+
+inline ostream& operator<<(ostream& o, detail::quoted_out_t q) {
+    string t(1, q.delim);
+    for (char c : q.s) {
+        if (c == q.delim || c == q.esc) t.push_back(q.esc);
+        t.push_back(c);
+    }
+    t.push_back(q.delim);
+    return o << t;
+}
+// Reads a quoted string, removing the escapes; a word without the opening delimiter is read
+// as by >> string.
+inline istream& operator>>(istream& i, detail::quoted_in_t q) {
+    i >> ws;
+    if (i.peek() != (unsigned char)q.delim) return i >> *q.s;
+    i.get();
+    q.s->clear();
+    for (int c; (c = i.get()) != EOF;) {
+        if (c == (unsigned char)q.esc) {
+            if ((c = i.get()) == EOF) break;
+        } else if (c == (unsigned char)q.delim) {
+            return i;
+        }
+        q.s->push_back((char)c);
+    }
+    i.setstate(ios_base::failbit | ios_base::eofbit);
+    return i;
+}
+
+} // namespace std

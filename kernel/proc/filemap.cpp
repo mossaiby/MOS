@@ -61,6 +61,8 @@ static int sync_one(Process* p, FileMap* m, uint64_t s, uint64_t e, bool foreign
     int err = 0;
     constexpr int BATCH = 32;
     uint64_t vas[BATCH];
+    uint8_t* buf = nullptr; // for runs of pages, made when first needed (none: a page at a time)
+    bool no_buf = false;
     for (uint64_t va = s; va < e;) {
         int n = 0;
         for (; va < e && n < BATCH; va += mm::PAGE_SIZE) {
@@ -79,18 +81,43 @@ static int sync_one(Process* p, FileMap* m, uint64_t s, uint64_t e, bool foreign
         // other threads' CPUs must see the clean bit before the copy, so a write that races
         // with it marks the page dirty again
         if (foreign || p->live_threads > 1) arch::tlb_shootdown();
-        for (int i = 0; i < n; i++) {
+        if (n > 1 && !buf && !no_buf) no_buf = !(buf = (uint8_t*)mm::kmalloc(BATCH * mm::PAGE_SIZE));
+        // a run of consecutive pages goes out in one write (one file system transaction):
+        // a write per page costs a journal commit each, seconds per megabyte on slow disks
+        for (int i = 0; i < n;) {
             uint64_t fo = m->off + (vas[i] - m->va);
-            if (fo >= size) continue;
-            uint64_t pa = mm::translate(p->as, vas[i]);
-            if (!pa) continue;
-            size_t k = size - fo < mm::PAGE_SIZE ? (size_t)(size - fo) : mm::PAGE_SIZE;
-            int64_t w = fs::file_pwrite(m->file, mm::phys_to_virt<uint8_t>(pa & mm::PTE_ADDR_MASK), k, fo);
+            if (fo >= size) break; // the rest are past the end too
+            int j = i + 1;
+            if (buf)
+                while (j < n && vas[j] == vas[j - 1] + mm::PAGE_SIZE && fo + (j - i) * mm::PAGE_SIZE < size) j++;
+            size_t k = 0;
+            const uint8_t* src = nullptr;
+            int got = 0;
+            for (int q = i; q < j; q++) {
+                uint64_t pa = mm::translate(p->as, vas[q]);
+                if (!pa) break; // gone meanwhile: stop the run before it
+                uint64_t po = fo + (q - i) * mm::PAGE_SIZE;
+                size_t c = size - po < mm::PAGE_SIZE ? (size_t)(size - po) : mm::PAGE_SIZE;
+                const uint8_t* pg = mm::phys_to_virt<uint8_t>(pa & mm::PTE_ADDR_MASK);
+                if (j - i == 1) src = pg;
+                else memcpy(buf + k, pg, c);
+                k += c;
+                got++;
+            }
+            if (!got) { // the first page is gone: skip it
+                i++;
+                continue;
+            }
+            int64_t w = fs::file_pwrite(m->file, src ? src : buf, k, fo);
             if (w < 0 && !err) err = (int)w;
-            if (w >= 0 && written) ++*written;
-            if (w >= 0 && cdev) fs::pcache_cleaned(cdev, cino, fo / mm::PAGE_SIZE);
+            for (int q = 0; w >= 0 && q < got; q++) {
+                if (written) ++*written;
+                if (cdev) fs::pcache_cleaned(cdev, cino, fo / mm::PAGE_SIZE + q);
+            }
+            i += got;
         }
     }
+    if (buf) mm::kfree(buf);
     return err;
 }
 

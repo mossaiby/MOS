@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <sched.h>
 
 typedef struct {
     uint8_t* data;
@@ -604,21 +605,42 @@ static glyph* render(mgui_font* font, uint32_t cp) {
     return gl;
 }
 
+/* The glyph caches and the file list are shared by every thread that draws text: a spin lock
+ * (no MOS headers here, the host tools build this file too) held while a glyph is looked up
+ * or rendered. Glyphs are never freed while their font is open, so a pointer stays valid. */
+static int g_ttf_lock;
+static void ttf_lock(void) {
+    while (__atomic_exchange_n(&g_ttf_lock, 1, __ATOMIC_ACQUIRE))
+        while (__atomic_load_n(&g_ttf_lock, __ATOMIC_RELAXED)) sched_yield();
+}
+static void ttf_unlock(void) { __atomic_store_n(&g_ttf_lock, 0, __ATOMIC_RELEASE); }
+
 static glyph* get_glyph(mgui_font* f, uint32_t cp) {
     glyph** slot = cp < 128 ? &f->ascii[cp] : &f->other[cp % 64];
-    for (glyph* g = *slot; g; g = g->next)
-        if (g->cp == cp) return g;
-    glyph* g = render(f, cp);
-    if (!g) return 0;
-    g->next = *slot;
-    *slot = g;
+    ttf_lock();
+    glyph* g;
+    for (g = *slot; g; g = g->next)
+        if (g->cp == cp) break;
+    if (!g && (g = render(f, cp)) != 0) {
+        g->next = *slot;
+        *slot = g;
+    }
+    ttf_unlock();
     return g;
 }
 
 /* ---------------------------------------------------------------- public API */
 static ttf_file* g_files[8];
 
+static ttf_file* load_file_locked(const char* path);
 static ttf_file* load_file(const char* path) {
+    ttf_lock();
+    ttf_file* f = load_file_locked(path);
+    ttf_unlock();
+    return f;
+}
+
+static ttf_file* load_file_locked(const char* path) {
     for (int i = 0; i < 8; i++)
         if (g_files[i] && !strcmp(g_files[i]->path, path)) return g_files[i];
     FILE* fp = fopen(path, "rb");

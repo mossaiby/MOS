@@ -29,6 +29,8 @@ static int g_params[4], g_nparams;
 static constexpr uint32_t MAX_CELLS = 512 * 136;
 static constexpr uint16_t BLANK = ' ' | DEF_FGI << 8;
 static uint16_t g_cells[MAX_CELLS];
+static int32_t g_curx = -1, g_cury = -1; // where the cursor is drawn (-1: nowhere)
+static bool g_cur_hit;                   // the cell under it was drawn again
 
 static uint32_t colour(uint8_t idx) { return idx < 16 ? k_ansi[idx] : DEF_FG; }
 
@@ -38,6 +40,7 @@ static void draw_cell(uint32_t col, uint32_t row, uint16_t cell) {
     uint32_t* p = g_fb + row * 16 * g_pitch + col * 8;
     if (row * 16 < g_dirty0) g_dirty0 = row * 16;
     if (row * 16 + 16 > g_dirty1) g_dirty1 = row * 16 + 16;
+    if ((int32_t)col == g_curx && (int32_t)row == g_cury) g_cur_hit = true;
     for (int y = 0; y < 16; y++) {
         uint8_t bits = g[y];
         for (int x = 0; x < 8; x++) p[x] = (bits & (0x80 >> x)) ? fg : BG;
@@ -61,6 +64,23 @@ static void fill_rows(uint32_t r0, uint32_t r1) {
     for (uint32_t y = r0 * 16; y < r1 * 16 && y < g_h; y++)
         for (uint32_t x = 0; x < g_w; x++) g_fb[y * g_pitch + x] = BG;
     for (uint32_t i = r0 * g_cols; i < r1 * g_cols; i++) g_cells[i] = BLANK;
+    if (g_cury >= (int32_t)r0 && g_cury < (int32_t)r1) g_cur_hit = true;
+}
+
+// The cursor: an underline in the cell it is in, moved when the screen is flushed.
+static void cursor_update() {
+    uint32_t x = g_cx < g_cols ? g_cx : g_cols - 1, y = g_cy;
+    if ((int32_t)x == g_curx && (int32_t)y == g_cury && !g_cur_hit) return;
+    if (g_curx >= 0 && (uint32_t)g_curx < g_cols && (uint32_t)g_cury < g_rows)
+        draw_cell(g_curx, g_cury, g_cells[g_cury * g_cols + g_curx]);
+    g_cur_hit = false;
+    g_curx = (int32_t)x;
+    g_cury = (int32_t)y;
+    uint32_t* p = g_fb + (y * 16 + 14) * g_pitch + x * 8;
+    for (int r = 0; r < 2; r++, p += g_pitch)
+        for (int i = 0; i < 8; i++) p[i] = DEF_FG;
+    if (y * 16 < g_dirty0) g_dirty0 = y * 16;
+    if (y * 16 + 16 > g_dirty1) g_dirty1 = y * 16 + 16;
 }
 
 static void scroll() {
@@ -70,7 +90,8 @@ static void scroll() {
     g_cy = g_rows - 1;
 }
 
-// Minimal ANSI/VT100: CSI n J (clear), H (home/position), K (erase line), m (SGR colours).
+// Minimal ANSI/VT100: CSI n J (clear), H (home/position), A B C D (cursor moves), K (erase line),
+// m (SGR colours).
 static void csi(char final) {
     int p0 = g_nparams ? g_params[0] : 0;
     switch (final) {
@@ -86,6 +107,14 @@ static void csi(char final) {
     case 'K':
         for (uint32_t x = g_cx; x < g_cols; x++) draw_glyph(x, g_cy, ' ');
         break;
+    case 'A': case 'B': case 'C': case 'D': {
+        uint32_t n = p0 > 0 ? (uint32_t)p0 : 1;
+        if (final == 'A') g_cy = g_cy > n ? g_cy - n : 0;
+        else if (final == 'B') g_cy = g_cy + n < g_rows ? g_cy + n : g_rows - 1;
+        else if (final == 'C') g_cx = g_cx + n < g_cols ? g_cx + n : g_cols - 1;
+        else g_cx = g_cx > n ? g_cx - n : 0;
+        break;
+    }
     case 'm':
         if (!g_nparams) g_fgi = DEF_FGI;
         for (int i = 0; i < g_nparams; i++) {
@@ -137,7 +166,9 @@ static void putc(char c) {
 }
 
 static void flush() {
-    if (!g_enabled || g_dirty0 >= g_dirty1) return;
+    if (!g_enabled) return;
+    cursor_update();
+    if (g_dirty0 >= g_dirty1) return;
     dev::display::flush(0, g_dirty0, g_w, g_dirty1 - g_dirty0);
     g_dirty0 = ~0u;
     g_dirty1 = 0;
@@ -155,6 +186,7 @@ static bool attach() {
     g_rows = g_h / 16;
     if (g_cols * g_rows > MAX_CELLS) g_rows = MAX_CELLS / g_cols; // larger than 4K: use the top part
     if (g_cy >= g_rows) g_cy = g_rows - 1;
+    g_curx = g_cury = -1; // a new screen: nothing drawn on it yet
     return true;
 }
 
@@ -200,6 +232,7 @@ void fbcon_resume() {
     if (!g_fb || g_enabled) return;
     fill_rows(0, g_rows);
     g_cx = g_cy = 0;
+    g_curx = g_cury = -1;
     g_esc = 0;
     g_fgi = DEF_FGI;
     g_enabled = true;

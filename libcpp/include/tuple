@@ -1,0 +1,165 @@
+// MOS libc++ <tuple>: tuple, get, tie, make_tuple, forward_as_tuple, apply, tuple_cat.
+#pragma once
+#include <cstddef>
+#include <utility>
+#include <type_traits>
+
+namespace std {
+
+template <class... T> class tuple;
+
+namespace detail {
+template <size_t I, class T> struct tuple_leaf {
+    T value;
+    constexpr tuple_leaf() : value() {}
+    template <class U> constexpr tuple_leaf(U&& u) : value(std::forward<U>(u)) {}
+};
+template <class Seq, class... T> struct tuple_impl;
+template <size_t... I, class... T> struct tuple_impl<index_sequence<I...>, T...> : tuple_leaf<I, T>... {
+    constexpr tuple_impl() = default;
+    template <class... U> constexpr explicit tuple_impl(int, U&&... u) : tuple_leaf<I, T>(std::forward<U>(u))... {}
+};
+template <size_t I, class T> constexpr T& leaf_get(tuple_leaf<I, T>& l) { return l.value; }
+template <size_t I, class T> constexpr const T& leaf_get(const tuple_leaf<I, T>& l) { return l.value; }
+template <class T, size_t I> constexpr T& leaf_get_t(tuple_leaf<I, T>& l) { return l.value; }
+template <class T, size_t I> constexpr const T& leaf_get_t(const tuple_leaf<I, T>& l) { return l.value; }
+// true when a one-argument constructor call is really a copy or move of the tuple itself
+template <class> inline constexpr bool dep_true = true; // makes a constraint depend on a parameter
+template <class Tu, class... U> inline constexpr bool is_tuple_arg = false;
+template <class Tu, class U> inline constexpr bool is_tuple_arg<Tu, U> = is_same_v<remove_cvref_t<U>, Tu>;
+} // namespace detail
+
+template <class... T> class tuple : public detail::tuple_impl<index_sequence_for<T...>, T...> {
+    using base = detail::tuple_impl<index_sequence_for<T...>, T...>;
+    template <class... U> static constexpr bool fits = sizeof...(U) == sizeof...(T) && sizeof...(T) > 0;
+
+public:
+    constexpr tuple() = default;
+    constexpr tuple(const tuple&) = default;
+    constexpr tuple(tuple&&) = default;
+    template <class... U, class = enable_if_t<(sizeof...(U) == sizeof...(T) && sizeof...(T) > 0 &&
+                                               !detail::is_tuple_arg<tuple, U...>)>>
+    constexpr tuple(U&&... u) : base(0, std::forward<U>(u)...) {}
+    template <class... U, class = enable_if_t<(sizeof...(U) == sizeof...(T) && sizeof...(T) > 0)>>
+    constexpr tuple(const tuple<U...>& o) : tuple(copy_tag(), o, index_sequence_for<T...>()) {}
+    template <class... U, class = enable_if_t<(sizeof...(U) == sizeof...(T) && sizeof...(T) > 0)>>
+    constexpr tuple(tuple<U...>&& o) : tuple(move_tag(), o, index_sequence_for<T...>()) {}
+    template <class A, class B, class = enable_if_t<detail::dep_true<A> && sizeof...(T) == 2>>
+    constexpr tuple(const pair<A, B>& p) : base(0, p.first, p.second) {}
+
+    // Element-wise, so a tuple of references (tie) assigns through them.
+    constexpr tuple& operator=(const tuple& o) { assign(o, index_sequence_for<T...>()); return *this; }
+    constexpr tuple& operator=(tuple&& o) { assign_move(std::move(o), index_sequence_for<T...>()); return *this; }
+    template <class... U, class = enable_if_t<(sizeof...(U) == sizeof...(T))>>
+    constexpr tuple& operator=(const tuple<U...>& o) { assign(o, index_sequence_for<T...>()); return *this; }
+    template <class... U, class = enable_if_t<(sizeof...(U) == sizeof...(T))>>
+    constexpr tuple& operator=(tuple<U...>&& o) { assign_move(std::move(o), index_sequence_for<T...>()); return *this; }
+    template <class A, class B, class = enable_if_t<detail::dep_true<A> && sizeof...(T) == 2>>
+    constexpr tuple& operator=(const pair<A, B>& p) {
+        detail::leaf_get<0>(*this) = p.first;
+        detail::leaf_get<1>(*this) = p.second;
+        return *this;
+    }
+    constexpr void swap(tuple& o) { swap_all(o, index_sequence_for<T...>()); }
+
+private:
+    struct copy_tag {};
+    struct move_tag {};
+    template <class O, size_t... I> constexpr tuple(copy_tag, const O& o, index_sequence<I...>)
+        : base(0, detail::leaf_get<I>(o)...) {}
+    template <class O, size_t... I> constexpr tuple(move_tag, O& o, index_sequence<I...>)
+        : base(0, std::move(detail::leaf_get<I>(o))...) {}
+    template <class O, size_t... I> constexpr void assign(const O& o, index_sequence<I...>) {
+        ((detail::leaf_get<I>(*this) = detail::leaf_get<I>(o)), ...);
+    }
+    template <class O, size_t... I> constexpr void assign_move(O&& o, index_sequence<I...>) {
+        ((detail::leaf_get<I>(*this) = std::move(detail::leaf_get<I>(o))), ...);
+    }
+    template <size_t... I> constexpr void swap_all(tuple& o, index_sequence<I...>) {
+        using std::swap;
+        (swap(detail::leaf_get<I>(*this), detail::leaf_get<I>(o)), ...);
+    }
+};
+template <> class tuple<> {
+public:
+    constexpr void swap(tuple&) {}
+};
+template <class... T> tuple(T...) -> tuple<T...>;
+template <class A, class B> tuple(pair<A, B>) -> tuple<A, B>;
+
+template <class... T> struct tuple_size<tuple<T...>> : integral_constant<size_t, sizeof...(T)> {};
+template <size_t I, class H, class... T> struct tuple_element<I, tuple<H, T...>> : tuple_element<I - 1, tuple<T...>> {};
+template <class H, class... T> struct tuple_element<0, tuple<H, T...>> { using type = H; };
+
+template <size_t I, class... T> constexpr tuple_element_t<I, tuple<T...>>& get(tuple<T...>& t) noexcept {
+    return detail::leaf_get<I>(t);
+}
+template <size_t I, class... T> constexpr const tuple_element_t<I, tuple<T...>>& get(const tuple<T...>& t) noexcept {
+    return detail::leaf_get<I>(t);
+}
+template <size_t I, class... T> constexpr tuple_element_t<I, tuple<T...>>&& get(tuple<T...>&& t) noexcept {
+    return std::forward<tuple_element_t<I, tuple<T...>>>(detail::leaf_get<I>(t));
+}
+template <class X, class... T> constexpr X& get(tuple<T...>& t) noexcept { return detail::leaf_get_t<X>(t); }
+template <class X, class... T> constexpr const X& get(const tuple<T...>& t) noexcept { return detail::leaf_get_t<X>(t); }
+template <class X, class... T> constexpr X&& get(tuple<T...>&& t) noexcept { return std::move(detail::leaf_get_t<X>(t)); }
+
+template <class... T> constexpr tuple<decay_t<T>...> make_tuple(T&&... t) { return tuple<decay_t<T>...>(std::forward<T>(t)...); }
+template <class... T> constexpr tuple<T&&...> forward_as_tuple(T&&... t) noexcept { return tuple<T&&...>(std::forward<T>(t)...); }
+
+namespace detail {
+struct ignore_t {
+    template <class T> constexpr const ignore_t& operator=(const T&) const noexcept { return *this; }
+};
+} // namespace detail
+inline constexpr detail::ignore_t ignore{};
+template <class... T> constexpr tuple<T&...> tie(T&... t) noexcept { return tuple<T&...>(t...); }
+
+namespace detail {
+template <class F, class Tu, size_t... I> constexpr decltype(auto) apply_impl(F&& f, Tu&& t, index_sequence<I...>) {
+    return std::forward<F>(f)(get<I>(std::forward<Tu>(t))...);
+}
+template <class A, class B, size_t... I, size_t... J>
+constexpr auto cat2(A&& a, B&& b, index_sequence<I...>, index_sequence<J...>) {
+    return tuple<tuple_element_t<I, remove_cvref_t<A>>..., tuple_element_t<J, remove_cvref_t<B>>...>(
+        get<I>(std::forward<A>(a))..., get<J>(std::forward<B>(b))...);
+}
+template <class Tu, size_t... I> constexpr bool eq(const Tu& a, const Tu& b, index_sequence<I...>) {
+    return ((get<I>(a) == get<I>(b)) && ...);
+}
+template <size_t I, size_t N, class A, class B> constexpr bool lt(const A& a, const B& b) {
+    if constexpr (I == N) return false;
+    else {
+        if (get<I>(a) < get<I>(b)) return true;
+        if (get<I>(b) < get<I>(a)) return false;
+        return lt<I + 1, N>(a, b);
+    }
+}
+} // namespace detail
+
+template <class F, class Tu> constexpr decltype(auto) apply(F&& f, Tu&& t) {
+    return detail::apply_impl(std::forward<F>(f), std::forward<Tu>(t),
+                              make_index_sequence<tuple_size_v<remove_cvref_t<Tu>>>());
+}
+constexpr tuple<> tuple_cat() { return tuple<>(); }
+template <class A> constexpr remove_cvref_t<A> tuple_cat(A&& a) { return std::forward<A>(a); }
+template <class A, class B, class... R> constexpr auto tuple_cat(A&& a, B&& b, R&&... r) {
+    return tuple_cat(detail::cat2(std::forward<A>(a), std::forward<B>(b),
+                                  make_index_sequence<tuple_size_v<remove_cvref_t<A>>>(),
+                                  make_index_sequence<tuple_size_v<remove_cvref_t<B>>>()),
+                     std::forward<R>(r)...);
+}
+
+template <class... T> constexpr bool operator==(const tuple<T...>& a, const tuple<T...>& b) {
+    return detail::eq(a, b, index_sequence_for<T...>());
+}
+template <class... T> constexpr bool operator!=(const tuple<T...>& a, const tuple<T...>& b) { return !(a == b); }
+template <class... T> constexpr bool operator<(const tuple<T...>& a, const tuple<T...>& b) {
+    return detail::lt<0, sizeof...(T)>(a, b);
+}
+template <class... T> constexpr bool operator>(const tuple<T...>& a, const tuple<T...>& b) { return b < a; }
+template <class... T> constexpr bool operator<=(const tuple<T...>& a, const tuple<T...>& b) { return !(b < a); }
+template <class... T> constexpr bool operator>=(const tuple<T...>& a, const tuple<T...>& b) { return !(a < b); }
+template <class... T> constexpr void swap(tuple<T...>& a, tuple<T...>& b) { a.swap(b); }
+
+} // namespace std

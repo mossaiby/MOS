@@ -5,6 +5,7 @@ SYNOPSIS
        tcc [OPTIONS] FILE... [-o OUTPUT]
        tcc -c FILE.c [-o FILE.o]
        tcc -ar rcs LIB.a FILE.o...
+       tcc [OPTIONS] -run FILE.c [ARGUMENTS...]
 
 DESCRIPTION
        tcc compiles C (C99 with many C11 and GNU extensions) and links
@@ -34,6 +35,10 @@ COMMON OPTIONS
        -O             accepted; tcc does not optimise much
        -v             version; -vv also shows search paths
        -ar            archive tool (tcc -ar rcs libfoo.a a.o b.o)
+       -run           compile and run: the arguments after the
+                      source file go to the program, whose exit
+                      status tcc returns. A file whose first line
+                      is #!/bin/tcc -run runs as a C script.
 
        tcc -h shows all options.
 
@@ -41,7 +46,10 @@ PREDEFINED MACROS
        __MOS__, __unix__, __TINYC__, __x86_64__ or __aarch64__.
 
 DIFFERENCES ON MOS
-       -run, -b (bounds checking) and -bt (backtraces) are not available.
+       -run links the program to a temporary file in $TMPDIR (or /tmp),
+       runs it as a child process and removes the file; it does not
+       run the program inside tcc's own process. -b (bounds checking)
+       and -bt (backtraces) are not available.
        Inline assembly works for both x86_64 and AArch64, including
        the system call wrappers of <mos/usys.h>.
 
@@ -59,6 +67,7 @@ EXAMPLES
        tcc hello.c -o hello; ./hello
        tcc -c a.c; tcc -c b.c; tcc a.o b.o -o prog
        tcc net.c -o net -lm
+       tcc -run prog.c arg1 arg2
 
 SEE ALSO
        intro(3), sdk(7), moscc(1)

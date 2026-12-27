@@ -499,7 +499,13 @@ static int64_t sys_thread_create(uint64_t entry, uint64_t arg, uint64_t stack, u
         if (!mm::map_user_range(p->as, base, SZ, mm::PTE_WRITE | mm::PTE_NX)) return -MOS_ENOMEM;
         stack = base + SZ - 16;
     }
-    sched::Thread* t = sched::create_user_thread(p, p->name, entry, stack & ~15ull, arg);
+    stack &= ~15ull;
+#if defined(__x86_64__)
+    // The entry is an ordinary C function: the ABI wants rsp + 8 to be 16-aligned at its first
+    // instruction, as if a call had just pushed the return address (it never returns).
+    stack -= 8;
+#endif
+    sched::Thread* t = sched::create_user_thread(p, p->name, entry, stack, arg);
     if (!t) return -MOS_ENOMEM;
     t->detached = false;
     t->owner_pid = p->pid;

@@ -1,5 +1,7 @@
-// MOS libc++ <algorithm> (subset)
+// MOS libc++ <algorithm>
 #pragma once
+#include <new>
+#include <type_traits>
 #include <utility>
 #include <iterator>
 #include <functional>
@@ -132,7 +134,307 @@ template <class It, class C> void sort(It f, It l, C c) {
     detail::intro_sort(f, l, c, depth);
 }
 template <class It> void sort(It f, It l) { sort(f, l, less<>()); }
-template <class It, class C> void stable_sort(It f, It l, C c) { detail::insertion_sort(f, l, c); }
+namespace detail {
+template <class It, class V, class C> void merge_sort(It f, ptrdiff_t n, V* buf, C c) {
+    if (n <= 16) { insertion_sort(f, f + n, c); return; }
+    ptrdiff_t m = n / 2;
+    merge_sort(f, m, buf, c);
+    merge_sort(f + m, n - m, buf, c);
+    if (!c(*(f + m), *(f + (m - 1)))) return;
+    for (ptrdiff_t i = 0; i < m; i++) new (&buf[i]) V(std::move(*(f + i)));
+    ptrdiff_t i = 0, j = m, k = 0;
+    while (i < m && j < n) {
+        if (c(*(f + j), buf[i])) *(f + k++) = std::move(*(f + j++));
+        else *(f + k++) = std::move(buf[i++]);
+    }
+    while (i < m) *(f + k++) = std::move(buf[i++]);
+    for (ptrdiff_t q = 0; q < m; q++) buf[q].~V();
+}
+template <class It> using iter_value_t = remove_cvref_t<decltype(*declval<It&>())>;
+} // namespace detail
+
+// Merge sort with a buffer of half the range: O(n log n), equal elements keep their order.
+template <class It, class C> void stable_sort(It f, It l, C c) {
+    using V = detail::iter_value_t<It>;
+    ptrdiff_t n = l - f;
+    if (n <= 16) { detail::insertion_sort(f, l, c); return; }
+    V* buf = static_cast<V*>(::operator new((size_t)(n / 2 + 1) * sizeof(V)));
+    detail::merge_sort(f, n, buf, c);
+    ::operator delete(buf);
+}
 template <class It> void stable_sort(It f, It l) { stable_sort(f, l, less<>()); }
+
+template <class A, class B> constexpr void iter_swap(A a, B b) { using std::swap; swap(*a, *b); }
+template <class A, class B> constexpr B swap_ranges(A f, A l, B o) { for (; f != l; ++f, ++o) iter_swap(f, o); return o; }
+template <class O, class N, class T> constexpr O fill_n(O o, N n, const T& v) { for (; n > 0; --n, ++o) *o = v; return o; }
+template <class It, class G> constexpr void generate(It f, It l, G g) { for (; f != l; ++f) *f = g(); }
+template <class O, class N, class G> constexpr O generate_n(O o, N n, G g) { for (; n > 0; --n, ++o) *o = g(); return o; }
+template <class It, class T> constexpr void replace(It f, It l, const T& a, const T& b) { for (; f != l; ++f) if (*f == a) *f = b; }
+template <class It, class P, class T> constexpr void replace_if(It f, It l, P p, const T& b) { for (; f != l; ++f) if (p(*f)) *f = b; }
+template <class I, class O, class T> constexpr O remove_copy(I f, I l, O o, const T& v) {
+    for (; f != l; ++f) if (!(*f == v)) { *o = *f; ++o; }
+    return o;
+}
+template <class I, class O, class P> constexpr O remove_copy_if(I f, I l, O o, P p) {
+    for (; f != l; ++f) if (!p(*f)) { *o = *f; ++o; }
+    return o;
+}
+template <class I, class O> constexpr O reverse_copy(I f, I l, O o) { while (f != l) { *o = *--l; ++o; } return o; }
+template <class I, class O> constexpr O unique_copy(I f, I l, O o) {
+    if (f == l) return o;
+    *o = *f;
+    I prev = f;
+    while (++f != l) if (!(*prev == *f)) { *++o = *f; prev = f; }
+    return ++o;
+}
+template <class I1, class I2> constexpr pair<I1, I2> mismatch(I1 f1, I1 l1, I2 f2) {
+    while (f1 != l1 && *f1 == *f2) { ++f1; ++f2; }
+    return pair<I1, I2>(f1, f2);
+}
+template <class I1, class I2> constexpr bool equal(I1 f1, I1 l1, I2 f2, I2 l2) {
+    for (; f1 != l1 && f2 != l2; ++f1, ++f2) if (!(*f1 == *f2)) return false;
+    return f1 == l1 && f2 == l2;
+}
+template <class It> constexpr It adjacent_find(It f, It l) {
+    if (f == l) return l;
+    for (It n = f; ++n != l; f = n) if (*f == *n) return f;
+    return l;
+}
+template <class I1, class I2> constexpr I1 search(I1 f, I1 l, I2 sf, I2 sl) {
+    for (;; ++f) {
+        I1 i = f;
+        for (I2 s = sf;; ++i, ++s) {
+            if (s == sl) return f;
+            if (i == l) return l;
+            if (!(*i == *s)) break;
+        }
+    }
+}
+template <class I1, class I2> constexpr I1 find_first_of(I1 f, I1 l, I2 sf, I2 sl) {
+    for (; f != l; ++f) for (I2 s = sf; s != sl; ++s) if (*f == *s) return f;
+    return l;
+}
+template <class It> constexpr It rotate(It f, It m, It l) {
+    if (f == m) return l;
+    if (m == l) return f;
+    It r = f;
+    for (It i = m; i != l; ++i) ++r;   // where *f ends up
+    for (It n = m; f != n;) {
+        iter_swap(f++, n++);
+        if (n == l) n = m;
+        else if (f == m) m = n;
+    }
+    return r;
+}
+template <class I, class O> constexpr O rotate_copy(I f, I m, I l, O o) { return copy(f, m, copy(m, l, o)); }
+template <class It, class P> constexpr It partition(It f, It l, P p) {
+    f = find_if_not(f, l, p);
+    if (f == l) return f;
+    for (It i = next(f); i != l; ++i) if (p(*i)) { iter_swap(i, f); ++f; }
+    return f;
+}
+template <class It, class P> constexpr bool is_partitioned(It f, It l, P p) {
+    return none_of(find_if_not(f, l, p), l, p);
+}
+template <class It, class P> constexpr It partition_point(It f, It l, P p) {
+    for (ptrdiff_t n = distance(f, l); n > 0;) {
+        ptrdiff_t h = n / 2;
+        It m = next(f, h);
+        if (p(*m)) { f = ++m; n -= h + 1; }
+        else n = h;
+    }
+    return f;
+}
+template <class It, class P> It stable_partition(It f, It l, P p) {
+    stable_sort(f, l, [&p](const auto& a, const auto& b) { return p(a) && !p(b); });
+    return find_if_not(f, l, p);
+}
+template <class It, class C> constexpr It is_sorted_until(It f, It l, C c) {
+    if (f == l) return l;
+    for (It n = f; ++n != l; f = n) if (c(*n, *f)) return n;
+    return l;
+}
+template <class It> constexpr It is_sorted_until(It f, It l) { return is_sorted_until(f, l, less<>()); }
+template <class It, class C> constexpr bool is_sorted(It f, It l, C c) { return is_sorted_until(f, l, c) == l; }
+template <class It> constexpr bool is_sorted(It f, It l) { return is_sorted(f, l, less<>()); }
+
+// heaps (max-heaps under c)
+template <class It, class C> void push_heap(It f, It l, C c) {
+    ptrdiff_t i = (l - f) - 1;
+    while (i > 0) {
+        ptrdiff_t p = (i - 1) / 2;
+        if (!c(*(f + p), *(f + i))) break;
+        swap(*(f + p), *(f + i));
+        i = p;
+    }
+}
+template <class It> void push_heap(It f, It l) { push_heap(f, l, less<>()); }
+template <class It, class C> void pop_heap(It f, It l, C c) {
+    ptrdiff_t n = l - f;
+    if (n < 2) return;
+    swap(*f, *(f + (n - 1)));
+    detail::heap_sift(f, 0, n - 1, c);
+}
+template <class It> void pop_heap(It f, It l) { pop_heap(f, l, less<>()); }
+template <class It, class C> void make_heap(It f, It l, C c) {
+    ptrdiff_t n = l - f;
+    for (ptrdiff_t i = n / 2 - 1; i >= 0; i--) detail::heap_sift(f, i, n, c);
+}
+template <class It> void make_heap(It f, It l) { make_heap(f, l, less<>()); }
+template <class It, class C> void sort_heap(It f, It l, C c) { for (; l - f > 1; --l) pop_heap(f, l, c); }
+template <class It> void sort_heap(It f, It l) { sort_heap(f, l, less<>()); }
+template <class It, class C> bool is_heap(It f, It l, C c) {
+    ptrdiff_t n = l - f;
+    for (ptrdiff_t i = 1; i < n; i++) if (c(*(f + (i - 1) / 2), *(f + i))) return false;
+    return true;
+}
+template <class It> bool is_heap(It f, It l) { return is_heap(f, l, less<>()); }
+template <class It, class C> void partial_sort(It f, It m, It l, C c) {
+    make_heap(f, m, c);
+    for (It i = m; i < l; ++i)
+        if (c(*i, *f)) { swap(*i, *f); detail::heap_sift(f, 0, m - f, c); }
+    sort_heap(f, m, c);
+}
+template <class It> void partial_sort(It f, It m, It l) { partial_sort(f, m, l, less<>()); }
+// Quickselect: afterwards *n is the element a full sort would put there.
+template <class It, class C> void nth_element(It f, It n, It l, C c) {
+    while (l - f > 16) {
+        It m = f + (l - f) / 2;
+        if (c(*m, *f)) swap(*m, *f);
+        if (c(*(l - 1), *m)) { swap(*(l - 1), *m); if (c(*m, *f)) swap(*m, *f); }
+        swap(*f, *m);
+        It i = f + 1, j = l - 1;
+        for (;;) {
+            while (c(*i, *f)) ++i;
+            while (c(*f, *j)) --j;
+            if (!(i < j)) break;
+            swap(*i, *j);
+            ++i;
+            --j;
+        }
+        swap(*f, *j);
+        if (j == n) return;
+        if (n < j) l = j;
+        else f = j + 1;
+    }
+    detail::insertion_sort(f, l, c);
+}
+template <class It> void nth_element(It f, It n, It l) { nth_element(f, n, l, less<>()); }
+
+template <class It, class T, class C> constexpr pair<It, It> equal_range(It f, It l, const T& v, C c) {
+    return pair<It, It>(lower_bound(f, l, v, c), upper_bound(f, l, v, c));
+}
+template <class It, class T> constexpr pair<It, It> equal_range(It f, It l, const T& v) { return equal_range(f, l, v, less<>()); }
+template <class I1, class I2, class O, class C> constexpr O merge(I1 f1, I1 l1, I2 f2, I2 l2, O o, C c) {
+    for (; f1 != l1; ++o) {
+        if (f2 == l2) return copy(f1, l1, o);
+        if (c(*f2, *f1)) { *o = *f2; ++f2; }
+        else { *o = *f1; ++f1; }
+    }
+    return copy(f2, l2, o);
+}
+template <class I1, class I2, class O> constexpr O merge(I1 f1, I1 l1, I2 f2, I2 l2, O o) { return merge(f1, l1, f2, l2, o, less<>()); }
+template <class It, class C> void inplace_merge(It f, It m, It l, C c) {
+    using V = detail::iter_value_t<It>;
+    ptrdiff_t a = m - f;
+    if (a == 0 || m == l) return;
+    V* buf = static_cast<V*>(::operator new((size_t)a * sizeof(V)));
+    for (ptrdiff_t i = 0; i < a; i++) new (&buf[i]) V(std::move(*(f + i)));
+    ptrdiff_t i = 0;
+    It k = f, j = m;
+    while (i < a && j != l) {
+        if (c(*j, buf[i])) { *k = std::move(*j); ++j; }
+        else { *k = std::move(buf[i]); ++i; }
+        ++k;
+    }
+    for (; i < a; ++i, ++k) *k = std::move(buf[i]);
+    for (ptrdiff_t q = 0; q < a; q++) buf[q].~V();
+    ::operator delete(buf);
+}
+template <class It> void inplace_merge(It f, It m, It l) { inplace_merge(f, m, l, less<>()); }
+template <class I1, class I2> constexpr bool includes(I1 f1, I1 l1, I2 f2, I2 l2) {
+    for (; f2 != l2; ++f1) {
+        if (f1 == l1 || *f2 < *f1) return false;
+        if (!(*f1 < *f2)) ++f2;
+    }
+    return true;
+}
+template <class I1, class I2, class O> constexpr O set_union(I1 f1, I1 l1, I2 f2, I2 l2, O o) {
+    for (; f1 != l1; ++o) {
+        if (f2 == l2) return copy(f1, l1, o);
+        if (*f2 < *f1) { *o = *f2; ++f2; }
+        else { *o = *f1; if (!(*f1 < *f2)) ++f2; ++f1; }
+    }
+    return copy(f2, l2, o);
+}
+template <class I1, class I2, class O> constexpr O set_intersection(I1 f1, I1 l1, I2 f2, I2 l2, O o) {
+    while (f1 != l1 && f2 != l2) {
+        if (*f1 < *f2) ++f1;
+        else if (*f2 < *f1) ++f2;
+        else { *o = *f1; ++o; ++f1; ++f2; }
+    }
+    return o;
+}
+template <class I1, class I2, class O> constexpr O set_difference(I1 f1, I1 l1, I2 f2, I2 l2, O o) {
+    while (f1 != l1) {
+        if (f2 == l2) return copy(f1, l1, o);
+        if (*f1 < *f2) { *o = *f1; ++o; ++f1; }
+        else { if (!(*f2 < *f1)) ++f1; ++f2; }
+    }
+    return o;
+}
+template <class I1, class I2, class O> constexpr O set_symmetric_difference(I1 f1, I1 l1, I2 f2, I2 l2, O o) {
+    while (f1 != l1) {
+        if (f2 == l2) return copy(f1, l1, o);
+        if (*f1 < *f2) { *o = *f1; ++o; ++f1; }
+        else if (*f2 < *f1) { *o = *f2; ++o; ++f2; }
+        else { ++f1; ++f2; }
+    }
+    return copy(f2, l2, o);
+}
+template <class T, class C> constexpr const T& min(const T& a, const T& b, C c) { return c(b, a) ? b : a; }
+template <class T, class C> constexpr const T& max(const T& a, const T& b, C c) { return c(a, b) ? b : a; }
+template <class T> constexpr pair<const T&, const T&> minmax(const T& a, const T& b) {
+    return b < a ? pair<const T&, const T&>(b, a) : pair<const T&, const T&>(a, b);
+}
+template <class It> constexpr pair<It, It> minmax_element(It f, It l) {
+    It lo = f, hi = f;
+    for (; f != l; ++f) {
+        if (*f < *lo) lo = f;
+        if (!(*f < *hi)) hi = f;
+    }
+    return pair<It, It>(lo, hi);
+}
+template <class I1, class I2, class C> constexpr bool lexicographical_compare(I1 f1, I1 l1, I2 f2, I2 l2, C c) {
+    for (; f1 != l1 && f2 != l2; ++f1, ++f2) {
+        if (c(*f1, *f2)) return true;
+        if (c(*f2, *f1)) return false;
+    }
+    return f1 == l1 && f2 != l2;
+}
+template <class I1, class I2> constexpr bool lexicographical_compare(I1 f1, I1 l1, I2 f2, I2 l2) {
+    return lexicographical_compare(f1, l1, f2, l2, less<>());
+}
+template <class It, class C> constexpr bool next_permutation(It f, It l, C c) {
+    if (f == l) return false;
+    It i = l;
+    if (f == --i) return false;
+    for (;;) {
+        It j = i;
+        if (c(*--i, *j)) {
+            It k = l;
+            while (!c(*i, *--k)) {}
+            iter_swap(i, k);
+            reverse(j, l);
+            return true;
+        }
+        if (i == f) { reverse(f, l); return false; }
+    }
+}
+template <class It> constexpr bool next_permutation(It f, It l) { return next_permutation(f, l, less<>()); }
+template <class It, class C> constexpr bool prev_permutation(It f, It l, C c) {
+    return next_permutation(f, l, [&c](const auto& a, const auto& b) { return c(b, a); });
+}
+template <class It> constexpr bool prev_permutation(It f, It l) { return prev_permutation(f, l, less<>()); }
 
 } // namespace std

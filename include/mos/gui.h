@@ -57,6 +57,7 @@ typedef struct {
 #define MOS_EV_CLOSE       8   /* close button pressed */
 #define MOS_EV_FOCUS       9   /* button = 1 gained, 0 lost */
 #define MOS_EV_WINLIST     10  /* window list changed (sent to panels) */
+#define MOS_EV_USER        11  /* queued by the application itself (mgui_post_event) */
 
 /* mouse buttons */
 #define MOS_BTN_LEFT   1

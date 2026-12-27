@@ -278,6 +278,48 @@ static char *default_outputfile(TCCState *s, const char *first_file)
     return tcc_strdup(buf);
 }
 
+#if defined TARGETOS_MOS && defined __MOS__
+#include <mos/mos.h>
+#include <sys/wait.h>
+/* tcc -run: link the program to a temporary file, start it with the arguments after the
+   source file (argv[0] is the file's name), remove the file (the kernel has read it) and
+   return the program's exit status (128 + the signal if one ended it) */
+static int mos_run(TCCState *s1, int argc, char **argv)
+{
+    char path[256], **av;
+    const char *dir = getenv("TMPDIR");
+    int i, st;
+    pid_t pid;
+
+    if (!dir || !*dir)
+        dir = "/tmp";
+    snprintf(path, sizeof path, "%s/tcc-run.%d", dir, (int)getpid());
+    if (tcc_output_file(s1, path)) {
+        unlink(path);
+        return 1;
+    }
+    av = tcc_malloc((argc + 1) * sizeof *av);
+    for (i = 0; i < argc; i++)
+        av[i] = argv[i];
+    av[argc] = NULL;
+    fflush(stdout);
+    fflush(stderr);
+    pid = mos_spawn(path, av, environ, NULL, MOS_SPAWN_INHERIT);
+    unlink(path);
+    tcc_free(av);
+    if (pid < 0) {
+        tcc_error_noabort("cannot run '%s'", argc ? argv[0] : path);
+        return 1;
+    }
+    while (waitpid(pid, &st, 0) < 0)
+        if (errno != EINTR)
+            return 1;
+    if (WIFSIGNALED(st))
+        return 128 + WTERMSIG(st);
+    return WEXITSTATUS(st);
+}
+#endif
+
 static unsigned getclock_ms(void)
 {
 #ifdef _WIN32
@@ -409,7 +451,13 @@ redo:
 #ifdef TCC_IS_NATIVE
             ret = tcc_run(s, argc, argv);
 #endif
-        } else {
+        }
+#if defined TARGETOS_MOS && defined __MOS__
+        else if (s->run_file) {
+            ret = mos_run(s, argc, argv);
+        }
+#endif
+        else {
             if (!s->outfile)
                 s->outfile = default_outputfile(s, first_file);
             if (!s->just_deps)

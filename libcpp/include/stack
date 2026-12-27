@@ -1,0 +1,31 @@
+// MOS libc++ <stack>: stack adaptor.
+#pragma once
+#include <deque>
+
+namespace std {
+
+template <class T, class C = deque<T>> class stack {
+public:
+    using value_type = T;
+    using container_type = C;
+    using size_type = size_t;
+    stack() = default;
+    explicit stack(const C& c) : c(c) {}
+    explicit stack(C&& c) : c(std::move(c)) {}
+    bool empty() const { return c.empty(); }
+    size_t size() const { return c.size(); }
+    T& top() { return c.back(); }
+    const T& top() const { return c.back(); }
+    void push(const T& v) { c.push_back(v); }
+    void push(T&& v) { c.push_back(std::move(v)); }
+    template <class... A> decltype(auto) emplace(A&&... a) { return c.emplace_back(std::forward<A>(a)...); }
+    void pop() { c.pop_back(); }
+    void swap(stack& o) { std::swap(c, o.c); }
+    friend bool operator==(const stack& a, const stack& b) { return a.c == b.c; }
+    friend bool operator!=(const stack& a, const stack& b) { return !(a.c == b.c); }
+
+protected:
+    C c;
+};
+
+} // namespace std

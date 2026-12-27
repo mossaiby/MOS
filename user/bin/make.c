@@ -12,14 +12,22 @@
  * Recipes run one line at a time through /bin/sh -c; a recipe is expanded as a whole when it
  * starts. -j N runs up to N recipes at once (-j alone: as many as are ready, up to 64): the
  * dependency graph is walked again after each job ends, and every target whose prerequisites
- * are all made starts while a job slot is free. A failed job stops new ones (unless -k) and
- * make waits for those still running. Sub-makes get no job server: give them their own -j.
+ * are all made starts while a job slot is free, for all the goals at once. A failed job
+ * stops new ones (unless -k) and make waits for those still running.
+ *
+ * With -j N, make is a job server, as GNU make is: a pipe holds N - 1 tokens, and MAKEFLAGS
+ * gives its two descriptors to the recipes (--jobserver-auth=R,W; the kernel passes them on,
+ * see MOS_SPAWN_INHERIT). A sub-make finds them there and takes a token for every job beyond
+ * its first, giving it back when the job ends, so the makes of a recursive build run N jobs
+ * between them. A sub-make given its own -j leaves the job server and says so. A sub-make
+ * with no free token waits for one of its own jobs to end before it looks again.
  * MOS file times have whole seconds, so a target whose prerequisite was rebuilt in this run
  * is rebuilt as well.
  */
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1646,6 +1654,30 @@ typedef struct {
 
 static Job g_jobs[MAX_JOBS];
 static int g_njobs, g_maxjobs = 1, g_stop, g_pass;
+static int g_js_r = -1, g_js_w = -1;   /* the job server's pipe, or -1 */
+static int g_held;                     /* tokens taken from it (the first job needs none) */
+
+/* may another job start now? With a job server every job but the first takes a token */
+static int job_slot(void) {
+    if (g_njobs >= MAX_JOBS) return 0;
+    if (g_js_r < 0) return g_njobs < g_maxjobs;
+    if (g_njobs < g_held + 1) return 1;
+    char c;
+    if (read(g_js_r, &c, 1) == 1) {
+        g_held++;
+        return 1;
+    }
+    return 0;   /* EAGAIN: the other makes have them all */
+}
+
+/* give back the tokens the running jobs no longer need */
+static void tokens_release(void) {
+    while (g_js_w >= 0 && g_held > (g_njobs ? g_njobs - 1 : 0)) {
+        char c = '+';
+        if (write(g_js_w, &c, 1) != 1) break;
+        g_held--;
+    }
+}
 
 static void job_free(Job* j) {
     for (int i = 0; i < j->nlines; i++) free(j->lines[i]);
@@ -1678,7 +1710,7 @@ static int job_step(Job* j, int* code) {
         export_vars();
         char* argv[] = {(char*)"sh", (char*)"-c", c, 0};
         int stdio[3] = {0, 1, 2};
-        j->pid = mos_spawn("/bin/sh", argv, environ, stdio, 0);
+        j->pid = mos_spawn("/bin/sh", argv, environ, stdio, g_js_r >= 0 ? MOS_SPAWN_INHERIT : 0);
         if (j->pid > 0) return 1;
         fprintf(stderr, "make: /bin/sh: %s\n", strerror(errno));
         *code = 127;
@@ -1747,6 +1779,7 @@ static int job_start(Target* t) {
         return 1;
     }
     job_free(j);
+    tokens_release();
     return 0;
 }
 
@@ -1761,6 +1794,7 @@ static void reap_one(void) {
         }
         g_njobs = 0;
         g_stop = 1;
+        tokens_release();
         return;
     }
     for (int i = 0; i < g_njobs; i++) {
@@ -1784,6 +1818,7 @@ static void reap_one(void) {
         if (!running) {
             job_free(j);
             g_jobs[i] = g_jobs[--g_njobs];
+            tokens_release();
         }
         return;
     }
@@ -1902,7 +1937,7 @@ static int make(const char* name, int depth, const char* parent) {
         } else if (need && t->nxcmds) {
             if (g_stop) {
                 result = 2;           /* a job failed: start no more */
-            } else if (g_njobs >= g_maxjobs || archive_busy(name)) {
+            } else if (archive_busy(name) || !job_slot()) {
                 result = PENDING;     /* wait for a free job slot (or for the archive) */
                 t->state = 0;
             } else {
@@ -1944,13 +1979,43 @@ static int make(const char* name, int depth, const char* parent) {
     return result;
 }
 
-/* make a goal: walk the graph, wait for a job, walk again, until the goal is finished */
-static int build(const char* goal) {
+/* make the goals: walk the graph, wait for a job, walk again, until each goal is finished
+   (results[i]). With -j (or a job server) the goals share the job slots; without, one goal
+   is made after the other. After a failure without -k, the goals not made get 2. */
+static void build(const char** goals, int n, int* results) {
+    int parallel = g_maxjobs > 1 || g_js_r >= 0;
+    for (int i = 0; i < n; i++) results[i] = PENDING;
     for (;;) {
         g_pass++;
-        int r = make(goal, 0, 0);
-        if (r != PENDING) return r;
-        if (!g_njobs) return 2;   /* cannot happen: something waits, so something runs */
+        int left = 0;
+        for (int i = 0; i < n; i++) {
+            if (results[i] != PENDING) continue;
+            if (g_stop && !g_keep_going && !g_njobs) results[i] = 2;
+            else results[i] = make(goals[i], 0, 0);
+            if (results[i] == PENDING) {
+                left++;
+                if (!parallel) break;
+            } else if (results[i] && !g_keep_going) {
+                g_stop = 1;
+                if (!parallel) break;
+            }
+        }
+        if (g_stop && !g_keep_going && !g_njobs) {
+            for (int i = 0; i < n; i++)
+                if (results[i] == PENDING) results[i] = 2;
+            return;
+        }
+        if (!left) {
+            int any = 0;
+            for (int i = 0; i < n; i++) any |= results[i] == PENDING;
+            if (!any) return;
+            continue;
+        }
+        if (!g_njobs) {   /* cannot happen: something waits, so something runs */
+            for (int i = 0; i < n; i++)
+                if (results[i] == PENDING) results[i] = 2;
+            return;
+        }
         reap_one();
     }
 }
@@ -2022,11 +2087,29 @@ int main(int argc, char** argv) {
     int nfiles = 0;
     const char* goals[64];
     int ngoals = 0;
-    int env_override = 0, print = 0;
+    int env_override = 0, print = 0, jobs_given = 0;
     char* assigns[64];
     int nassign = 0;
 
     builtin_rules();
+    /* a parent make's flags: single letters in the first word, then --jobserver-auth=R,W */
+    const char* mf = getenv("MAKEFLAGS");
+    int js_r = -1, js_w = -1;
+    if (mf) {
+        const char* w = mf;
+        while (*w == ' ') w++;
+        if (*w != '-')
+            for (; *w && *w != ' '; w++)
+                switch (*w) {
+                case 'k': g_keep_going = 1; break;
+                case 's': g_silent = 1; break;
+                case 'i': g_ignore = 1; break;
+                case 'n': g_dry = 1; break;
+                case 'B': g_always = 1; break;
+                }
+        const char* a = strstr(mf, "--jobserver-auth=");
+        if (a && sscanf(a + 17, "%d,%d", &js_r, &js_w) != 2) js_r = js_w = -1;
+    }
     for (int i = 1; i < argc; i++) {
         const char* a = argv[i];
         if (a[0] == '-' && a[1]) {
@@ -2038,6 +2121,7 @@ int main(int argc, char** argv) {
             if (!strncmp(a, "--jobs", 6)) {
                 g_maxjobs = a[6] == '=' ? atoi(a + 7) : MAX_JOBS;
                 if (g_maxjobs < 1 || g_maxjobs > MAX_JOBS) g_maxjobs = MAX_JOBS;
+                jobs_given = 1;
                 continue;
             }
             for (const char* o = a + 1; *o; o++) {
@@ -2066,6 +2150,7 @@ int main(int argc, char** argv) {
                 case 'j':
                     g_maxjobs = arg ? atoi(arg) : MAX_JOBS;
                     if (g_maxjobs < 1 || g_maxjobs > MAX_JOBS) g_maxjobs = MAX_JOBS;
+                    jobs_given = 1;
                     break;
                 case 'l': case 'I': break; /* accepted, ignored */
                 case 'n': g_dry = 1; break;
@@ -2088,6 +2173,41 @@ int main(int argc, char** argv) {
         } else if (ngoals < 64) {
             goals[ngoals++] = a;
         }
+    }
+
+    /* the job server: a parent's, or our own for -j N */
+    if (js_r >= 0) {
+        if (jobs_given) {
+            fprintf(stderr, "make: warning: -j%d forced in submake: resetting jobserver mode.\n", g_maxjobs);
+        } else if (fcntl(js_r, F_GETFL) < 0 || fcntl(js_w, F_GETFL) < 0) {
+            fputs("make: warning: jobserver unavailable: using -j1.  Add '+' to parent make rule.\n", stderr);
+        } else {
+            g_js_r = js_r;
+            g_js_w = js_w;
+            const char* j = strstr(mf, " -j");
+            g_maxjobs = j && atoi(j + 3) > 0 ? atoi(j + 3) : MAX_JOBS; /* passed on; the tokens limit */
+            fcntl(g_js_r, F_SETFL, fcntl(g_js_r, F_GETFL) | O_NONBLOCK);
+        }
+    }
+    if (g_js_r < 0 && g_maxjobs > 1) {
+        int p[2];
+        if (pipe2(p, O_NONBLOCK) == 0) {
+            g_js_r = p[0];
+            g_js_w = p[1];
+            for (int i = 1; i < g_maxjobs; i++) {
+                char c = '+';
+                if (write(g_js_w, &c, 1) != 1) break;
+            }
+        }
+    }
+    {
+        char flags[160];
+        int n = snprintf(flags, sizeof flags, "%s%s%s%s%s", g_keep_going ? "k" : "", g_silent ? "s" : "",
+                         g_ignore ? "i" : "", g_dry ? "n" : "", g_always ? "B" : "");
+        if (g_js_r >= 0)
+            snprintf(flags + n, sizeof flags - (size_t)n, " -j%d --jobserver-auth=%d,%d", g_maxjobs, g_js_r, g_js_w);
+        if (flags[0]) setenv("MAKEFLAGS", flags, 1);
+        else unsetenv("MAKEFLAGS");
     }
 
     /* the environment, then the command line (which the Makefile cannot override) */
@@ -2133,9 +2253,12 @@ int main(int argc, char** argv) {
         goals[ngoals++] = trim(g_default_goal);
     }
     int status = 0;
+    int results[64];
+    for (int i = 0; i < ngoals; i++) target_get(goals[i]);
+    build(goals, ngoals, results);
     for (int i = 0; i < ngoals; i++) {
         Target* t = target_get(goals[i]);
-        int r = build(goals[i]);
+        int r = results[i];
         if (r) {
             status = 2;
             if (!g_keep_going) break;

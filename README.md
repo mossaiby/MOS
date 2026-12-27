@@ -181,13 +181,19 @@ This list is kept up to date as features land; limitations and plans are in
   `clip` to use it from the shell.
 
 **Shell and tools**
-- `/bin/sh` with history, pipes, redirection, `&&` and `||` lists, wildcards (`*`, `?`,
-  `[...]`), `$(command)` substitution, background jobs, environment variables and scripts;
+- `/bin/sh` with a line editor (cursor movement, word motions, kill and yank, `^R` history search),
+  Tab completion of commands, files and variables, a 500-line history kept in `~/.sh_history` with
+  `!!`/`!N`/`!$` expansion, aliases, `~/.shrc`, builtins in pipelines and with redirections; scripting
+  with shell variables, `if`/`while`/`until`/`for`/`case`, functions with `local` and `return`, `test`/`[`,
+  `$((...))`, `${NAME:-WORD}` and `#`/`%` trimming, `read`, `eval`, subshells, `{ }` groups, backquotes,
+  `2>`/`2>&1`, `NAME=VALUE cmd` and commands typed over several lines; pipes, redirection, `&&`
+  and `||` lists, wildcards (`*`, `?`, `[...]`), `$(command)` substitution, background jobs,
+  environment variables and scripts (`#!` lines, `$1`... `$#` `"$@"`, `shift`);
   about 50 utilities (`ls`, `cp`, `grep`, `ps`, `kill`,
   `free`, `dmesg`, `stty`, `su`, `passwd`, ...).
-- Native development on MOS: the TinyCC C compiler (x86_64 and AArch64, rebuilds itself),
-  `make` (POSIX with common GNU extensions, parallel jobs with `-j`, VPATH and archive members), `ar`, `edit` (a full-screen console editor) and
-  `db`, a source-level debugger with conditional breakpoints and hardware watchpoints.
+- Native development on MOS: the TinyCC C compiler (x86_64 and AArch64, rebuilds itself, `tcc -run` and C scripts),
+  `make` (POSIX with common GNU extensions, parallel jobs with `-j` and a job server shared with recursive makes, VPATH and archive members), `ar`, `edit` (a full-screen console editor) and
+  `db`, a source-level debugger (tcc's stabs and DWARF line tables) with conditional breakpoints and hardware watchpoints.
 - GCC 15.2 and GNU binutils 2.44 on MOS (x86_64 and AArch64, built with `make GCC=1`, see
   `toolchain/`): `gcc` and `g++` compile C and C++ natively, with libstdc++ (containers,
   strings, iostream, exceptions, RTTI); `as`, `ld`, `nm`, `objdump` and the other binutils.
@@ -195,10 +201,13 @@ This list is kept up to date as features land; limitations and plans are in
   `more` pager.
 
 **Libraries and SDK**
-- MOS libc (stdio, stdlib, string, math, pthreads, sockets, DNS, time, signals, `glob`, wide
-  characters and UTF-8, a "C" locale) and MOS
-  libc++ (containers, strings, iostream, threads, exceptions, RTTI).
-- libmosgui for windows, drawing, TrueType text and images.
+- MOS libc (stdio with exact `%f`/`%e`/`%g`, stdlib, string, math, pthreads, sockets, DNS,
+  time, signals, `glob`, wide characters and UTF-8, a "C" locale) and MOS libc++ (`vector`,
+  `deque`, `list`, maps, sets, `queue`, `stack`, `priority_queue`, `tuple`, the
+  `<algorithm>` set, strings, iostreams with manipulators, string and file streams, threads,
+  exceptions, RTTI).
+- libmosgui for windows, drawing, TrueType text and images, callable from any thread (worker
+  threads post events to the event loop with `mgui_post_event`).
 - An SDK for Linux hosts: `moscc` and `mosc++` cross-compile C and C++ programs for any
   platform, `mosinstall` copies them into an image.
 

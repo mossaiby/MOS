@@ -226,7 +226,8 @@ extern long double strtold (const char *__nptr, char **__endptr);
 # define TARGETOS_MOS 1
 #endif
 #ifdef TARGETOS_MOS
-# undef TCC_IS_NATIVE /* no -run: the program would get a second libc and no TLS */
+# undef TCC_IS_NATIVE /* no in-memory -run: the program would get a second libc and no TLS;
+                         -run links a temporary executable instead (tcc.c) */
 # undef CONFIG_TCC_BCHECK
 # undef CONFIG_TCC_BACKTRACE
 # ifndef CONFIG_TCCDIR
@@ -841,6 +842,10 @@ struct TCCState {
     int output_format;
     /* nth test to run with -dt -run */
     int run_test;
+#ifdef TARGETOS_MOS
+    /* -run on MOS: link a temporary executable and run it as a child (tcc.c) */
+    int run_file;
+#endif
 
     /* array of all loaded dlls (including those referenced by loaded dlls) */
     DLLReference **loaded_dlls;

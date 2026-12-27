@@ -15,8 +15,12 @@ DESCRIPTION
        Function names and addresses come from the ELF symbol table.
        Source files, line numbers and the types of variables come from
        the stabs debug information that tcc -g writes, so compile the
-       program on MOS with tcc -g for source-level debugging. Programs
-       without it can still be debugged by function and address. The
+       program on MOS with tcc -g for source-level debugging. In a
+       program without stabs, such as the system's programs (built by
+       gcc), db reads the source files and line numbers from the DWARF
+       line table (.debug_line, versions 2 to 5), but not the types of
+       variables. Programs with neither can still be debugged by
+       function and address. The
        system's programs are position-independent and load at a random
        address: once the program runs, db moves its symbols and lines
        there (before that, a breakpoint shows the link-time address).

@@ -4,6 +4,8 @@
 #include <string.h>
 #include <mos/mos.h>
 #include <mos/mosgui.h>
+#include <pthread.h>
+#include <stdlib.h>
 
 /* Two windows for the blending test: at (300,300) a 100x60 surface with per-pixel alpha, the
  * left half green at 50% (premultiplied 0x80008000), the right half fully transparent; at
@@ -77,7 +79,85 @@ static int fonts_test(void) {
     return bad;
 }
 
+/* Threads: four workers share the connection with the main thread, which waits in
+ * mgui_next_event on its window. Each worker makes compositor calls (screen size, window
+ * list, which must contain the main window), draws TrueType text with a shared font, and
+ * posts a MOS_EV_USER event per round; worker 0 also creates and destroys windows of its own.
+ * The main thread checks that every event arrives in order, then paints its window blue. */
+#define WORKERS 4
+#define ROUNDS 25
+static mgui_window* g_main;
+static mgui_font* g_tfont;
+static int g_bad;
+
+static void* worker(void* arg) {
+    int id = (int)(long)arg;
+    static __thread uint32_t img[96 * 32];
+    for (int round = 0; round < ROUNDS; round++) {
+        mos_screen_info si;
+        if (mgui_screen(&si) || !si.width) { __atomic_add_fetch(&g_bad, 1, __ATOMIC_RELAXED); printf("threads: worker %d screen failed\n", id); }
+        mos_win_entry list[32];
+        int n = mgui_window_list(list, 32), found = 0;
+        for (int i = 0; i < n; i++) found |= list[i].wid == g_main->wid;
+        if (!found) { __atomic_add_fetch(&g_bad, 1, __ATOMIC_RELAXED); printf("threads: worker %d list %d without the main window\n", id, n); }
+        mgui_canvas c = {img, 96, 32, 96, 0, 0, 96, 32};
+        mgui_clear(&c, 0xFFFFFF);
+        mgui_draw_text(&c, g_tfont, 2, 2, round & 1 ? "Thread" : "\xc3\xa9t\xc3\xa9", 0);
+        if (id == 0 && round % 5 == 0) {
+            mgui_window* w = mgui_create("worker", 40 + round * 4, 420, 80, 40, MOS_WIN_DECORATED);
+            if (!w) { __atomic_add_fetch(&g_bad, 1, __ATOMIC_RELAXED); printf("threads: worker window failed\n"); }
+            else {
+                mgui_canvas d = mgui_canvas_of(w);
+                mgui_clear(&d, 0xCC8800);
+                mgui_present(w);
+                mgui_destroy(w);
+            }
+        }
+        mos_event ev;
+        memset(&ev, 0, sizeof ev);
+        ev.type = MOS_EV_USER;
+        ev.x = id;
+        ev.y = round;
+        mgui_post_event(g_main, &ev);
+    }
+    return 0;
+}
+
+static int threads_test(void) {
+    g_main = mgui_create("threads", 620, 120, 160, 80, MOS_WIN_DECORATED);
+    g_tfont = mgui_font_open(MGUI_FONT_SANS, 14);
+    if (!g_main || !g_tfont) return 10;
+    mgui_canvas c = mgui_canvas_of(g_main);
+    mgui_clear(&c, 0x808080);
+    mgui_present(g_main);
+    pthread_t t[WORKERS];
+    for (long i = 0; i < WORKERS; i++)
+        if (pthread_create(&t[i], 0, worker, (void*)i)) return 12;
+    int next[WORKERS] = {0}, got = 0;
+    while (got < WORKERS * ROUNDS) {
+        mos_event ev;
+        int r = mgui_next_event(g_main, &ev, 20000);
+        if (r <= 0) { printf("threads: FAIL waited %d (got %d events)\n", r, got); return 13; }
+        if (ev.type != MOS_EV_USER) continue;
+        if (ev.x < 0 || ev.x >= WORKERS || ev.y != next[ev.x]) {
+            printf("threads: FAIL event %d/%d out of order\n", ev.x, ev.y);
+            return 14;
+        }
+        next[ev.x]++;
+        got++;
+    }
+    for (int i = 0; i < WORKERS; i++) pthread_join(t[i], 0);
+    if (g_bad) return 15;
+    mgui_clear(&c, 0x2050C0);
+    mgui_present(g_main);
+    printf("threads: %d workers, %d events, ok\n", WORKERS, got);
+    mos_event ev;
+    mgui_next_event(g_main, &ev, 300000);   /* stay on screen until killed */
+    return 0;
+}
+
 int main(int argc, char** argv) {
+    if (argc > 1 && !strcmp(argv[1], "threads")) return threads_test();
     if (argc > 1 && !strcmp(argv[1], "alpha")) return alpha_test();
     if (argc > 1 && !strcmp(argv[1], "fonts")) return fonts_test();
     if (argc > 1 && !strcmp(argv[1], "blur")) return blur_test();

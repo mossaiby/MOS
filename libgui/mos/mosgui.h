@@ -45,6 +45,11 @@ int mgui_set_opacity(mgui_window* win, int opacity);
 /* Wait for the next event of `win` (or of any window of this process if win is NULL).
  * timeout_ms 0 = forever. Returns 1 with an event, 0 on timeout, <0 on error. */
 int mgui_next_event(mgui_window* win, mos_event* ev, unsigned timeout_ms);
+/* Queue an event (typically MOS_EV_USER) for `win` (or for ev->wid if win is NULL) and wake a
+ * thread waiting in mgui_next_event: how a worker thread tells the event loop. Every libmosgui
+ * call may be made from any thread; a window's pixels are the application's to share
+ * (do not draw into a window while another thread presents or resizes it). */
+int mgui_post_event(mgui_window* win, const mos_event* ev);
 int mgui_screen(mos_screen_info* out);
 int mgui_window_list(mos_win_entry* out, int max);
 int mgui_activate(int wid, int action);

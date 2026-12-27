@@ -1,6 +1,7 @@
 /* printf-style formatter shared by the kernel and MOS libc.
  * Supports: flags "-0+ #", width, precision, length hh h l ll z t j,
- * conversions d i u o x X p c s %, and (when MOS_FORMAT_FLOAT) f F g e. */
+ * conversions d i u o x X p c s %, and (when MOS_FORMAT_FLOAT) f F e E g G, printed from
+ * the exact binary value and rounded half to even as glibc does. */
 #include "mos_common.h"
 #include <stdint.h>
 
@@ -47,100 +48,177 @@ static void emit_number(sink* s, uint64_t v, int neg, unsigned base, int upper,
 }
 
 #ifdef MOS_FORMAT_FLOAT
-/* digits of d (finite, 0 <= d < 1.8e19) with prec digits after the point, rounded */
-static int fixed_digits(char* buf, double d, int prec) {
+/* Exact decimal expansion of a finite double d > 0: d = 0.DIGITS x 10^point.
+ * d = m x 2^k is turned into the integer m x 2^k (k >= 0) or m x 5^-k (k < 0, with -k
+ * decimal places), so every digit is exact; at most 767 significant digits. */
+#define FLT_DIGITS 800
+static int exact_digits(double d, char* dg, int* point) {
+    union { double d; uint64_t u; } cv;
+    cv.d = d;
+    int be = (int)((cv.u >> 52) & 0x7ff);
+    uint64_t m = cv.u & ((1ull << 52) - 1);
+    if (be) m |= 1ull << 52;
+    else be = 1;
+    int k = be - 1075;
+    uint32_t w[100];
+    int n = 0, frac = 0;
+    w[n++] = (uint32_t)m;
+    w[n++] = (uint32_t)(m >> 32);
+    if (k > 0) {
+        for (; k > 0; k -= 31) {
+            int sh = k < 31 ? k : 31;
+            uint32_t carry = 0;
+            for (int i = 0; i < n; i++) {
+                uint64_t v = ((uint64_t)w[i] << sh) | carry;
+                w[i] = (uint32_t)v;
+                carry = (uint32_t)(v >> 32);
+            }
+            if (carry) w[n++] = carry;
+        }
+    } else if (k < 0) {
+        frac = -k;
+        for (int e = -k; e > 0; e -= 13) {
+            uint32_t f = 1;
+            for (int i = 0; i < (e < 13 ? e : 13); i++) f *= 5;
+            uint32_t carry = 0;
+            for (int i = 0; i < n; i++) {
+                uint64_t v = (uint64_t)w[i] * f + carry;
+                w[i] = (uint32_t)v;
+                carry = (uint32_t)(v >> 32);
+            }
+            if (carry) w[n++] = carry;
+        }
+    }
+    while (n && !w[n - 1]) n--;
+    char rev[FLT_DIGITS];
+    int rl = 0;
+    while (n) {
+        uint64_t r = 0;
+        for (int i = n - 1; i >= 0; i--) {
+            uint64_t v = (r << 32) | w[i];
+            w[i] = (uint32_t)(v / 1000000000u);
+            r = v % 1000000000u;
+        }
+        while (n && !w[n - 1]) n--;
+        for (int i = 0; i < 9 && (n || r); i++) { rev[rl++] = (char)('0' + r % 10); r /= 10; }
+    }
     int len = 0;
-    double r = 0.5;
-    for (int i = 0; i < prec; i++) r /= 10.0;
-    d += r;
-    uint64_t ip = (uint64_t)d;
-    double fp = d - (double)ip;
-    char ib[24];
-    int il = 0;
-    if (ip == 0) ib[il++] = '0';
-    while (ip) { ib[il++] = (char)('0' + ip % 10); ip /= 10; }
-    while (il) buf[len++] = ib[--il];
-    if (prec > 0) {
-        buf[len++] = '.';
-        for (int i = 0; i < prec; i++) {
-            fp *= 10.0;
-            int dg = (int)fp;
-            buf[len++] = (char)('0' + dg);
-            fp -= dg;
+    while (rl) dg[len++] = rev[--rl];
+    *point = len - frac;
+    while (len > 1 && dg[len - 1] == '0') len--;
+    return len;
+}
+
+/* Rounds dg (len digits, point as above) to keep digits, half to even on the exact value. */
+static int round_digits(char* dg, int len, int* point, int keep) {
+    if (keep >= len) return len;
+    int up;
+    if (keep < 0) return 0; /* below half a unit of the last place kept: rounds to 0 */
+    char c = dg[keep];
+    if (c != '5') up = c > '5';
+    else {
+        up = 0;
+        for (int i = keep + 1; i < len; i++) if (dg[i] != '0') { up = 1; break; }
+        if (!up) up = keep > 0 && ((dg[keep - 1] - '0') & 1);
+    }
+    len = keep;
+    if (up) {
+        int i = keep - 1;
+        while (i >= 0 && dg[i] == '9') dg[i--] = '0';
+        if (i >= 0) dg[i]++;
+        else {
+            for (int j = len; j > 0; j--) dg[j] = dg[j - 1];
+            dg[0] = '1';
+            len++;
+            (*point)++;
         }
     }
     return len;
 }
 
-/* d = m * 10^e with 1 <= m < 10 after rounding m to prec digits after the point (d > 0) */
-static double normalize(double d, int prec, int* e) {
-    int x = 0;
-    while (d >= 10.0) { d /= 10.0; x++; }
-    while (d < 1.0) { d *= 10.0; x--; }
-    double r = 0.5;
-    for (int i = 0; i < prec; i++) r /= 10.0;
-    if (d + r >= 10.0) { d /= 10.0; x++; }
-    *e = x;
-    return d;
+#define FLT_OUT 1100 /* 309 integer digits, a point and FLT_DIGITS - 40 decimals */
+static void put_s(char* buf, int* bl, char c) { if (*bl < FLT_OUT) buf[(*bl)++] = c; }
+
+/* %f: digits from the integer part, then prec decimals. */
+static void fmt_fixed(char* out, int* ol, const char* dg, int len, int point, int prec, int alt) {
+    if (point <= 0) put_s(out, ol, '0');
+    for (int i = 0; i < point; i++) put_s(out, ol, i < len ? dg[i] : '0');
+    if (prec > 0 || alt) put_s(out, ol, '.');
+    for (int i = 0; i < prec; i++) {
+        int p = point + i;
+        put_s(out, ol, p >= 0 && p < len ? dg[p] : '0');
+    }
 }
 
-static int exp_digits(char* buf, double d, int prec, char ec) {
-    int x = 0;
-    if (d != 0) d = normalize(d, prec, &x);
-    int len = fixed_digits(buf, d, prec);
-    if (len > 1 && buf[0] == '1' && buf[1] == '0' && (len == 2 || buf[2] == '.')) {   /* 9.99 -> 10.0 */
-        len = fixed_digits(buf, 1.0, prec); x++;
-    }
-    buf[len++] = ec;
-    buf[len++] = x < 0 ? '-' : '+';
-    if (x < 0) x = -x;
-    if (x >= 100) buf[len++] = (char)('0' + x / 100);
-    buf[len++] = (char)('0' + x / 10 % 10);
-    buf[len++] = (char)('0' + x % 10);
-    return len;
+static void fmt_exp(char* out, int* ol, const char* dg, int len, int point, int prec, int alt, int upper) {
+    put_s(out, ol, dg[0]);
+    if (prec > 0 || alt) put_s(out, ol, '.');
+    for (int i = 1; i <= prec; i++) put_s(out, ol, i < len ? dg[i] : '0');
+    int e = dg[0] == '0' ? 0 : point - 1;
+    put_s(out, ol, upper ? 'E' : 'e');
+    put_s(out, ol, e < 0 ? '-' : '+');
+    if (e < 0) e = -e;
+    char eb[8];
+    int el = 0;
+    do { eb[el++] = (char)('0' + e % 10); e /= 10; } while (e);
+    if (el < 2) eb[el++] = '0';
+    while (el) put_s(out, ol, eb[--el]);
 }
 
-/* c is one of f F e E g G */
-static void emit_float(sink* s, double d, int width, int prec, int left, int zero, char sign, char c, int alt) {
-    char buf[64];
-    int len = 0;
-    int neg = 0, up = c == 'F' || c == 'E' || c == 'G';
-    if (prec < 0) prec = 6;
-    if (prec > 17) prec = 17;
-    if (d != d) { const char* n = up ? "NAN" : "nan"; while (*n) buf[len++] = *n++; zero = 0; goto out; }
-    if (d < 0 || (d == 0 && 1 / d < 0)) { neg = 1; d = -d; }
-    if (d > 1.8e308 || ((c == 'f' || c == 'F') && d > 1.8e19)) {
-        const char* n = up ? "INF" : "inf"; while (*n) buf[len++] = *n++; zero = 0; goto out;
-    }
-    if (c == 'f' || c == 'F') len = fixed_digits(buf, d, prec);
-    else if (c == 'e' || c == 'E') len = exp_digits(buf, d, prec, up ? 'E' : 'e');
-    else {   /* %g: %e or %f by the exponent, P significant digits, trailing zeros dropped */
-        int p = prec == 0 ? 1 : prec, x = 0;
-        if (d != 0) normalize(d, p - 1, &x);
-        if (x >= -4 && x < p && d < 1.8e19) len = fixed_digits(buf, d, p - 1 - x);
-        else len = exp_digits(buf, d, p - 1, up ? 'E' : 'e');
-        if (!alt) {
-            int dot = -1, ep = len;
-            for (int i = 0; i < len; i++) {
-                if (buf[i] == '.') dot = i;
-                if (buf[i] == 'e' || buf[i] == 'E') { ep = i; break; }
-            }
-            if (dot >= 0) {
-                int k = ep;
-                while (k > dot + 1 && buf[k - 1] == '0') k--;
-                if (k == dot + 1) k = dot;
-                for (int i = ep; i < len; i++) buf[k + i - ep] = buf[i];
-                len = k + len - ep;
+/* f F e E g G with the - 0 + space # flags. */
+static void emit_float(sink* s, double d, char conv, int width, int prec, int left, int zero, char sign,
+                       int alt) {
+    char ldg[FLT_DIGITS], lbuf[FLT_OUT];
+    int upper = conv == 'F' || conv == 'E' || conv == 'G';
+    char lc = (char)(conv | 0x20);
+    union { double d; uint64_t u; } cv;
+    cv.d = d;
+    int neg = (int)(cv.u >> 63);
+    if (neg) d = -d;
+    int bl = 0;
+    if (d != d || d > 1.7976931348623157e308) {
+        const char* t = d != d ? (upper ? "NAN" : "nan") : (upper ? "INF" : "inf");
+        while (*t) lbuf[bl++] = *t++;
+        zero = 0;
+    } else {
+        if (prec < 0) prec = 6;
+        if (prec > FLT_DIGITS - 40) prec = FLT_DIGITS - 40;
+        int point = 1, len = 1;
+        if (d == 0) ldg[0] = '0';
+        else len = exact_digits(d, ldg, &point);
+        if (lc == 'f') {
+            len = round_digits(ldg, len, &point, point + prec);
+            fmt_fixed(lbuf, &bl, ldg, len, point, prec, alt);
+        } else if (lc == 'e') {
+            len = round_digits(ldg, len, &point, prec + 1);
+            fmt_exp(lbuf, &bl, ldg, len, point, prec, alt, upper);
+        } else {
+            int P = prec ? prec : 1;
+            len = round_digits(ldg, len, &point, P);
+            int x = ldg[0] == '0' ? 0 : point - 1;
+            if (x < P && x >= -4) fmt_fixed(lbuf, &bl, ldg, len, point, P - 1 - x, alt);
+            else fmt_exp(lbuf, &bl, ldg, len, point, P - 1, alt, upper);
+            if (!alt) { /* drop trailing zeros of the fraction, and a bare point */
+                int e = 0;
+                while (e < bl && lbuf[e] != 'e' && lbuf[e] != 'E') e++;
+                int dot = 0;
+                for (int i = 0; i < e; i++) if (lbuf[i] == '.') dot = 1;
+                if (dot) {
+                    int t = e;
+                    while (t > 0 && lbuf[t - 1] == '0') t--;
+                    if (t > 0 && lbuf[t - 1] == '.') t--;
+                    for (int i = e; i < bl; i++) lbuf[t + i - e] = lbuf[i];
+                    bl -= e - t;
+                }
             }
         }
     }
-out:;
     char sc = neg ? '-' : sign;
-    int total = len + (sc ? 1 : 0);
+    int total = bl + (sc ? 1 : 0);
     if (!left && !zero) emit_pad(s, ' ', width - total);
     if (sc) emit(s, sc);
     if (!left && zero) emit_pad(s, '0', width - total);
-    for (int i = 0; i < len; i++) emit(s, buf[i]);
+    for (int i = 0; i < bl; i++) emit(s, lbuf[i]);
     if (left) emit_pad(s, ' ', width - total);
 }
 #endif
@@ -244,7 +322,7 @@ int mos_vformat(mos_putc_fn out, void* ctx, const char* fmt, va_list ap) {
         case 'G':
         case 'e':
         case 'E':
-            emit_float(&s, va_arg(ap, double), width, prec, left, zero, sign, c, alt);
+            emit_float(&s, va_arg(ap, double), c, width, prec, left, zero, sign, alt);
             break;
 #endif
         case '%':

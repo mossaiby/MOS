@@ -18,7 +18,7 @@
 #include <math.h>
 /* no MOS headers: the host test builds this file on its own */
 
-static const char* g_err = "";
+static __thread const char* g_err = "";   /* per thread */
 const char* mgui_image_error(void) { return g_err; }
 
 #define FAIL(msg) do { g_err = (msg); goto fail; } while (0)

@@ -48,7 +48,11 @@ DESCRIPTION
 
        The exec functions replace the process image with the program at
        path and its arguments; descriptors without FD_CLOEXEC stay open,
-       caught signals are reset to their default. The p variants look a
+       caught signals are reset to their default. A file that starts
+       with "#!interpreter [argument]" (a line of at most 255 bytes) is a
+       script: the interpreter runs instead, with the argument, the
+       script's path and the script's arguments after argv[0]; the
+       script's own setuid and setgid bits are ignored. The p variants look a
        name without a slash up in $PATH. Any thread may call exec: once
        the new program is loaded the other threads are ended (a thread
        blocked in a system call is woken first) and the caller carries

@@ -197,7 +197,17 @@ static int tty_ioctl(fs::File* f, uint64_t req, uint64_t arg) {
         } else if (req == IOCTL_TTY_SET_FG && p->sid != t->sid) {
             r = -MOS_ENOTTY; // not this process's controlling terminal
         } else if ((r = proc::tty_background_locked(t->sid, t->fg_pgid, MOS_SIGTTOU)) == 0) {
-            if (req == fs::IOCTL_TTY_SET_RAW) t->raw = arg != 0;
+            if (req == fs::IOCTL_TTY_SET_RAW) {
+                // A line typed ahead in cooked mode, not yet ended, goes ahead of the characters
+                // that come after it (a shell going raw for its next prompt, say).
+                if (arg && !t->raw && t->line_len) {
+                    for (size_t i = 0; i < t->line_len; i++) t->in.push(t->line[i]);
+                    t->line_len = 0;
+                    sched::wake_all_locked(&t->readers);
+                    t->seq++, fs::poll_notify_locked();
+                }
+                t->raw = arg != 0;
+            }
             else if (proc::group_in_session_locked((int)arg, t->sid)) t->fg_pgid = (int)arg;
             else r = -MOS_EPERM;
         }
