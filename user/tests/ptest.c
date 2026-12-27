@@ -30,6 +30,7 @@
 #include <pthread.h>
 #include <sys/ptrace.h>
 #include <mos/mos.h>
+#include <pwd.h>
 
 static int g_fail;
 #define CHECK(name, cond)                                     \
@@ -1069,6 +1070,173 @@ static int copy_file(const char* from, const char* to) {
     if (in >= 0) close(in);
     if (out >= 0) close(out);
     return ok ? 0 : -1;
+}
+
+/* ---- capabilities: each case runs in a child that changes its own sets */
+#define CAPB(c) MOS_CAP_BIT(MOS_CAP_##c)
+
+static int cap_eff(uint64_t eff) {
+    mos_caps c;
+    if (mos_cap_get(0, &c) < 0) return -1;
+    c.effective = eff;
+    return mos_cap_set(&c);
+}
+
+/* bind a TCP (v4) or UDP (v6) socket to port; 0 or errno */
+static int try_bind(int v6, int port) {
+    int s = socket(v6 ? AF_INET6 : AF_INET, v6 ? SOCK_DGRAM : SOCK_STREAM, 0);
+    if (s < 0) return errno;
+    int r;
+    if (v6) {
+        struct sockaddr_in6 a;
+        memset(&a, 0, sizeof a);
+        a.sin6_family = AF_INET6;
+        a.sin6_port = htons(port);
+        r = bind(s, (struct sockaddr*)&a, sizeof a);
+    } else {
+        struct sockaddr_in a;
+        memset(&a, 0, sizeof a);
+        a.sin_family = AF_INET;
+        a.sin_port = htons(port);
+        r = bind(s, (struct sockaddr*)&a, sizeof a);
+    }
+    int e = r ? errno : 0;
+    close(s);
+    return e;
+}
+
+/* run argv with stdout into out; the exit status */
+static int run_capture(char* const* argv, char* out, int cap, int (*before)(void)) {
+    int fds[2];
+    if (pipe(fds)) return -1;
+    pid_t pid = fork();
+    if (pid == 0) {
+        close(fds[0]);
+        dup2(fds[1], 1);
+        if (before && before()) _exit(8);
+        execv(argv[0], argv);
+        _exit(9);
+    }
+    close(fds[1]);
+    int n, total = 0;
+    while (total < cap - 1 && (n = read(fds[0], out + total, cap - 1 - total)) > 0) total += n;
+    out[total] = 0;
+    close(fds[0]);
+    return wait_status(pid);
+}
+
+static int drop_chown_bound(void) { return mos_cap_bound_drop(CAPB(CHOWN)); }
+
+static int inherit_then_user(void) {
+    mos_caps c;
+    if (mos_cap_get(0, &c) < 0) return 1;
+    c.inheritable = CAPB(KILL) | CAPB(NET_BIND_SERVICE);
+    if (mos_cap_set(&c) || mos_cap_keep(1)) return 2;
+    gid_t none[1] = {0};
+    if (setgroups(0, none) || setgid(100) || setuid(1000)) return 3;
+    return 0;
+}
+
+static int cap_child(int which) {
+    mos_caps c;
+    switch (which) {
+    case 0: /* without CAP_CHOWN, root may not give files away; raising it again from permitted */
+        if (cap_eff(MOS_CAP_ALL & ~CAPB(CHOWN))) return 1;
+        if (!(chown("/tmp/pt-cap", 1000, (gid_t)-1) == -1 && errno == EPERM)) return 2;
+        if (cap_eff(MOS_CAP_ALL) || chown("/tmp/pt-cap", 1000, (gid_t)-1)) return 3;
+        return 0;
+    case 1: /* DAC: no override reads nothing; READ_SEARCH reads but does not write */
+        if (cap_eff(MOS_CAP_ALL & ~(CAPB(DAC_OVERRIDE) | CAPB(DAC_READ_SEARCH)))) return 1;
+        if (try_open("/tmp/pt-cap", O_RDONLY) != EACCES) return 2;
+        if (try_open("/root/.profile", O_RDONLY) != EACCES && try_open("/root/.profile", O_RDONLY) != ENOENT)
+            return 3;
+        if (cap_eff(CAPB(DAC_READ_SEARCH))) return 4;
+        if (try_open("/tmp/pt-cap", O_RDONLY) != 0 || try_open("/tmp/pt-cap", O_WRONLY) != EACCES) return 5;
+        return 0;
+    case 2: { /* setuid away from root clears everything */
+        gid_t none[1] = {0};
+        if (setgroups(0, none) || setgid(100) || setuid(1000)) return 1;
+        if (mos_cap_get(0, &c) || c.effective || c.permitted) return 2;
+        if (try_bind(0, 999) != EACCES || try_bind(1, 998) != EACCES) return 3;
+        if (cap_eff(CAPB(KILL)) != -1 || errno != EPERM) return 4; /* nothing permitted to raise */
+        return 0;
+    }
+    case 3: { /* keepcaps: the permitted set stays, effective is raised by choice */
+        gid_t none[1] = {0};
+        if (mos_cap_keep(1) || setgroups(0, none) || setgid(100) || setuid(1000)) return 1;
+        if (mos_cap_get(0, &c) || c.effective || c.permitted != MOS_CAP_ALL) return 2;
+        if (try_bind(0, 999) != EACCES) return 3;
+        if (kill(getppid(), 0) != -1 || errno != EPERM) return 4;
+        if (cap_eff(CAPB(NET_BIND_SERVICE) | CAPB(KILL))) return 5;
+        if (try_bind(0, 999) || try_bind(1, 998)) return 6;
+        if (kill(getppid(), 0)) return 7;
+        if (try_open("/etc/shadow", O_RDONLY) != EACCES) return 8; /* DAC not raised */
+        return 0;
+    }
+    case 4: /* permitted only shrinks; dropping from the bounding set needs SETPCAP */
+        if (mos_cap_get(0, &c)) return 1;
+        c.permitted &= ~CAPB(KILL), c.effective &= ~CAPB(KILL);
+        if (mos_cap_set(&c)) return 2;
+        c.permitted |= CAPB(KILL);
+        if (mos_cap_set(&c) != -1 || errno != EPERM) return 3;
+        c.permitted &= ~CAPB(KILL), c.effective = CAPB(KILL);
+        if (mos_cap_set(&c) != -1 || errno != EPERM) return 4;  /* effective beyond permitted */
+        if (cap_eff(MOS_CAP_ALL & ~CAPB(KILL) & ~CAPB(SETPCAP))) return 5;
+        if (mos_cap_bound_drop(CAPB(CHOWN)) != -1 || errno != EPERM) return 6;
+        return 0;
+    }
+    return 99;
+}
+
+static void test_capabilities(void) {
+    if (geteuid() != 0) return;
+    mos_caps c;
+    CHECK("caps_root_full", mos_cap_get(0, &c) == 0 && c.effective == MOS_CAP_ALL && c.permitted == MOS_CAP_ALL &&
+                                c.bounding == MOS_CAP_ALL && c.inheritable == 0 && !c.keepcaps);
+    int fd = open("/proc/self/status", O_RDONLY);
+    char buf[2048] = {0};
+    if (fd >= 0) {
+        int n = read(fd, buf, sizeof buf - 1);
+        if (n > 0) buf[n] = 0;
+        close(fd);
+    }
+    CHECK("caps_proc_status", strstr(buf, "CapEff:\t00000000006815ff") && strstr(buf, "CapInh:\t0000000000000000"));
+    fd = open("/tmp/pt-cap", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    write(fd, "x", 1);
+    close(fd);
+    chown("/tmp/pt-cap", 1000, 100);
+    static const char* const names[] = {"caps_chown", "caps_dac", "caps_setuid_clears", "caps_keepcaps_bind",
+                                        "caps_no_raise"};
+    for (int i = 0; i < 5; i++) {
+        pid_t pid = fork();
+        if (pid == 0) _exit(cap_child(i));
+        int st = wait_status(pid);
+        if (!(WIFEXITED(st) && WEXITSTATUS(st) == 0)) printf("  %s: step %d\n", names[i], WEXITSTATUS(st));
+        CHECK(names[i], WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    }
+    unlink("/tmp/pt-cap");
+    CHECK("caps_root_unchanged", mos_cap_get(0, &c) == 0 && c.effective == MOS_CAP_ALL && try_bind(0, 997) == 0);
+    /* execve: the bounding set limits what a root program gets back */
+    char out[512];
+    char* show[] = {"/bin/caps", 0};
+    int st = run_capture(show, out, sizeof out, drop_chown_bound);
+    CHECK("caps_bounding_exec", st == 0 && !strstr(out, "chown") && strstr(out, "permitted   dac_override,"));
+    /* a non-root program keeps permitted & inheritable */
+    st = run_capture(show, out, sizeof out, inherit_then_user);
+    CHECK("caps_inheritable_exec", st == 0 && strstr(out, "effective   kill,net_bind_service\n") &&
+                                       strstr(out, "permitted   kill,net_bind_service\n"));
+    st = run_capture(show, out, sizeof out, 0);
+    CHECK("caps_tool_root", st == 0 && strstr(out, "effective   all\n") && strstr(out, "inheritable none\n"));
+    if (getpwnam("user")) {
+        char* as_user[] = {"/bin/caps", "-u", "user", "-k", "net_bind_service", "/bin/caps", 0};
+        st = run_capture(as_user, out, sizeof out, 0);
+        CHECK("caps_tool_user", st == 0 && strstr(out, "effective   net_bind_service\n") &&
+                                    strstr(out, "bounding    all\n"));
+        char* dropped[] = {"/bin/caps", "-d", "chown,kill", "/bin/caps", 0};
+        st = run_capture(dropped, out, sizeof out, 0);
+        CHECK("caps_tool_drop", st == 0 && strstr(out, "effective   dac_override,") && !strstr(out, "chown") &&
+                                    !strstr(out, ",kill"));
+    }
 }
 
 static void test_permissions(void) {
@@ -3278,6 +3446,7 @@ int main(int argc, char** argv) {
     test_affinity();
     test_ipc();
     test_permissions();
+    test_capabilities();
     test_procfs();
     test_mmap_file();
     test_mmap_coherent();

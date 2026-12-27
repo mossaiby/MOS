@@ -16,12 +16,9 @@ namespace proc {
 
 bool g_aslr = true;
 
-// setuid/setgid images: effective (and saved) ids become the file's owner/group.
-static void apply_setid(Process* p, const mos_stat* st) {
-    if (!st || st->type != MOS_FT_FILE) return;
-    if (st->mode & MOS_S_ISUID) p->cred.euid = p->cred.suid = st->uid;
-    if (st->mode & MOS_S_ISGID) p->cred.egid = p->cred.sgid = st->gid;
-}
+// setuid/setgid images: effective (and saved) ids become the file's owner/group; then the
+// capability sets follow the new ids (proc/cred.cpp).
+static void apply_setid(Process* p, const mos_stat* st) { cred_exec(&p->cred, st); }
 
 // Randomised layout for a new image.
 struct Layout {
@@ -293,7 +290,7 @@ int spawn_image(const char* name, const uint8_t* elf, size_t len, const SpawnArg
     Process* parent = args.ppid ? find(args.ppid) : nullptr;
     strlcpy(p->cwd, parent ? parent->cwd : "/", sizeof p->cwd);
     if (parent) p->cred = parent->cred;      // spawned processes inherit the credentials
-    else p->cred.umask = 022;                // kernel-started processes run as root
+    else cred_init_root(&p->cred);           // kernel-started processes run as root
     apply_setid(p, args.image);
     for (int i = 0; i < 3; i++) {
         fs::File* f = args.stdio[i];
@@ -603,7 +600,7 @@ int exec(const char* path, const char* const* argv, const char* const* envp, arc
     p->image_end = info.image_end;
     p->image_bias = info.bias;
     apply_layout(p, layout);
-    if (!traced_by_unprivileged(p)) apply_setid(p, &st); // a debugger must not gain privileges
+    apply_setid(p, traced_by_unprivileged(p) ? nullptr : &st); // a debugger must not gain privileges
     f = sched::lock();
     for (int s = 1; s < MOS_NSIG; s++) // caught signals revert to the default, ignored stay ignored
         if (p->sigact[s].handler > MOS_SIG_IGN) memset(&p->sigact[s], 0, sizeof(mos_sigaction));

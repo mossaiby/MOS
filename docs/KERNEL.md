@@ -240,8 +240,9 @@ a stopped child (WUNTRACED) and 0xffff for a continued one (WCONTINUED).
   exec wait for an access in progress (`trace_access`).
 - `waitpid` reports tracees as well as children (without `WUNTRACED`); a tracee that is not the
   tracer's child is reported once when it exits (`report_trace_exit`) and reaped by its parent.
-  When a tracer exits its tracees are detached and resumed. Attaching needs the same uid and gid,
-  or root; a process traced by a user other than root ignores setuid and setgid bits at exec.
+  When a tracer exits its tracees are detached and resumed. Attaching needs the same uid and gid
+  and no permitted capability the tracer lacks, or `CAP_SYS_PTRACE`; a process traced by a tracer
+  without `CAP_SYS_PTRACE` ignores setuid and setgid bits at exec.
 
 ### Job control and timers (`kernel/proc/jobs.cpp`, `kernel/drivers/console.cpp`)
 
@@ -421,24 +422,40 @@ copied with explicit limits.
 ### Users and permissions (`kernel/proc/cred.cpp`, `kernel/fs/mosfs_vfs.cpp`)
 
 - Every process has real, effective and saved user and group ids, up to 16
-  supplementary groups and a umask (`proc::Cred`). Processes inherit them on
-  spawn and fork; kernel threads and kernel-started processes are root.
-- `setuid`/`setgid`: root sets all three ids; others may switch the effective
-  id between the real and saved ids. `setgroups` is root-only. Executing a file
+  supplementary groups, a umask and capability sets (`proc::Cred`). Processes
+  inherit them on spawn and fork; kernel threads and kernel-started processes
+  are root with every capability.
+- Capabilities (`MOS_CAP_*`, Linux numbering; `SYS_CAPCTL`, caps(8)): every
+  privilege check asks `proc::capable(cred, cap)` of the effective set, never
+  `euid == 0`. execve: with real or effective uid 0 (or a setuid-root image)
+  permitted = bounding and, with effective uid 0, effective = permitted; other
+  programs keep permitted & inheritable & bounding. A uid change that leaves
+  no id 0 clears permitted and effective unless keepcaps (cleared by execve);
+  effective uid 0 -> non-zero clears effective, back to 0 restores it from
+  permitted. `access()` counts DAC capabilities only for real uid 0 (from the
+  permitted set). Binding a TCP or UDP port below 1024 needs
+  `CAP_NET_BIND_SERVICE` (`EACCES`). `/proc/PID/status` shows `CapInh`,
+  `CapPrm`, `CapEff`, `CapBnd`.
+- `setuid`/`setgid`: with `CAP_SETUID` (`CAP_SETGID`) all three ids change;
+  others may switch the effective id between the real and saved ids.
+  `setgroups` needs `CAP_SETGID`. Executing a file
   with the setuid (setgid) bit sets the effective and saved user (group) id to
   the file's owner (group).
 - File access (MOSFS): owner/group/other `rwx` bits against the effective ids;
-  root passes read/write checks and may execute files with any `x` bit. Every
+  `CAP_DAC_OVERRIDE` passes read/write checks and may execute files with any
+  `x` bit, `CAP_DAC_READ_SEARCH` passes reads and directory searches. Every
   directory on a path needs search (`x`) permission; creating, deleting or
   renaming needs write + search on the parent; the sticky bit (`/tmp` is 1777)
-  lets only the entry's owner, the directory's owner or root delete or rename;
+  lets only the entry's owner, the directory's owner or `CAP_FOWNER` delete or rename;
   new files get the effective ids and `mode & ~umask`. Program loading needs
-  execute (not read) permission. `chmod`: owner or root; `chown`: root (the
-  owner may only change the group to one of its own; this clears setuid/setgid).
+  execute (not read) permission. `chmod`: owner or `CAP_FOWNER`; `chown`:
+  `CAP_CHOWN` (the owner may only change the group to one of its own; this
+  clears setuid/setgid).
   `access()` uses the real ids. Devices in `/dev` are open to everybody.
-- Privileged operations: framebuffer/input/process-watch hand-over, network
-  configuration and `setgroups` need root; `poweroff` needs root or group
-  `wheel` (gid 10); signals need a matching real/effective vs real/saved uid.
+- Privileged operations: framebuffer/input/process-watch hand-over, display
+  modes and swap need `CAP_SYS_ADMIN`, network configuration `CAP_NET_ADMIN`;
+  `poweroff` needs `CAP_SYS_BOOT` or group `wheel` (gid 10); signals need
+  `CAP_KILL` or a matching real/effective vs real/saved uid.
 
 ## Devices and drivers
 

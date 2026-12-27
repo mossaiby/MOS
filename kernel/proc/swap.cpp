@@ -696,7 +696,7 @@ int64_t swapctl(uint64_t op, uint64_t arg, uint64_t out) {
         if (!swap_area((int)arg, &a)) return -MOS_ENOENT;
         return sys::copy_to_user((void*)out, &a, sizeof a);
     }
-    if (!is_root(current_cred())) return -MOS_EPERM;
+    if (!capable(MOS_CAP_SYS_ADMIN)) return -MOS_EPERM;
     if (op == MOS_SWAP_PAGEOUT) return page_out_pid(arg ? (int)arg : current()->pid, out);
     char name[256] = "";
     if (arg) {

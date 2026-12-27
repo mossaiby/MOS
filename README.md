@@ -115,6 +115,9 @@ This list is kept up to date as features land; limitations and plans are in
 - Users and groups: `/etc/passwd`, `/etc/group`, `/etc/shadow` (PBKDF2-HMAC-SHA256), Unix
   permissions with setuid/setgid and the sticky bit; `useradd`, `userdel`, `groupadd`,
   `groupdel`, `passwd`, `su`.
+- Capabilities: root's privileges split into 14 capabilities (effective, permitted,
+  inheritable and bounding sets, keepcaps, ports below 1024 need `net_bind_service`); the
+  `caps` tool shows them and runs a command as another user with chosen capabilities.
 - Access control lists on MOSFS (named users and groups, a mask; `getfacl`, `setfacl`,
   `+` in `ls -l`, kept by `cp -p`) and lock-out after repeated failed logins (`/etc/faillock.conf`,
   `faillock`) for the console, graphical login, `su` and `passwd`.

@@ -10,6 +10,8 @@
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <mos/mos.h>
+#include <pwd.h>
+#include <grp.h>
 
 static int ps(int jobs) {
     mos_procinfo p[128];
@@ -246,6 +248,87 @@ static int stty(int argc, char** argv) {
     return 0;
 }
 
+// A list of capability names ("chown,kill", "all" or "none") as a mask; ~0 on error.
+static uint64_t cap_list(const char* s) {
+    if (!strcmp(s, "all")) return MOS_CAP_ALL;
+    if (!strcmp(s, "none")) return 0;
+    uint64_t m = 0;
+    char buf[256];
+    strncpy(buf, s, sizeof buf - 1);
+    buf[sizeof buf - 1] = 0;
+    for (char* t = strtok(buf, ","); t; t = strtok(0, ",")) {
+        int c = mos_cap_from_name(t);
+        if (c < 0) {
+            fprintf(stderr, "caps: unknown capability '%s'\n", t);
+            return ~0ull;
+        }
+        m |= MOS_CAP_BIT(c);
+    }
+    return m;
+}
+
+static void cap_print(const char* label, uint64_t m) {
+    printf("%-12s", label);
+    if (m == MOS_CAP_ALL) {
+        printf("all\n");
+        return;
+    }
+    if (!m) printf("none");
+    for (int c = 0, first = 1; c <= MOS_CAP_LAST; c++)
+        if ((m >> c) & 1) printf("%s%s", first ? "" : ",", mos_cap_name(c)), first = 0;
+    printf("\n");
+}
+
+// caps [-p PID] | caps [-d CAPS] [-u USER [-k CAPS]] COMMAND [ARG...]
+static int caps_cmd(int argc, char** argv) {
+    int pid = 0, i = 1;
+    uint64_t drop = 0, keep = 0;
+    const char* user = 0;
+    for (; i < argc && argv[i][0] == '-'; i++) {
+        const char* o = argv[i];
+        if (i + 1 >= argc) goto usage;
+        if (!strcmp(o, "-p")) pid = atoi(argv[++i]);
+        else if (!strcmp(o, "-d")) { if ((drop = cap_list(argv[++i])) == ~0ull) return 2; }
+        else if (!strcmp(o, "-k")) { if ((keep = cap_list(argv[++i])) == ~0ull) return 2; }
+        else if (!strcmp(o, "-u")) user = argv[++i];
+        else goto usage;
+    }
+    mos_caps c;
+    if (i == argc) {
+        if (drop || user || keep) goto usage;
+        if (mos_cap_get(pid, &c) < 0) { perror("caps"); return 1; }
+        cap_print("effective", c.effective);
+        cap_print("permitted", c.permitted);
+        cap_print("inheritable", c.inheritable);
+        cap_print("bounding", c.bounding);
+        return 0;
+    }
+    if (pid) goto usage;
+    if (mos_cap_get(0, &c) < 0) { perror("caps"); return 1; }
+    if (drop) {
+        if (mos_cap_bound_drop(drop) < 0) { perror("caps: bounding set"); return 1; }
+        c.effective &= ~drop, c.permitted &= ~drop, c.inheritable &= ~drop;
+        if (mos_cap_set(&c) < 0) { perror("caps"); return 1; }
+    }
+    if (user) {
+        struct passwd* pw = getpwnam(user);
+        if (!pw) { fprintf(stderr, "caps: no user '%s'\n", user); return 1; }
+        keep &= c.permitted & ~drop;
+        c.inheritable = keep;
+        if (mos_cap_set(&c) < 0 || mos_cap_keep(1) < 0) { perror("caps"); return 1; }
+        if (initgroups(pw->pw_name, pw->pw_gid) < 0 || setgid(pw->pw_gid) < 0 || setuid(pw->pw_uid) < 0) {
+            perror("caps: switching user");
+            return 1;
+        }
+    }
+    execvp(argv[i], argv + i);
+    fprintf(stderr, "caps: %s: %s\n", argv[i], strerror(errno));
+    return 127;
+usage:
+    fprintf(stderr, "usage: caps [-p PID] | caps [-d CAPS] [-u USER [-k CAPS]] COMMAND [ARG...]\n");
+    return 2;
+}
+
 int main(int argc, char** argv) {
     const char* n = strrchr(argv[0], '/');
     n = n ? n + 1 : argv[0];
@@ -257,6 +340,7 @@ int main(int argc, char** argv) {
     if (!strcmp(n, "cpuinfo")) return cpuinfo();
     if (!strcmp(n, "swapon") || !strcmp(n, "swapoff") || !strcmp(n, "mkswap")) return swap_cmd(n, argc, argv);
     if (!strcmp(n, "uname")) return uname_cmd(argc, argv);
+    if (!strcmp(n, "caps")) return caps_cmd(argc, argv);
     if (!strcmp(n, "dmesg")) return dmesg();
     if (!strcmp(n, "stty")) return stty(argc, argv);
     if (!strcmp(n, "env")) { for (char** e = environ; *e; e++) puts(*e); return 0; }

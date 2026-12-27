@@ -157,7 +157,7 @@ static int get(FsxVolume* v, const char* rel, uint64_t* ino, fsx_stat* st) {
 // Search permission on every directory on the way to the last component of rel.
 static int search(FsxVolume* v, const char* rel, bool real = false) {
     const proc::Cred* c = proc::current_cred();
-    if ((real ? c->uid : c->euid) == 0) return 0;
+    if (proc::search_override(c, real)) return 0;
     char* prefix = (char*)mm::kmalloc(1024);
     if (!prefix) return -MOS_ENOMEM;
     size_t plen = 0;
@@ -205,7 +205,7 @@ static int parent_dir(FsxVolume* v, const char* rel, fsx_stat* parent) {
 
 static int sticky_ok(FsxVolume* v, const fsx_stat& dir, const fsx_stat& victim) {
     const proc::Cred* c = proc::current_cred();
-    if (!v->unix_perms || !(dir.mode & MOS_S_ISVTX) || c->euid == 0 || c->euid == victim.uid || c->euid == dir.uid)
+    if (!v->unix_perms || !(dir.mode & MOS_S_ISVTX) || proc::capable(c, MOS_CAP_FOWNER) || c->euid == victim.uid || c->euid == dir.uid)
         return 0;
     return -MOS_EPERM;
 }
@@ -519,9 +519,9 @@ static int x_chmod(Mount* m, const char* rel, uint32_t mode) {
     if (r) return r;
     if (v->fv.readonly) return -MOS_EROFS;
     uint32_t owner = v->unix_perms ? st.uid : 0;
-    if (c->euid != 0 && c->euid != owner) return -MOS_EPERM;
+    if (!proc::capable(c, MOS_CAP_FOWNER) && c->euid != owner) return -MOS_EPERM;
     mode &= 07777;
-    if (v->unix_perms && c->euid != 0 && !proc::in_group(c, st.gid)) mode &= ~(uint32_t)MOS_S_ISGID;
+    if (v->unix_perms && !proc::capable(c, MOS_CAP_FSETID) && !proc::in_group(c, st.gid)) mode &= ~(uint32_t)MOS_S_ISGID;
     fsx_stat ns{};
     ns.mode = (st.mode & FSX_IFMT) | mode; // FAT/NTFS: the owner write bit sets the read-only attribute
     r = v->fv.ops->setattr(v->fv.fs, ino, &ns, FSX_SET_MODE);
@@ -539,9 +539,9 @@ static int x_chown(Mount* m, const char* rel, uint32_t uid, uint32_t gid) {
     int r = search(v, rel);
     if (!r) r = get(v, rel, &ino, &st);
     if (r) return r;
-    if (!v->unix_perms) return c->euid == 0 ? 0 : -MOS_EPERM; // no owners on disk
+    if (!v->unix_perms) return proc::capable(c, MOS_CAP_CHOWN) ? 0 : -MOS_EPERM; // no owners on disk
     if (v->fv.readonly) return -MOS_EROFS;
-    if (c->euid != 0) {
+    if (!proc::capable(c, MOS_CAP_CHOWN)) {
         if (c->euid != st.uid || (uid != ~0u && uid != st.uid) || (gid != ~0u && !proc::in_group(c, gid)))
             return -MOS_EPERM;
     }
@@ -549,7 +549,7 @@ static int x_chown(Mount* m, const char* rel, uint32_t uid, uint32_t gid) {
     unsigned mask = 0;
     if (uid != ~0u) ns.uid = uid, mask |= FSX_SET_UID;
     if (gid != ~0u) ns.gid = gid, mask |= FSX_SET_GID;
-    if (c->euid != 0 && !is_dir(st) && (st.mode & (MOS_S_ISUID | MOS_S_ISGID))) {
+    if (!proc::capable(c, MOS_CAP_CHOWN) && !is_dir(st) && (st.mode & (MOS_S_ISUID | MOS_S_ISGID))) {
         ns.mode = st.mode & ~(uint32_t)(MOS_S_ISUID | MOS_S_ISGID);
         mask |= FSX_SET_MODE;
     }

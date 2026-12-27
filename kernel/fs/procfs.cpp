@@ -165,6 +165,8 @@ int generate(Node n, int pid, Text** out) {
                  states[s.info.state < 3 ? s.info.state : 0], s.info.pid, s.info.ppid, s.pgid, s.sid);
         o.printf("Uid:\t%u\t%u\t%u\nGid:\t%u\t%u\t%u\n", s.cred.uid, s.cred.euid, s.cred.suid, s.cred.gid,
                  s.cred.egid, s.cred.sgid);
+        o.printf("CapInh:\t%016lx\nCapPrm:\t%016lx\nCapEff:\t%016lx\nCapBnd:\t%016lx\n", s.cred.cap_inh,
+                 s.cred.cap_perm, s.cred.cap_eff, s.cred.cap_bnd);
         o.printf("Groups:\t");
         for (uint32_t i = 0; i < s.cred.ngroups && i < MOS_NGROUPS; i++) o.printf("%u ", s.cred.groups[i]);
         o.printf("\nThreads:\t%u\nVmRSS:\t%lu kB\nCpuTicks:\t%lu\nFDs:\t%d\nCwd:\t%s\n", s.info.threads,

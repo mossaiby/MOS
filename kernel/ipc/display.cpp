@@ -77,7 +77,7 @@ uint32_t screen_pixel(uint32_t x, uint32_t y) {
 int display_owner() { return g_fb_owner; }
 
 int fb_acquire(proc::Process* p, mos_map_info* out) {
-    if (!proc::is_root(&p->cred)) return -MOS_EPERM;
+    if (!proc::capable(&p->cred, MOS_CAP_SYS_ADMIN)) return -MOS_EPERM;
     if (!dev::display::present()) return -MOS_ENODEV;
     sched::MutexGuard ml(g_mode_lock);
     uint64_t size = mode_bytes();
@@ -113,7 +113,7 @@ int fb_acquire(proc::Process* p, mos_map_info* out) {
 }
 
 int display_set_mode(proc::Process* p, uint32_t w, uint32_t h, mos_map_info* out) {
-    if (!proc::is_root(&p->cred)) return -MOS_EPERM;
+    if (!proc::capable(&p->cred, MOS_CAP_SYS_ADMIN)) return -MOS_EPERM;
     if (!dev::display::present()) return -MOS_ENODEV;
     if (!(dev::display::flags() & MOS_DISPLAY_MODESET)) {
         auto& m = dev::display::mode();
@@ -188,7 +188,7 @@ static void sink_mouse(int dx, int dy, bool absolute, uint32_t ax, uint32_t ay, 
 static const input::Sink g_sink = {sink_key, sink_mouse};
 
 int input_attach(proc::Process* p, int port) {
-    if (!proc::is_root(&p->cred)) return -MOS_EPERM;
+    if (!proc::capable(&p->cred, MOS_CAP_SYS_ADMIN)) return -MOS_EPERM;
     uint64_t f = sched::lock();
     if (g_input_owner && g_input_owner != p->pid) {
         sched::unlock(f);
@@ -202,7 +202,7 @@ int input_attach(proc::Process* p, int port) {
 }
 
 int proc_watch(proc::Process* p, int port) {
-    if (!proc::is_root(&p->cred)) return -MOS_EPERM;
+    if (!proc::capable(&p->cred, MOS_CAP_SYS_ADMIN)) return -MOS_EPERM;
     uint64_t f = sched::lock();
     for (int i = 0; i < MAX_WATCH; i++) {
         if (!g_watch_port[i]) {

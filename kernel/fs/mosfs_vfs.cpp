@@ -597,7 +597,7 @@ static int get(Volume* v, const char* rel, uint32_t* ino, mosfs_inode* in) {
 // Search (execute) permission on every directory on the way to the last component of rel.
 static int search(Volume* v, const char* rel, bool real = false) {
     const proc::Cred* c = proc::current_cred();
-    if ((real ? c->uid : c->euid) == 0) return 0;
+    if (proc::search_override(c, real)) return 0;
     char prefix[256];
     size_t plen = 0;
     uint32_t ino;
@@ -642,10 +642,10 @@ static int parent_dir(Volume* v, const char* rel, mosfs_inode* parent) {
     return may(v, *parent, MOS_W_OK | MOS_X_OK);
 }
 
-// Sticky directories: only the owner of the entry or of the directory (or root) may remove it.
+// Sticky directories: only the owner of the entry or of the directory (or CAP_FOWNER) may remove it.
 static int sticky_ok(const mosfs_inode& dir, const mosfs_inode& victim) {
     const proc::Cred* c = proc::current_cred();
-    if (!(dir.mode & MOS_S_ISVTX) || c->euid == 0 || c->euid == victim.uid || c->euid == dir.uid) return 0;
+    if (!(dir.mode & MOS_S_ISVTX) || proc::capable(c, MOS_CAP_FOWNER) || c->euid == victim.uid || c->euid == dir.uid) return 0;
     return -MOS_EPERM;
 }
 
@@ -820,9 +820,9 @@ static int m_chmod(Mount* m, const char* rel, uint32_t mode) {
     int r = search(v, rel);
     if (!r) r = get(v, rel, &ino, &in);
     if (r) return r;
-    if (c->euid != 0 && c->euid != in.uid) return -MOS_EPERM;
+    if (!proc::capable(c, MOS_CAP_FOWNER) && c->euid != in.uid) return -MOS_EPERM;
     mode &= MOSFS_PERM_MASK;
-    if (c->euid != 0 && !proc::in_group(c, in.gid)) mode &= ~(uint32_t)MOS_S_ISGID;
+    if (!proc::capable(c, MOS_CAP_FSETID) && !proc::in_group(c, in.gid)) mode &= ~(uint32_t)MOS_S_ISGID;
     in.mode = (uint16_t)((in.mode & MOSFS_TYPE_MASK) | mode);
     r = mosfs_write_inode(&v->fs, ino, &in);
     note_change(v, ino);
@@ -839,7 +839,7 @@ static int m_chown(Mount* m, const char* rel, uint32_t uid, uint32_t gid) {
     if (!r) r = get(v, rel, &ino, &in);
     if (r) return r;
     if ((uid != ~0u && uid > 0xFFFF) || (gid != ~0u && gid > 0xFFFF)) return -MOS_EINVAL;
-    if (c->euid != 0) {
+    if (!proc::capable(c, MOS_CAP_CHOWN)) {
         // the owner may only change the group, and only to one of its own groups
         if (c->euid != in.uid || (uid != ~0u && uid != in.uid) || (gid != ~0u && !proc::in_group(c, gid)))
             return -MOS_EPERM;
@@ -988,7 +988,7 @@ static int m_acl_set(Mount* m, const char* rel, const mos_acl_entry* e, int n) {
     int r = search(v, rel);
     if (!r) r = get(v, rel, &ino, &in);
     if (r) return r;
-    if (c->euid != 0 && c->euid != in.uid) return -MOS_EPERM;
+    if (!proc::capable(c, MOS_CAP_FOWNER) && c->euid != in.uid) return -MOS_EPERM;
     uint16_t perm = (uint16_t)((in.mode & 07000) | (uint32_t)user_obj << 6 | group_bits << 3 | (uint32_t)other);
     r = mosfs_acl_write(&v->fs, ino, perm, st, k);
     note_change(v, ino);

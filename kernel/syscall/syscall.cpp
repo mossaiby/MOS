@@ -664,6 +664,10 @@ static int64_t sys_setgroups(uint64_t n, uint64_t ulist, uint64_t, uint64_t, uin
     if (n && copy_from_user(list, (const void*)ulist, n * sizeof(uint32_t)) < 0) return -MOS_EFAULT;
     return proc::sys_setgroups((uint32_t)n, list);
 }
+static int64_t sys_capctl(uint64_t op, uint64_t pid, uint64_t arg, uint64_t, uint64_t, uint64_t) {
+    return proc::sys_capctl((int)op, (int)pid, arg);
+}
+
 static int64_t sys_umask(uint64_t mask, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
     return proc::sys_umask((uint32_t)mask);
 }
@@ -687,10 +691,10 @@ void power_button_pressed() {
     system_halt(false, 0);
 }
 
-// root, or a member of group "wheel" (gid 10): the desktop user may shut down
+// CAP_SYS_BOOT, or a member of group "wheel" (gid 10): the desktop user may shut down
 static bool may_halt() {
     const proc::Cred* c = proc::current_cred();
-    return proc::is_root(c) || proc::in_group(c, 10);
+    return proc::capable(c, MOS_CAP_SYS_BOOT) || proc::in_group(c, 10);
 }
 
 static int64_t sys_poweroff(uint64_t code, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
@@ -747,6 +751,7 @@ void register_process_syscalls() {
     register_syscall(SYS_SETGID, sys_setgid);
     register_syscall(SYS_SETGROUPS, sys_setgroups);
     register_syscall(SYS_UMASK, sys_umask);
+    register_syscall(SYS_CAPCTL, sys_capctl);
     register_syscall(SYS_SET_AFFINITY, sys_set_affinity);
     register_syscall(SYS_GET_AFFINITY, sys_get_affinity);
     register_syscall(SYS_GETCPU, sys_getcpu);

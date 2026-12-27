@@ -50,6 +50,7 @@ documented limitations; **planned** = not implemented.
 | 40 Memory 8 | system calls short of memory (`fork`, `execve`, `spawn`, `mmap`, `pipe`, sockets and others that undo their work) reclaim as a page fault does (cached pages, swap, the OOM killer) and run again instead of failing with `ENOMEM`; `OomKills` and `SyscallRetries` in `/proc/meminfo` | done on every platform |
 | 41 Memory 9 | `madvise` read-ahead advice: `MADV_SEQUENTIAL` fills 32 file pages per fault, `MADV_RANDOM` turns MOSFS read-ahead off for the region's faults; per-file `fsync` on MOSFS (the cache written in order up to the file's last change, no checkpoint, other files' later changes left cached) | done on every platform |
 | 42 Memory 10 | Asynchronous MOSFS read-ahead: requests queued in four slots per volume and read by the `mosfs-ra` thread while the reader works through cached blocks; a reader takes over a request not yet started or waits for one in progress; blocks written meanwhile are never replaced by the older read | done on every platform |
+| 43 Security 1 | Capabilities: 14 Linux-numbered capabilities with effective, permitted, inheritable and bounding sets and keepcaps (`SYS_CAPCTL`); every privilege check uses them instead of uid 0; ports below 1024 need `net_bind_service`; `/proc/PID/status` lines; the `caps` tool | done on every platform |
 
 ## Definition-of-success checklist
 
@@ -76,8 +77,8 @@ documented limitations; **planned** = not implemented.
 
 - Kernel: swap files only on MOSFS; kernel stacks' virtual range is not recycled; KASLR has about
   nine bits of entropy (2 MiB slots in one GiB).
-- Security: Unix users/groups, file permissions and ACLs on MOSFS (no capabilities, no
-  per-user quotas; ACLs are not supported on FAT/ext/NTFS); default passwords must be changed; SMEP/SMAP when the CPU has
+- Security: Unix users/groups, file permissions, ACLs on MOSFS and capabilities (no file
+  capabilities, no per-user quotas; ACLs are not supported on FAT/ext/NTFS); default passwords must be changed; SMEP/SMAP when the CPU has
   them; ASLR for stack, mmap, thread stacks and the program image, but programs that
   `tcc` builds on MOS are fixed-address and their image does not move.
 - Storage: up to 8 requests in flight on virtio-blk and AHCI (NCQ), one per IDE channel; zero-copy DMA with bounce-buffer fallback; the MOSFS cache reads ahead asynchronously (one background read-ahead thread; misses and write-back are still synchronous for the caller); metadata journal with ordered data, 5 s write-back; `fsync` writes the cache up to the file's last change (blocks written before it, of any file, go too).

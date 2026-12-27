@@ -90,7 +90,12 @@ SYSTEM CALLS
        89  GETCRED      (mos_cred*): user, group and supplementary ids
        90  SETUID       (uid)
        91  SETGID       (gid)
-       92  SETGROUPS    (n, const uint32_t* gids): root only
+       92  SETGROUPS    (n, const uint32_t* gids): needs setgid
+      134  CAPCTL       (MOS_CAP_*, pid, arg): GET (pid or 0,
+                        mos_caps*), SET (0, const mos_caps*),
+                        BOUND_DROP (0, mask), KEEPCAPS (0, 0 or 1);
+                        see caps(8). "root" below means the
+                        capability named there
        98  SETPGID      (pid or 0, pgid or 0)
        99  GETPGID      (pid or 0) -> pgid
       100  SETSID       () -> new session id

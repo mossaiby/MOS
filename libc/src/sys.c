@@ -303,6 +303,21 @@ void mos_debug_log(const char* s) { mos_syscall1(SYS_DEBUG_LOG, s); }
 int mos_poweroff(int code) { return (int)R(mos_syscall1(SYS_POWEROFF, code)); }
 int mos_reboot(void) { return (int)R(mos_syscall0(SYS_REBOOT)); }
 long mos_swapctl(int op, const void* arg, void* out) { return R(mos_syscall3(SYS_SWAPCTL, op, arg, out)); }
+int mos_capctl(int op, int pid, void* arg) { return (int)R(mos_syscall3(SYS_CAPCTL, op, pid, arg)); }
+int mos_cap_get(int pid, mos_caps* out) { return mos_capctl(MOS_CAP_GET, pid, out); }
+int mos_cap_set(const mos_caps* in) { return mos_capctl(MOS_CAP_SET, 0, (void*)in); }
+int mos_cap_bound_drop(uint64_t mask) { return mos_capctl(MOS_CAP_BOUND_DROP, 0, (void*)(uintptr_t)mask); }
+int mos_cap_keep(int on) { return mos_capctl(MOS_CAP_KEEPCAPS, 0, (void*)(uintptr_t)on); }
+static const char* const cap_names[MOS_CAP_LAST + 1] = {
+    "chown", "dac_override", "dac_read_search", "fowner", "fsetid", "kill", "setgid", "setuid", "setpcap",
+    0, "net_bind_service", 0, "net_admin", 0, 0, 0, 0, 0, 0, "sys_ptrace", 0, "sys_admin", "sys_boot"};
+const char* mos_cap_name(int cap) { return cap >= 0 && cap <= MOS_CAP_LAST ? cap_names[cap] : 0; }
+int mos_cap_from_name(const char* name) {
+    if (!strncasecmp(name, "cap_", 4)) name += 4;
+    for (int c = 0; c <= MOS_CAP_LAST; c++)
+        if (cap_names[c] && !strcasecmp(name, cap_names[c])) return c;
+    return -1;
+}
 long mos_klog(unsigned long from, char* buf, unsigned long len, unsigned long* next) {
     return (long)R(mos_syscall4(SYS_KLOG, from, buf, len, next));
 }

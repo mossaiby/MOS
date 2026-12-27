@@ -1,0 +1,55 @@
+NAME
+       caps - capabilities: the privileges of root, split up
+
+SYNOPSIS
+       caps [-p PID]
+       caps [-d CAPS] [-u USER [-k CAPS]] COMMAND [ARG...]
+
+DESCRIPTION
+       The kernel does not trust user id 0 itself. Each privileged act
+       checks one capability in the process's effective set:
+
+       chown             change a file's owner, and its group freely
+       dac_override      pass read, write and execute checks on files
+       dac_read_search   pass read checks and directory searches
+       fowner            chmod, ACLs and sticky directories as the owner
+       fsetid            keep the set-group-id bit on chmod
+       kill              signal any process
+       setgid, setuid    set any group or user id; setgroups
+       setpcap           shrink the bounding set
+       net_bind_service  bind TCP and UDP ports below 1024
+       net_admin         configure the network (ifconfig)
+       sys_ptrace        trace any process
+       sys_admin         swap space, the display and input devices
+       sys_boot          poweroff and reboot (also the wheel group)
+
+       Each process has four sets. Effective: what is checked.
+       Permitted: the most the effective set may hold. Inheritable: what
+       a program not run as root keeps across execve. Bounding: the most
+       any program run later may get. A program run by root, or setuid
+       root, starts with the bounding set permitted (and effective if
+       its effective user id is 0); any other program keeps permitted &
+       inheritable & bounding. Setting the user ids so that none is 0
+       clears the permitted and effective sets, unless keepcaps is on.
+       fork keeps all sets. /proc/PID/status shows them in hexadecimal
+       (CapInh, CapPrm, CapEff, CapBnd).
+
+       caps   Without COMMAND, print the sets of the caller, or of PID.
+              With COMMAND, run it after: -d CAPS removes the
+              capabilities from every set, the bounding set included
+              (needs setpcap); -u USER switches to that user, its group
+              and groups, keeping the capabilities -k CAPS as
+              inheritable and permitted. CAPS is a list of names
+              separated by commas (cap_ prefix optional), all or none.
+
+EXAMPLES
+       caps -u user -k net_bind_service httpd
+              Run a server as user that may bind port 80, and nothing
+              else root may do.
+
+       caps -d sys_boot,kill sh
+              A shell whose programs can never power off or signal
+              other users' processes, even as root.
+
+SEE ALSO
+       mos(3), syscalls(2), users(3), sysutils(1)

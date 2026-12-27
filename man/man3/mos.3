@@ -7,6 +7,8 @@ NAME
        mos_shm_release, mos_fb_acquire, mos_input_attach, mos_proc_watch,
        mos_display_get_info, mos_display_set_mode, mos_display_flush,
        mos_display_cursor, mos_acl_get, mos_acl_set, mos_swapctl,
+       mos_capctl, mos_cap_get, mos_cap_set, mos_cap_bound_drop,
+       mos_cap_keep, mos_cap_name, mos_cap_from_name,
        mos_set_affinity, mos_get_affinity, mos_get_affinity_mask,
        mos_futex_wait, mos_futex_wake, mos_mmap, mos_munmap, mos_ioctl,
        mos_readdir, mos_debug_log, mos_poweroff, mos_reboot, mos_klog,
@@ -157,6 +159,25 @@ DESCRIPTION
               group (up to MOS_ACL_NAMED_MAX), and a MASK when there are
               named entries. The owner, mask (or owning group) and other
               permissions become the file's mode bits. See setfacl(1).
+       int mos_capctl(int op, int pid, void* arg);
+       int mos_cap_get(int pid, mos_caps* out);
+       int mos_cap_set(const mos_caps* in);
+       int mos_cap_bound_drop(uint64_t mask);
+       int mos_cap_keep(int on);
+              Capabilities (caps(8)). mos_caps is {effective, permitted,
+              inheritable, bounding, keepcaps}, masks of MOS_CAP_BIT(n)
+              for MOS_CAP_CHOWN ... MOS_CAP_SYS_BOOT (MOS_CAP_ALL: every
+              one). get reads the sets of pid (0: the caller); set
+              replaces the caller's effective, permitted and inheritable
+              sets (EPERM if permitted grows, effective leaves permitted,
+              or inheritable leaves the old inheritable and permitted
+              sets without MOS_CAP_SETPCAP); bound_drop removes from the
+              bounding set (needs MOS_CAP_SETPCAP); keep(1) keeps the
+              permitted set when setuid leaves uid 0, until execve.
+       const char* mos_cap_name(int cap);
+       int mos_cap_from_name(const char* name);
+              Between numbers and names such as "net_bind_service" (any
+              case, "cap_" optional); NULL or -1 if unknown.
        long mos_swapctl(int op, const void* arg, void* out);
               Swap space. MOS_SWAP_INFO fills the mos_swapinfo at out
               {device, total_pages, used_pages, pageouts, pageins,

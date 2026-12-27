@@ -146,6 +146,7 @@
 #define SYS_SIGQUEUE      132  /* (pid, sig, value): queue a signal with a value (SI_QUEUE) */
 #define SYS_SIGTIMEDWAIT  133  /* (const uint64_t* set, mos_siginfo* out, timeout_ms; -1 forever)
                                   -> signal taken from the pending set; EAGAIN on timeout */
+#define SYS_CAPCTL        134  /* (MOS_CAP_*, pid, arg): capabilities, see mos_caps */
 #define SYS_COUNT         136
 
 /* error codes (returned negated) */
@@ -528,6 +529,52 @@ typedef struct {
     uint32_t umask;
     uint32_t groups[MOS_NGROUPS];
 } mos_cred;
+
+/* Capabilities: the privileges of root, split up (bit numbers as on Linux). Each process has
+ * an effective set (what is checked), a permitted set (the most the effective set may hold),
+ * an inheritable set and a bounding set. A program run as root (real or effective uid 0, or
+ * setuid root) starts with the bounding set permitted and, with effective uid 0, effective;
+ * any other program keeps only what is in its inheritable, permitted and bounding sets.
+ * Changing the uids so that none is 0 any more clears the permitted and effective sets
+ * (unless keepcaps is on); the effective uid going from 0 to non-zero clears the effective
+ * set, and back to 0 sets it to the permitted set. */
+#define MOS_CAP_CHOWN            0   /* change a file's owner and group */
+#define MOS_CAP_DAC_OVERRIDE     1   /* pass read, write and execute checks on files */
+#define MOS_CAP_DAC_READ_SEARCH  2   /* pass read checks and directory searches */
+#define MOS_CAP_FOWNER           3   /* act as a file's owner (chmod, ACLs, sticky directories) */
+#define MOS_CAP_FSETID           4   /* keep the set-group-id bit on chmod */
+#define MOS_CAP_KILL             5   /* signal any process */
+#define MOS_CAP_SETGID           6   /* set any group id, setgroups, SCM_CREDENTIALS gid */
+#define MOS_CAP_SETUID           7   /* set any user id, SCM_CREDENTIALS uid */
+#define MOS_CAP_SETPCAP          8   /* drop capabilities from the bounding set, any inheritable */
+#define MOS_CAP_NET_BIND_SERVICE 10  /* bind TCP and UDP ports below 1024 */
+#define MOS_CAP_NET_ADMIN        12  /* configure the network */
+#define MOS_CAP_SYS_PTRACE       19  /* trace any process */
+#define MOS_CAP_SYS_ADMIN        21  /* swap, the display and input, SCM_CREDENTIALS pid */
+#define MOS_CAP_SYS_BOOT         22  /* power off and reboot (members of group wheel also may) */
+#define MOS_CAP_LAST             22
+#define MOS_CAP_ALL  0x6815FFull     /* the capabilities above */
+#define MOS_CAP_BIT(c) (1ull << (c))
+
+/* SYS_CAPCTL operations
+ *   MOS_CAP_GET        (pid or 0, mos_caps* out)
+ *   MOS_CAP_SET        (0, const mos_caps* in): new effective, permitted and inheritable sets;
+ *                      permitted only shrinks, effective within the new permitted set,
+ *                      inheritable within the old inheritable and permitted sets (any, with
+ *                      MOS_CAP_SETPCAP) and the bounding set; bounding and keepcaps ignored
+ *   MOS_CAP_BOUND_DROP (0, uint64_t mask): remove capabilities from the bounding set for good
+ *                      (needs MOS_CAP_SETPCAP)
+ *   MOS_CAP_KEEPCAPS   (0, 0 or 1): keep the permitted set when the uids stop being 0;
+ *                      cleared by execve */
+#define MOS_CAP_GET        1
+#define MOS_CAP_SET        2
+#define MOS_CAP_BOUND_DROP 3
+#define MOS_CAP_KEEPCAPS   4
+typedef struct {
+    uint64_t effective, permitted, inheritable, bounding;
+    uint32_t keepcaps;
+    uint32_t reserved;
+} mos_caps;
 
 #define MOS_NAME_MAX 255  /* bytes of UTF-8 in one path component */
 typedef struct {

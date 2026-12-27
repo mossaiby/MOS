@@ -179,13 +179,13 @@ void signal_group_locked(int pgid, int sig) {
     }
 }
 
-// POSIX: root, or the sender's real/effective uid matches the target's real/saved uid.
+// POSIX: CAP_KILL, or the sender's real/effective uid matches the target's real/saved uid.
 // SIGCONT may go to any process of the sender's session (a shell resuming a setuid job).
 static bool may_signal(const Process* me, const Process* p, int sig) {
     if (!me) return true;
     const Cred& s = me->cred;
     const Cred& t = p->cred;
-    if (s.euid == 0 || s.uid == t.uid || s.uid == t.suid || s.euid == t.uid || s.euid == t.suid) return true;
+    if (capable(&s, MOS_CAP_KILL) || s.uid == t.uid || s.uid == t.suid || s.euid == t.uid || s.euid == t.suid) return true;
     return sig == MOS_SIGCONT && me->sid == p->sid;
 }
 
