@@ -27,11 +27,13 @@ BUILD    ?= debug
 VBE      ?= 1024x768
 SMP      ?= 4
 MEM      ?= 512M
-IMG_MB   ?= 96
 SWAP_MB  ?= 16
-# GCC=1 adds GNU binutils and GCC for MOS (toolchain/build.sh) under /usr; needs IMG_MB=320
+# GCC=1 adds GNU binutils and GCC for MOS under /usr (build them first with make toolchain,
+# see toolchain/README); the image then defaults to 320 MB
 GCC      ?= 0
-GCC_ROOT ?= build/$(if $(filter aarch64,$(ARCH)),toolchain-aarch64,toolchain)/native/root
+IMG_MB   ?= $(if $(filter 1,$(GCC)),320,96)
+TC_WORK  ?= build/$(if $(filter aarch64,$(ARCH)),toolchain-aarch64,toolchain)
+GCC_ROOT ?= $(TC_WORK)/native/root
 FS_MB    := $(shell echo $$(( $(IMG_MB) - 8 - $(SWAP_MB) )))
 SWAP_SECTORS := $(shell echo $$(( $(SWAP_MB) * 2048 )))
 
@@ -385,6 +387,14 @@ include mk/platform/$(PLATFORM).mk
 
 image: $(IMAGE)
 test-image: $(TEST_IMAGE)
+
+# The GNU toolchain for MOS (toolchain/README): fetch, verify and patch the binutils and GCC
+# sources, then build the cross toolchain and the native one that make GCC=1 puts in the image.
+# Takes an hour or more; the MOS headers and libraries (make tcc) come first.
+.PHONY: toolchain
+toolchain: tcc
+	sh scripts/fetch-toolchain.sh $(abspath $(TC_WORK))
+	ARCH=$(ARCH) TC_WORK=$(abspath $(TC_WORK)) OUT=$(abspath $(OUT)) sh toolchain/build.sh
 
 # A window (GTK through X11: WSLg or a Linux desktop) and the serial console on this terminal
 # (QEMU monitor: Ctrl-A C; quit: Ctrl-A X).

@@ -37,18 +37,24 @@ for t in $BINUTILS.tar.xz $GCC.tar.xz; do
     echo "fetch-toolchain: $t: good signature"
 done
 
-unpack() { # tarball dir
-    if [ ! -d "$src/$2" ]; then
-        echo "fetch-toolchain: unpacking $1"
-        tar -C "$src" -xf "$dl/$1"
-        if [ -d "$root/toolchain/patches/$3" ]; then
-            for p in "$root/toolchain/patches/$3"/*.patch; do
-                [ -f "$p" ] || continue
-                echo "fetch-toolchain: applying $(basename "$p")"
-                patch -s -d "$src/$2" -p1 < "$p"
-            done
-        fi
+# Unpack (and patch) into a scratch directory and move the tree into place only when complete,
+# so an interrupted run never leaves a partial tree that later runs would take as done.
+unpack() { # tarball dir [patch-set]
+    [ -d "$src/$2" ] && return 0
+    echo "fetch-toolchain: unpacking $1"
+    tmp=$src/.unpack-$2
+    rm -rf "$tmp"
+    mkdir -p "$tmp"
+    tar -C "$tmp" -xf "$dl/$1"
+    if [ -n "${3-}" ] && [ -d "$root/toolchain/patches/$3" ]; then
+        for p in "$root/toolchain/patches/$3"/*.patch; do
+            [ -f "$p" ] || continue
+            echo "fetch-toolchain: applying $(basename "$p")"
+            patch -s -d "$tmp/$2" -p1 < "$p"
+        done
     fi
+    mv "$tmp/$2" "$src/$2"
+    rmdir "$tmp"
 }
 unpack $BINUTILS.tar.xz $BINUTILS binutils
 unpack $GCC.tar.xz $GCC gcc
@@ -63,7 +69,7 @@ done
 for d in $GMP:gmp $MPFR:mpfr $MPC:mpc $ISL:isl; do
     n=${d%%:*} l=${d##*:}
     case $n in mpc-*) t=$n.tar.gz ;; *) t=$n.tar.bz2 ;; esac
-    [ -d "$src/$n" ] || tar -C "$src" -xf "$dl/$t"
+    unpack $t $n
     ln -sfn "../$n" "$src/$GCC/$l"
     # their own config.sub predates the mos system name: take GCC's patched one
     find "$src/$n" -name config.sub -exec cp "$src/$GCC/config.sub" {} \;

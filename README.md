@@ -18,6 +18,7 @@ one tree, all built, run and tested with the same commands
 </p>
 <p align="center">
   <img src="docs/images/login.png" width="49%" alt="MOS graphical login">
+  <img src="docs/images/gcc.png" width="49%" alt="MOS desktop: g++ -v in a terminal, GCC 15.2 running natively on MOS">
 </p>
 
 ## Quick start (WSL / Linux)
@@ -206,8 +207,9 @@ This list is kept up to date as features land; limitations and plans are in
 - Native development on MOS: the TinyCC C compiler (x86_64 and AArch64, rebuilds itself, `tcc -run` and C scripts),
   `make` (POSIX with common GNU extensions, parallel jobs with `-j` and a job server shared with recursive makes, VPATH and archive members), `ar`, `edit` (a full-screen console editor) and
   `db`, a source-level debugger (tcc's stabs and DWARF line tables) with conditional breakpoints and hardware watchpoints.
-- GCC 15.2 and GNU binutils 2.44 on MOS (x86_64 and AArch64, built with `make GCC=1`, see
-  `toolchain/`): `gcc` and `g++` compile C and C++ natively, with libstdc++ (containers,
+- GCC 15.2 and GNU binutils 2.44 on MOS (x86_64 and AArch64; build them once with
+  `make toolchain`, then make the image with `make GCC=1`, see
+  [toolchain/README](toolchain/README)): `gcc` and `g++` compile C and C++ natively, with libstdc++ (containers,
   strings, iostream, exceptions, RTTI); `as`, `ld`, `nm`, `objdump` and the other binutils.
 - `man` with pages for every command, system call and library function, `man -k`, and the
   `more` pager.

@@ -117,10 +117,9 @@ documented limitations; **planned** = not implemented.
 - C++ on MOS: MOS libc++ has the common containers, algorithms and streams (phase 59) but
   no locales, `<regex>`, `<filesystem>` or `<format>`; GCC's libstdc++ (phase 60) has them.
 - GCC 15.2 and binutils 2.44 run on MOS on x86_64 and AArch64 (`make GCC=1`, a
-  320 MB image; a 512 MB SD card on the Pi; `toolchain/build.sh` with `ARCH=aarch64` for
-  AArch64). GCC's sources are not in git: `scripts/fetch-toolchain.sh`
-  downloads them and `toolchain/build.sh` applies the patches in `toolchain/patches` and builds
-  them. No shared libraries, plugins or LTO; tested with small programs in the default
+  320 MB image; a 512 MB SD card on the Pi). GCC's sources are not in git: `make toolchain`
+  (`scripts/fetch-toolchain.sh`, then `toolchain/build.sh`) downloads them, applies the patches
+  in `toolchain/patches` and builds them, about an hour; see `toolchain/README`. No shared libraries, plugins or LTO; tested with small programs in the default
   512 MB of memory. Missing libc pieces (`ftruncate` returns `ENOSYS`, `mktime` treats local
   time as UTC) limit some programs.
 - Boot: BIOS and UEFI on x86 (hybrid image), UEFI or a Linux-style `Image` load on AArch64; x86 kernel image limited to ~3 MiB by the disk layout (LBA 64–6143); no Secure Boot.

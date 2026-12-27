@@ -1,0 +1,69 @@
+GNU binutils and GCC for MOS
+============================
+
+MOS runs GCC 15.2 and GNU binutils 2.44: `gcc`, `g++` (with libstdc++), `as`, `ld`,
+`objdump`, `nm`, `ar` and the other binutils, on x86_64 and AArch64. The upstream sources
+and the built compilers are not in git (they are large). Only the MOS changes
+(toolchain/patches/) and the scripts that fetch and build everything are. A fresh clone builds
+them once with `make toolchain`, then puts them into the disk image with `make GCC=1`.
+
+Host requirements
+-----------------
+
+Everything the normal MOS build needs (see the top-level README), plus curl, gpg, patch,
+xz, bzip2 and m4 (GMP's build uses m4). Sources are downloaded from ftp.gnu.org and
+gcc.gnu.org. On WSL, keep the repository (or at least TC_WORK, see below) on the Linux file
+system if you can: building on /mnt/c or /mnt/d is several times slower.
+
+Build
+-----
+
+    make toolchain                                  # x86_64 (an hour or more)
+    make ARCH=aarch64 MACHINE=virt toolchain        # AArch64 (virt and rpi3 share it)
+
+`make toolchain` does three things:
+
+1. `make tcc`: builds the MOS headers and libraries (build/<arch>-debug/devroot) that
+   the compilers are built against.
+2. `scripts/fetch-toolchain.sh`: downloads binutils, GCC and GCC's prerequisites (GMP, MPFR,
+   MPC, isl) into build/toolchain-src/. It checks the GNU signatures (binutils, GCC) and
+   GCC's prerequisite checksums, then unpacks them and applies toolchain/patches/.
+   Tarballs already in build/toolchain-src/ are not downloaded again.
+3. `toolchain/build.sh`: builds a cross toolchain that runs on the build machine
+   (x86_64-pc-mos-gcc or aarch64-unknown-mos-gcc), then uses it to build the native
+   binutils and GCC that run on MOS. These are static executables, stripped, and staged in
+   TC_WORK/native/root.
+
+TC_WORK is build/toolchain on x86_64 and build/toolchain-aarch64 on AArch64. Set
+TC_WORK=/some/linux/path to build elsewhere, and pass the same TC_WORK (or
+GCC_ROOT=$TC_WORK/native/root) to the image build. A failed step names its log file. You
+can run toolchain/build.sh on its own again with only the steps that remain (cross-binutils,
+cross-gcc, native-binutils, native-gcc). See the comments at the top of the script.
+
+Images with GCC
+---------------
+
+    make GCC=1 image run                                # x86_64-pc
+    make ARCH=aarch64 MACHINE=virt GCC=1 image run      # aarch64-virt
+    make ARCH=aarch64 MACHINE=rpi3 GCC=1 image          # Pi 3: a 512 MB or larger SD card
+
+GCC=1 copies TC_WORK/native/root into the root file system under /usr and makes the image
+320 MB instead of 96 MB (override it with IMG_MB=). Pass GCC=1 to every make command that
+uses the image, `run` included. Without it, make rebuilds the root file system without the
+compilers. `tests/run_tests.py --gcc` builds such an image and also tests the compilers.
+
+On MOS
+------
+
+    gcc -O2 hello.c -o hello && ./hello
+    g++ -O2 prog.cc -o prog && ./prog
+    as m.s -o m.o; objdump -d m.o
+
+Programs are static position-independent executables (the default; there are no shared
+libraries). Limitations: no LTO, plugins or sanitizers. MOS libc lacks some functions
+(`ftruncate` returns ENOSYS, `mktime` treats local time as UTC). g++ is slow on MOS: a small
+program using libstdc++ containers and iostream can take a few minutes in QEMU. The default
+512 MB of memory is enough for the tested programs.
+
+The shell expands `!` inside double quotes (as bash does), so quote C source text in echo
+with single quotes, or write it with `edit`.
