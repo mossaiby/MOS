@@ -51,6 +51,19 @@ uint64_t restart_deadline(uint64_t timeout_ms) {
     return t->restart_deadline;
 }
 
+// Calls that undo everything when they fail with ENOMEM, so they may simply run again.
+static bool retries_on_enomem(uint64_t nr) {
+    switch (nr) {
+    case SYS_FORK: case SYS_EXECVE: case SYS_SPAWN: case SYS_THREAD_CREATE: case SYS_MMAP: case SYS_PIPE:
+    case SYS_PIPE2: case SYS_SHM_CREATE: case SYS_SOCKET: case SYS_SOCKETPAIR: case SYS_EPOLL_CREATE:
+        return true;
+    default:
+        return false;
+    }
+}
+
+uint64_t g_enomem_retries; // calls run again after reclaim (/proc/meminfo: SyscallReclaims)
+
 extern "C" void syscall_dispatch(arch::InterruptFrame* f) {
     uint64_t n = arch::frame_syscall_nr(f);
     int64_t r = -MOS_ENOSYS;
@@ -59,9 +72,19 @@ extern "C" void syscall_dispatch(arch::InterruptFrame* f) {
     uint64_t a[6];
     arch::frame_syscall_args(f, a);
     if (n < SYS_COUNT && g_table[n]) r = g_table[n](a[0], a[1], a[2], a[3], a[4], a[5]);
+    proc::Process* p = proc::current();
+    // Short of memory: free some as a page fault would (cached pages, swap space, then the
+    // OOM killer), asking for more each time, and try again. Only while memory is in fact
+    // that short, so an ENOMEM for other reasons (no address range) frees nothing.
+    for (int i = 0; i < 4 && r == -MOS_ENOMEM && p && retries_on_enomem(n) && arch::irqs_enabled(); i++) {
+        uint64_t want = 256ull << i; // 1 MiB, then 2, 4 and 8
+        if (mm::free_page_count() > mm::user_reserve_pages() + want) break;
+        if (!proc::oom_recover(p, want)) break;
+        __atomic_fetch_add(&g_enomem_retries, 1, __ATOMIC_RELAXED);
+        r = g_table[n](a[0], a[1], a[2], a[3], a[4], a[5]);
+    }
     arch::frame_set_ret(f, (uint64_t)r);
     t->uframe = nullptr;
-    proc::Process* p = proc::current();
     if (p && proc::must_exit(t)) sched::exit_current(-1);
     if (!p) return;
     if (t->trace_step || t->trace_exec) proc::trace_syscall_exit(f); // ptrace: step over it, exec stop

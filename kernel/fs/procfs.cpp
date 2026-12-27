@@ -7,6 +7,7 @@
 #include "fs/file.h"
 #include "fs/pcache.h"
 #include "proc/process.h"
+#include "syscall/syscall.h"
 #include "mm/mm.h"
 #include "core/log.h"
 #include "core/time.h"
@@ -121,6 +122,8 @@ int generate(Node n, int pid, Text** out) {
         o.printf("Dirty:        %10lu kB\n", bs.dirty * 4);
         o.printf("DirtyLimit:   %10lu kB\n", bs.dirty_limit * 4);
         o.printf("DirtyLimitHits: %8lu\n", bs.limit_passes); // passes that wrote everything at once
+        o.printf("OomKills:     %10lu\n", proc::g_oom_kills);
+        o.printf("SyscallRetries: %8lu\n", sys::g_enomem_retries); // ENOMEM calls run again after reclaim
         break;
     }
     case N_CPUINFO: {

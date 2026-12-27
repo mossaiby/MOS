@@ -8,8 +8,10 @@ SYNOPSIS
 
 DESCRIPTION
        Swap space is a disk partition or a file that holds pages of
-       process memory while memory is short. When a page fault cannot
-       get a frame, the kernel first writes pages of the processes
+       process memory while memory is short. When a page fault or a
+       system call (fork, execve, spawn, mmap, pipe and others that
+       undo their work on failure) cannot get memory, the kernel first
+       drops cached file pages, then writes pages of the processes
        (anonymous memory, the stack and private file pages; not shared
        file mappings, not traced processes) to swap space, pages
        not touched recently first, and only then kills a process (the

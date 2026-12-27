@@ -100,7 +100,9 @@ This list is kept up to date as features land; limitations and plans are in
   space on up to 8 disk partitions and MOSFS swap files with priorities (equal ones used
   in turns; `/proc/swaps`; pages written out ahead of need by a background thread
   below a low watermark, and under memory pressure before the out-of-memory killer
-  acts; read back on touch; `swapon`, `swapoff`, `mkswap`), an out-of-memory killer.
+  acts; read back on touch; `swapon`, `swapoff`, `mkswap`), an out-of-memory killer
+  (for page faults and for system calls such as `fork`, `execve` and `mmap`, which run
+  again once memory is freed instead of failing with `ENOMEM`).
 - Hardening: SMEP/SMAP on x86, PAN on AArch64, ASLR for stacks, mappings and the program
   image (programs are static position-independent executables, relocated by the kernel's
   loader), KASLR (the kernel moves to a random address at every boot), validated user

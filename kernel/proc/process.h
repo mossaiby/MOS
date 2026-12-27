@@ -123,7 +123,11 @@ struct VmaInfo {
     bool file, shared;
 };
 int vma_list(Process* p, VmaInfo* out, int max);            // a snapshot, in address order
-bool oom_recover(Process* me);                              // process.cpp
+// Free memory until more than `want` pages above the user reserve are free: drop cached
+// pages, write pages to swap space, then kill the largest process. False: still short, or
+// me was the one killed.
+bool oom_recover(Process* me, uint64_t want = 16);
+extern uint64_t g_oom_kills; // processes the OOM killer chose (/proc/meminfo: OomKills)                            // process.cpp
 bool vma_swappable_locked(Process* p, uint64_t va);         // vma_lock held: not a shared file page
 int list_pids_locked(int* out, int max);                    // ascending (scheduler lock held)
 // Swap space (swap.cpp)

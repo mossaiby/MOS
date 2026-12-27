@@ -2954,18 +2954,21 @@ static void test_swap_pressure(void) {
         printf("  swap_pressure: skipped\n");
         return;
     }
-    unsigned long out0 = (unsigned long)sw.pageouts;
+    unsigned long out0 = (unsigned long)sw.pageouts, used0 = (unsigned long)sw.used_pages;
     pid_t c = fork();
     if (c == 0) {
         enum { CHUNK = 1 << 20, MAXC = 1024 };
         static unsigned char* chunks[MAXC];
         unsigned long reserve = meminfo_kb("UserReserve:");
         int n = 0, extra = -1;
-        /* fill memory to just above the reserve, then 6 MiB more than is free */
+        /* fill memory to just above the reserve (or until kpaged, which keeps free memory up,
+           has started writing pages out), then 12 MiB more */
         while (n < MAXC) {
             mos_sysinfo now;
+            mos_swapinfo sn;
             mos_get_sysinfo(&now);
-            if (extra < 0 && (now.free_mem >> 10) < reserve + 6 * 1024) extra = n + 12;
+            int paging = mos_swapctl(MOS_SWAP_INFO, 0, &sn) == 0 && sn.pageouts >= out0 + 256;
+            if (extra < 0 && ((now.free_mem >> 10) < reserve + 6 * 1024 || paging)) extra = n + 12;
             if (extra >= 0 && n >= extra) break;
             unsigned char* m = mmap(0, CHUNK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
             if (m == MAP_FAILED) _exit(10);
@@ -2980,8 +2983,9 @@ static void test_swap_pressure(void) {
     }
     int st = wait_status(c);
     mos_swapctl(MOS_SWAP_INFO, 0, &sw);
-    printf("  swap_pressure: child status %x, %lu pages written out\n", st,
-           (unsigned long)sw.pageouts - out0);
+    printf("  swap_pressure: child status %x, %lu pages written out (swap %lu of %lu used before, %lu after)\n",
+           st, (unsigned long)sw.pageouts - out0, used0, (unsigned long)sw.total_pages,
+           (unsigned long)sw.used_pages);
     CHECK("swap_pressure_no_kill", WIFEXITED(st) && WEXITSTATUS(st) == 0);
     CHECK("swap_pressure_paged", sw.pageouts - out0 >= 1024);
 }
@@ -3104,6 +3108,64 @@ static void test_swap_background(void) {
     CHECK("swap_background", WIFEXITED(st) && WEXITSTATUS(st) == 0);
 }
 
+/* Memory runs out inside a system call: spawn reclaims (cached pages, then the OOM killer)
+   and runs again instead of failing with ENOMEM. Swap is off meanwhile, so the shortage is
+   real. */
+static void test_syscall_oom(void) {
+    mos_sysinfo si;
+    mos_get_sysinfo(&si);
+    if (si.total_mem > (1ull << 30)) {
+        printf("  syscall_oom: skipped (%lu MiB)\n", (unsigned long)(si.total_mem >> 20));
+        return;
+    }
+    static mos_swaparea saved[MOS_SWAP_AREAS];
+    int ns = 0;
+    while (ns < MOS_SWAP_AREAS && mos_swapctl(MOS_SWAP_LIST, (void*)(long)ns, &saved[ns]) == 0) ns++;
+    if (ns) mos_swapctl(MOS_SWAP_OFF, "", 0);
+    unsigned long kills0 = meminfo_kb("OomKills:"), retries0 = meminfo_kb("SyscallRetries:");
+    int pfd[2];
+    if (pipe(pfd)) pfd[0] = pfd[1] = -1;
+    pid_t hog = pfd[0] >= 0 ? fork() : -1;
+    if (hog == 0) {
+        close(pfd[0]);
+        unsigned long reserve = meminfo_kb("UserReserve:") / 4; /* pages */
+        /* fill memory to 32 pages above the reserve: big steps first, then small ones */
+        for (;;) {
+            mos_sysinfo now;
+            mos_get_sysinfo(&now);
+            unsigned long fr = (unsigned long)(now.free_mem >> 12);
+            if (fr <= reserve + 32) break;
+            size_t step = fr > reserve + 4096 ? (1 << 20) : fr > reserve + 256 ? (64 << 10) : (16 << 10);
+            char* m = mmap(0, step, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (m == MAP_FAILED) _exit(10);
+            for (size_t o = 0; o < step; o += 4096) m[o] = 1;
+        }
+        char x = 'x';
+        write(pfd[1], &x, 1);
+        for (;;) mos_sleep_ms(1000);
+    }
+    if (pfd[1] >= 0) close(pfd[1]);
+    char x = 0;
+    int ready = hog > 0 && read(pfd[0], &x, 1) == 1;
+    if (pfd[0] >= 0) close(pfd[0]);
+    char* av[] = {"ptest", "--exit", 0};
+    pid_t c = ready ? mos_spawn("/bin/ptest", av, 0, 0, 0) : -1;
+    int err = errno;
+    int st = c > 0 ? wait_status(c) : -1;
+    if (hog > 0) kill(hog, SIGKILL);
+    int hs = hog > 0 ? wait_status(hog) : -1;
+    for (int i = 0; i < ns; i++) /* chosen priorities kept; default (negative) ones are given anew */
+        mos_swapctl(MOS_SWAP_ON, saved[i].name, (void*)(long)(saved[i].prio >= 0 ? MOS_SWAP_PREFER | saved[i].prio : 0));
+    unsigned long kills = meminfo_kb("OomKills:") - kills0, retries = meminfo_kb("SyscallRetries:") - retries0;
+    printf("  syscall_oom: spawn %d (errno %d), status %x, hog status %x, %lu retries, %lu kills\n", (int)c,
+           c > 0 ? 0 : err, st, hs, retries, kills);
+    CHECK("syscall_oom_spawn", c > 0 && WIFEXITED(st) && WEXITSTATUS(st) == 7);
+    CHECK("syscall_oom_retried", retries >= 1);
+    CHECK("syscall_oom_hog_gone", WIFSIGNALED(hs) && WTERMSIG(hs) == SIGKILL);
+    mos_swapinfo sw;
+    CHECK("syscall_oom_swap_back", !ns || (mos_swapctl(MOS_SWAP_INFO, 0, &sw) == 0 && sw.total_pages > 0));
+}
+
 static void test_oom(void) {
     mos_sysinfo si;
     mos_get_sysinfo(&si);
@@ -3151,6 +3213,7 @@ static void test_oom(void) {
 
 int main(int argc, char** argv) {
     if (argc > 1 && !strcmp(argv[1], "--addr")) return print_addresses();
+    if (argc > 1 && !strcmp(argv[1], "--exit")) return 7;
     if (argc > 1 && !strcmp(argv[1], "--fds")) return check_fds(argc, argv);
     setvbuf(stdout, 0, _IONBF, 0); // forked children must not re-flush buffered output
     test_fork_basic();
@@ -3197,6 +3260,7 @@ int main(int argc, char** argv) {
     test_swap_pressure();
     test_swap_background();
     test_writeback();
+    test_syscall_oom();
     test_oom();
     printf("PTEST-DONE fail=%d\n", g_fail);
     return g_fail;

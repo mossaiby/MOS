@@ -341,7 +341,12 @@ user page allocations may not take. When a page fault (demand paging, copy-on-wr
 cannot get a frame, the OOM killer kills the process with the most user pages (never
 init), waits for its memory to come back and retries the fault; if the faulting
 process is the largest, it is the one killed. The kill is logged (`[oom]` in the kernel
-log). Allocations made inside system calls fail with `ENOMEM` instead. A process that
+log). System calls that undo everything they did when they fail (`fork`, `execve`, `spawn`,
+`thread_create`, `mmap`, `pipe`, `pipe2`, `shm_create`, `socket`, `socketpair`,
+`epoll_create`) and fail with `ENOMEM` while memory is in fact short are run again by
+`syscall_dispatch` after `oom_recover(p, want)` has freed `want` pages above the reserve
+(1, 2, 4 and 8 MiB in four tries): cached pages, swap, then the OOM killer, as for a fault.
+`/proc/meminfo` counts the reruns (`SyscallRetries`) and the kills (`OomKills`). A process that
 was killed but has not yet released its memory is waited for instead of choosing a
 second victim.
 

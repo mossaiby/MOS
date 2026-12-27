@@ -118,12 +118,12 @@ static bool wait_gone(int vpid) { // up to 3 s for the process to release its me
     return false;
 }
 
-bool oom_recover(Process* me) {
+bool oom_recover(Process* me, uint64_t want) {
     if (me && me->killed) return false; // on its way out: needs no memory
     static sched::Mutex lock; // one killer at a time: concurrent faults wait for its result
     sched::MutexGuard g(lock);
     for (int round = 0; round < 4; round++) {
-        if (mm::free_page_count() > mm::user_reserve_pages() + 16) return true; // freed meanwhile
+        if (mm::free_page_count() > mm::user_reserve_pages() + want) return true; // freed meanwhile
         // a process killed earlier (perhaps the last victim, which then left this function at
         // once) is still releasing its memory: wait for it rather than choose another victim
         int dying = 0;
@@ -141,12 +141,10 @@ bool oom_recover(Process* me) {
             continue;
         }
         // drop unmapped page-cache pages, then write pages to swap space
-        uint64_t target = mm::user_reserve_pages() + 80, fr = mm::free_page_count();
-        if (fr < target && fs::pcache_shrink(target - fr) && mm::free_page_count() > mm::user_reserve_pages() + 16)
-            return true;
+        uint64_t enough = mm::user_reserve_pages() + want, target = enough + 64, fr = mm::free_page_count();
+        if (fr < target && fs::pcache_shrink(target - fr) && mm::free_page_count() > enough) return true;
         fr = mm::free_page_count();
-        if (fr < target && swap_reclaim(target - fr) && mm::free_page_count() > mm::user_reserve_pages() + 16)
-            return true;
+        if (fr < target && swap_reclaim(target - fr) && mm::free_page_count() > enough) return true;
         Process* victim = nullptr;
         uint64_t most = 0;
         uint64_t f = sched::lock();
@@ -170,8 +168,8 @@ bool oom_recover(Process* me) {
         kill_locked(victim, 128 + MOS_SIGKILL);
         sched::unlock(f);
         g_oom_kills++;
-        kern::kprintf("[oom] out of memory: killed pid %d (%s), %lu KiB (free %lu KiB, round %d)\n", vpid, name,
-                      most * 4, mm::free_page_count() * 4, round);
+        kern::kprintf("[oom] out of memory: killed pid %d (%s), %lu KiB (free %lu KiB, round %d; pid %d wanted %lu KiB)\n",
+                      vpid, name, most * 4, mm::free_page_count() * 4, round, me ? me->pid : 0, want * 4);
         if (victim == me) return false;
         wait_gone(vpid); // its memory is freed when its last thread has left (it becomes a zombie)
     }
