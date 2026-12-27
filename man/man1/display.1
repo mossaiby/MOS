@@ -17,6 +17,9 @@ DESCRIPTION
                     hardware plane); flushed (changed pixels are copied
                     to the screen on request)
          preferred  the size the host or monitor asks for, if known
+         screens    with more than one monitor (virtio-gpu with two
+                    outputs), each one's size and place: they stand
+                    side by side, equally wide, as one desktop
 
        -l     The modes only, one per line, smallest first.
 
@@ -30,6 +33,12 @@ DESCRIPTION
 
        The starting mode can be chosen with video=WIDTHxHEIGHT on the
        kernel command line (cmdline.txt on the Raspberry Pi).
+
+       With two monitors the mode is the whole desktop: display -s
+       2048x768 gives each monitor 1024x768. video=WIDTHxHEIGHT gives
+       the size of one monitor. The text console uses the first one;
+       the task bar stays on it and a window is maximised onto the
+       monitor it is on.
 
 EXAMPLES
        display -s 1280x800

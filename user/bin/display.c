@@ -71,6 +71,12 @@ int main(int argc, char** argv) {
            di.flags & MOS_DISPLAY_HW_CURSOR ? " hardware-cursor" : "", di.flags & MOS_DISPLAY_FLUSH ? " flushed" : "",
            di.flags ? "" : " none (fixed firmware framebuffer)");
     if (di.preferred_w) printf("preferred: %ux%u\n", di.preferred_w, di.preferred_h);
+    if (di.nscreens > 1) {
+        printf("screens:   %u,", di.nscreens);
+        for (unsigned i = 0; i < di.nscreens && i < MOS_MAX_SCREENS; i++)
+            printf(" %ux%u+%d+%d", di.screens[i].w, di.screens[i].h, di.screens[i].x, di.screens[i].y);
+        printf("\n");
+    }
     printf("modes:    ");
     for (unsigned i = 0; i < di.nmodes; i++) printf(" %ux%u", di.modes[i].width, di.modes[i].height);
     printf("\n");

@@ -19,6 +19,12 @@ static int64_t sys_screen_info(uint64_t uinfo, uint64_t, uint64_t, uint64_t, uin
     ipc::screen_size(&si.width, &si.height);
     if (!si.width) return -MOS_ENODEV;
     si.bpp = 32;
+    if (dev::display::present() && dev::display::mode().width == si.width) {
+        auto& m = dev::display::mode();
+        si.nscreens = m.nscreens;
+        for (uint32_t i = 0; i < m.nscreens && i < 4; i++)
+            si.screens[i] = {(int32_t)m.screens[i].x, (int32_t)m.screens[i].y, m.screens[i].w, m.screens[i].h};
+    }
     return copy_to_user((void*)uinfo, &si, sizeof si);
 }
 

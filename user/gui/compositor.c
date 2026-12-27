@@ -15,6 +15,10 @@
  * drag, minimise/maximise/close buttons, resize grip; desktop windows stay at the bottom,
  * panels on top. A dead client's windows disappear (process-exit notifications).
  *
+ * Two monitors (virtio-gpu with two outputs) are one wide screen, each monitor showing its
+ * own part (the display driver says which); new windows open on the first one and a window
+ * is maximised onto the monitor it is on.
+ *
  * Background blur (MOS_WIN_BLUR): before a translucent window with the flag is drawn, what
  * lies below it is blurred (three box-blur passes, close to a Gaussian). The layers below
  * are composed again over the rectangle widened by the blur's reach, so the blur never reads
@@ -71,6 +75,8 @@ static uint32_t* g_fb;
 static int g_fb_pitch;             /* pixels */
 static uint32_t* g_back;
 static int g_w, g_h;
+static rect g_scr[MOS_MAX_SCREENS];   /* each monitor's part of the screen */
+static int g_nscr = 1;
 static mgui_font* g_title_font;
 static int g_hwcursor;             /* the display draws the pointer */
 static int g_cursor_moved;
@@ -144,6 +150,40 @@ static rect extent(const window* w) {
 }
 /* Whether the window hides what is below it completely (no blending needed). */
 static int opaque(const window* w) { return w->opacity == 255 && !(w->flags & MOS_WIN_ALPHA); }
+/* The monitors, from the display driver (one covering the whole screen if it says nothing). */
+static void load_screens(void) {
+    mos_display_info di;
+    g_nscr = 0;
+    if (mos_display_get_info(&di) == 0 && (int)di.width == g_w && (int)di.height == g_h)
+        for (uint32_t i = 0; i < di.nscreens && i < MOS_MAX_SCREENS; i++) {
+            rect s = {di.screens[i].x, di.screens[i].y, di.screens[i].x + (int)di.screens[i].w,
+                      di.screens[i].y + (int)di.screens[i].h};
+            g_scr[g_nscr++] = s;
+        }
+    if (!g_nscr) {
+        rect s = {0, 0, g_w, g_h};
+        g_scr[0] = s;
+        g_nscr = 1;
+    }
+}
+
+static int screen_of(int x, int y) {
+    for (int i = 0; i < g_nscr; i++)
+        if (x >= g_scr[i].x0 && x < g_scr[i].x1 && y >= g_scr[i].y0 && y < g_scr[i].y1) return i;
+    return 0;
+}
+
+/* The part of monitor s that a maximised window fills: without a task bar along its bottom. */
+static rect work_area(int s) {
+    rect a = g_scr[s];
+    for (int i = 0; i < g_nwin; i++) {
+        const window* p = g_z[i];
+        if (!(p->flags & MOS_WIN_PANEL) || p->x >= a.x1 || p->x + p->w <= a.x0) continue;
+        if (p->y > (a.y0 + a.y1) / 2 && p->y + p->h >= a.y1 && p->y < a.y1) a.y1 = p->y;
+    }
+    return a;
+}
+
 static int blurs(const window* w) { return (w->flags & MOS_WIN_BLUR) && !opaque(w) && !w->minimized; }
 static rect outer_of(const window* w) { return outer(w); }
 
@@ -581,13 +621,11 @@ static void toggle_maximize(window* w) {
     damage(extent(w));
     if (!w->maximized) {
         w->rx = w->x; w->ry = w->y; w->rw = w->w; w->rh = w->h;
-        int panel_h = 0;
-        for (int i = 0; i < g_nwin; i++)
-            if ((g_z[i]->flags & MOS_WIN_PANEL) && g_z[i]->y > g_h / 2) panel_h = g_h - g_z[i]->y;
-        w->x = BORDER;
-        w->y = TITLE + BORDER;
+        rect a = work_area(screen_of(w->x + w->w / 2, w->y + w->h / 2));
+        w->x = a.x0 + BORDER;
+        w->y = a.y0 + TITLE + BORDER;
         w->maximized = 1;
-        send_resize(w, g_w - 2 * BORDER, g_h - panel_h - TITLE - 2 * BORDER);
+        send_resize(w, a.x1 - a.x0 - 2 * BORDER, a.y1 - a.y0 - TITLE - 2 * BORDER);
     } else {
         w->x = w->rx;
         w->y = w->ry;
@@ -793,8 +831,9 @@ static void req_create(int pid, const mos_cmsg* m) {
         win->x = 150 + (cascade % 8) * 32;
         win->y = 60 + (cascade % 8) * 28;
         cascade++;
-        if (win->x + w > g_w) win->x = g_w > w ? (g_w - w) / 2 : 0;
-        if (win->y + h > g_h) win->y = g_h > h ? (g_h - h) / 2 : TITLE + BORDER;
+        int sw = g_scr[0].x1, sh = g_scr[0].y1;   /* on the first monitor */
+        if (win->x + w > sw) win->x = sw > w ? (sw - w) / 2 : 0;
+        if (win->y + h > sh) win->y = sh > h ? (sh - h) / 2 : TITLE + BORDER;
     } else {
         win->x = m->params.x;
         win->y = m->params.y;
@@ -956,6 +995,13 @@ static void handle_client(int pid, const mos_cmsg* m) {
         r.screen.height = (uint32_t)g_h;
         r.screen.bpp = 32;
         r.screen.windows = (uint32_t)g_nwin;
+        r.screen.nscreens = (uint32_t)g_nscr;
+        for (int i = 0; i < g_nscr && i < 4; i++) {
+            r.screen.screens[i].x = g_scr[i].x0;
+            r.screen.screens[i].y = g_scr[i].y0;
+            r.screen.screens[i].w = (uint32_t)(g_scr[i].x1 - g_scr[i].x0);
+            r.screen.screens[i].h = (uint32_t)(g_scr[i].y1 - g_scr[i].y0);
+        }
         reply(pid, &r);
         break;
     }
@@ -1050,27 +1096,31 @@ static void change_mode(uint32_t nw, uint32_t nh) {
     free(g_under);
     g_back = back;
     g_under = under;
-    int ow = g_w, oh = g_h;
+    int ow = g_w, oh = g_h, old_s0w = g_scr[0].x1 - g_scr[0].x0;
     g_w = (int)fb.width;
     g_h = (int)fb.height;
+    load_screens();
     for (int i = 0; i < g_nwin; i++) {
         window* w = g_z[i];
         if (w->flags & MOS_WIN_DESKTOP) {
             w->x = w->y = 0;
             send_resize(w, g_w, g_h);
-        } else if (w->flags & MOS_WIN_PANEL) {
-            if (w->y > oh / 2) w->y = g_h - w->h;
-            send_resize(w, g_w, w->h);
+        } else if ((w->flags & MOS_WIN_PANEL) && w->w >= old_s0w) {   /* the task bar: first monitor */
+            w->x = g_scr[0].x0;
+            if (w->y > oh / 2) w->y = g_scr[0].y1 - w->h;
+            send_resize(w, g_scr[0].x1 - g_scr[0].x0, w->h);
         }
     }
-    int panel_h = 0;
-    for (int i = 0; i < g_nwin; i++)
-        if ((g_z[i]->flags & MOS_WIN_PANEL) && g_z[i]->y > g_h / 2) panel_h = g_h - g_z[i]->y;
+    int panel_h = g_h - work_area(0).y1;
     for (int i = 0; i < g_nwin; i++) {
         window* w = g_z[i];
         if (w->flags & (MOS_WIN_DESKTOP | MOS_WIN_PANEL)) continue;
         if (w->maximized) {
-            send_resize(w, g_w - 2 * BORDER, g_h - panel_h - TITLE - 2 * BORDER);
+            int s = screen_of(w->x * g_w / ow, w->y * g_h / oh);
+            rect a = work_area(s);
+            w->x = a.x0 + BORDER;
+            w->y = a.y0 + TITLE + BORDER;
+            send_resize(w, a.x1 - a.x0 - 2 * BORDER, a.y1 - a.y0 - TITLE - 2 * BORDER);
             continue;
         }
         if (w->x + 40 > g_w) w->x = g_w - 40 > BORDER ? g_w - 40 : BORDER;
@@ -1139,10 +1189,13 @@ int main(void) {
         g_needs_flush = (di.flags & MOS_DISPLAY_FLUSH) != 0;
         if (di.flags & MOS_DISPLAY_HW_CURSOR) hwcursor_init();
     }
+    load_screens();
     rect all = {0, 0, g_w, g_h};
     damage(all);
-    printf("compositor: %dx%d, port %d, %s titles%s\n", g_w, g_h, port, g_title_font ? "TrueType" : "bitmap",
+    printf("compositor: %dx%d, port %d, %s titles%s", g_w, g_h, port, g_title_font ? "TrueType" : "bitmap",
            g_hwcursor ? ", hardware cursor" : "");
+    if (g_nscr > 1) printf(", %d screens", g_nscr);
+    printf("\n");
     static uint8_t buf[MOS_PORT_MSG_MAX];
     for (;;) {
         for (int i = 0; i < g_ndamage; i++) compose(g_damage[i]);

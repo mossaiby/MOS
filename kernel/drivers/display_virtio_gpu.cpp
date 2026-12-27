@@ -3,6 +3,11 @@
 // are copied to the host (TRANSFER_TO_HOST_2D) and shown (RESOURCE_FLUSH) on flush. The mouse
 // pointer is a 64x64 resource on the cursor queue. Commands are synchronous: the caller spins,
 // with interrupts off, until the device has answered.
+//
+// A device with several outputs (QEMU's max_outputs=2: two monitors) gets one resource as wide
+// as all of them side by side, each output showing its own equal part (SET_SCANOUT takes a
+// rectangle of the resource): one desktop spread over the monitors. The pointer belongs to the
+// output it is over; moving to another one hides it on the old one.
 #include "drivers/display.h"
 #include "drivers/virtio.h"
 #include "core/kernel.h"
@@ -77,7 +82,7 @@ struct Cursor {
 
 constexpr int QSIZE = 16;
 constexpr uint32_t CURSOR_ID = 1;
-constexpr uint32_t g_drv_max_w = 2560, g_drv_max_h = 1600;
+constexpr uint32_t g_drv_max_w = 2560, g_drv_max_h = 1600;   // per output
 
 virtio::Device g_dev;
 virtio::Queue g_ctrl, g_cursorq;
@@ -91,6 +96,9 @@ uint32_t g_res;                      // current scanout resource
 uint64_t g_back_phys;
 size_t g_back_pages;
 uint32_t g_w, g_h;
+uint32_t g_nout = 1, g_out_w;        // outputs in use, the width of each one's part
+uint32_t g_cur_out;                  // the output the pointer is on
+int g_hot_x, g_hot_y;
 bool g_dead;
 
 // Send the request in the queue's page (len bytes), wait for the answer. Lock held.
@@ -178,17 +186,25 @@ bool set_mode(uint32_t w, uint32_t h, Mode* out) {
             mm::free_pages(phys, pages);
             return false;
         }
-        auto* s = req<Scanout>(g_cmd, CMD_SET_SCANOUT);
-        s->r = {0, 0, w, h};
-        s->scanout = 0;
-        s->id = id;
-        if (ctrl(sizeof *s) != RESP_OK_NODATA) {
+        uint32_t n = g_nout, ow = (w / n) & ~7u;
+        bool ok = ow >= 160;
+        for (uint32_t i = 0; ok && i < n; i++) {
+            auto* s = req<Scanout>(g_cmd, CMD_SET_SCANOUT);
+            s->r = {i * ow, 0, ow, h};
+            s->scanout = i;
+            s->id = id;
+            ok = ctrl(sizeof *s) == RESP_OK_NODATA;
+        }
+        if (!ok) {
             auto* u = req<Unref>(g_cmd, CMD_RESOURCE_UNREF);
             u->id = id;
             ctrl(sizeof *u);
             mm::free_pages(phys, pages);
             return false;
         }
+        g_out_w = ow;
+        out->nscreens = n > 1 ? n : 0;
+        for (uint32_t i = 0; n > 1 && i < n; i++) out->screens[i] = {i * ow, 0, ow, h};
         uint32_t old = g_res;
         g_res = id;
         g_w = w;
@@ -227,6 +243,7 @@ void check_events() {
     w &= ~7u;
     if (w > g_drv_max_w) w = g_drv_max_w;
     if (h > g_drv_max_h) h = g_drv_max_h;
+    w *= g_nout;   // the first output's size, for each of them
     set_preferred(w, h);
     if (w != g_w || h != g_h) request_mode(w, h);
 }
@@ -249,7 +266,10 @@ bool cursor_image(const uint32_t* argb, int hot_x, int hot_y) {
         if (ctrl(sizeof *t) != RESP_OK_NODATA) return false;
     }
     kern::IrqLockGuard g(g_cursorq.lock);
+    g_hot_x = hot_x;
+    g_hot_y = hot_y;
     auto* c = req<Cursor>(g_cur, CMD_UPDATE_CURSOR);
+    c->scanout = g_cur_out;
     c->id = CURSOR_ID;
     c->hot_x = (uint32_t)hot_x;
     c->hot_y = (uint32_t)hot_y;
@@ -258,14 +278,38 @@ bool cursor_image(const uint32_t* argb, int hot_x, int hot_y) {
     return true;
 }
 
+// A cursor command for output `out` at (x, y) in its own coordinates; UPDATE also (re)loads
+// the image, which each output keeps for itself. Cursor lock held.
+void cursor_cmd(uint32_t type, uint32_t out, uint32_t x, uint32_t y) {
+    auto* c = req<Cursor>(g_cur, type);
+    c->scanout = out;
+    c->id = CURSOR_ID;
+    c->hot_x = (uint32_t)g_hot_x;
+    c->hot_y = (uint32_t)g_hot_y;
+    c->x = x;
+    c->y = y;
+    submit(g_cursorq, g_cur_phys, g_cur, sizeof *c, sizeof(Hdr));
+}
+
 void cursor_move(int x, int y, bool visible) {
     if (!g_cursor_ok) return;
     kern::IrqLockGuard g(g_cursorq.lock);
-    auto* c = req<Cursor>(g_cur, CMD_MOVE_CURSOR);
-    c->id = CURSOR_ID;
-    c->x = visible ? (uint32_t)x : 0xFFFFFFFFu;   // far off screen hides it
-    c->y = visible ? (uint32_t)y : 0xFFFFFFFFu;
-    submit(g_cursorq, g_cur_phys, g_cur, sizeof *c, sizeof(Hdr));
+    uint32_t out = 0;
+    if (g_nout > 1 && g_out_w && x >= 0) {
+        out = (uint32_t)x / g_out_w;
+        if (out >= g_nout) out = g_nout - 1;
+        x -= (int)(out * g_out_w);
+    }
+    if (out != g_cur_out) {   // to another monitor: hide it on the old one, show it on the new
+        cursor_cmd(CMD_MOVE_CURSOR, g_cur_out, 0xFFFFFFFFu, 0xFFFFFFFFu);
+        g_cur_out = out;
+        if (visible) {
+            cursor_cmd(CMD_UPDATE_CURSOR, out, (uint32_t)x, (uint32_t)y);
+            return;
+        }
+    }
+    // far off screen hides it
+    cursor_cmd(CMD_MOVE_CURSOR, out, visible ? (uint32_t)x : 0xFFFFFFFFu, visible ? (uint32_t)y : 0xFFFFFFFFu);
 }
 
 Driver g_drv = {"virtio-gpu", g_drv_max_w, g_drv_max_h, set_mode, flush, cursor_image, cursor_move, check_events};
@@ -287,10 +331,15 @@ bool virtio_gpu_probe() {
     g_cmd = mm::phys_to_virt<uint8_t>(g_cmd_phys);
     g_cur = mm::phys_to_virt<uint8_t>(g_cur_phys);
     g_dev.driver_ok();
+    g_nout = g_dev.cfg32(CFG_NUM_SCANOUTS);
+    if (g_nout < 1) g_nout = 1;
+    if (g_nout > MOS_MAX_SCREENS) g_nout = MOS_MAX_SCREENS;
+    g_drv.max_w = g_drv_max_w * g_nout;
 
+    // Sizes below are one output's; the mode is as wide as all of them.
     uint32_t w = 0, h2 = 0, pw, ph;
     if (display_info(&pw, &ph)) {
-        set_preferred(pw, ph);
+        set_preferred((pw & ~7u) * g_nout, ph);
         w = pw;
         h2 = ph;
     }
@@ -305,13 +354,13 @@ bool virtio_gpu_probe() {
         w = bi.fb_width;
         h2 = bi.fb_height;
     }
-    if (!w || w > g_drv.max_w || h2 > g_drv.max_h) {
+    if (!w || w > g_drv_max_w || h2 > g_drv.max_h) {
         w = 1024;
         h2 = 768;
     }
     w &= ~7u;
     Mode m{};
-    if (!set_mode(w, h2, &m) && !set_mode(1024, 768, &m)) {
+    if (!set_mode(w * g_nout, h2, &m) && !set_mode(1024 * g_nout, 768, &m)) {
         g_dev.reset();
         return false;
     }

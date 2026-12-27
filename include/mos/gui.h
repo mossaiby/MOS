@@ -41,6 +41,8 @@ typedef struct {
     uint32_t width, height;
     uint32_t bpp;
     uint32_t windows;
+    uint32_t nscreens;           /* monitors the desktop spans; 0 (old servers) means one */
+    struct { int32_t x, y; uint32_t w, h; } screens[4];   /* each monitor's part of the desktop */
 } mos_screen_info;
 
 /* events */

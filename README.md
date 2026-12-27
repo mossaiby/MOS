@@ -173,7 +173,7 @@ This list is kept up to date as features land; limitations and plans are in
 - Applications: terminal (its window size reaches the programs in it), file manager, text editor, image viewer (can set the wallpaper),
   system information, graphics demo.
 - Display drivers with mode setting: QEMU std VGA and bochs-display (Bochs "dispi"),
-  virtio-gpu (flushed updates, hardware cursor), and the firmware framebuffers (UEFI GOP,
+  virtio-gpu (flushed updates, hardware cursor, two monitors as one desktop), and the firmware framebuffers (UEFI GOP,
   VBE, QEMU ramfb and the Raspberry Pi firmware, resizable on AArch64). `display` lists
   and changes the resolution; the desktop follows. `video=WxH` picks the starting mode.
 - A shared clipboard: copy and paste text between the terminal (mouse selection), the

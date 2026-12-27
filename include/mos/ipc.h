@@ -67,6 +67,7 @@ typedef struct {
 
 /* Display driver (SYS_DISPLAY_*). */
 #define MOS_DISPLAY_MAX_MODES 32
+#define MOS_MAX_SCREENS 4          /* outputs (monitors) one framebuffer can be spread over */
 #define MOS_DISPLAY_HW_CURSOR 1u   /* the hardware draws the mouse pointer (SYS_DISPLAY_CURSOR) */
 #define MOS_DISPLAY_FLUSH     2u   /* changed pixels reach the screen only through SYS_DISPLAY_FLUSH */
 #define MOS_DISPLAY_MODESET   4u   /* the resolution can be changed */
@@ -86,6 +87,8 @@ typedef struct {
     uint32_t preferred_w, preferred_h;   /* the monitor's or host window's size; 0 if unknown */
     uint32_t nmodes;
     mos_display_mode modes[MOS_DISPLAY_MAX_MODES];
+    uint32_t nscreens;           /* outputs showing parts of the framebuffer (1 or more) */
+    struct { int32_t x, y; uint32_t w, h; } screens[MOS_MAX_SCREENS];   /* each one's part */
 } mos_display_info;
 
 typedef struct {

@@ -201,7 +201,8 @@ def kaslr_ok(log, arch):
 def run_qemu(image, smp, mem, timeout, log_path, extra, results, label, variant=None, cpu="qemu64,+apic"):
     virtio = variant is not None
     if variant == "virtio":   # VirtIO disk, NIC and GPU instead of IDE, e1000 and std VGA (no USB controller)
-        devices = ["-drive", "file=%s,format=raw,if=virtio" % image, "-vga", "virtio",
+        devices = ["-drive", "file=%s,format=raw,if=virtio" % image, "-vga", "none",
+                   "-device", "virtio-vga,max_outputs=2",   # two monitors
                    "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"]
     elif variant == "ahci":   # SATA disk on an ICH9 AHCI controller, no IDE disk
         devices = ["-device", "ahci,id=ahci", "-drive", "id=d0,file=%s,if=none,format=raw" % image,
@@ -344,7 +345,8 @@ def run_qemu(image, smp, mem, timeout, log_path, extra, results, label, variant=
     if variant == "ramdisk":
         ok = ok and "root file system on rd0" in log
     if variant == "virtio":   # virtio-blk and virtio-net on MSI-X
-        ok = ok and "[display] virtio-gpu, 1280x800, flushed, hardware cursor" in log
+        ok = ok and "[display] virtio-gpu, 2560x800, 2 screens, flushed, hardware cursor" in log
+        ok = ok and "two screens: 2560x800 as 2 x 1280x800" in log
         ok = ok and re.search(r"MSI-X functions [2-9]", log) is not None
     if variant is None:
         ok = ok and "[display] bochs, 1024x768" in log
@@ -590,10 +592,11 @@ class Platform:
     def variant(self, name):
         """VIRT_VARIANTS[name], without the virtio-gpu device when this QEMU lacks it."""
         devices, nic, expect = self.VIRT_VARIANTS[name]
-        if not self.virtio_gpu and "virtio-gpu-device" in devices:
-            i = devices.index("virtio-gpu-device")
+        gpu = [d for d in devices if d.startswith("virtio-gpu-device")]
+        if not self.virtio_gpu and gpu:
+            i = devices.index(gpu[0])
             devices = devices[:i - 1] + devices[i + 1:]
-            expect = [w for w in expect if "virtio-gpu" not in w]
+            expect = [w for w in expect if "virtio-gpu" not in w and "screens" not in w]
         return devices, nic, expect
 
     # aarch64-virt variant boots: the disk, NIC and USB controller on PCIe instead of virtio-mmio
@@ -603,9 +606,10 @@ class Platform:
         "pcie-ahci": (["-device", "ahci,id=ahci", "-device", "ide-hd,drive=d0,bus=ahci.0",
                        "-device", "qemu-xhci,id=xhci", "-device", "usb-hub,bus=xhci.0,port=1",
                        "-device", "usb-kbd,bus=xhci.0,port=1.1,id=ukbd", "-device", "usb-tablet,bus=xhci.0,port=2,id=utab",
-                       "-device", "virtio-gpu-device"],
+                       "-device", "virtio-gpu-device,max_outputs=2"],
                       "e1000", ["root file system on sda", "USB-INPUT-READY", "nvme0n1: 16 MiB",
-                                "[display] virtio-gpu, 1280x800, flushed, hardware cursor"]),
+                                "[display] virtio-gpu, 2560x800, 2 screens, flushed, hardware cursor",
+                                "KTEST virtio_gpu_two_screens PASS", "two screens: 2560x800 as 2 x 1280x800"]),
         # NVMe disk (the root), the Linux-derived e1000e driver, and UHCI (port I/O through the
         # PCIe I/O window) with a hub, keyboard and tablet
         "pcie-nvme": (["-device", "nvme,drive=d0,serial=MOSNVME0",

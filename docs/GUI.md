@@ -103,6 +103,15 @@ then `MOS_EV_RESIZE` to the app, which attaches a new surface), click to raise
 and focus, Alt+Tab, Alt+F4, z-order bands (desktop windows at the bottom,
 panels on top).
 
+**Two monitors.** A virtio-gpu device with several outputs (QEMU
+`max_outputs=2`) gets one framebuffer as wide as all of them; each output shows
+an equal part side by side (`SET_SCANOUT` with a rectangle of the resource), and
+the hardware pointer moves to the output it is over. The display driver reports
+the parts (`mos_display_info.screens`, passed on in `mos_screen_info`): the
+compositor opens new windows on the first monitor and maximises a window onto
+the one it is on; the desktop keeps the task bar, icons and menu on the first
+and draws the wallpaper on each; the text console uses the first.
+
 ## Login (`/bin/greeter`) and sessions
 
 init starts the compositor and `/bin/greeter` (as root). The greeter shows a

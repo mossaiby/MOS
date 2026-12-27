@@ -40,7 +40,34 @@ static struct {
 } cfg;
 
 static mgui_window *g_desk, *g_panel, *g_menu;
-static int g_sw, g_sh, g_selected = -1;
+static int g_sw, g_sh, g_selected = -1;   /* the first monitor's size (task bar, menu, wallpaper) */
+static int g_dw, g_dh;                      /* the whole desktop: every monitor */
+static int g_nscr = 1;
+static struct { int x, y, w, h; } g_scr[4];
+
+/* The monitors (two with a two-output virtio-gpu), side by side; the first at (0, 0). */
+static void set_screens(int dw, int dh) {
+    mos_screen_info si;
+    g_dw = dw;
+    g_dh = dh;
+    g_nscr = 0;
+    if (mgui_screen(&si) == 0 && (int)si.width == dw && (int)si.height == dh)
+        for (uint32_t i = 0; i < si.nscreens && i < 4; i++) {
+            g_scr[g_nscr].x = si.screens[i].x;
+            g_scr[g_nscr].y = si.screens[i].y;
+            g_scr[g_nscr].w = (int)si.screens[i].w;
+            g_scr[g_nscr].h = (int)si.screens[i].h;
+            g_nscr++;
+        }
+    if (!g_nscr) {
+        g_scr[0].x = g_scr[0].y = 0;
+        g_scr[0].w = dw;
+        g_scr[0].h = dh;
+        g_nscr = 1;
+    }
+    g_sw = g_scr[0].w;
+    g_sh = g_scr[0].h;
+}
 static long g_last_click;
 static int g_last_icon = -1;
 
@@ -283,21 +310,29 @@ static void blit_wallpaper(mgui_canvas* c, int x0, int y0) {
 
 static void draw_desktop(void) {
     mgui_canvas c = mgui_canvas_of(g_desk);
-    if (cfg.gradient) mgui_gradient(&c, 0, 0, c.w, c.h, cfg.bg1, cfg.bg2);
-    else mgui_clear(&c, cfg.bg1);
-    if (g_wp) {
+    for (int i = 0; i < g_nscr; i++) {   /* background and wallpaper on each monitor */
+        mgui_canvas s = c;
+        if (g_scr[i].x < 0 || g_scr[i].y < 0 || g_scr[i].x + g_scr[i].w > c.w || g_scr[i].y + g_scr[i].h > c.h) continue;
+        s.px = c.px + (size_t)g_scr[i].y * c.stride + g_scr[i].x;
+        s.w = s.cx1 = g_scr[i].w;
+        s.h = s.cy1 = g_scr[i].h;
+        s.cx0 = s.cy0 = 0;
+        if (cfg.gradient) mgui_gradient(&s, 0, 0, s.w, s.h, cfg.bg1, cfg.bg2);
+        else mgui_clear(&s, cfg.bg1);
+        if (!g_wp) continue;
         if (cfg.wp_mode == WP_TILE)
-            for (int y = 0; y < c.h; y += g_wp_h)
-                for (int x = 0; x < c.w; x += g_wp_w) blit_wallpaper(&c, x, y);
-        else blit_wallpaper(&c, (c.w - g_wp_w) / 2, (c.h - g_wp_h) / 2);   /* fill crops evenly */
+            for (int y = 0; y < s.h; y += g_wp_h)
+                for (int x = 0; x < s.w; x += g_wp_w) blit_wallpaper(&s, x, y);
+        else blit_wallpaper(&s, (s.w - g_wp_w) / 2, (s.h - g_wp_h) / 2);   /* fill crops evenly */
     }
-    /* wallpaper text: a large, smooth watermark in the lower right corner (not over an image) */
+    /* wallpaper text: a large, smooth watermark in the first monitor's lower right corner (not
+     * over an image) */
     static mgui_font* big;
-    if (!big) big = mgui_font_open(MGUI_FONT_SANS_BOLD, c.h >= 900 ? 140 : 96);
+    if (!big) big = mgui_font_open(MGUI_FONT_SANS_BOLD, g_sh >= 900 ? 140 : 96);
     const char* wt = cfg.wallpaper_text;
     if (*wt && !g_wp) {
         int tw = mgui_text_width(big, wt), th = mgui_font_ascent(big);
-        int ox = c.w - tw - 64, oy = c.h - th - 72 - (cfg.panel_top ? 0 : cfg.panel_h);
+        int ox = g_sw - tw - 64, oy = g_sh - th - 72 - (cfg.panel_top ? 0 : cfg.panel_h);
         mgui_draw_text_alpha(&c, big, ox + 2, oy + 3, wt, 0x000000, 40);   /* soft shadow */
         mgui_draw_text_alpha(&c, big, ox, oy, wt, 0xFFFFFF, 56);
         mgui_fill_rect(&c, ox + 4, oy + th + 18, tw - 8, 3, 0x6FA0D8);     /* accent rule */
@@ -427,9 +462,8 @@ int main(void) {
         fprintf(stderr, "desktop: no window system\n");
         return 1;
     }
-    g_sw = (int)si.width;
-    g_sh = (int)si.height;
-    g_desk = mgui_create("desktop", 0, 0, g_sw, g_sh, MOS_WIN_DESKTOP);
+    set_screens((int)si.width, (int)si.height);
+    g_desk = mgui_create("desktop", 0, 0, g_dw, g_dh, MOS_WIN_DESKTOP);
     g_panel = mgui_create("panel", 0, cfg.panel_top ? 0 : g_sh - cfg.panel_h, g_sw, cfg.panel_h, MOS_WIN_PANEL | MOS_WIN_BLUR);
     if (g_panel) mgui_set_opacity(g_panel, 210);   /* the wallpaper shows through, blurred */
     if (!g_desk || !g_panel) return 1;
@@ -469,9 +503,8 @@ int main(void) {
             /* the screen changed size */
             close_menu();
             if (ev.wid == g_desk->wid) {
-                g_sw = (int)ev.w;
-                g_sh = (int)ev.h;
-                if (mgui_resize(g_desk, g_sw, g_sh) == 0) {
+                set_screens((int)ev.w, (int)ev.h);
+                if (mgui_resize(g_desk, g_dw, g_dh) == 0) {
                     g_wp_loaded[0] = 0;   /* scale it again */
                     load_wallpaper();
                     draw_desktop();

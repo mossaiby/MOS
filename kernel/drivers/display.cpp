@@ -33,6 +33,13 @@ namespace dev::display {
 
 static bool firmware_set_mode(uint32_t w, uint32_t h, Mode* out) { return arch::firmware_set_mode(w, h, out); }
 
+// One output showing all of it unless the driver said otherwise.
+static void whole_screen(Mode& m) {
+    if (m.nscreens) return;
+    m.nscreens = 1;
+    m.screens[0] = {0, 0, m.width, m.height};
+}
+
 void init_firmware() {
     auto& bi = kern::g_bootinfo;
     if (!bi.fb_addr || bi.fb_bpp != 32) return;
@@ -42,6 +49,7 @@ void init_firmware() {
     g_mode.pitch = bi.fb_pitch;
     g_mode.cache_bits = mm::framebuffer_cache_bits();
     g_mode.kernel = (uint32_t*)mm::map_framebuffer(bi.fb_addr, (uint64_t)bi.fb_pitch * bi.fb_height);
+    whole_screen(g_mode);
     const char* fw = arch::firmware_display_name();
     g_firmware.name = fw ? fw : bi.firmware == MOS_FIRMWARE_UEFI ? "gop" : bi.firmware == MOS_FIRMWARE_BIOS ? "vbe" : "fb";
     if (fw) {
@@ -61,7 +69,9 @@ bool probe() {
     const Driver* before = g_driver;
     if (!bochs_probe(false) && !virtio_gpu_probe()) bochs_probe(true);
     if (g_driver) {
-        LOG("display", "%s, %ux%u%s%s", g_driver->name, g_mode.width, g_mode.height,
+        char screens[16] = "";
+        if (g_mode.nscreens > 1) kern::ksnprintf(screens, sizeof screens, ", %u screens", g_mode.nscreens);
+        LOG("display", "%s, %ux%u%s%s%s", g_driver->name, g_mode.width, g_mode.height, screens,
             g_driver->flush ? ", flushed" : "", g_driver->cursor_image ? ", hardware cursor" : "");
     }
     return g_driver != before;
@@ -70,6 +80,7 @@ bool probe() {
 void register_driver(const Driver* d, const Mode& m) {
     g_driver = d;
     g_mode = m;
+    whole_screen(g_mode);
 }
 
 bool present() { return g_driver && g_mode.kernel; }
@@ -133,6 +144,11 @@ void info(mos_display_info* out) {
     out->preferred_w = g_pref_w;
     out->preferred_h = g_pref_h;
     out->nmodes = (uint32_t)modes(out->modes, MOS_DISPLAY_MAX_MODES);
+    out->nscreens = g_mode.nscreens;
+    for (uint32_t i = 0; i < g_mode.nscreens; i++) {
+        auto& s = g_mode.screens[i];
+        out->screens[i] = {(int32_t)s.x, (int32_t)s.y, s.w, s.h};
+    }
 }
 
 int check_mode(uint32_t w, uint32_t h) {
@@ -147,7 +163,9 @@ int set_mode(uint32_t w, uint32_t h) {
     if (w == g_mode.width && h == g_mode.height) return 0;
     if (int c = check_mode(w, h); c < 0) return c;
     Mode m = g_mode;
+    m.nscreens = 0;
     if (!g_driver->set_mode(w, h, &m)) return -MOS_EINVAL;
+    whole_screen(m);
     g_mode = m;
     LOG("display", "mode %ux%u", w, h);
     return 0;
