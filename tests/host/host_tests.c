@@ -670,6 +670,29 @@ static void test_ttf(void) {
     mgui_draw_text(&c, f, 8, 8, "\xC3\x85", 0x000000);
     int ring = dark_rows_above(base - 24);
     TEST("ttf", "utf8_composite_glyph", plain == 0 && ring > 10);
+    /* kerning from GPOS: "AV" and "To" closer, "AB" not */
+    float av = mgui_font_kerning(f, 'A', 'V'), to = mgui_font_kerning(f, 'T', 'o'), ab = mgui_font_kerning(f, 'A', 'B');
+    TEST("ttf", "kerning_pairs", av < -0.5f && to < -0.5f && ab == 0);
+    TEST("ttf", "kerning_in_width", mgui_text_width(f, "AV") <= mgui_text_width(f, "A") + mgui_text_width(f, "V") - 1);
+    /* hinting at 21 px: the cap height (15.3 px unhinted) and the x-height (11.5 px) land on
+     * pixel edges, and the overshoot of 'O' and 'o' (under half a pixel) is flattened onto them */
+    mgui_font* s = mgui_font_open("sysroot/usr/share/fonts/DejaVuSans.ttf", 21);
+    int ok = s != 0;
+    const char* letters[] = {"H", "O", "x", "o"};
+    for (int i = 0; ok && i < 4; i++) {
+        c = blank();
+        mgui_draw_text(&c, s, 8, 8, letters[i], 0x000000);
+        int top = -1;
+        unsigned peak = 255;
+        for (int y = 0; y < 96 && top < 0; y++)
+            for (int x = 0; x < 128; x++) {
+                unsigned v = g_img[y * 128 + x] & 0xFF;
+                if (v < 250) { if (top < 0) top = y; if (v < peak) peak = v; }
+            }
+        int want = 8 + mgui_font_ascent(s) - (i < 2 ? 15 : 11);   /* row of the zone's top edge */
+        if (top != want || peak > 40) { printf("  %s: top row %d (want %d), darkest %u\n", letters[i], top, want, peak); ok = 0; }
+    }
+    TEST("ttf", "hinting_alignment_zones", ok);
 }
 
 /* ---- password hashing (libc/src/crypt.c) */

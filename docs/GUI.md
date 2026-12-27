@@ -160,9 +160,20 @@ buttons; fills use 64-bit stores, blits and scrolls copy whole rows), 8×16 bitm
 - `libgui/ttf.c`: parser for `head`, `hhea`, `maxp`, `hmtx`, `loca`, `glyf`
   (simple and composite glyphs with scale/2×2 transforms) and `cmap` formats 4
   and 12; UTF-8 decoding.
+- Kerning: pair adjustments of the GPOS `kern` feature (PairPos formats 1 and
+  2, also behind extension lookups), else the `kern` table (format 0); applied
+  by `mgui_text_width` and `mgui_draw_text`, and read with
+  `mgui_font_kerning`. Printable ASCII pairs are cached per font file.
+- Hinting, vertical only (like a light auto-hinter, for sizes up to 48 px):
+  alignment zones measured from the font's letters (baseline and `o`,
+  x-height from `x` and `o`, cap height from `H` and `O`, ascender `d`,
+  descender `p` and `g`) are rounded to whole pixels, overshoots under half a
+  pixel are flattened onto their zone, and other points are interpolated
+  between them, so flat tops and bottoms fall on pixel edges. The font's own
+  bytecode instructions are not run; horizontal positions are not hinted.
 - Rasteriser: quadratic outlines flattened to lines, signed-area coverage
   accumulation (as in font-rs) → 8-bit anti-aliased glyph bitmaps, cached per
-  font size; alpha-blended onto canvases. No hinting or kerning.
+  font size; alpha-blended onto canvases.
 - Fonts: DejaVu Sans and Sans Bold in `/usr/share/fonts` (Bitstream Vera
   license, `LICENSE-DejaVu.txt`). Without them, text falls back to the bitmap font.
 
@@ -200,5 +211,5 @@ corrupted copies, and it has been run under AddressSanitizer and UBSan.
 
 UEFI GOP framebuffer provider, alpha-blended windows and shadows, hardware
 cursor, vsync (no display here reports vertical blank, so a frame can still
-tear across a rectangle while it is copied), EHCI, USB hot-plug, multi-threaded clients (libmosgui is single-threaded), font hinting
-and kerning.
+tear across a rectangle while it is copied), EHCI, USB hot-plug, multi-threaded clients (libmosgui is single-threaded), the
+fonts' own TrueType hinting instructions and horizontal hinting.

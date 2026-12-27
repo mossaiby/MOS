@@ -167,8 +167,9 @@ This list is kept up to date as features land; limitations and plans are in
 - Decorated windows that can be moved, resized, minimised and maximised; a task bar with a
   menu and clock; desktop icons and wallpapers (PNG, JPEG, BMP, PPM), configured in
   `/etc/desktop.conf` and each user's `~/.desktop.conf`.
-- TrueType text with anti-aliasing (DejaVu Sans), and image decoders for PNG, JPEG, BMP and
-  Netpbm, all written for MOS.
+- TrueType text with anti-aliasing, kerning (GPOS and `kern` tables) and light vertical
+  hinting (alignment zones snapped to the pixel grid) in DejaVu Sans, and image decoders for
+  PNG, JPEG, BMP and Netpbm, all written for MOS.
 - Applications: terminal (its window size reaches the programs in it), file manager, text editor, image viewer (can set the wallpaper),
   system information, graphics demo.
 - Display drivers with mode setting: QEMU std VGA and bochs-display (Bochs "dispi"),

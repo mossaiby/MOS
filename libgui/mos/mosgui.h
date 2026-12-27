@@ -92,6 +92,7 @@ mgui_font* mgui_font_ui_bold(void);
 int mgui_font_height(const mgui_font* f);
 int mgui_font_ascent(const mgui_font* f);
 int mgui_text_width(mgui_font* f, const char* utf8);
+float mgui_font_kerning(mgui_font* f, uint32_t left, uint32_t right); /* pixels, < 0 = closer */
 int mgui_draw_text(mgui_canvas* c, mgui_font* f, int x, int y, const char* utf8, uint32_t color); /* advance */
 /* the same, blended at opacity 0..255 (for example a watermark) */
 int mgui_draw_text_alpha(mgui_canvas* c, mgui_font* f, int x, int y, const char* utf8, uint32_t color, unsigned opacity);
