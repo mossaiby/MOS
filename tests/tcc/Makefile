@@ -36,3 +36,17 @@ jslow:
 	@sleep 1; echo slow job done
 jbad:
 	@false
+
+# the job server: jsrv's two sub-makes share make -j3, so three of their four jobs run at once
+# and the fourth starts when one ends; jforce's sub-make leaves the job server for its own -j1
+.PHONY: jsrv jsa jsb jw1 jw2 jw3 jw4 jforce
+jsrv: jsa jsb
+	@echo start; cat js.log
+jsa:
+	@$(MAKE) -f $(T)/Makefile jw1 jw2
+jsb:
+	@$(MAKE) -f $(T)/Makefile jw3 jw4
+jw1 jw2 jw3 jw4:
+	@echo + >> js.log; sleep 2; echo - >> js.log
+jforce:
+	@$(MAKE) -j1 -f $(T)/Makefile version

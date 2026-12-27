@@ -42,6 +42,10 @@ DESCRIPTION
                 MOS_SPAWN_SETSID      start a new session
                 MOS_SPAWN_CTTY        with SETSID: stdin becomes the
                                       controlling terminal
+                MOS_SPAWN_INHERIT     the child also gets the caller's
+                                      descriptors 3 and up that are not
+                                      close-on-exec, at the same numbers
+                                      (sh(1) and make(1) use it)
               Returns the child's pid.
 
        int mos_proc_list(mos_procinfo* out, int max);

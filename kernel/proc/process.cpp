@@ -318,9 +318,19 @@ int spawn_image(const char* name, const uint8_t* elf, size_t len, const SpawnArg
         if (!f) f = dev::console::open();
         p->fds[i] = f;
     }
+    if ((args.flags & MOS_SPAWN_INHERIT) && parent) {
+        // as exec would keep them: the same open files at the same numbers (a make job server)
+        sched::MutexGuard g(parent->fd_lock);
+        for (int i = 3; i < MAX_FDS; i++)
+            if (parent->fds[i] && !(parent->fd_cloexec >> i & 1)) {
+                p->fds[i] = parent->fds[i];
+                fs::file_ref(p->fds[i]);
+            }
+    }
     sched::Thread* t = sched::create_user_thread(p, name, info.entry, rsp, 0);
     if (!t) {
-        for (int i = 0; i < 3; i++) fs::file_unref(p->fds[i]);
+        for (int i = 0; i < MAX_FDS; i++)
+            if (p->fds[i]) fs::file_unref(p->fds[i]);
         mm::destroy_address_space(p->as);
         free_process(p);
         return -MOS_ENOMEM;

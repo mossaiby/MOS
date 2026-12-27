@@ -200,11 +200,11 @@ static char* subst_run(const char* cmd, size_t n) {
     size_t len = 0;
     if (!text || !out) { free(text); free(out); return strdup(""); }
     int pfd[2];
-    if (pipe(pfd)) { free(text); out[0] = 0; return out; }
+    if (pipe2(pfd, O_CLOEXEC)) { free(text); out[0] = 0; return out; }
     char* argv[] = {"sh", "-c", text, 0};
     int fds[3] = {0, pfd[1], 2};
     fflush(stdout);
-    pid_t pid = mos_spawn_group("/bin/sh", argv, environ, fds, 0, 0);
+    pid_t pid = mos_spawn_group("/bin/sh", argv, environ, fds, MOS_SPAWN_INHERIT, 0);
     close(pfd[1]);
     if (pid > 0) {
         char buf[512];
@@ -772,17 +772,17 @@ static int execute(pipeline_t* pl) {
         int pipefd[2] = {-1, -1};
         if (prev_read >= 0) { fds[0] = prev_read; to_close[ntc++] = prev_read; }
         if (i < pl->n - 1) {
-            if (pipe(pipefd)) { perror("pipe"); failed = 1; break; }
+            if (pipe2(pipefd, O_CLOEXEC)) { perror("pipe"); failed = 1; break; }
             fds[1] = pipefd[1];
             to_close[ntc++] = pipefd[1];
         }
         if (c->in) {
-            int fd = open(c->in, O_RDONLY);
+            int fd = open(c->in, O_RDONLY | O_CLOEXEC);
             if (fd < 0) { fprintf(stderr, "sh: %s: %s\n", c->in, strerror(errno)); failed = 1; }
             else { fds[0] = fd; to_close[ntc++] = fd; }
         }
         if (c->out) {
-            int fd = open(c->out, O_WRONLY | O_CREAT | (c->append ? O_APPEND : O_TRUNC), 0644);
+            int fd = open(c->out, O_WRONLY | O_CREAT | O_CLOEXEC | (c->append ? O_APPEND : O_TRUNC), 0644);
             if (fd < 0) { fprintf(stderr, "sh: %s: %s\n", c->out, strerror(errno)); failed = 1; }
             else { fds[1] = fd; to_close[ntc++] = fd; }
         }
@@ -795,7 +795,7 @@ static int execute(pipeline_t* pl) {
         if (!failed) {
             c->argv[c->argc] = 0;
             fflush(stdout);
-            pid_t pid = mos_spawn_group(path, c->argv, environ, fds, flags, job ? job->pgid : 0);
+            pid_t pid = mos_spawn_group(path, c->argv, environ, fds, flags | MOS_SPAWN_INHERIT, job ? job->pgid : 0);
             if (pid < 0) {
                 fprintf(stderr, "sh: %s: %s\n", c->argv[0], strerror(errno));
                 failed = 1;
@@ -863,6 +863,7 @@ static int run_line(const char* line) {
 static int run_script(const char* path) {
     FILE* f = fopen(path, "r");
     if (!f) { fprintf(stderr, "sh: %s: %s\n", path, strerror(errno)); return 127; }
+    fcntl(fileno(f), F_SETFD, FD_CLOEXEC);
     char line[MAX_LINE];
     while (fgets(line, sizeof line, f)) {
         size_t n = strlen(line);

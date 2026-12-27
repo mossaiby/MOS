@@ -61,6 +61,7 @@ documented limitations; **planned** = not implemented.
 | 51 Desktop 2 | Background blur in the compositor (`MOS_WIN_BLUR`): the task bar and menu frost what shows through them | done on every platform |
 | 52 Desktop 3 | Two monitors on virtio-gpu: one desktop over both outputs, pointer, maximise and task bar per monitor | done on every platform |
 | 53 Desktop 4 | Thread-safe libmosgui: one receiving thread at a time files events and replies for the others, `mgui_post_event` (`MOS_EV_USER`) wakes the event loop, shared glyph cache under a lock | done on every platform |
+| 54 Tools 4 | `make` job server: `-j N` puts N - 1 tokens in a pipe passed to recipes through `MAKEFLAGS` (`--jobserver-auth=R,W`, with `-k -s -i -n -B`), so recursive makes share the limit; the goals named on the command line are made at the same time under `-j`; a sub-make with its own `-j` leaves it; `MOS_SPAWN_INHERIT` passes a process's descriptors that are not close-on-exec to the child, and `sh` uses it (its own pipes and redirections are close-on-exec) | done on every platform |
 
 ## Definition-of-success checklist
 
@@ -98,7 +99,7 @@ documented limitations; **planned** = not implemented.
 - Memory: the page cache holds only pages of `MAP_SHARED` mappings (`read` and `write` go through the file systems' block caches); swap and the OOM killer act on page faults and on the system calls that can run again (others, such as `write` to a pipe, get `ENOMEM`).
 - Native tools: tcc, `make`, `ar`, `edit` and `db` (no C++ compiler on MOS); no `-run`; `db` has
   four hardware watchpoints of up to 8 bytes (no software watchpoints for larger objects) and reads line information only from tcc's stabs;
-  `make -j` has no job server (a recursive make runs its own jobs), and `make` has no GPATH and reads only short-name archives (members of up to 15 characters); man pages are plain text (no
+  `make` has no GPATH and reads only short-name archives (members of up to 15 characters); man pages are plain text (no
   roff); the console (shared by the screen and the serial line) does not report its size
   (`stty rows N cols M` sets it); terminal windows do.
 - C++ on MOS (assessed in phases 12 and 28): MOS libc++ is a subset (no `std::list`, `deque`,

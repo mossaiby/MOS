@@ -164,7 +164,7 @@ struct SpawnArgs {
     fs::File* stdio[3];       // optional; inherited from parent if null
     int ppid;
     bool detach;
-    uint32_t flags;           // MOS_SPAWN_PGROUP / FOREGROUND / SETSID / CTTY
+    uint32_t flags;           // MOS_SPAWN_PGROUP / FOREGROUND / SETSID / CTTY / INHERIT
     int pgid;                 // with MOS_SPAWN_PGROUP (0: new group)
     const mos_stat* image;    // set by spawn_path: owner/mode for setuid/setgid images
 };

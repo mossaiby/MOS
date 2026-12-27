@@ -18,10 +18,19 @@ DESCRIPTION
 
        With -j, recipes of different targets run at the same time:
        whenever a job ends, every target whose prerequisites are all
-       made starts while a job slot is free. After a failure no new
+       made starts while a job slot is free; the goals named on the
+       command line share the slots. After a failure no new
        job starts (unless -k) and make waits for the running ones
-       ("Waiting for unfinished jobs"). There is no job server: a
-       recursive $(MAKE) runs its own jobs, with its own -j.
+       ("Waiting for unfinished jobs").
+
+       With -j N make is also a job server, as GNU make is: a pipe
+       holds N - 1 tokens, and MAKEFLAGS passes its descriptors to the
+       recipes (--jobserver-auth=R,W, with the flags -k, -s, -i, -n
+       and -B). A recursive $(MAKE) takes a token for every job beyond
+       its first and gives it back when the job ends, so all the makes
+       of a build run N jobs between them. A sub-make given its own -j
+       leaves the job server with a warning; one whose descriptors are
+       missing runs one job at a time.
 
        It is a POSIX make with the GNU extensions most Makefiles use
        (user/bin/make.c).
@@ -38,8 +47,9 @@ OPTIONS
        -e          the environment overrides variables in the Makefile
        -p          print the variables and rules
        -r          no built-in rules
-       -j N        run up to N recipes at once (--jobs=N); -j alone:
-                   as many as are ready, up to 64
+       -j N        run up to N recipes at once (--jobs=N), counting
+                   those of sub-makes; -j alone: as many as are ready,
+                   up to 64
        -l N, -w    accepted and ignored
        NAME=VALUE  set a variable; the Makefile cannot change it
                    (except with override)
@@ -101,7 +111,7 @@ BUILT-IN RULES
        CC is tcc, AR is ar, ARFLAGS is rcs, RM is rm -f.
 
 DIFFERENCES FROM GNU MAKE
-       No job server, no GPATH, and archive members only of the
+       No GPATH, and archive members only of the
        archives ar(1) writes (no long-name table: names of up to 15
        characters). Target-specific variables (target: NAME = VALUE)
        are set for the whole Makefile. Double-colon rules are ordinary

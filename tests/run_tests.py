@@ -1120,6 +1120,12 @@ def run_shell_session(plat, results):
         ("make -f $T/Makefile T=. clean; make -j4 -f $T/Makefile T=. calc2 && ./calc2 '2 3 *'",
          "calc: 2 3 * = 6.00 (1 ops)"),
         ("make -j2 -f $T/Makefile jfail; echo rc=$?", "Waiting for unfinished jobs....\nslow job done\nrc=2"),
+        # the job server: two sub-makes under make -j3 run three jobs at once, not two or four;
+        # a sub-make given its own -j leaves it
+        ("rm -f js.log; make -j3 -f $T/Makefile T=$T jsrv", "start\n+\n+\n+\n-"),
+        ("rm -f js.log; make -j2 -f $T/Makefile jw1 jw2 jw3; echo start; cat js.log", "start\n+\n+\n-"),
+        ("make -j3 -f $T/Makefile T=$T jforce",
+         "make: warning: -j1 forced in submake: resetting jobserver mode.\nbuilt with tcc"),
         # VPATH and vpath find the sources in src/ and inc/ ($< is src/calc.c); lib(member)
         # targets are dated by the member's time in the archive; ar r replaces one member and
         # keeps the others
