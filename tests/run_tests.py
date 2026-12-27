@@ -903,12 +903,17 @@ def gcc_steps(plat):
         ("echo '.globl main' > m.s; echo 'main: lea msg(%rip), %rdi' >> m.s; echo 'call puts' >> m.s; "
          "echo 'xor %eax, %eax' >> m.s; echo ret >> m.s; echo '.data' >> m.s; echo 'msg: .asciz \"gas on MOS\"' >> m.s; "
          "as m.s -o m.o && " + ld + " m.o -L/usr/lib -lc -o m && ./m", "\ngas on MOS")
-        if plat.arch == "x86_64" else ("true", ""),
+        if plat.arch == "x86_64" else
+        ("echo '.globl main' > m.s; echo 'main: stp x29, x30, [sp, #-16]!' >> m.s; echo 'adr x0, msg' >> m.s; "
+         "echo 'bl puts' >> m.s; echo 'mov w0, #0' >> m.s; echo 'ldp x29, x30, [sp], #16' >> m.s; echo ret >> m.s; "
+         "echo '.data' >> m.s; echo 'msg: .asciz \"gas on MOS\"' >> m.s; "
+         "as m.s -o m.o && " + ld + " m.o -L/usr/lib -lc /usr/lib/gcc/aarch64-unknown-mos/15.2.0/libgcc.a -o m && ./m",
+         "\ngas on MOS"),   # libc's long double code needs libgcc's soft-float helpers on AArch64
         # ld links tcc's objects, and GNU ar and nm read the archive
         ("export T=/usr/share/tcc/tests; tcc -c $T/calc.c $T/calc_main.c; /usr/bin/ar rcs libcalc.a calc.o; "
          + ld + " calc_main.o libcalc.a -L/usr/lib -lc -lm /usr/lib/tcc/libtcc1.a -o calcg; ./calcg '2 3 *'",
          "calc: 2 3 * = 6.00"),
-        ("nm libcalc.a | grep -q ' T ' && echo nm-ok; objdump -d m.o | grep -c call", "\nnm-ok\n1\n"),
+        ("nm libcalc.a | grep -q ' T ' && echo nm-ok; objdump -dr m.o | grep puts | grep -c R_", "\nnm-ok\n1\n"),
         # GCC: the C compiler on tcc's test programs, then g++ with libstdc++
         ("gcc --version | head -n 1", "gcc (GCC) 15.2.0"),
         ("echo '#include <stdio.h>' > hello.c; echo 'int main(void) { return puts(\"gcc on MOS\") < 0; }' >> hello.c; "

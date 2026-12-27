@@ -188,7 +188,7 @@ This list is kept up to date as features land; limitations and plans are in
 - Native development on MOS: the TinyCC C compiler (x86_64 and AArch64, rebuilds itself),
   `make` (POSIX with common GNU extensions, parallel jobs with `-j`, VPATH and archive members), `ar`, `edit` (a full-screen console editor) and
   `db`, a source-level debugger with conditional breakpoints and hardware watchpoints.
-- GCC 15.2 and GNU binutils 2.44 on MOS (x86_64, built with `make GCC=1`, see
+- GCC 15.2 and GNU binutils 2.44 on MOS (x86_64 and AArch64, built with `make GCC=1`, see
   `toolchain/`): `gcc` and `g++` compile C and C++ natively, with libstdc++ (containers,
   strings, iostream, exceptions, RTTI); `as`, `ld`, `nm`, `objdump` and the other binutils.
 - `man` with pages for every command, system call and library function, `man -k`, and the

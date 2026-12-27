@@ -58,6 +58,18 @@ index 087aaa7be..dae11e650 100644
  x86_64-*-fuchsia*)
  	tmake_file="${tmake_file} i386/t-x86_64-elf"
  	tm_file="${tm_file} i386/unix.h i386/att.h elfos.h newlib-stdint.h i386/i386elf.h i386/x86-64.h fuchsia.h"
+diff --git a/gcc/config.host b/gcc/config.host
+--- a/gcc/config.host
++++ b/gcc/config.host
+@@ -100,7 +100,7 @@
+ 
+ case ${host} in
+   aarch64*-*-freebsd* | aarch64*-*-linux* | aarch64*-*-fuchsia* |\
+-  aarch64*-*-darwin*)
++  aarch64*-*-darwin* | aarch64*-*-mos*)
+     case ${target} in
+       aarch64*-*-*)
+ 	host_extra_gcc_objs="driver-aarch64.o"
 diff --git a/gcc/config/mos.h b/gcc/config/mos.h
 new file mode 100644
 index 000000000..11a0e4f47

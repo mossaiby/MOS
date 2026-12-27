@@ -11,7 +11,9 @@
 RPI_FW       ?= firmware/rpi3
 RPI_FW_FILES := $(addprefix $(RPI_FW)/,bootcode.bin start.elf fixup.dat)
 RPI_FW_HAVE  := $(wildcard $(RPI_FW_FILES))
-RPI_SD_MB    := 128
+# the card: the smallest power of two (QEMU needs one), at least 128 MiB, that holds the
+# 32 MiB boot partition, the root file system and swap (IMG_MB) with room to spare
+RPI_SD_MB    := $(shell n=128; while [ $$n -lt $$(( $(IMG_MB) + 48 )) ]; do n=$$((n * 2)); done; echo $$n)
 
 RPI_BOOT_FILES = /KERNEL8.IMG=$(KERNEL_IMG) /CONFIG.TXT=boot/aarch64/rpi3/config.txt \
     $(foreach f,$(RPI_FW_HAVE),/$(shell basename $(f) | tr a-z A-Z)=$(f))

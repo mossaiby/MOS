@@ -31,7 +31,7 @@ IMG_MB   ?= 80
 SWAP_MB  ?= 16
 # GCC=1 adds GNU binutils and GCC for MOS (toolchain/build.sh) under /usr; needs IMG_MB=320
 GCC      ?= 0
-GCC_ROOT ?= build/toolchain/native/root
+GCC_ROOT ?= build/$(if $(filter aarch64,$(ARCH)),toolchain-aarch64,toolchain)/native/root
 FS_MB    := $(shell echo $$(( $(IMG_MB) - 8 - $(SWAP_MB) )))
 SWAP_SECTORS := $(shell echo $$(( $(SWAP_MB) * 2048 )))
 
@@ -339,7 +339,11 @@ man-check: $(LIBC_A) $(MOSGUI_A)
 	    --bins $(BIN_NAMES)
 
 ROOTFS := $(OUT)/rootfs.img
-$(ROOTFS): $(USER_PROGS) $(EXAMPLES_STAMP) $(MOSFS_TOOL) tools/mkshadow.py $(shell find sysroot -type f 2>/dev/null) \
+# rebuild the root file system when GCC= or IMG_MB= changes (the stamp changes only then)
+ROOTFS_CFG := $(OUT)/rootfs.cfg
+$(shell mkdir -p $(OUT); echo 'GCC=$(GCC) GCC_ROOT=$(GCC_ROOT) FS_MB=$(FS_MB)' | cmp -s - $(ROOTFS_CFG) || \
+    echo 'GCC=$(GCC) GCC_ROOT=$(GCC_ROOT) FS_MB=$(FS_MB)' > $(ROOTFS_CFG))
+$(ROOTFS): $(ROOTFS_CFG) $(USER_PROGS) $(EXAMPLES_STAMP) $(MOSFS_TOOL) tools/mkshadow.py $(shell find sysroot -type f 2>/dev/null) \
           $(TCC_ELF) $(DEVROOT_STAMP) $(MAN_STAMP)
 	$(MOSFS_TOOL) mkfs $@ $(FS_MB) MOSROOT
 	$(MOSFS_TOOL) import $@ sysroot /
