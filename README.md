@@ -120,7 +120,8 @@ This list is kept up to date as features land; limitations and plans are in
   `caps` tool shows them and runs a command as another user with chosen capabilities.
 - Disk quotas on MOSFS: per-user limits on space and files (`EDQUOT`, root exempt, `chown`
   moves usage), stored in a journaled block and counted at mount; `quota`, `setquota`.
-- Access control lists on MOSFS (named users and groups, a mask; `getfacl`, `setfacl`,
+- Access control lists on MOSFS and ext2/3/4 (named users and groups, a mask; on ext stored
+  in the `system.posix_acl_access` extended attribute that Linux reads; `getfacl`, `setfacl`,
   `+` in `ls -l`, kept by `cp -p`) and lock-out after repeated failed logins (`/etc/faillock.conf`,
   `faillock`) for the console, graphical login, `su` and `passwd`.
 - ACPI power-off, reboot and power button on x86.

@@ -60,6 +60,15 @@ owner, mask and other permissions stay in the mode bits (the group bits are the
 mask while named entries exist), so `chmod` changes the mask as on POSIX systems.
 The block is freed with the inode, and `mosfs_check` validates it.
 
+On ext2/3/4 the list is the `system.posix_acl_access` extended attribute in the
+Linux on-disk format (version 1; 4-byte entries for the owner, owning group, mask
+and others, 8-byte ones with an id for named users and groups). It is kept in the
+inode's extra space when it fits and otherwise in an attribute block (with the
+entry and block hashes and, with `metadata_csum`, the block checksum); a block
+shared by several inodes is copied first, and other attributes are kept. A list
+with no named entries is removed, as Linux does, and `chmod` updates the owner,
+mask and other entries.
+
 **Quotas**: the superblock's `quota_block` (0: none) names one block with magic
 `QOT1`, a count and up to 255 entries {uid, block limit, inode limit}, written
 with the journal. Usage is not stored: the kernel counts each limited user's
@@ -163,6 +172,6 @@ plus all programs and checks it. Opening an image replays its journal, so
 - File data is not journaled (ordered mode): an interrupted overwrite of existing
   file contents can leave a mix of old and new data in that file.
 - A file that is unlinked while open loses its blocks immediately.
-- Permissions are Unix mode bits plus ACLs on MOSFS (not on FAT/ext/NTFS; only `cp -p`
-  copies them); inode uid/gid are 16-bit.
+- Permissions are Unix mode bits plus ACLs on MOSFS and ext2/3/4 (not on FAT/NTFS; only
+  `cp -p` copies them; no default ACLs, so new files do not inherit a directory's list); inode uid/gid are 16-bit.
 - No hard-link creation call; `rename` across mounts returns `EXDEV`.

@@ -3200,5 +3200,5 @@ static int ntfs_release(void* fs, uint64_t ino) {
 const fsx_ops fsx_ntfs_ops = {
     "ntfs",        ntfs_probe, ntfs_mount, ntfs_unmount,  ntfs_sync,    ntfs_lookup,  ntfs_getattr,
     ntfs_setattr,  ntfs_read,  ntfs_write, ntfs_truncate, ntfs_readdir, ntfs_create,  ntfs_remove,
-    ntfs_rename,   ntfs_readlink, ntfs_statfs, ntfs_release,
+    ntfs_rename,   ntfs_readlink, ntfs_statfs, ntfs_release, 0, 0,
 };

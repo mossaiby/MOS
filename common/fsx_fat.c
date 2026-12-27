@@ -1413,5 +1413,5 @@ static int fat_release(void* fs, uint64_t ino) {
 const fsx_ops fsx_fat_ops = {
     "vfat",      fat_probe,   fat_mount,   fat_unmount, fat_sync,   fat_lookup, fat_getattr,
     fat_setattr, fat_read,    fat_write,   fat_truncate, fat_readdir, fat_create, fat_remove,
-    fat_rename,  0,           fat_statfs,  fat_release,
+    fat_rename,  0,           fat_statfs,  fat_release, 0, 0,
 };

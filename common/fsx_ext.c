@@ -1864,6 +1864,314 @@ static int inode_destroy(ext* f, inode* ip) {
     return r;
 }
 
+/* ---------------------------------------------------------------- extended attributes
+ * Only POSIX access ACLs ("system.posix_acl_access": name index 2, empty name) are read and
+ * written; every other attribute, default ACLs included, is kept as it is. An attribute
+ * lives in the inode after its extra fields when there is room, else in the attribute block,
+ * whose entries stay sorted and which several inodes may share (it is copied before a change). */
+#define XATTR_MAGIC 0xEA020000u
+#define XI_ACL_ACCESS 2
+#define COMPAT_EXT_ATTR 0x8
+#define XA_MAX 160
+
+static int sb_write(ext* f);
+
+typedef struct xattr {
+    uint8_t idx, nlen;
+    const uint8_t* name;
+    const uint8_t* val;
+    uint32_t vlen, hash;
+} xattr;
+
+/* The in-inode attribute area (a 4-byte magic, then entries), or 0 when the inode has none. */
+static uint8_t* xa_ibody(ext* f, inode* ip, uint32_t* cap) {
+    if (f->isize <= 128) return 0;
+    uint32_t extra = rd16(ip->r + 128);
+    if ((extra & 3) || 128 + extra + 8 > f->isize) return 0;
+    *cap = f->isize - 128 - extra - 4;
+    return ip->r + 128 + extra;
+}
+
+static int xa_any(ext* f, inode* ip) {
+    uint32_t cap;
+    uint8_t* b = xa_ibody(f, ip, &cap);
+    return i_acl(ip) || (b && rd32(b) == XATTR_MAGIC && rd32(b + 4));
+}
+
+static uint32_t xa_hash(const xattr* a) {
+    uint32_t h = 0;
+    for (uint32_t i = 0; i < a->nlen; i++) h = (h << 5) ^ (h >> 27) ^ a->name[i];
+    for (uint32_t i = 0; i < a->vlen; i += 4) {
+        uint8_t w[4] = {0, 0, 0, 0};
+        for (uint32_t k = 0; k < 4 && i + k < a->vlen; k++) w[k] = a->val[i + k];
+        h = (h << 16) ^ (h >> 16) ^ rd32(w);
+    }
+    return h;
+}
+
+/* entries from p up to end; values at vbase + offset, inside the vcap bytes from vbase */
+static int xa_parse(const uint8_t* p, const uint8_t* end, const uint8_t* vbase, uint32_t vcap, xattr* out, int* n) {
+    while (p + 4 <= end && rd32(p)) {
+        if (p + 16 > end || *n >= XA_MAX) return -MOS_EIO;
+        xattr* a = &out[(*n)++];
+        a->nlen = p[0];
+        a->idx = p[1];
+        uint32_t off = rd16(p + 2);
+        a->vlen = rd32(p + 8);
+        a->hash = rd32(p + 12);
+        a->name = p + 16;
+        a->val = vbase + off;
+        if (rd32(p + 4) || p + 16 + a->nlen > end || (a->vlen && off + (uint64_t)a->vlen > vcap)) return -MOS_EIO;
+        p += (16 + a->nlen + 3) & ~3u;
+    }
+    return 0;
+}
+
+/* Entries from dst + eoff upwards, values down from dst + size (offsets from dst). */
+static int xa_pack(uint8_t* dst, uint32_t size, uint32_t eoff, const xattr* a, int n) {
+    memset(dst + eoff, 0, size - eoff);
+    uint32_t e = eoff, v = size;
+    for (int i = 0; i < n; i++) {
+        uint32_t es = (16 + a[i].nlen + 3) & ~3u, vs = (a[i].vlen + 3) & ~3u;
+        if (vs > v || e + es + 4 > v - vs) return -MOS_ENOSPC;
+        v -= vs;
+        uint8_t* p = dst + e;
+        p[0] = a[i].nlen;
+        p[1] = a[i].idx;
+        wr16(p + 2, a[i].vlen ? v : 0);
+        wr32(p + 4, 0);
+        wr32(p + 8, a[i].vlen);
+        wr32(p + 12, a[i].hash);
+        memcpy(p + 16, a[i].name, a[i].nlen);
+        memcpy(dst + v, a[i].val, a[i].vlen);
+        e += es;
+    }
+    return 0;
+}
+
+static int xa_cmp(const xattr* a, const xattr* b) {
+    if (a->idx != b->idx) return a->idx < b->idx ? -1 : 1;
+    if (a->nlen != b->nlen) return a->nlen < b->nlen ? -1 : 1;
+    return memcmp(a->name, b->name, a->nlen);
+}
+
+/* The inode's attributes: in-inode ones are a[0..*ni), the block's (read into blk) follow up to *n. */
+static int xa_load(ext* f, inode* ip, uint8_t* blk, xattr* a, int* ni, int* n) {
+    *ni = *n = 0;
+    uint32_t cap;
+    uint8_t* body = xa_ibody(f, ip, &cap);
+    int r = 0;
+    if (body && rd32(body) == XATTR_MAGIC) r = xa_parse(body + 4, body + 4 + cap, body + 4, cap, a, n);
+    if (r) return r;
+    *ni = *n;
+    uint64_t b = i_acl(ip);
+    if (!b) return 0;
+    if (b >= f->nblocks) return -MOS_EIO;
+    if ((r = fsx_cread(f->c, b * f->bs, blk, f->bs))) return r;
+    if (rd32(blk) != XATTR_MAGIC || rd32(blk + 8) != 1) return -MOS_EIO;
+    return xa_parse(blk + 32, blk + f->bs, blk, f->bs, a, n);
+}
+
+/* ACL values on disk: version 1, then 4-byte entries (tag, perm) with 8 bytes (an id added) for
+ * the named USER and GROUP ones */
+static int acl_decode(const uint8_t* v, uint32_t len, fsx_acl_entry* out, int max) {
+    if (len < 4 || rd32(v) != 1) return -MOS_EIO;
+    int n = 0;
+    for (uint32_t o = 4; o < len; n++) {
+        if (o + 4 > len) return -MOS_EIO;
+        if (n >= max) return -MOS_ERANGE;
+        uint16_t tag = rd16(v + o), perm = rd16(v + o + 2);
+        uint32_t id = 0;
+        if (tag == FSX_ACL_USER || tag == FSX_ACL_GROUP) {
+            if (o + 8 > len) return -MOS_EIO;
+            id = rd32(v + o + 4);
+            o += 8;
+        } else {
+            o += 4;
+        }
+        out[n].tag = tag;
+        out[n].perm = perm & 7;
+        out[n].id = id;
+    }
+    return n;
+}
+
+static uint32_t acl_encode(const fsx_acl_entry* e, int n, uint8_t* v) {
+    wr32(v, 1);
+    uint32_t o = 4;
+    for (int i = 0; i < n; i++) {
+        wr16(v + o, e[i].tag);
+        wr16(v + o + 2, e[i].perm);
+        o += 4;
+        if (e[i].tag == FSX_ACL_USER || e[i].tag == FSX_ACL_GROUP) wr32(v + o, e[i].id), o += 4;
+    }
+    return o;
+}
+
+typedef struct xabuf {
+    uint8_t* blk;
+    uint8_t* nb;
+    xattr* a;
+} xabuf;
+
+static int xa_bufs(ext* f, xabuf* x) {
+    x->blk = (uint8_t*)f->d->alloc(f->bs);
+    x->nb = (uint8_t*)f->d->alloc(f->bs > 1024 ? f->bs : 1024);
+    x->a = (xattr*)f->d->alloc(2 * XA_MAX * sizeof(xattr));
+    if (x->blk && x->nb && x->a) return 0;
+    if (x->blk) f->d->free(x->blk);
+    if (x->nb) f->d->free(x->nb);
+    if (x->a) f->d->free(x->a);
+    return -MOS_ENOMEM;
+}
+static void xa_unbufs(ext* f, xabuf* x) {
+    f->d->free(x->blk);
+    f->d->free(x->nb);
+    f->d->free(x->a);
+}
+
+static int acl_read(ext* f, inode* ip, fsx_acl_entry* out, int max) {
+    if (!xa_any(f, ip)) return 0;
+    xabuf x;
+    int r = xa_bufs(f, &x), ni, n;
+    if (r) return r;
+    r = xa_load(f, ip, x.blk, x.a, &ni, &n);
+    for (int i = 0; !r && i < n; i++)
+        if (x.a[i].idx == XI_ACL_ACCESS && !x.a[i].nlen) {
+            r = acl_decode(x.a[i].val, x.a[i].vlen, out, max);
+            break;
+        }
+    xa_unbufs(f, &x);
+    return r;
+}
+
+/* Writes the attribute block for the entries a[0..n) (sorted here); n = 0 drops it. */
+static int xa_store_block(ext* f, inode* ip, xabuf* x, xattr* a, int n) {
+    for (int i = 1; i < n; i++)
+        for (int j = i; j > 0 && xa_cmp(&a[j], &a[j - 1]) < 0; j--) {
+            xattr t = a[j];
+            a[j] = a[j - 1];
+            a[j - 1] = t;
+        }
+    uint64_t old = i_acl(ip);
+    int r;
+    if (!n) {
+        if (!old) return 0;
+        r = release_xattr_block(f, old);
+        wr32(ip->r + 104, 0);
+        wr16(ip->r + 118, 0);
+        i_blocks_add(f, ip, -1);
+        return r;
+    }
+    uint8_t* b = x->nb;
+    memset(b, 0, 32);
+    if ((r = xa_pack(b, f->bs, 32, a, n))) return r;
+    uint32_t h = 0;
+    for (int i = 0; i < n; i++) {
+        if (!a[i].hash) {
+            h = 0;
+            break;
+        }
+        h = (h << 16) ^ (h >> 16) ^ a[i].hash;
+    }
+    wr32(b, XATTR_MAGIC);
+    wr32(b + 4, 1);
+    wr32(b + 8, 1);
+    wr32(b + 12, h);
+    uint64_t at = old;
+    if (old && rd32(x->blk + 4) > 1) { /* shared with other inodes: they keep the old block */
+        if ((r = release_xattr_block(f, old))) return r;
+        at = 0;
+    }
+    if (!at) {
+        uint32_t got;
+        uint64_t goal = f->first_data + (uint64_t)((ip->ino - 1) / f->ipg) * f->bpg;
+        if ((r = alloc_blocks(f, goal, 1, &at, &got))) return r;
+        if (!old) i_blocks_add(f, ip, 1);
+        wr32(ip->r + 104, (uint32_t)at);
+        wr16(ip->r + 118, (uint32_t)(at >> 32));
+        ip->dirty = 1;
+    }
+    if (f->csum) {
+        uint8_t nbuf[8];
+        for (int i = 0; i < 8; i++) nbuf[i] = (uint8_t)(at >> (8 * i));
+        wr32(b + 16, crc32c(crc32c(f->seed, nbuf, 8), b, f->bs));
+    }
+    return fsx_cwrite(f->c, at * f->bs, b, f->bs);
+}
+
+/* Replaces the inode's access ACL (n = 0 removes it). */
+static int acl_store(ext* f, inode* ip, const fsx_acl_entry* e, int n) {
+    xabuf x;
+    int r = xa_bufs(f, &x), ni, nall;
+    if (r) return r;
+    uint8_t val[4 + 8 * FSX_ACL_MAX];
+    xattr* il = x.a;          /* in the inode */
+    xattr* bl = x.a + XA_MAX; /* in the block */
+    int nil = 0, nbl = 0, was_block = 0, to_block = 0;
+    uint32_t cap;
+    uint8_t* body = xa_ibody(f, ip, &cap);
+    xattr na = {XI_ACL_ACCESS, 0, val, val, 0, 0};
+    if ((r = xa_load(f, ip, x.blk, x.a, &ni, &nall))) goto out;
+    for (int i = 0; i < nall; i++) { /* split, leaving out the old ACL */
+        if (x.a[i].idx == XI_ACL_ACCESS && !x.a[i].nlen) was_block |= i >= ni;
+        else if (i < ni) il[nil++] = x.a[i];
+        else bl[nbl++] = x.a[i];
+    }
+    if (n) {
+        na.vlen = acl_encode(e, n, val);
+        na.hash = xa_hash(&na);
+        to_block = 1;
+    }
+    if (body) {
+        if (n && nil < XA_MAX) {
+            il[nil] = na;
+            if (!xa_pack(x.nb, cap, 0, il, nil + 1)) nil++, to_block = 0;
+        }
+        if (to_block || !n) r = xa_pack(x.nb, cap, 0, il, nil);
+        if (r) goto out;
+        if (nil) {
+            wr32(body, XATTR_MAGIC);
+            memcpy(body + 4, x.nb, cap);
+        } else {
+            memset(body, 0, cap + 4);
+        }
+        ip->dirty = 1;
+    }
+    if (to_block) {
+        if (nbl >= XA_MAX) {
+            r = -MOS_ENOSPC;
+            goto out;
+        }
+        bl[nbl++] = na;
+    }
+    if (to_block || was_block) r = xa_store_block(f, ip, &x, bl, nbl);
+    if (!r && n && !(f->compat & COMPAT_EXT_ATTR)) {
+        f->compat |= COMPAT_EXT_ATTR;
+        wr32(f->sb + 92, f->compat);
+        r = sb_write(f);
+    }
+out:
+    xa_unbufs(f, &x);
+    return r;
+}
+
+/* chmod: the ACL's owner, mask (or owning group without one) and other entries follow the mode */
+static int acl_follow_mode(ext* f, inode* ip) {
+    fsx_acl_entry e[FSX_ACL_MAX];
+    int n = acl_read(f, ip, e, FSX_ACL_MAX);
+    if (n <= 0) return n;
+    uint32_t m = i_mode(ip);
+    int mask = 0;
+    for (int i = 0; i < n; i++) mask |= e[i].tag == FSX_ACL_MASK;
+    for (int i = 0; i < n; i++) {
+        if (e[i].tag == FSX_ACL_USER_OBJ) e[i].perm = (m >> 6) & 7;
+        if (e[i].tag == (mask ? FSX_ACL_MASK : FSX_ACL_GROUP_OBJ)) e[i].perm = (m >> 3) & 7;
+        if (e[i].tag == FSX_ACL_OTHER) e[i].perm = m & 7;
+    }
+    return acl_store(f, ip, e, n);
+}
+
 static int orphan_add(ext* f, uint32_t ino) {
     if (f->norph == f->corph) {
         uint32_t nc = f->corph ? f->corph * 2 : 8;
@@ -2089,7 +2397,9 @@ static int ext_setattr(void* fs, uint64_t ino, const fsx_stat* st, unsigned mask
     if (mask & FSX_SET_MTIME) set_time(f, &ip, T_MTIME, st->mtime);
     if (mask & FSX_SET_ATIME) set_time(f, &ip, T_ATIME, st->atime);
     set_time(f, &ip, T_CTIME, fsx_now(f->d));
-    return iput(f, &ip);
+    if (mask & FSX_SET_MODE) r = acl_follow_mode(f, &ip);
+    int r2 = iput(f, &ip);
+    return r ? r : r2;
 }
 
 static int64_t ext_read(void* fs, uint64_t ino, uint64_t off, void* buf, size_t n) {
@@ -2481,8 +2791,34 @@ static int ext_release(void* fs, uint64_t ino) {
     return 0;
 }
 
+static int ext_acl_get(void* fs, uint64_t ino, fsx_acl_entry* out, int max) {
+    ext* f = (ext*)fs;
+    inode ip;
+    int r = iget(f, (uint32_t)ino, &ip);
+    if (r) return r;
+    r = acl_read(f, &ip, out, max);
+    iput(f, &ip);
+    return r;
+}
+
+static int ext_acl_set(void* fs, uint64_t ino, uint32_t mode, const fsx_acl_entry* e, int n) {
+    ext* f = (ext*)fs;
+    if (f->ro) return -MOS_EROFS;
+    if (n < 0 || n > FSX_ACL_MAX) return -MOS_EINVAL;
+    inode ip;
+    int r = iget(f, (uint32_t)ino, &ip);
+    if (r) return r;
+    r = acl_store(f, &ip, e, n);
+    if (!r) {
+        wr16(ip.r, (i_mode(&ip) & FSX_IFMT) | (mode & 07777));
+        set_time(f, &ip, T_CTIME, fsx_now(f->d));
+    }
+    int r2 = iput(f, &ip);
+    return r ? r : r2;
+}
+
 const fsx_ops fsx_ext_ops = {
     "ext4",       ext_probe,  ext_mount,  ext_unmount, ext_sync,     ext_lookup, ext_getattr,
     ext_setattr,  ext_read,   ext_write,  ext_truncate, ext_readdir, ext_create, ext_remove,
-    ext_rename,   ext_readlink, ext_statfs, ext_release,
+    ext_rename,   ext_readlink, ext_statfs, ext_release, ext_acl_get, ext_acl_set,
 };
