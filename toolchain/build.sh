@@ -65,6 +65,8 @@ cross_gcc() {
         $COMMON $GCC_OPTS
     run "$b" make make -j"$JOBS" all-gcc all-target-libgcc ${CXX_LIBS-all-target-libstdc++-v3}
     run "$b" install make install-gcc install-target-libgcc ${CXX_LIBS-install-target-libstdc++-v3}
+    # fixincludes freezes copies of MOS libc headers (stdio.h) that then hide later libc changes
+    find "$cross/lib/gcc/$TARGET" -path '*/include-fixed/*' ! -name README ! -name limits.h ! -name syslimits.h -delete
 }
 
 # Programs for MOS: static, by the cross compiler
@@ -92,7 +94,24 @@ native_gcc() {
     run "$b" install make DESTDIR="$native/gcc" install-gcc
 }
 
-steps=${*:-cross-binutils cross-gcc native-binutils native-gcc}
+# The tree the image takes with GCC=1: binutils and gcc for MOS, stripped, without docs or
+# cross-target leftovers; the image's own libc and headers come from the devroot.
+stage() {
+    log "stage $native/root"
+    rm -rf "$native/root"
+    mkdir -p "$native/root"
+    for d in "$native/binutils" "$native/gcc"; do [ -d "$d" ] && cp -a "$d/." "$native/root/"; done
+    r=$native/root/usr
+    # usr/$TARGET/bin repeats usr/bin (gcc finds as and ld on PATH); libbfd and friends are for gdb-style tools
+    rm -rf "$r/share" "$r/include" "$r/lib/bfd-plugins" "$r/$TARGET" "$r"/lib/lib{bfd,opcodes,sframe,ctf,ctf-nobfd}.*
+    rm -f "$r/bin/ld.bfd"
+    find "$r" -type f -perm -u+x | while read -r f; do
+        "$TARGET-strip" "$f" 2>/dev/null || true
+    done
+    du -sh "$native/root" >&2
+}
+
+steps=${*:-cross-binutils cross-gcc native-binutils native-gcc stage}
 for s in $steps; do
     case $s in
         sysroot) sysroot ;;
@@ -100,6 +119,7 @@ for s in $steps; do
         cross-gcc) cross_gcc ;;
         native-binutils) native_binutils ;;
         native-gcc) native_gcc ;;
+        stage) stage ;;
         *) log "unknown step $s"; exit 1 ;;
     esac
 done

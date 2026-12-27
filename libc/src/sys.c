@@ -84,6 +84,23 @@ int fstat(int fd, struct stat* st) {
     return 0;
 }
 
+int lstat(const char* path, struct stat* st) { return stat(path, st); }
+
+static long pc_value(int name) {
+    switch (name) {
+    case _PC_LINK_MAX: return 127;
+    case _PC_MAX_CANON: case _PC_MAX_INPUT: return 255;
+    case _PC_NAME_MAX: return 255;
+    case _PC_PATH_MAX: return 4096;
+    case _PC_PIPE_BUF: return 4096;
+    }
+    errno = EINVAL;
+    return -1;
+}
+
+long pathconf(const char* path, int name) { (void)path; return pc_value(name); }
+long fpathconf(int fd, int name) { (void)fd; return pc_value(name); }
+
 int isatty(int fd) {
     return mos_ioctl(fd, MOS_TTY_GET_RAW, 0) >= 0; /* other devices have no terminal ioctls */
 }
@@ -360,3 +377,18 @@ long ptrace(int request, pid_t pid, void* addr, void* data) {
     }
     return R(mos_syscall4(SYS_PTRACE, request, pid, addr, data));
 }
+
+char* asctime(const struct tm* tm) {
+    static char buf[32];
+    char wb[8];
+    strftime(wb, sizeof wb, "%a %b", tm);
+    snprintf(buf, sizeof buf, "%s %2d %02d:%02d:%02d %d\n", wb, tm->tm_mday, tm->tm_hour, tm->tm_min, tm->tm_sec,
+             tm->tm_year + 1900);
+    return buf;
+}
+char* ctime(const time_t* t) { return asctime(localtime(t)); }
+
+/* No syscall sets a file's mode by descriptor or a file's times: both fail with ENOSYS. */
+int fchmod(int fd, mode_t mode) { (void)fd; (void)mode; errno = ENOSYS; return -1; }
+#include <utime.h>
+int utime(const char* path, const struct utimbuf* times) { (void)path; (void)times; errno = ENOSYS; return -1; }

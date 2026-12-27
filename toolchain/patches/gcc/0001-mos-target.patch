@@ -60,7 +60,7 @@ index 087aaa7..dae11e6 100644
  	tm_file="${tm_file} i386/unix.h i386/att.h elfos.h newlib-stdint.h i386/i386elf.h i386/x86-64.h fuchsia.h"
 diff --git a/gcc/config/mos.h b/gcc/config/mos.h
 new file mode 100644
-index 0000000..50d1ad1
+index 0000000..11a0e4f
 --- /dev/null
 +++ b/gcc/config/mos.h
 @@ -0,0 +1,63 @@
@@ -116,11 +116,11 @@ index 0000000..50d1ad1
 +		  " %{!no-eh-frame-hdr:--eh-frame-hdr}" \
 +		  " %{!T*:-T %:find-file(mos.ld)}"
 +
-+/* libgcc and libgcc_eh are static archives only.  */
++/* libgcc is a static archive only; it holds the unwinder too (no libgcc_eh).  */
 +#undef  LINK_GCC_C_SEQUENCE_SPEC
 +#define LINK_GCC_C_SEQUENCE_SPEC "--start-group %G %L --end-group"
 +#undef  LIBGCC_SPEC
-+#define LIBGCC_SPEC "-lgcc %{!nostdlib:-lgcc_eh}"
++#define LIBGCC_SPEC "-lgcc"
 +
 +#undef  STANDARD_STARTFILE_PREFIX
 +#define STANDARD_STARTFILE_PREFIX "/usr/lib/"

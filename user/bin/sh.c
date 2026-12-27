@@ -874,7 +874,7 @@ static int run_script(const char* path) {
 }
 
 int main(int argc, char** argv) {
-    if (!getenv("PATH")) setenv("PATH", "/bin", 1);
+    if (!getenv("PATH")) setenv("PATH", "/bin:/usr/bin", 1);
     if (argc > 2 && !strcmp(argv[1], "-c")) return run_line(argv[2]);
     if (argc > 1) return run_script(argv[1]);
     g_interactive = isatty(0);

@@ -1,8 +1,8 @@
 NAME
        fs, stat, fstat, mkdir, rmdir, unlink, chdir, getcwd, access, chmod,
-       chown, umask, opendir, readdir, closedir, mmap, munmap, msync,
-       mprotect, madvise, posix_madvise - files, directories and memory
-       mappings
+       chown, umask, opendir, readdir, closedir, mmap, munmap, msync, mprotect,
+       madvise, posix_madvise, lstat, fchmod, utime, pathconf, fpathconf -
+       files, directories and memory mappings
 
 SYNOPSIS
        #include <sys/stat.h>
@@ -35,6 +35,15 @@ SYNOPSIS
        int posix_madvise(void* addr, size_t len, int advice);
 
        rename(3) and remove(3) are in <stdio.h>, see stdio(3).
+
+       #include <utime.h>
+       #include <unistd.h>
+
+       int lstat(const char* path, struct stat* st);
+       int fchmod(int fd, mode_t mode);
+       int utime(const char* path, const struct utimbuf* times);
+       long pathconf(const char* path, int name);
+       long fpathconf(int fd, int name);
 
 DESCRIPTION
    Files
@@ -87,6 +96,16 @@ DESCRIPTION
        file again, MAP_SHARED pages are written back first).
        posix_madvise is madvise that returns the error number instead of
        setting errno.
+
+       lstat is stat: MOS never follows symbolic links (only foreign
+       file systems have them; stat reports one as S_IFLNK). fchmod and
+       utime fail with ENOSYS: no system call changes a mode by
+       descriptor or sets file times.
+
+       pathconf and fpathconf return the limits of every MOS file system:
+       _PC_NAME_MAX 255, _PC_PATH_MAX 4096, _PC_PIPE_BUF 4096,
+       _PC_LINK_MAX 127, _PC_MAX_CANON and _PC_MAX_INPUT 255; another
+       name fails with EINVAL.
 
 FILE SYSTEMS
        /         MOSFS on the system disk (journal, write-back cache,

@@ -1,17 +1,18 @@
 NAME
        pthread, pthread_create, pthread_join, pthread_detach, pthread_self,
-       pthread_equal, pthread_exit, pthread_attr_init,
-       pthread_attr_destroy, pthread_attr_setdetachstate,
-       pthread_attr_setstacksize, pthread_mutex_init,
-       pthread_mutex_destroy, pthread_mutex_lock, pthread_mutex_trylock,
-       pthread_mutex_unlock, pthread_mutexattr_init,
-       pthread_mutexattr_settype, pthread_mutexattr_destroy,
-       pthread_cond_init, pthread_cond_destroy, pthread_cond_wait,
-       pthread_cond_timedwait, pthread_cond_signal,
-       pthread_cond_broadcast, pthread_once, pthread_key_create,
-       pthread_key_delete, pthread_getspecific, pthread_setspecific,
-       sem_init, sem_wait, sem_trywait, sem_post, sem_destroy,
-       sched_yield, sched_getcpu - threads
+       pthread_equal, pthread_exit, pthread_attr_init, pthread_attr_destroy,
+       pthread_attr_setdetachstate, pthread_attr_setstacksize,
+       pthread_mutex_init, pthread_mutex_destroy, pthread_mutex_lock,
+       pthread_mutex_trylock, pthread_mutex_unlock, pthread_mutexattr_init,
+       pthread_mutexattr_settype, pthread_mutexattr_destroy, pthread_cond_init,
+       pthread_cond_destroy, pthread_cond_wait, pthread_cond_timedwait,
+       pthread_cond_signal, pthread_cond_broadcast, pthread_once,
+       pthread_key_create, pthread_key_delete, pthread_getspecific,
+       pthread_setspecific, sem_init, sem_wait, sem_trywait, sem_post,
+       sem_destroy, sched_yield, sched_getcpu, pthread_rwlock_init,
+       pthread_rwlock_destroy, pthread_rwlock_rdlock, pthread_rwlock_tryrdlock,
+       pthread_rwlock_wrlock, pthread_rwlock_trywrlock, pthread_rwlock_unlock,
+       pthread_cancel - threads
 
 SYNOPSIS
        #include <pthread.h>
@@ -62,6 +63,16 @@ SYNOPSIS
        int sched_yield(void);
        int sched_getcpu(void);
 
+       int pthread_rwlock_init(pthread_rwlock_t* l,
+                               const pthread_rwlockattr_t* a);
+       int pthread_rwlock_destroy(pthread_rwlock_t* l);
+       int pthread_rwlock_rdlock(pthread_rwlock_t* l);
+       int pthread_rwlock_tryrdlock(pthread_rwlock_t* l);
+       int pthread_rwlock_wrlock(pthread_rwlock_t* l);
+       int pthread_rwlock_trywrlock(pthread_rwlock_t* l);
+       int pthread_rwlock_unlock(pthread_rwlock_t* l);
+       int pthread_cancel(pthread_t t);
+
 DESCRIPTION
        Threads are kernel threads scheduled on all CPUs. Each has its
        own stack (256 KiB unless set with pthread_attr_setstacksize),
@@ -84,6 +95,12 @@ DESCRIPTION
 
        sched_getcpu returns the CPU the caller runs on; mos(3) has
        mos_set_affinity to choose CPUs.
+
+       A read-write lock (PTHREAD_RWLOCK_INITIALIZER or
+       pthread_rwlock_init) admits many readers or one writer; a waiting
+       writer keeps new readers out. The try variants return EBUSY
+       instead of waiting. pthread_cancel is not supported and returns
+       ENOSYS.
 
 RETURN VALUE
        The pthread functions return 0 or an error number (they do not

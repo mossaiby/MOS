@@ -144,6 +144,25 @@ int main(int argc, char** argv) {
         CHECK("dl_iterate_phdr", r == 0 && seen.calls == 1 && seen.has_self);
     }
 
+    {
+        char t1[] = "/tmp/utXXXXXX", t2[] = "/tmp/utXXXXXX";
+        int fd = mkstemp(t1);
+        mktemp(t2);
+        int ok = fd >= 0 && strcmp(t1, "/tmp/utXXXXXX") && t2[0] && strcmp(t1, t2);
+        if (fd >= 0) close(fd);
+        FILE* f = fopen(t1, "w");
+        ok = ok && f && fputs("one", f) >= 0;
+        f = f ? freopen(t1, "r", f) : 0;
+        char buf[8] = {0};
+        ok = ok && f && fgets(buf, sizeof buf, f) && !strcmp(buf, "one");
+        if (f) fclose(f);
+        struct stat a, b;
+        ok = ok && lstat(t1, &a) == 0 && stat(t1, &b) == 0 && a.st_size == b.st_size && a.st_size == 3;
+        ok = ok && pathconf("/", _PC_PATH_MAX) >= 256 && fpathconf(0, _PC_NAME_MAX) >= 14;
+        unlink(t1);
+        CHECK("mkstemp_freopen_pathconf", ok);
+    }
+
     /* math */
     CHECK("math", fabs(sqrt(2.0) - 1.41421356) < 1e-6 && fabs(sin(M_PI / 2) - 1) < 1e-9 &&
                       fabs(pow(2, 10) - 1024) < 1e-9 && fabs(exp(1.0) - M_E) < 1e-9 && fabs(log(M_E) - 1) < 1e-9 &&

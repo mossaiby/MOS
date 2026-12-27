@@ -1,8 +1,9 @@
 NAME
        stdlib, atoi, atol, atoll, atof, strtol, strtoul, strtoll, strtoull,
        strtod, strtof, strtold, abs, labs, llabs, div, ldiv, rand, srand,
-       qsort, bsearch, getenv, setenv, unsetenv, system, exit, _Exit,
-       abort, atexit, realpath, assert, getrandom - general utilities
+       qsort, bsearch, getenv, setenv, unsetenv, system, exit, _Exit, abort,
+       atexit, realpath, assert, getrandom, mkstemp, mktemp, strtoimax,
+       strtoumax - general utilities
 
 SYNOPSIS
        #include <stdlib.h>
@@ -37,6 +38,12 @@ SYNOPSIS
 
        #include <sys/random.h>
        ssize_t getrandom(void* buf, size_t len, unsigned flags);
+
+       int mkstemp(char* tmpl);
+       char* mktemp(char* tmpl);
+       #include <inttypes.h>
+       intmax_t strtoimax(const char* s, char** end, int base);
+       uintmax_t strtoumax(const char* s, char** end, int base);
 
 DESCRIPTION
    Number conversion
@@ -82,6 +89,15 @@ DESCRIPTION
        resolved and repeated slashes removed (MOS has no symbolic
        links), into resolved (PATH_MAX bytes) or, if it is NULL, a
        malloc'ed buffer. The file must exist.
+
+       mkstemp replaces the trailing XXXXXX of tmpl with characters that
+       make a new file name, creates the file with mode 0600 and O_EXCL
+       and returns its descriptor, or -1 (EINVAL for a template without
+       XXXXXX). mktemp only picks the name, which races with other
+       processes; tmpl becomes "" on failure.
+
+       strtoimax and strtoumax are strtoll and strtoull for intmax_t.
+       <inttypes.h> has the PRI and SCN format macros.
 
 SEE ALSO
        malloc(3), process(3), string(3)

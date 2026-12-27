@@ -584,7 +584,7 @@ class Platform:
 
     def make(self):
         return subprocess.run(["make", "-s", "-j8", "ARCH=" + self.arch, "MACHINE=" + self.machine,
-                               "BUILD=" + self.build_type, "image", "test-image"],
+                               "BUILD=" + self.build_type] + GCC_MAKE + ["image", "test-image"],
                               cwd=ROOT, capture_output=True, text=True)
 
     def variant(self, name):
@@ -885,6 +885,29 @@ def usb_stick(path):
                    cwd=ROOT, check=True, capture_output=True)
 
 
+# --gcc: the image carries the GNU toolchain for MOS (make GCC=1, more room for it)
+GCC_MAKE = []
+
+
+def gcc_steps(plat):
+    """Shell steps for GNU binutils and GCC on MOS (they use the tcc test programs in $T)."""
+    ld = "ld -static -pie --no-dynamic-linker -z text -T /usr/lib/mos.ld /usr/lib/crt0.o"
+    return [
+        ("as --version | head -n 1", "GNU assembler (GNU Binutils) 2.44"),
+        ("ld --version | head -n 1", "GNU ld (GNU Binutils) 2.44"),
+        # as and ld: an assembly program that calls libc's puts
+        ("echo '.globl main' > m.s; echo 'main: lea msg(%rip), %rdi' >> m.s; echo 'call puts' >> m.s; "
+         "echo 'xor %eax, %eax' >> m.s; echo ret >> m.s; echo '.data' >> m.s; echo 'msg: .asciz \"gas on MOS\"' >> m.s; "
+         "as m.s -o m.o && " + ld + " m.o -L/usr/lib -lc -o m && ./m", "\ngas on MOS")
+        if plat.arch == "x86_64" else ("true", ""),
+        # ld links tcc's objects, and GNU ar and nm read the archive
+        ("export T=/usr/share/tcc/tests; tcc -c $T/calc.c $T/calc_main.c; /usr/bin/ar rcs libcalc.a calc.o; "
+         + ld + " calc_main.o libcalc.a -L/usr/lib -lc -lm /usr/lib/tcc/libtcc1.a -o calcg; ./calcg '2 3 *'",
+         "calc: 2 3 * = 6.00"),
+        ("nm libcalc.a | grep -q ' T ' && echo nm-ok; objdump -d m.o | grep -c call", "\nnm-ok\n1\n"),
+    ]
+
+
 def run_shell_session(plat, results):
     """Boot the normal image, drive /bin/sh over the serial console, check outputs."""
     img = os.path.join(WORK, "%s-shell.img" % plat.name)
@@ -1155,6 +1178,8 @@ def run_shell_session(plat, results):
     ]
     if plat.machine == "rpi3":
         script += [("cat /mnt/usb0p1/NOTE.TXT", "hello-from-usb-stick")]
+    if GCC_MAKE:   # GNU binutils and GCC for MOS (toolchain/build.sh, make GCC=1) in /usr/bin
+        script += gcc_steps(plat)
     if plat.net:   # QEMU user network: host is 10.0.2.2; peers started by start_host_servers
         script += [
             ("ifconfig", "inet 10.0.2.15"),
@@ -1220,7 +1245,11 @@ def main():
     ap.add_argument("--no-build", action="store_true", help="test what is built (no make)")
     ap.add_argument("--only", help="comma-separated parts to run: host, fsx; on every platform test, shell, "
                                    "power, crash; x86_64-pc variant chains pc, q35, uefi, ramdisk, nvme, big")
+    ap.add_argument("--gcc", action="store_true", help="build the image with GNU binutils and GCC for MOS "
+                    "(make GCC=1; toolchain/build.sh first) and test them in the shell session")
     a = ap.parse_args()
+    if a.gcc:
+        GCC_MAKE[:] = ["GCC=1", "IMG_MB=192"]
     names = Platform.ALL if a.platform == "all" else a.platform.split(",")
     for n in names:
         if n not in Platform.ALL:

@@ -159,6 +159,25 @@ int fclose(FILE* f) {
     return r;
 }
 
+FILE* freopen(const char* path, const char* mode, FILE* f) {
+    int rd = 0, wr = 0;
+    int flags = parse_mode(mode, &rd, &wr);
+    fflush(f);
+    if (flags < 0 || !path) { errno = EINVAL; return 0; }
+    int fd = open(path, flags, 0644);
+    if (fd < 0) return 0;
+    if (fd != f->fd) {
+        if (dup2(fd, f->fd) < 0) { close(fd); return 0; }
+        close(fd);
+    }
+    f->readable = rd;
+    f->writable = wr;
+    f->ungot = -1;
+    f->rpos = f->rlen = f->wpos = 0;
+    f->eof = f->err = 0;
+    return f;
+}
+
 int setvbuf(FILE* f, char* buf, int mode, size_t size) {
     fflush(f);
     if (f->own_buf) free(f->buf);

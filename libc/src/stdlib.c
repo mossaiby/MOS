@@ -323,6 +323,42 @@ static int env_find(const char* name, size_t len) {
     return -1;
 }
 
+#include <fcntl.h>
+
+static unsigned g_tmp_seq;
+
+/* Fills the trailing XXXXXX of tmpl; returns 0, or -1 for a bad template. */
+static int fill_template(char* tmpl, unsigned n) {
+    size_t len = strlen(tmpl);
+    if (len < 6 || strcmp(tmpl + len - 6, "XXXXXX")) { errno = EINVAL; return -1; }
+    static const char set[] = "abcdefghijklmnopqrstuvwxyz0123456789";
+    unsigned long v = (unsigned long)getpid() * 2654435761u + n * 40503u + (unsigned long)mos_uptime_ms();
+    for (int i = 0; i < 6; i++) { tmpl[len - 6 + i] = set[v % 36]; v /= 36; }
+    return 0;
+}
+
+int mkstemp(char* tmpl) {
+    for (int tries = 0; tries < 100; tries++) {
+        if (fill_template(tmpl, ++g_tmp_seq)) return -1;
+        int fd = open(tmpl, O_RDWR | O_CREAT | O_EXCL, 0600);
+        if (fd >= 0 || errno != EEXIST) return fd;
+        memcpy(tmpl + strlen(tmpl) - 6, "XXXXXX", 6);
+    }
+    errno = EEXIST;
+    return -1;
+}
+
+char* mktemp(char* tmpl) {
+    for (int tries = 0; tries < 100; tries++) {
+        if (fill_template(tmpl, ++g_tmp_seq)) { tmpl[0] = 0; return tmpl; }
+        struct stat st;
+        if (stat(tmpl, &st) < 0) return tmpl;
+        memcpy(tmpl + strlen(tmpl) - 6, "XXXXXX", 6);
+    }
+    tmpl[0] = 0;
+    return tmpl;
+}
+
 char* getenv(const char* name) {
     size_t len = strlen(name);
     int i = env_find(name, len);
@@ -421,3 +457,7 @@ char* realpath(const char* path, char* resolved) {
     memcpy(resolved, buf, n + 1);
     return resolved;
 }
+
+#include <inttypes.h>
+intmax_t strtoimax(const char* s, char** end, int base) { return strtoll(s, end, base); }
+uintmax_t strtoumax(const char* s, char** end, int base) { return strtoull(s, end, base); }

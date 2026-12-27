@@ -29,6 +29,9 @@ SMP      ?= 4
 MEM      ?= 512M
 IMG_MB   ?= 80
 SWAP_MB  ?= 16
+# GCC=1 adds GNU binutils and GCC for MOS (toolchain/build.sh) under /usr; needs a bigger IMG_MB
+GCC      ?= 0
+GCC_ROOT ?= build/toolchain/native/root
 FS_MB    := $(shell echo $$(( $(IMG_MB) - 8 - $(SWAP_MB) )))
 SWAP_SECTORS := $(shell echo $$(( $(SWAP_MB) * 2048 )))
 
@@ -342,6 +345,7 @@ $(ROOTFS): $(USER_PROGS) $(EXAMPLES_STAMP) $(MOSFS_TOOL) tools/mkshadow.py $(she
 	$(MOSFS_TOOL) import $@ sysroot /
 	$(MOSFS_TOOL) import $@ $(DEVROOT) /
 	$(MOSFS_TOOL) import $@ $(MAN_STAGE) /
+	$(if $(filter 1,$(GCC)),$(MOSFS_TOOL) import $@ $(GCC_ROOT) /)
 	$(MOSFS_TOOL) mkdir $@ /bin
 	$(MOSFS_TOOL) put $@ $(TCC_ELF) /bin/tcc
 	$(MOSFS_TOOL) put $@ $(TCC_ELF) /bin/ar

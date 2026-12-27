@@ -1,10 +1,10 @@
 NAME
        stdio, fopen, fdopen, fclose, fflush, fread, fwrite, fgetc, getc,
        getchar, ungetc, fgets, getline, fputc, putc, putchar, fputs, puts,
-       fseek, ftell, rewind, feof, ferror, clearerr, fileno, setvbuf,
-       remove, rename, perror, printf, fprintf, sprintf, snprintf, dprintf,
-       vprintf, vfprintf, vsprintf, vsnprintf, sscanf, vsscanf - standard
-       input and output
+       fseek, ftell, rewind, feof, ferror, clearerr, fileno, setvbuf, remove,
+       rename, perror, printf, fprintf, sprintf, snprintf, dprintf, vprintf,
+       vfprintf, vsprintf, vsnprintf, sscanf, vsscanf, freopen - standard input
+       and output
 
 SYNOPSIS
        #include <stdio.h>
@@ -43,6 +43,8 @@ SYNOPSIS
        int sscanf(const char* s, const char* fmt, ...);
        int vsscanf(const char* s, const char* fmt, va_list ap);
 
+       FILE* freopen(const char* path, const char* mode, FILE* f);
+
 DESCRIPTION
        Streams buffer a file descriptor. Streams on a terminal (stdout
        included) are line-buffered, streams on files and pipes are fully
@@ -75,6 +77,10 @@ DESCRIPTION
        widths, * to skip, and the length modifiers above (l for double).
        It returns the number of fields stored, or EOF if the input ended
        before the first one.
+
+       freopen flushes f, opens path with mode and puts the new file
+       under the descriptor of f, so stdin, stdout and stderr can be
+       redirected. It returns f, or NULL with errno set.
 
 RETURN VALUE
        The character functions return the character as unsigned char,

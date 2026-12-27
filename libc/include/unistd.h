@@ -29,6 +29,14 @@ int unlink(const char* path);
 int rmdir(const char* path);
 int chdir(const char* path);
 char* getcwd(char* buf, size_t n);
+#define _PC_LINK_MAX 0
+#define _PC_MAX_CANON 1
+#define _PC_MAX_INPUT 2
+#define _PC_NAME_MAX 3
+#define _PC_PATH_MAX 4
+#define _PC_PIPE_BUF 5
+long pathconf(const char* path, int name);
+long fpathconf(int fd, int name);
 int truncate(const char* path, off_t len);
 pid_t getpid(void);
 pid_t getppid(void);

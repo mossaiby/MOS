@@ -88,7 +88,7 @@ static void kinit(void*) {
     }
     kprintf("MOS: boot OK\n");
     const char* argv[] = {"init", nullptr};
-    const char* envp[] = {"PATH=/bin", "HOME=/home", "TERM=mos", nullptr};
+    const char* envp[] = {"PATH=/bin:/usr/bin", "HOME=/home", "TERM=mos", nullptr};
     proc::SpawnArgs a{};
     a.argv = argv;
     a.envp = envp;

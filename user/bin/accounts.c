@@ -96,7 +96,7 @@ static void session_env(const struct passwd* pw) {
     setenv("USER", pw->pw_name, 1);
     setenv("LOGNAME", pw->pw_name, 1);
     setenv("SHELL", pw->pw_shell, 1);
-    if (!getenv("PATH")) setenv("PATH", "/bin", 1);
+    if (!getenv("PATH")) setenv("PATH", "/bin:/usr/bin", 1);
 }
 
 static int login_main(void) {

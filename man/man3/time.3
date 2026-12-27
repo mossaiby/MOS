@@ -1,6 +1,7 @@
 NAME
        time, clock, clock_gettime, nanosleep, gmtime, localtime, strftime,
-       gettimeofday, setitimer, getitimer - clocks, timers and dates
+       gettimeofday, setitimer, getitimer, asctime, ctime - clocks, timers and
+       dates
 
 SYNOPSIS
        #include <time.h>
@@ -18,6 +19,9 @@ SYNOPSIS
        int setitimer(int which, const struct itimerval* new,
                      struct itimerval* old);
        int getitimer(int which, struct itimerval* cur);
+
+       char* asctime(const struct tm* tm);
+       char* ctime(const time_t* t);
 
 DESCRIPTION
        time returns the seconds since 1970-01-01 00:00 UTC, read from
@@ -41,6 +45,9 @@ DESCRIPTION
        setitimer with ITIMER_REAL sends SIGALRM after it_value and then
        every it_interval (both struct timeval; zero disarms it). It
        replaces alarm(3)'s timer. getitimer reads the time left.
+
+       asctime formats tm as "Sun Sep 16 01:03:52 1973\n" in a static
+       buffer; ctime(t) is asctime(localtime(t)).
 
 SEE ALSO
        process(3), signal(3), pthread(3)

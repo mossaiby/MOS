@@ -2,7 +2,7 @@ NAME
        process, fork, execve, execv, execvp, execvpe, execl, execlp, execle,
        wait, waitpid, getpid, getppid, setpgid, getpgid, getpgrp, setsid,
        getsid, tcsetpgrp, tcgetpgrp, sleep, usleep, alarm, pause, _exit,
-       environ - processes
+       environ, dl_iterate_phdr - processes
 
 SYNOPSIS
        #include <unistd.h>
@@ -32,6 +32,12 @@ SYNOPSIS
        #include <sys/wait.h>
        pid_t wait(int* status);
        pid_t waitpid(pid_t pid, int* status, int options);
+
+       #include <link.h>
+
+       int dl_iterate_phdr(int (*cb)(struct dl_phdr_info* info,
+                                     size_t size, void* data),
+                           void* data);
 
 DESCRIPTION
    Creating processes
@@ -75,6 +81,12 @@ DESCRIPTION
 
        _exit ends the process at once with status & 0xff, without
        flushing stdio; exit(3) is described in stdlib(3).
+
+       dl_iterate_phdr calls cb once, for the program itself (MOS
+       programs are static): dlpi_addr is where it was loaded, dlpi_name
+       is "" and dlpi_phdr and dlpi_phnum are its program headers. It
+       returns what cb returned. Unwinders use it to find
+       PT_GNU_EH_FRAME.
 
 SEE ALSO
        signal(3), mos(3), stdlib(3), sh(1)

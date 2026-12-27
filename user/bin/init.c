@@ -40,7 +40,7 @@ static void start(entry* e) {
 }
 
 int main(void) {
-    setenv("PATH", "/bin", 0);
+    setenv("PATH", "/bin:/usr/bin", 0);
     setenv("HOME", "/home", 0);
     chdir("/home");
     FILE* m = fopen("/etc/motd", "r");
