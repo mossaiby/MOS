@@ -1028,7 +1028,7 @@ def run_shell_session(plat, results):
         ("unset S; true || export S=a; false && export S=b; echo S=${S}.", "S=."),
         ("grep zz /proc/version | grep -c zz > /dev/null || grep zz /proc/version || echo grep-$?", "grep-1"),
         ("cd /nonexistent && echo bad || cd /tmp && pwd; cd", "directory\n/tmp\n"),
-        ("echo x &&", "syntax error"),
+        ("sh -c 'echo x &&'", "syntax error: unexpected end of input"),   # typed, it continues on a "> " line
         ("|| echo x; echo st=$?", "syntax error"),
         # wildcards: sorted matches, quoted or escaped ones literal, no match keeps the word
         ("mkdir /tmp/gs; cd /tmp/gs; touch b.txt a.txt c.log .h.txt; echo g: *.txt; cd", "g: a.txt b.txt\n"),
@@ -1040,7 +1040,7 @@ def run_shell_session(plat, results):
         ("echo n=$(echo $(echo deep)) $(false) st=$?", "n=deep st=1\n"),
         ("cat $(echo /proc/version /proc/version) | grep -c MOS", "\n2\n"),
         ("false && echo $(echo X > /tmp/gs/sk); cat /tmp/gs/sk", "No such file"),
-        ("echo $(echo", "syntax error"),
+        ("sh -c 'echo $(echo'", "syntax error: unexpected end of input"),
         # the desktop clipboard, held by the compositor (clip uses libmosgui like the GUI apps)
         ("echo one > /tmp/c1; echo two three >> /tmp/c1; clip < /tmp/c1; echo \"[$(clip -o)]\"", "[one\ntwo three]\n"),
         ("echo piped | clip; clip -o | grep -c piped", "\n1\n"),
@@ -1207,6 +1207,29 @@ def run_shell_session(plat, results):
         ("rcok", "\nshrc-ok\n"),
         ("exit", ""),
         ("rm ~/.shrc", ""),
+        # scripting (user/bin/sh.c): variables, $((...)), if/while/until/for/case, functions,
+        # local, return, test and [, ${...}, set --, eval, read, subshells, groups, `...`,
+        # 2> and 2>&1, lines typed in parts (the "> " prompt), and script files
+        ("x=5; y=$((x * 2 + 1)); echo y=$y", "\ny=11\n"),
+        ("if [ $x -gt 3 ]; then echo big; elif [ $x -eq 3 ]; then echo three; else echo small; fi", "\nbig\n"),
+        ("i=0; while [ $i -lt 3 ]; do echo w$i; i=$((i+1)); done", "\nw0\nw1\nw2\n"),
+        ("until [ $i -eq 0 ]; do i=$((i-1)); done; echo u$i", "\nu0\n"),
+        ("for n in 1 2 3 4 5; do [ $n = 2 ] && continue; [ $n = 4 ] && break; echo n$n; done", "\nn1\nn3\n"),
+        ("case hello.c in *.h) echo hdr;; *.c|*.cc) echo src;; *) echo other;; esac", "\nsrc\n"),
+        ("add() { local s=$(( $1 + $2 )); echo sum $s; return 3; }; add 2 40; echo rc=$? s=$s.", "\nsum 42\nrc=3 s=.\n"),
+        ("fact() { if [ $1 -le 1 ]; then echo 1; else echo $(( $1 * $(fact $(( $1 - 1 ))) )); fi; }; fact 6", "\n720\n"),
+        ("p=/usr/lib/libc.a; echo ${p##*/} ${p%/*} ${#p} ${nosuch:-dflt} ${nosuch:=set} $nosuch", "\nlibc.a /usr/lib 15 dflt set set\n"),
+        ("set -- one 'two three'; echo $#; for a in \"$@\"; do echo \"<$a>\"; done", "\n2\n<one>\n<two three>\n"),
+        ("v='1 2   3'; for w in $v; do echo w=$w; done", "\nw=1\nw=2\nw=3\n"),
+        ("test -d / && echo isdir; [ -z '' ] && echo empty; [ ! -f /nosuch ] && echo nofile", "\nisdir\nempty\nnofile\n"),
+        ("echo 'a b' | while read p q; do echo \"[$q|$p]\"; done", "\n[b|a]\n"),
+        ("eval 'echo ev-$((2+3))'; echo `echo bq` $(echo dollar)", "\nev-5\nbq dollar\n"),
+        ("( echo sub; exit 4 ); echo sub=$?; { echo g1; echo g2; } | grep -c g", "\nsub\nsub=4\n2\n"),
+        ("cat /nosuch 2>/dev/null || echo quiet; cat /nosuch 2>&1 | grep -c nosuch", "grep -c nosuch\nquiet\n1\n"),
+        ("ZZ=temp sh -c 'echo in-$ZZ'; echo out-$ZZ.", "\nin-temp\nout-.\n"),
+        ("if true\rthen echo ml-ok\rfi", "\nml-ok\n"),
+        ("while true\r\x03echo after-cancel", "\nafter-cancel\n"),
+        ("echo 'g() { echo script-$1-$#; }' > s.sh; echo 'g \"$@\"; exit 5' >> s.sh; sh s.sh a b; echo rc=$?", "\nscript-a-2\nrc=5\n"),
         # the root file system keeps what is written to it
         ("echo persist-%s > /root/p.txt; cat /root/p.txt" % plat.name, "persist-" + plat.name),
     ]

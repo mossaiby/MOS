@@ -11,9 +11,11 @@ DESCRIPTION
        interactive: it shows a prompt (user@mos:DIR$, or # for root),
        edits the line on the screen, completes names with Tab and keeps a
        history (see LINE EDITING and HISTORY). An interactive shell first
-       runs ~/.shrc, if there is one, as with source. With -c it runs one
-       command line; with FILE it runs a script, one command line per line
-       (lines starting with # are comments). A script whose first line is
+       runs ~/.shrc, if there is one, as with source. With -c it runs
+       COMMAND-LINE; with FILE it runs a script (see SCRIPTS). A command
+       may go on over several lines: an interactive shell then asks for
+       the rest with the prompt "> " (Ctrl+C gives up). A script whose
+       first line is
        #!/bin/sh and that has execute permission runs by name. The
        ARGUMENTs are the positional parameters $1, $2, ...; $0 is FILE
        (with -c: NAME, else sh).
@@ -24,15 +26,24 @@ DESCRIPTION
        a copy of the shell.
 
 SYNTAX
-       cmd ARG...           run a program or builtin
+       cmd ARG...           run a program, builtin or function
+       NAME=VALUE ...       set shell variables
+       NAME=VALUE cmd       cmd with NAME in its environment, for its
+                            time only
        cmd1 | cmd2          pipe (up to 8 commands)
        cmd > FILE           standard output to FILE (truncated)
        cmd >> FILE          standard output appended to FILE
        cmd < FILE           standard input from FILE
+       cmd 2> FILE          standard error to FILE (2>> appends)
+       cmd 2>&1             standard error to where standard output goes
+       cmd >&2              standard output to standard error
        cmd &                run in the background as a job
        cmd1 ; cmd2          one after the other
        cmd1 && cmd2         cmd2 only if cmd1 succeeded (exit status 0)
        cmd1 || cmd2         cmd2 only if cmd1 failed
+       ! cmd                the opposite exit status (0 and 1)
+       ( list )             list in a copy of the shell (a subshell)
+       { list; }            list as one command, in this shell
 
        && and || have equal precedence and group left to right: in
        a && b || c, c runs if a or b failed. A command that is skipped
@@ -43,22 +54,64 @@ SYNTAX
        spaces but expand variables. $NAME expands an environment variable,
        $? the exit status of the last command, $0 to $9 and ${10} ... the
        positional parameters, $# their number, $@ and $* all of them (a
-       word each; "$@" too, "$*" is one word), and a leading ~ the home
-       directory. There are no subshells or grouping, no
-       backquotes, no $((arithmetic)) and no NAME=VALUE prefix: use export.
+       word each; "$@" too, "$*" is one word), $! the process id of the
+       last background command, $$ that of the shell, and a leading ~ the
+       home directory. A newline ends a command like ;, and # starts a
+       comment that runs to the end of the line.
+
+COMPOUND COMMANDS
+       if list; then list; [elif list; then list;]... [else list;] fi
+                     the first list whose condition (its last command)
+                     succeeds runs
+       while list; do list; done
+       until list; do list; done
+                     repeat while (until) the condition succeeds
+       for NAME [in WORD...]; do list; done
+                     NAME takes each expanded WORD in turn ($@ without
+                     in)
+       case WORD in [(]PATTERN[|PATTERN]...) list;; ... esac
+                     the list of the first PATTERN that matches WORD (as
+                     with fnmatch(3): * ? [...])
+       NAME() compound-command
+                     define a function, for example f() { echo $1; }.
+                     It runs in this shell with its own $1 ... $#;
+                     return [N] leaves it
+
+       A compound command can be redirected (done < FILE), piped and put
+       in the background. break [N] and continue [N] leave or go on with
+       the Nth enclosing loop.
 
 EXPANSION
        Words are expanded from left to right, in this order:
 
        ~               a leading ~ becomes $HOME
-       $NAME ${NAME}   the variable; unset or empty and unquoted, it
+       $NAME ${NAME}   the variable (a shell variable, else one of the
+                       environment); unset or empty and unquoted, it
                        makes no word at all
+       ${NAME:-WORD}   WORD if NAME is unset or empty; := also sets
+                       NAME, :+ gives WORD only if NAME is set and not
+                       empty, :? is an error if it is not. Without the
+                       colon only unset counts.
+       ${#NAME}        the length of the value
+       ${NAME#PAT} ${NAME##PAT} ${NAME%PAT} ${NAME%%PAT}
+                       the value without the shortest (longest) prefix
+                       (# ##) or suffix (% %%) that matches PAT
        $(COMMAND)      the standard output of COMMAND, run by a child
                        sh, without trailing newlines; $? becomes its
                        exit status. Unquoted, the output is split into
                        words at blanks and newlines; in double quotes it
                        stays one word. A pipeline skipped by && or ||
-                       runs none of its substitutions.
+                       runs none of its substitutions. `COMMAND` is
+                       the same.
+       $((EXPR))       the value of the arithmetic expression EXPR, in
+                       64-bit integers, with the operators of C:
+                       + - * / % << >> & | ^ ~ ! < <= > >= == != && ||
+                       ?: = += -= *= /= %= <<= >>= &= ^= |= and ,
+                       (names are variables; 0x and leading 0: hex and
+                       octal)
+       splitting       unquoted, the results of $NAME, $(...) and $((
+                       )) are split into words at the characters of $IFS
+                       (default blank, tab and newline)
        * ? [...]       an unquoted word with these wildcards becomes the
                        sorted list of matching paths (see glob(3)); with
                        no match it stays as it is. Names starting with .
@@ -132,17 +185,47 @@ ALIASES
        name (\ls) is not expanded. Aliases take effect from the next
        line: a line that defines one does not use it.
 
+SCRIPTS
+       A script is read whole and runs like typed lines, without job
+       control, history or aliases. Shell variables (NAME=VALUE) are
+       seen only by the shell; export puts one in the environment of the
+       programs it starts.
+
 BUILTINS
        cd [DIR]           change directory (default $HOME)
        pwd                print the working directory
        true, false, :     do nothing, with exit status 0 (true, :) or 1
-       exit [CODE]        leave the shell
-       export NAME=VALUE  set an environment variable
-       unset NAME         remove it
-       set, env           list the environment
+       exit [CODE]        leave the shell (a subshell: just that copy)
+       export [NAME[=VALUE]...]
+                          put variables in the environment (no NAME:
+                          list it)
+       unset [-v] NAME..., unset -f NAME...
+                          remove variables (-f: functions)
+       local NAME[=VALUE]...
+                          in a function: variables put back as they
+                          were when it returns
+       set                list the variables
+       set -- [ARG...]    set the positional parameters
+       env                list the environment
        shift [N]          drop the first N positional parameters (1)
        source FILE, . FILE
                           run a script in this shell
+       test EXPR, [ EXPR ]
+                          check EXPR, exit status 0 (true), 1 or 2
+                          (an error):
+                          -e -f -d -r -w -x -s -c -p -L -h FILE (exists,
+                          file, directory, readable, writable, executable,
+                          not empty, device, pipe, link); -t FD;
+                          -z -n STR; S1 = != < > S2; N1 -eq -ne -lt -le
+                          -gt -ge N2; F1 -nt -ot F2; ! EXPR; EXPR -a -o
+                          EXPR; ( EXPR )
+       read [-r] [-p PROMPT] [NAME...]
+                          read a line and split it at $IFS into the NAMEs,
+                          the last taking the rest (default REPLY); -r
+                          keeps \; exit status 1 at the end of the input
+       eval ARG...        run the ARGs joined by spaces as a command line
+       break [N], continue [N], return [N]
+                          see COMPOUND COMMANDS
        history [N]        list the history (the last N lines), numbered
        history -c         clear it, and the history file
        alias [NAME[=VALUE]...]
@@ -190,6 +273,9 @@ EXAMPLES
        tcc *.c -o prog && ./prog || echo "failed: $?"
        echo "$(ps | wc -l) lines" ; rm /tmp/*.log
        alias ll='ls -l'; history 20 | grep tcc; !tcc
+       for f in *.c; do tcc -c $f || break; done
+       n=0; while read l; do n=$((n+1)); done < FILE; echo $n
+       [ -d /tmp ] && echo yes
 
 SEE ALSO
        glob(3), login(1), fileutils(1), mos(7)
