@@ -24,7 +24,7 @@ devfs → PCI → PS/2 → USB → GUI → network → `/bin/init` (or the "late
 | `0xFFFFC00000000000` | kernel heap |
 | `0xFFFFD00000000000` | MMIO mappings above the direct map |
 | `0xFFFFDA0000000000` | window surfaces (kernel view) |
-| `0xFFFFE00000000000` | kernel stacks (guard page below each) |
+| `0xFFFFE00000000000` | kernel stacks (guard page below each; a freed stack's range is reused once every CPU's TLB has been flushed, `kernel/mm/kstack.cpp`) |
 | `0xFFFFFFFF80000000` | kernel image (first GiB, 2 MiB pages) |
 
 PML4 entries 256–511 are created once at boot and shared by every address

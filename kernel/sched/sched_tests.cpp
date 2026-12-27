@@ -48,6 +48,42 @@ KTEST("late", sched_mutex_threads) {
     return true;
 }
 
+namespace {
+sched::Semaphore g_short_sem(0), g_short_gate(0);
+void short_thread(void*) {
+    g_short_sem.up();
+    g_short_gate.down();
+}
+
+// Runs n short-lived threads, all alive at once (so every batch needs n stacks at the same
+// time), and waits until the reaper has returned their stacks.
+bool run_short_threads(int n) {
+    uint64_t before = mm::kstack_stats().in_use;
+    for (int i = 0; i < n; i++) sched::start(sched::create_kernel_thread("ktest-short", short_thread, nullptr));
+    for (int i = 0; i < n; i++)
+        if (!g_short_sem.down_timeout(5000)) return false;
+    for (int i = 0; i < n; i++) g_short_gate.up();
+    for (int i = 0; i < 500 && mm::kstack_stats().in_use > before; i++) sched::sleep_ms(10);
+    return mm::kstack_stats().in_use <= before;
+}
+} // namespace
+
+// Freed kernel stacks' address ranges are reused (after a TLB shootdown), so creating and
+// reaping threads does not consume the stack range.
+KTEST("late", kernel_stack_reuse) {
+    KEXPECT(run_short_threads(64));
+    mm::KstackStats a = mm::kstack_stats();
+    KEXPECT(run_short_threads(64));
+    KEXPECT(run_short_threads(64));
+    mm::KstackStats b = mm::kstack_stats();
+    kern::kprintf("  stack range %lu KiB -> %lu KiB, reused %lu -> %lu, cached %lu -> %lu, in use %lu -> %lu\n",
+                  a.span / 1024, b.span / 1024, a.reused, b.reused, a.cached, b.cached, a.in_use, b.in_use);
+    KEXPECT(b.reused >= a.reused + 128 - 16);  // a few stacks of other threads may be reaped late
+    // other threads may start meanwhile: allow a few new ranges, not 128
+    KEXPECT(b.span - a.span <= 16 * (sched::KSTACK_PAGES + 1) * mm::PAGE_SIZE);
+    return true;
+}
+
 KTEST("late", sched_sleep) {
     uint64_t t0 = kern::uptime_ms();
     sched::sleep_ms(30);

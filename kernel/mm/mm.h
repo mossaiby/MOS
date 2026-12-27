@@ -178,7 +178,14 @@ int scan_user_entries(AddressSpace* as, uint64_t from, bool swapped, uint64_t* o
 
 // Kernel stacks with an unmapped guard page below.
 uint64_t alloc_kernel_stack(size_t pages, uint64_t* base_out = nullptr); // returns top
-void free_kernel_stack(uint64_t base, size_t pages);
+void free_kernel_stack(uint64_t base, size_t pages); // interrupts enabled: flushes all TLBs
+struct KstackStats {
+    uint64_t span;    // bytes of the stack range handed out so far
+    uint64_t in_use;  // stacks allocated
+    uint64_t cached;  // freed ranges waiting for reuse
+    uint64_t reused;  // allocations that reused a freed range
+};
+KstackStats kstack_stats();
 
 // ---- kernel heap (heap.cpp)
 void heap_init();

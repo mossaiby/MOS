@@ -39,7 +39,6 @@ constexpr uint64_t USER_END = 0x800000000000ull;
 AddressSpace g_kernel_space;
 kern::IrqSpinlock g_vmm_lock;  // protects kernel-half page-table updates
 uint64_t g_mmio_next = 0xFFFFD00000000000ull;
-uint64_t g_stack_next = KERNEL_STACKS_BASE;
 
 inline uint64_t* table(uint64_t d) { return phys_to_virt<uint64_t>(d & D_ADDR); }
 inline bool is_user_va(uint64_t va) { return va < USER_END; }
@@ -657,29 +656,6 @@ void protect_user_range(AddressSpace* as, uint64_t va, uint64_t len, bool access
         uint64_t fl = protect_entry(to_logical(*pte, 3) & ~PTE_ADDR_MASK, access, write, exec);
         if (access && exec && (*pte & D_UXN)) arch::sync_icache((uint64_t)phys_to_virt(pa), PAGE_SIZE); // written as data
         set_pte(pte, to_hw(pa, fl, true), p);
-    }
-}
-
-uint64_t alloc_kernel_stack(size_t pages, uint64_t* base_out) {
-    uint64_t base;
-    {
-        kern::IrqLockGuard g(g_vmm_lock);
-        base = g_stack_next + PAGE_SIZE;
-        g_stack_next += (pages + 1) * PAGE_SIZE;
-    }
-    for (size_t i = 0; i < pages; i++) {
-        uint64_t f = alloc_page();
-        if (!f) kern::panic("out of memory allocating kernel stack");
-        map_page(&g_kernel_space, base + i * PAGE_SIZE, f, PTE_WRITE | PTE_NX | PTE_GLOBAL);
-    }
-    if (base_out) *base_out = base;
-    return base + pages * PAGE_SIZE;
-}
-
-void free_kernel_stack(uint64_t base, size_t pages) {
-    for (size_t i = 0; i < pages; i++) {
-        uint64_t pa = unmap_page(&g_kernel_space, base + i * PAGE_SIZE);
-        if (pa) free_page(pa);
     }
 }
 

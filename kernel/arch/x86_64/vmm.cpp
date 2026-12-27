@@ -28,7 +28,6 @@ uint64_t g_kernel_slide asm("g_kernel_slide"); // set by entry.asm (KASLR) befor
 static AddressSpace g_kernel_space;
 static kern::IrqSpinlock g_vmm_lock;  // protects kernel-half page-table updates
 static uint64_t g_mmio_next = 0xFFFFD00000000000ull;
-static uint64_t g_stack_next = KERNEL_STACKS_BASE;
 
 static inline uint64_t* table(uint64_t phys) { return phys_to_virt<uint64_t>(phys & PTE_ADDR_MASK); }
 
@@ -487,30 +486,6 @@ void protect_user_range(AddressSpace* as, uint64_t va, uint64_t len, bool access
         uint64_t pa = *pte & PTE_ADDR_MASK;
         *pte = pa | protect_entry(*pte & ~PTE_ADDR_MASK, access, write, exec);
         arch::invlpg(p);
-    }
-}
-
-uint64_t alloc_kernel_stack(size_t pages, uint64_t* base_out) {
-    uint64_t base;
-    {
-        kern::IrqLockGuard g(g_vmm_lock);
-        base = g_stack_next + PAGE_SIZE; // guard page below
-        g_stack_next += (pages + 1) * PAGE_SIZE;
-    }
-    for (size_t i = 0; i < pages; i++) {
-        uint64_t f = alloc_page();
-        if (!f) kern::panic("out of memory allocating kernel stack");
-        map_page(&g_kernel_space, base + i * PAGE_SIZE, f, PTE_WRITE | PTE_NX | PTE_GLOBAL);
-    }
-    if (base_out) *base_out = base;
-    return base + pages * PAGE_SIZE;
-}
-
-void free_kernel_stack(uint64_t base, size_t pages) {
-    // Virtual range is not reused (bump allocator); frames are returned.
-    for (size_t i = 0; i < pages; i++) {
-        uint64_t pa = unmap_page(&g_kernel_space, base + i * PAGE_SIZE);
-        if (pa) free_page(pa);
     }
 }
 
