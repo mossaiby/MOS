@@ -70,6 +70,7 @@ extern "C" [[noreturn]] void kmain(uint64_t bootinfo_phys) {
             e820_name(g_mmap[i].type));
 
     // Memory
+    mm::kaslr_regions_init();
     mm::pmm_init();
     mm::vmm_init();
     mm::heap_init();

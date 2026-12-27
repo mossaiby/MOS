@@ -73,6 +73,7 @@ documented limitations; **planned** = not implemented.
 | 63 USB audio | Isochronous OUT transfers on xHCI (`Hcd::open_iso`, `iso_queue`, `iso_pending`): an endpoint of type isochronous with up to 64 packets queued, one Isoch TRB each with Start Isoch ASAP, so the controller sends one per service interval; Ring Underrun/Overrun events do not count as packets. A USB Audio Class 1 output driver (`kernel/drivers/usb/uac.cpp`) finds a PCM streaming interface with a Type I format and an isochronous OUT endpoint, selects it, sets the sampling rate (48 kHz when offered), and a stream thread keeps 24 packets queued, converting the written 48 kHz 16-bit stereo to the device's rate (linear interpolation) and channels and playing silence when nothing comes. `/dev/dsp` (one writer; `fsync` and `close` wait until the sound has gone out) and `play` (PCM WAV files, 8/16-bit, mono/stereo, any rate, and `-t HZ` tones). Tested with QEMU's `usb-audio` recorded to a WAV file and checked by the runner | done (x86_64-pc q35 xHCI, aarch64-virt PCIe xHCI; no isochronous transfers on UHCI, EHCI or DWC2) |
 | 64 Large kernels | x86 kernel images up to about 3 MiB (was 1 MiB): the BIOS kernel area grows to LBA 64–6143 and the EFI system partition moves to LBA 6144 (5 MiB); the KASLR relocation table is sized at link time (two links, `kaslr_relocs.py --size`) instead of a fixed 32 KiB (x86) or 4 KiB (AArch64) section. `make pad-image` builds a 2.2 MiB test kernel that checks its own relocations and filler at boot; the runner boots it with SeaBIOS and OVMF | done (x86_64-pc BIOS and UEFI; the table sizing also on aarch64-virt and aarch64-rpi3) |
 | 65 Kernel stack reuse | Kernel stacks move to one allocator for both architectures (`kernel/mm/kstack.cpp`): a freed stack's pages are unmapped, every CPU's TLB is flushed before the frames are freed (before, other CPUs could keep stale entries for them), and the range goes on a free list that the next stack of its size takes, so creating and reaping threads no longer uses up the stack range. Test: `kernel_stack_reuse` | done |
+| 66 Stronger KASLR | The kernel heap, MMIO mappings and kernel stacks start at random 2 MiB-aligned offsets in their windows (below 8, 4 and 16 TiB: about 22, 21 and 23 bits), chosen at boot (`kernel/mm/regions.cpp`) on x86_64 and AArch64, on top of the image's own slide; logged as `[kaslr] heap at ..., mmio at ..., stacks at ...`. Tests: `kaslr_regions` in the kernel, and the runner's KASLR check on every boot now also requires the three areas inside their windows | done |
 
 ## Definition-of-success checklist
 
@@ -97,8 +98,8 @@ documented limitations; **planned** = not implemented.
 
 ## Known limitations (selected)
 
-- Kernel: swap files only on MOSFS; KASLR has about
-  nine bits of entropy (2 MiB slots in one GiB).
+- Kernel: swap files only on MOSFS; the KASLR slide of the kernel image has about
+  nine bits of entropy (2 MiB slots in one GiB), and the direct map is not randomized.
 - Security: Unix users/groups, file permissions, ACLs, capabilities and per-user
   quotas on MOSFS, ACLs on MOSFS and ext (no file capabilities; no ACLs on FAT/NTFS; no default ACLs); default passwords must be changed; SMEP/SMAP when the CPU has
   them; ASLR for stack, mmap, thread stacks and the program image, but programs that

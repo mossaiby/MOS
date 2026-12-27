@@ -10,7 +10,16 @@ constexpr uint64_t PAGE_SIZE = 4096;
 constexpr uint64_t DIRECT_MAP_BASE = 0xFFFF800000000000ull; // all physical memory
 constexpr uint64_t KERNEL_HEAP_BASE = 0xFFFFC00000000000ull;
 constexpr uint64_t KERNEL_HEAP_MAX = 0x0000004000000000ull; // 256 GiB of VA
+constexpr uint64_t KERNEL_MMIO_BASE = 0xFFFFD00000000000ull;
 constexpr uint64_t KERNEL_STACKS_BASE = 0xFFFFE00000000000ull;
+// KASLR (regions.cpp): the heap, MMIO and stack areas start at random 2 MiB-aligned offsets
+// below these sizes from the bases above (each area stays inside its 16 TiB window)
+constexpr uint64_t REGION_ALIGN = 0x200000;
+constexpr uint64_t HEAP_SLIDE_WINDOW = 0x0000080000000000ull;   // 8 TiB
+constexpr uint64_t MMIO_SLIDE_WINDOW = 0x0000040000000000ull;   // 4 TiB
+constexpr uint64_t STACKS_SLIDE_WINDOW = 0x0000100000000000ull; // 16 TiB
+extern uint64_t g_heap_base, g_mmio_base, g_stacks_base;
+void kaslr_regions_init(); // before pmm_init
 constexpr uint64_t KERNEL_VMA = 0xFFFFFFFF80000000ull;
 constexpr uint64_t USER_TOP = 0x00007FFFFFFFF000ull;
 

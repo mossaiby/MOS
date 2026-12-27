@@ -38,7 +38,7 @@ constexpr uint64_t USER_END = 0x800000000000ull;
 
 AddressSpace g_kernel_space;
 kern::IrqSpinlock g_vmm_lock;  // protects kernel-half page-table updates
-uint64_t g_mmio_next = 0xFFFFD00000000000ull;
+uint64_t g_mmio_next; // 0 until the first mapping: then g_mmio_base (KASLR)
 
 inline uint64_t* table(uint64_t d) { return phys_to_virt<uint64_t>(d & D_ADDR); }
 inline bool is_user_va(uint64_t va) { return va < USER_END; }
@@ -370,6 +370,7 @@ void switch_space(AddressSpace* as) {
 
 static void* map_device(uint64_t phys, uint64_t len, uint64_t cache) {
     kern::IrqLockGuard g(g_vmm_lock);
+    if (!g_mmio_next) g_mmio_next = g_mmio_base;
     uint64_t base = g_mmio_next;
     uint64_t off = phys & (PAGE_SIZE - 1);
     uint64_t pages = align_up(len + off, PAGE_SIZE) / PAGE_SIZE;

@@ -1,4 +1,4 @@
-// Kernel stacks: a virtual range from KERNEL_STACKS_BASE, each stack with an unmapped guard
+// Kernel stacks: a virtual range from g_stacks_base, each stack with an unmapped guard
 // page below it. Freed ranges are reused: free_kernel_stack unmaps the pages, flushes every
 // CPU's TLB (other CPUs may still cache the old entries, and the next owner of the range must
 // not reach the old frames through them), and only then frees the frames and offers the range
@@ -20,7 +20,7 @@ struct Slot {
 };
 
 kern::IrqSpinlock g_lock;
-uint64_t g_next = KERNEL_STACKS_BASE;
+uint64_t g_next; // 0 until the first stack: then g_stacks_base (KASLR, regions.cpp)
 Slot* g_free;            // reusable ranges (their pages unmapped, TLBs flushed)
 KstackStats g_stats;
 
@@ -39,9 +39,10 @@ uint64_t take(size_t pages, Slot** node) {
         return s->base;
     }
     *node = nullptr;
+    if (!g_next) g_next = g_stacks_base;
     uint64_t base = g_next + PAGE_SIZE; // guard page below
     g_next += (pages + 1) * PAGE_SIZE;
-    g_stats.span = g_next - KERNEL_STACKS_BASE;
+    g_stats.span = g_next - g_stacks_base;
     return base;
 }
 

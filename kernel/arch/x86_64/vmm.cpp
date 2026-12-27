@@ -27,7 +27,7 @@ uint64_t g_kernel_slide asm("g_kernel_slide"); // set by entry.asm (KASLR) befor
 
 static AddressSpace g_kernel_space;
 static kern::IrqSpinlock g_vmm_lock;  // protects kernel-half page-table updates
-static uint64_t g_mmio_next = 0xFFFFD00000000000ull;
+static uint64_t g_mmio_next; // 0 until the first mapping: then g_mmio_base (KASLR)
 
 static inline uint64_t* table(uint64_t phys) { return phys_to_virt<uint64_t>(phys & PTE_ADDR_MASK); }
 
@@ -310,6 +310,7 @@ void switch_space(AddressSpace* as) {
 // also inside the cached direct map (holes below the top of RAM, 64-bit BARs above 4 GiB).
 static void* map_device(uint64_t phys, uint64_t len, uint64_t cache) {
     kern::IrqLockGuard g(g_vmm_lock);
+    if (!g_mmio_next) g_mmio_next = g_mmio_base;
     uint64_t base = g_mmio_next;
     uint64_t off = phys & (PAGE_SIZE - 1);
     uint64_t pages = align_up(len + off, PAGE_SIZE) / PAGE_SIZE;

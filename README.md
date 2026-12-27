@@ -107,7 +107,8 @@ This list is kept up to date as features land; limitations and plans are in
   again once memory is freed instead of failing with `ENOMEM`).
 - Hardening: SMEP/SMAP on x86, PAN on AArch64, ASLR for stacks, mappings and the program
   image (programs are static position-independent executables, relocated by the kernel's
-  loader), KASLR (the kernel moves to a random address at every boot), validated user
+  loader), KASLR (the kernel image, heap, device mappings and kernel stacks move to random
+  addresses at every boot), validated user
   pointers.
 - POSIX processes: `fork`, `execve` (also from threaded processes), `waitpid`, signals with
   `sigaction` and `sigaltstack`, queued real-time signals (`sigqueue`, `sigtimedwait`), process groups and job control, `alarm` and interval timers,

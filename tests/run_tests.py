@@ -196,7 +196,8 @@ def hotplug_stick(path, bus, port):
 
 
 def kaslr_ok(log, arch):
-    """The boot log's kernel address is a randomized one: x86_64 links the kernel at
+    """The boot log's kernel address is a randomized one (and so are the kernel's heap, MMIO
+    and stack areas, kaslr_regions_ok): x86_64 links the kernel at
     0xffffffff80100000 and moves it into the top GiB, aarch64 links it at 0xffffffff80000000
     and moves it 2 MiB or more within that GiB (2 MiB-aligned either way)."""
     m = re.search(r"^\[kaslr\] kernel at ([0-9a-f]+) \(slide ([0-9a-f]+)\)", log, re.M)
@@ -206,8 +207,23 @@ def kaslr_ok(log, arch):
     if slide == 0 or slide % 0x200000:
         return False
     if arch == "x86_64":
-        return addr == 0xffffffff80100000 + slide and addr >= 0xffffffffc0100000
-    return addr == 0xffffffff80000000 + slide and addr < 0xffffffffc0000000
+        image_ok = addr == 0xffffffff80100000 + slide and addr >= 0xffffffffc0100000
+    else:
+        image_ok = addr == 0xffffffff80000000 + slide and addr < 0xffffffffc0000000
+    return image_ok and kaslr_regions_ok(log)
+
+
+def kaslr_regions_ok(log):
+    """The heap, MMIO and stack areas start at 2 MiB-aligned offsets inside their windows
+    (kernel/mm/mm.h), and not all three at the window bases."""
+    m = re.search(r"^\[kaslr\] heap at ([0-9a-f]+), mmio at ([0-9a-f]+), stacks at ([0-9a-f]+)", log, re.M)
+    if not m:
+        return False
+    windows = [(0xffffc00000000000, 8 << 40), (0xffffd00000000000, 4 << 40), (0xffffe00000000000, 16 << 40)]
+    offsets = [int(v, 16) - base for v, (base, _) in zip(m.groups(), windows)]
+    if any(o < 0 or o >= size or o % 0x200000 for o, (_, size) in zip(offsets, windows)):
+        return False
+    return any(offsets)
 
 
 def wav_tone(path):

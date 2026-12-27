@@ -194,3 +194,24 @@ KTEST("early", timer_ticks) {
     }
     return true;
 }
+
+// KASLR for the dynamic areas: heap blocks, device mappings and kernel stacks lie at the
+// randomized bases (regions.cpp), inside their windows.
+KTEST("late", kaslr_regions) {
+    void* p = kmalloc(64);
+    KEXPECT(p);
+    uint64_t h = (uint64_t)p;
+    KEXPECT(h >= g_heap_base && h < g_heap_base + KERNEL_HEAP_MAX);
+    kfree(p);
+    uint64_t base = 0;
+    uint64_t top = alloc_kernel_stack(2, &base);
+    KEXPECT(base >= g_stacks_base && top <= g_stacks_base + STACKS_SLIDE_WINDOW);
+    free_kernel_stack(base, 2);
+    KEXPECT(g_heap_base % REGION_ALIGN == 0 && g_mmio_base % REGION_ALIGN == 0 && g_stacks_base % REGION_ALIGN == 0);
+    KEXPECT(g_heap_base - KERNEL_HEAP_BASE < HEAP_SLIDE_WINDOW);
+    KEXPECT(g_mmio_base - KERNEL_MMIO_BASE < MMIO_SLIDE_WINDOW);
+    KEXPECT(g_stacks_base - KERNEL_STACKS_BASE < STACKS_SLIDE_WINDOW);
+    if (g_kernel_slide)
+        KEXPECT(g_heap_base != KERNEL_HEAP_BASE || g_mmio_base != KERNEL_MMIO_BASE || g_stacks_base != KERNEL_STACKS_BASE);
+    return true;
+}

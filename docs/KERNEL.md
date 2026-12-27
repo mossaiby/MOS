@@ -21,10 +21,10 @@ devfs → PCI → PS/2 → USB → GUI → network → `/bin/init` (or the "late
 | `0x0000600000000000` | user thread stacks |
 | `0x00007FFFFFFFE000` (top) | main user stack, grows down on demand (8 MiB max) |
 | `0xFFFF800000000000` | direct map of all physical memory (2 MiB pages; device memory in 3–4 GiB uncached) |
-| `0xFFFFC00000000000` | kernel heap |
-| `0xFFFFD00000000000` | MMIO mappings above the direct map |
+| `0xFFFFC00000000000` | kernel heap (starts at a random 2 MiB-aligned offset below 8 TiB) |
+| `0xFFFFD00000000000` | MMIO mappings above the direct map (random offset below 4 TiB) |
 | `0xFFFFDA0000000000` | window surfaces (kernel view) |
-| `0xFFFFE00000000000` | kernel stacks (guard page below each; a freed stack's range is reused once every CPU's TLB has been flushed, `kernel/mm/kstack.cpp`) |
+| `0xFFFFE00000000000` | kernel stacks (random offset below 16 TiB; guard page below each; a freed stack's range is reused once every CPU's TLB has been flushed, `kernel/mm/kstack.cpp`) |
 | `0xFFFFFFFF80000000` | kernel image (first GiB, 2 MiB pages) |
 
 PML4 entries 256–511 are created once at boot and shared by every address
@@ -123,8 +123,12 @@ threads; the kernel itself is compiled without SSE.
   GiB (502 slots; RNDR when present, mixed with the counter). The log line
   `[kaslr] kernel at ... (slide ...)` gives the address; panic backtraces print
   link addresses, so `addr2line -e kernel.elf` works unchanged. About nine bits
-  of entropy: this hides the kernel from guessing, not from a kernel address
-  leak.
+  of entropy for the image: this hides the kernel from guessing, not from a
+  kernel address leak. The heap, MMIO and stack areas get their own random
+  2 MiB-aligned offsets (`kernel/mm/regions.cpp`, about 22, 21 and 23 bits;
+  `[kaslr] heap at ..., mmio at ..., stacks at ...`), so a leaked image address
+  does not give them away. They stay at their bases when the image is not
+  randomized. The direct map is not randomized.
 
 - **SMEP** (CR4.20) and **SMAP** (CR4.21) are enabled on every CPU that has
   them. All kernel accesses to user memory go through `copy_from_user`,

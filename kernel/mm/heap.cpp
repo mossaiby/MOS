@@ -1,5 +1,5 @@
 // Kernel heap: boundary-tag allocator with an explicit free list, growing a
-// dedicated virtual arena at KERNEL_HEAP_BASE page by page.
+// dedicated virtual arena at g_heap_base (KASLR, regions.cpp) page by page.
 // Every block: [Header 16B][payload][Footer 16B]; sizes are multiples of 16.
 #include "mm/mm.h"
 #include "core/log.h"
@@ -84,7 +84,7 @@ static Header* coalesce(Header* h) {
 static bool grow(uint64_t need) {
     uint64_t bytes = align_up(need + sizeof(Header), PAGE_SIZE);
     if (bytes < GROW_MIN) bytes = GROW_MIN;
-    if (g_end + bytes > KERNEL_HEAP_BASE + KERNEL_HEAP_MAX) return false;
+    if (g_end + bytes > g_start + KERNEL_HEAP_MAX) return false;
     for (uint64_t off = 0; off < bytes; off += PAGE_SIZE) {
         uint64_t f = alloc_page();
         if (f && map_page(kernel_space(), g_end + off, f, PTE_WRITE | PTE_NX | PTE_GLOBAL)) continue;
@@ -112,7 +112,7 @@ static bool grow(uint64_t need) {
 }
 
 void heap_init() {
-    g_start = KERNEL_HEAP_BASE;
+    g_start = g_heap_base;
     uint64_t f = alloc_page();
     map_page(kernel_space(), g_start, f, PTE_WRITE | PTE_NX | PTE_GLOBAL);
     g_end = g_start + PAGE_SIZE;
