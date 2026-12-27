@@ -60,7 +60,16 @@ typedef struct {
     /* read-ahead: the inode read last, the file block after that read, and how far
      * read-ahead has been asked for */
     uint32_t ra_ino, ra_next, ra_until;
+    /* quotas: quota() is asked before a block or inode is charged to a user (delta > 0,
+     * MOSFS_Q_ENFORCE: may refuse with -EDQUOT; MOSFS_Q_CHECK: only asks) and told when one is
+     * charged without asking or given back (MOSFS_Q_FORCE). NULL: no quotas (host tools).
+     * New inodes get the owner new_uid/new_gid. */
+    int (*quota)(void* qctx, uint32_t uid, int32_t blocks, int32_t inodes, int mode);
+    void* qctx;
+    uint32_t new_uid, new_gid;
 } mosfs;
+
+enum { MOSFS_Q_ENFORCE = 0, MOSFS_Q_CHECK = 1, MOSFS_Q_FORCE = 2 };
 
 typedef struct {
     uint32_t total_blocks, free_blocks, inode_count, free_inodes;
@@ -103,6 +112,12 @@ int mosfs_reclaim_orphans(mosfs* fs);
 int mosfs_acl_read(mosfs* fs, const mosfs_inode* in, mosfs_acl_entry* out, int max);
 /* Replace the list (n = 0 removes it) and the permission bits of the mode, in one transaction. */
 int mosfs_acl_write(mosfs* fs, uint32_t ino, uint16_t perm, const mosfs_acl_entry* e, int n);
+/* Per-user limits (mosfs.h): entries, 0 without any, or -errno. */
+int mosfs_quota_read(mosfs* fs, mosfs_quota_entry* out, int max);
+/* Replace the limits (n = 0 removes the quota block). */
+int mosfs_quota_write(mosfs* fs, const mosfs_quota_entry* e, int n);
+/* Call fn for every inode in use with its owner and allocated blocks. */
+int mosfs_scan_usage(mosfs* fs, void (*fn)(void* ctx, uint32_t uid, uint32_t blocks), void* ctx);
 int mosfs_readdir(mosfs* fs, uint32_t dir_ino, uint32_t* cookie, mosfs_dirent* out);
 int mosfs_statfs_get(mosfs* fs, mosfs_statfs* out);
 /* Consistency check. report() receives one line per problem. Returns the problem count. */

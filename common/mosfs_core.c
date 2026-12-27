@@ -524,6 +524,31 @@ static int free_inode(mosfs* fs, uint32_t ino) {
     return 0;
 }
 
+/* Quota accounting: blocks and inodes are charged to the owner of the inode. */
+static int q_hook(mosfs* fs, uint32_t uid, int32_t blocks, int32_t inodes, int mode) {
+    return fs->quota ? fs->quota(fs->qctx, uid, blocks, inodes, mode) : 0;
+}
+
+/* Allocate a block for ino and count it; qmode MOSFS_Q_FORCE for blocks that must not fail
+ * on the quota (they are needed to finish a change already under way). */
+static int ino_alloc(mosfs* fs, mosfs_inode* ino, uint32_t* out, int mode, uint32_t* hint, int qmode) {
+    int r = q_hook(fs, ino->uid, 1, 0, qmode);
+    if (r) return r;
+    if ((r = alloc_block_at(fs, out, mode, hint))) {
+        q_hook(fs, ino->uid, -1, 0, MOSFS_Q_FORCE);
+        return r;
+    }
+    ino->blocks++;
+    return 0;
+}
+
+static int ino_free(mosfs* fs, mosfs_inode* ino, uint32_t b) {
+    int r = free_block(fs, b);
+    if (ino->blocks) ino->blocks--;
+    q_hook(fs, ino->uid, -1, 0, MOSFS_Q_FORCE);
+    return r;
+}
+
 /* ---------------------------------------------------------------- inodes */
 int mosfs_read_inode(mosfs* fs, uint32_t ino, mosfs_inode* out) {
     if (ino == 0 || ino >= fs->sb.inode_count) return -MOS_EINVAL;
@@ -561,9 +586,9 @@ static int write_inode(mosfs* fs, uint32_t ino, const mosfs_inode* in) {
 static int map_tree(mosfs* fs, mosfs_inode* ino, uint32_t* slot, int depth, uint32_t idx, int alloc, uint32_t* out) {
     if (*slot == 0) {
         if (!alloc) { *out = 0; return 0; }
-        int r = alloc_block(fs, slot, depth > 0 ? ALLOC_META : alloc); /* tables are metadata */
+        /* tables are metadata */
+        int r = ino_alloc(fs, ino, slot, depth > 0 ? ALLOC_META : alloc, &fs->block_hint, MOSFS_Q_ENFORCE);
         if (r) return r;
-        ino->blocks++;
     }
     if (depth == 0) {
         *out = *slot;
@@ -706,9 +731,8 @@ static int ext_leaf_add(ext_node* n, uint32_t fb, uint32_t pb) {
 
 /* Split the full node n: its upper half moves to the new block *nb (buffer s). */
 static int ext_split(mosfs* fs, mosfs_inode* ino, ext_node* n, ext_node* s, uint32_t* nb) {
-    int r = alloc_block(fs, nb, ALLOC_META);
+    int r = ino_alloc(fs, ino, nb, ALLOC_META, &fs->block_hint, MOSFS_Q_FORCE);
     if (r) return r;
-    ino->blocks++;
     memset(s, 0, BS);
     s->h = n->h;
     s->h.max = MOSFS_EXT_PER_BLOCK;
@@ -789,22 +813,20 @@ static int ext_map(mosfs* fs, mosfs_inode* ino, uint32_t fb, int alloc, uint32_t
         /* put the block right after the previous one, so the file grows as one extent */
         uint32_t goal = fs->block_hint, prev = 0;
         if (fb && !ext_lookup(fs, ino, fb - 1, &prev, &run) && prev) goal = prev + 1;
-        r = alloc_block_at(fs, out, alloc, &goal);
+        r = ino_alloc(fs, ino, out, alloc, &goal, MOSFS_Q_ENFORCE);
     }
     if (r) {
         bfree_buf(fs, root);
         return r;
     }
-    ino->blocks++;
     uint32_t s, k;
     r = ext_insert(fs, ino, root, 0, fb, *out, &s, &k);
     if (!r && s) {
         /* the root split: its lower half moves to a block too and the tree grows a level */
         ext_node* c = (ext_node*)balloc_buf(fs);
         uint32_t cb;
-        r = c ? alloc_block(fs, &cb, ALLOC_META) : -MOS_ENOMEM;
+        r = c ? ino_alloc(fs, ino, &cb, ALLOC_META, &fs->block_hint, MOSFS_Q_FORCE) : -MOS_ENOMEM;
         if (!r) {
-            ino->blocks++;
             memset(c, 0, BS);
             c->h = root->h;
             c->h.max = MOSFS_EXT_PER_BLOCK;
@@ -833,8 +855,7 @@ static int ext_trim(mosfs* fs, mosfs_inode* ino, ext_node* n, uint32_t nb, uint3
             if (e->lblock + e->len <= keep) break;   /* this and all before end below keep */
             uint32_t from = e->lblock >= keep ? 0 : keep - e->lblock;
             for (uint32_t j = from; j < e->len && !r; j++) {
-                r = free_block(fs, e->pblock + j);
-                ino->blocks--;
+                r = ino_free(fs, ino, e->pblock + j);
             }
             if (from == 0) ext_remove_at(n, i);
             else e->len = from;
@@ -848,8 +869,7 @@ static int ext_trim(mosfs* fs, mosfs_inode* ino, ext_node* n, uint32_t nb, uint3
         r = ext_read_node(fs, cb, c, (uint16_t)(n->h.depth - 1));
         if (!r) r = ext_trim(fs, ino, c, cb, keep);
         if (!r && c->h.count == 0) {
-            r = free_block(fs, cb);
-            ino->blocks--;
+            r = ino_free(fs, ino, cb);
             ext_remove_at(n, i);
             changed = 1;
         }
@@ -880,8 +900,7 @@ static int ext_truncate(mosfs* fs, mosfs_inode* ino, uint32_t keep) {
         memcpy(root->e, c->e, c->h.count * sizeof(mosfs_extent));
         root->h.count = c->h.count;
         root->h.depth = c->h.depth;
-        r = free_block(fs, cb);
-        ino->blocks--;
+        r = ino_free(fs, ino, cb);
     }
     if (!r) ext_root_store(ino, root);
     if (root) bfree_buf(fs, root);
@@ -911,9 +930,8 @@ static int free_tree(mosfs* fs, mosfs_inode* ino, uint32_t* slot, int depth, uin
     if (*slot == 0) return 0;
     if (depth == 0) {
         if (keep > 0) return 0;
-        int r = free_block(fs, *slot);
+        int r = ino_free(fs, ino, *slot);
         *slot = 0;
-        ino->blocks--;
         return r;
     }
     uint64_t span = 1;
@@ -931,9 +949,8 @@ static int free_tree(mosfs* fs, mosfs_inode* ino, uint32_t* slot, int depth, uin
     }
     if (!r) {
         if (keep == 0) {
-            r = free_block(fs, *slot);
+            r = ino_free(fs, ino, *slot);
             *slot = 0;
-            ino->blocks--;
         } else if (changed) {
             r = wr(fs, *slot, tab);
         }
@@ -1341,11 +1358,17 @@ static int do_create(mosfs* fs, const char* path, uint16_t mode, uint32_t* out) 
     int r = lookup_parent(fs, path, &parent, &name, &len);
     if (r) return r;
     if (dir_find(fs, parent, name, len, &existing, 0) == 0) return -MOS_EEXIST;
-    uint32_t ino;
-    if ((r = alloc_inode(fs, &ino))) return r;
+    uint32_t ino, uid = fs->new_uid;
+    if ((r = q_hook(fs, uid, 0, 1, MOSFS_Q_ENFORCE))) return r;
+    if ((r = alloc_inode(fs, &ino))) {
+        q_hook(fs, uid, 0, -1, MOSFS_Q_FORCE);
+        return r;
+    }
     mosfs_inode in;
     memset(&in, 0, sizeof in);
     in.mode = mode;
+    in.uid = (uint16_t)uid;
+    in.gid = (uint16_t)fs->new_gid;
     in.links = (mode & MOSFS_TYPE_MASK) == MOSFS_TYPE_DIR ? 2 : 1;
     in.mtime = in.ctime = in.atime = now(fs);
     if ((fs->sb.features & MOSFS_FEATURE_EXTENTS) && (mode & MOSFS_TYPE_MASK) == MOSFS_TYPE_FILE) ext_init_root(&in);
@@ -1356,6 +1379,7 @@ static int do_create(mosfs* fs, const char* path, uint16_t mode, uint32_t* out) 
         memset(&in, 0, sizeof in);
         write_inode(fs, ino, &in);
         free_inode(fs, ino);
+        q_hook(fs, uid, 0, -1, MOSFS_Q_FORCE);
     } else if (out) {
         *out = ino;
     }
@@ -1365,6 +1389,71 @@ static int do_create(mosfs* fs, const char* path, uint16_t mode, uint32_t* out) 
 
 /* Drop one link of inode ino (its name is already gone). The last link frees it unless it
  * is open: then it stays as an orphan for mosfs_release(). */
+/* ---------------------------------------------------------------- quotas */
+int mosfs_quota_read(mosfs* fs, mosfs_quota_entry* out, int max) {
+    uint32_t b = fs->sb.quota_block;
+    if (!b) return 0;
+    if (b < fs->sb.data_start || b >= fs->sb.total_blocks) return -MOS_EIO;
+    mosfs_quota* q = (mosfs_quota*)balloc_buf(fs);
+    if (!q) return -MOS_ENOMEM;
+    int r = rd(fs, b, q);
+    if (!r && (q->magic != MOSFS_QUOTA_MAGIC || q->count > MOSFS_QUOTA_MAX)) r = -MOS_EIO;
+    if (!r && (int)q->count > max) r = -MOS_ERANGE;
+    if (!r) {
+        memcpy(out, q->e, q->count * sizeof q->e[0]);
+        r = (int)q->count;
+    }
+    bfree_buf(fs, q);
+    return r;
+}
+
+static int do_quota_write(mosfs* fs, const mosfs_quota_entry* e, int n) {
+    if (n < 0 || n > MOSFS_QUOTA_MAX) return -MOS_EINVAL;
+    int r = 0;
+    if (n == 0) {
+        if (fs->sb.quota_block) r = free_block(fs, fs->sb.quota_block);
+        fs->sb.quota_block = 0;
+        return r ? r : write_super(fs);
+    }
+    if (!fs->sb.quota_block) {
+        uint32_t b;
+        if ((r = alloc_block(fs, &b, ALLOC_DATA_NOZERO))) return r;
+        fs->sb.quota_block = b;
+    }
+    mosfs_quota* q = (mosfs_quota*)balloc_buf(fs);
+    if (!q) return -MOS_ENOMEM;
+    memset(q, 0, BS);
+    q->magic = MOSFS_QUOTA_MAGIC;
+    q->count = (uint32_t)n;
+    memcpy(q->e, e, (size_t)n * sizeof *e);
+    r = wr(fs, fs->sb.quota_block, q); /* metadata: journaled with the superblock */
+    bfree_buf(fs, q);
+    return r ? r : write_super(fs);
+}
+
+int mosfs_quota_write(mosfs* fs, const mosfs_quota_entry* e, int n) {
+    if (fs->readonly) return -MOS_EROFS;
+    tx_begin(fs);
+    return tx_end(fs, do_quota_write(fs, e, n));
+}
+
+int mosfs_scan_usage(mosfs* fs, void (*fn)(void* ctx, uint32_t uid, uint32_t blocks), void* ctx) {
+    uint8_t* buf = (uint8_t*)balloc_buf(fs);
+    if (!buf) return -MOS_ENOMEM;
+    int r = 0;
+    for (uint32_t i = 0; i < fs->sb.inode_table_blocks && !r; i++) {
+        if ((r = rd(fs, fs->sb.inode_table_start + i, buf))) break;
+        for (uint32_t k = 0; k < MOSFS_INODES_PER_BLOCK; k++) {
+            uint32_t ino = i * MOSFS_INODES_PER_BLOCK + k;
+            const mosfs_inode* in = (const mosfs_inode*)(buf + k * MOSFS_INODE_SIZE);
+            if (ino == 0 || ino >= fs->sb.inode_count || in->mode == 0) continue;
+            fn(ctx, in->uid, in->blocks);
+        }
+    }
+    bfree_buf(fs, buf);
+    return r;
+}
+
 /* ---------------------------------------------------------------- access control lists */
 int mosfs_acl_read(mosfs* fs, const mosfs_inode* in, mosfs_acl_entry* out, int max) {
     if (!in->acl) return 0;
@@ -1384,9 +1473,8 @@ int mosfs_acl_read(mosfs* fs, const mosfs_inode* in, mosfs_acl_entry* out, int m
 
 static int free_acl(mosfs* fs, mosfs_inode* in) {
     if (!in->acl) return 0;
-    int r = free_block(fs, in->acl);
+    int r = ino_free(fs, in, in->acl);
     in->acl = 0;
-    if (in->blocks) in->blocks--;
     return r;
 }
 
@@ -1401,9 +1489,8 @@ static int do_acl_write(mosfs* fs, uint32_t ino_n, uint16_t perm, const mosfs_ac
     } else {
         if (!in.acl) {
             uint32_t b;
-            if ((r = alloc_block(fs, &b, ALLOC_DATA_NOZERO))) return r;
+            if ((r = ino_alloc(fs, &in, &b, ALLOC_DATA_NOZERO, &fs->block_hint, MOSFS_Q_ENFORCE))) return r;
             in.acl = b;
-            in.blocks++;
         }
         mosfs_acl* a = (mosfs_acl*)balloc_buf(fs);
         if (!a) return -MOS_ENOMEM;
@@ -1439,6 +1526,7 @@ static int drop_link(mosfs* fs, uint32_t ino, mosfs_inode* in) {
     }
     int r = truncate_inode(fs, in, 0);
     if (!r) r = free_acl(fs, in);
+    q_hook(fs, in->uid, 0, -1, MOSFS_Q_FORCE);
     memset(in, 0, sizeof *in);
     if (!r) r = write_inode(fs, ino, in);
     if (!r) r = free_inode(fs, ino);
@@ -1475,6 +1563,7 @@ static int do_release(mosfs* fs, uint32_t ino) {
     if (r || in.mode == 0 || in.links != 0) return r; /* free, or still has a name */
     r = truncate_inode(fs, &in, 0);
     if (!r) r = free_acl(fs, &in);
+    q_hook(fs, in.uid, 0, -1, MOSFS_Q_FORCE);
     memset(&in, 0, sizeof in);
     if (!r) r = write_inode(fs, ino, &in);
     if (!r) r = free_inode(fs, ino);
@@ -1675,6 +1764,13 @@ int mosfs_check(mosfs* fs, void (*report)(void*, const char*), void* ctx) {
     }
     memset(c.used, 0, sb->total_blocks);
     for (uint32_t b = 0; b < sb->data_start; b++) c.used[b] = 1;
+    if (sb->quota_block) {
+        mark(&c, 0, sb->quota_block);
+        mosfs_quota* q = (mosfs_quota*)bm;
+        if (sb->quota_block < sb->total_blocks &&
+            (rd(fs, sb->quota_block, q) || q->magic != MOSFS_QUOTA_MAGIC || q->count > MOSFS_QUOTA_MAX))
+            problem(&c, "quota block %u: bad contents", sb->quota_block);
+    }
     uint32_t loaded = 0xFFFFFFFF, used_inodes = 0;
     for (uint32_t i = 1; i < sb->inode_count; i++) {
         int bit = bit_get(fs, sb->inode_bitmap_start, i, bm, &loaded);

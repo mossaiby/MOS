@@ -329,6 +329,80 @@ usage:
     return 2;
 }
 
+static const char* user_name(uint32_t uid, char* buf) {
+    struct passwd* pw = getpwuid(uid);
+    if (pw) return pw->pw_name;
+    sprintf(buf, "%u", uid);
+    return buf;
+}
+
+static int user_id(const char* s, uint32_t* uid) {
+    struct passwd* pw = getpwnam(s);
+    if (pw) {
+        *uid = pw->pw_uid;
+        return 0;
+    }
+    char* end;
+    unsigned long v = strtoul(s, &end, 10);
+    if (!*s || *end) {
+        fprintf(stderr, "no user '%s'\n", s);
+        return -1;
+    }
+    *uid = (uint32_t)v;
+    return 0;
+}
+
+static void quota_row(const mos_quota* q) {
+    char name[16], sl[24], il[24];
+    sprintf(sl, "%llu", (unsigned long long)q->space_limit);
+    sprintf(il, "%llu", (unsigned long long)q->inode_limit);
+    printf("%-10s %10llu %10s %8llu %8s\n", user_name(q->uid, name), (unsigned long long)q->space,
+           q->space_limit ? sl : "none", (unsigned long long)q->inodes, q->inode_limit ? il : "none");
+}
+
+// quota [-a] [-u USER] [PATH]
+static int quota_cmd(int argc, char** argv) {
+    int all = 0, i = 1;
+    uint32_t uid = geteuid();
+    for (; i < argc && argv[i][0] == '-'; i++) {
+        if (!strcmp(argv[i], "-a")) all = 1;
+        else if (!strcmp(argv[i], "-u") && i + 1 < argc) { if (user_id(argv[++i], &uid)) return 1; }
+        else goto usage;
+    }
+    if (i + 1 < argc) goto usage;
+    const char* path = i < argc ? argv[i] : "/";
+    printf("%-10s %10s %10s %8s %8s\n", "user", "KiB", "limit", "files", "limit");
+    if (all) {
+        static mos_quota list[MOS_QUOTA_MAX];
+        int n = mos_quotactl(MOS_QUOTA_LIST, path, list, MOS_QUOTA_MAX);
+        if (n < 0) { perror("quota"); return 1; }
+        for (int k = 0; k < n; k++) quota_row(&list[k]);
+        return 0;
+    }
+    mos_quota q = {0};
+    q.uid = uid;
+    if (mos_quotactl(MOS_QUOTA_GET, path, &q, 0) < 0) { perror("quota"); return 1; }
+    quota_row(&q);
+    return 0;
+usage:
+    fprintf(stderr, "usage: quota [-a] [-u USER] [PATH]\n");
+    return 2;
+}
+
+// setquota USER KIB FILES [PATH]
+static int setquota_cmd(int argc, char** argv) {
+    if (argc < 4 || argc > 5) {
+        fprintf(stderr, "usage: setquota USER KIB FILES [PATH]\n");
+        return 2;
+    }
+    mos_quota q = {0};
+    if (user_id(argv[1], &q.uid)) return 1;
+    q.space_limit = strtoull(argv[2], 0, 10);
+    q.inode_limit = strtoull(argv[3], 0, 10);
+    if (mos_quotactl(MOS_QUOTA_SET, argc == 5 ? argv[4] : "/", &q, 0) < 0) { perror("setquota"); return 1; }
+    return 0;
+}
+
 int main(int argc, char** argv) {
     const char* n = strrchr(argv[0], '/');
     n = n ? n + 1 : argv[0];
@@ -341,6 +415,8 @@ int main(int argc, char** argv) {
     if (!strcmp(n, "swapon") || !strcmp(n, "swapoff") || !strcmp(n, "mkswap")) return swap_cmd(n, argc, argv);
     if (!strcmp(n, "uname")) return uname_cmd(argc, argv);
     if (!strcmp(n, "caps")) return caps_cmd(argc, argv);
+    if (!strcmp(n, "quota")) return quota_cmd(argc, argv);
+    if (!strcmp(n, "setquota")) return setquota_cmd(argc, argv);
     if (!strcmp(n, "dmesg")) return dmesg();
     if (!strcmp(n, "stty")) return stty(argc, argv);
     if (!strcmp(n, "env")) { for (char** e = environ; *e; e++) puts(*e); return 0; }

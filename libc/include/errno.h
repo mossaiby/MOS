@@ -60,6 +60,7 @@ int* __errno_location(void);
 #define EHOSTUNREACH MOS_EHOSTUNREACH
 #define EALREADY MOS_EALREADY
 #define EINPROGRESS MOS_EINPROGRESS
+#define EDQUOT MOS_EDQUOT
 #define EOVERFLOW 75
 #define EILSEQ 84
 #ifdef __cplusplus

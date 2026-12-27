@@ -1,6 +1,7 @@
 NAME
        sysutils, ps, kill, free, meminfo, cpuinfo, uname, poweroff, reboot,
-       env, dmesg, stty, swapon, swapoff, mkswap, caps - system utilities
+       env, dmesg, stty, swapon, swapoff, mkswap, caps, quota, setquota -
+       system utilities
 
 SYNOPSIS
        ps [-j]
@@ -18,6 +19,8 @@ SYNOPSIS
        swapon [-p PRIO] [-a | DEVICE | FILE], swapoff [-a | DEVICE | FILE],
        mkswap DEVICE | FILE
        caps [-p PID] | caps [-d CAPS] [-u USER [-k CAPS]] COMMAND [ARG...]
+       quota [-a] [-u USER] [PATH]
+       setquota USER KIB FILES [PATH]
 
 DESCRIPTION
        One executable (/bin/sysutils) installed under each name.
@@ -42,6 +45,9 @@ DESCRIPTION
 
        caps   Show capabilities, or run a command with fewer, see
               caps(8).
+
+       quota, setquota
+              Disk quotas on MOSFS, see quota(8).
 
        cpuinfo
               Number of CPUs, vendor and model.
@@ -75,4 +81,5 @@ FILES
               PID/status, PID/maps).
 
 SEE ALSO
-       signal(3), mos(3), mos(7), swapon(8), caps(8)
+       signal(3), mos(3), mos(7), swapon(8), caps(8),
+       quota(8)

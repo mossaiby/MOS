@@ -5,6 +5,7 @@
 #include "fs/vfs.h"
 #include "fs/file.h"
 #include "mos_common.h"
+#include "mm/mm.h"
 
 namespace sys {
 
@@ -114,6 +115,28 @@ static int64_t sys_acl_set(uint64_t upath, uint64_t ubuf, uint64_t n, uint64_t, 
     return fs::acl_set(path, e, (int)n);
 }
 
+static int64_t sys_quotactl(uint64_t op, uint64_t upath, uint64_t uq, uint64_t n, uint64_t, uint64_t) {
+    PATH(path, upath);
+    if (op == MOS_QUOTA_LIST) {
+        if (!proc::capable(MOS_CAP_SYS_ADMIN)) return -MOS_EPERM;
+        if (n > MOS_QUOTA_MAX) n = MOS_QUOTA_MAX;
+        mos_quota* q = (mos_quota*)mm::kcalloc(MOS_QUOTA_MAX, sizeof(mos_quota));
+        if (!q) return -MOS_ENOMEM;
+        int r = fs::quotactl(path, MOS_QUOTA_LIST, q, (int)n);
+        if (r > 0 && copy_to_user((void*)uq, q, (size_t)r * sizeof *q) < 0) r = -MOS_EFAULT;
+        mm::kfree(q);
+        return r;
+    }
+    if (op != MOS_QUOTA_GET && op != MOS_QUOTA_SET) return -MOS_EINVAL;
+    mos_quota q;
+    if (copy_from_user(&q, (const void*)uq, sizeof q) < 0) return -MOS_EFAULT;
+    bool own = op == MOS_QUOTA_GET && q.uid == proc::current_cred()->euid;
+    if (!own && !proc::capable(MOS_CAP_SYS_ADMIN)) return -MOS_EPERM;
+    int r = fs::quotactl(path, (int)op, &q, 0);
+    if (!r && op == MOS_QUOTA_GET && copy_to_user((void*)uq, &q, sizeof q) < 0) r = -MOS_EFAULT;
+    return r;
+}
+
 static int64_t sys_getcwd(uint64_t ubuf, uint64_t n, uint64_t, uint64_t, uint64_t, uint64_t) {
     const char* cwd = proc::current()->cwd;
     size_t len = strlen(cwd) + 1;
@@ -167,6 +190,7 @@ void register_fs_syscalls() {
     register_syscall(SYS_GETCWD, sys_getcwd);
     register_syscall(SYS_ACL_GET, sys_acl_get);
     register_syscall(SYS_ACL_SET, sys_acl_set);
+    register_syscall(SYS_QUOTACTL, sys_quotactl);
     register_syscall(SYS_PIPE, sys_pipe);
     register_syscall(SYS_PIPE2, sys_pipe2);
 }

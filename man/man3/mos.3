@@ -7,7 +7,8 @@ NAME
        mos_shm_release, mos_fb_acquire, mos_input_attach, mos_proc_watch,
        mos_display_get_info, mos_display_set_mode, mos_display_flush,
        mos_display_cursor, mos_acl_get, mos_acl_set, mos_swapctl,
-       mos_capctl, mos_cap_get, mos_cap_set, mos_cap_bound_drop,
+       mos_quotactl, mos_capctl, mos_cap_get, mos_cap_set,
+       mos_cap_bound_drop,
        mos_cap_keep, mos_cap_name, mos_cap_from_name,
        mos_set_affinity, mos_get_affinity, mos_get_affinity_mask,
        mos_futex_wait, mos_futex_wake, mos_mmap, mos_munmap, mos_ioctl,
@@ -159,6 +160,16 @@ DESCRIPTION
               group (up to MOS_ACL_NAMED_MAX), and a MASK when there are
               named entries. The owner, mask (or owning group) and other
               permissions become the file's mode bits. See setfacl(1).
+       int mos_quotactl(int op, const char* path, mos_quota* q, int n);
+              Disk quotas on the MOSFS volume holding path (quota(8)).
+              mos_quota is {uid, space, space_limit, inodes, inode_limit},
+              space in KiB, a limit of 0 meaning none. MOS_QUOTA_GET
+              fills q for q->uid (the caller's own, or with
+              MOS_CAP_SYS_ADMIN); MOS_QUOTA_SET sets q->uid's limits
+              (MOS_CAP_SYS_ADMIN; both 0 remove them); MOS_QUOTA_LIST
+              writes up to n entries, one per user with a limit, and
+              returns the count (ERANGE if more than n). EOPNOTSUPP off
+              MOSFS. Writes and new files over a limit fail with EDQUOT.
        int mos_capctl(int op, int pid, void* arg);
        int mos_cap_get(int pid, mos_caps* out);
        int mos_cap_set(const mos_caps* in);

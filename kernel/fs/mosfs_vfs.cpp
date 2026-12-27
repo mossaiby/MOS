@@ -86,7 +86,58 @@ struct Volume {
     static constexpr int CHANGED = 128;
     Changed changed[CHANGED];
     uint64_t fsyncs, fsync_kept; // fsync calls; dirty blocks they left in the cache
+    // quotas: the users with a limit, with their usage (counted at mount and kept up to date
+    // by the core's quota hook); blocks and inodes
+    struct Quota { uint32_t uid, blim, ilim, blocks, inodes; };
+    Quota quota[MOSFS_QUOTA_MAX];
+    int nquota;
 };
+
+static Volume::Quota* quota_find(Volume* v, uint32_t uid) {
+    for (int i = 0; i < v->nquota; i++)
+        if (v->quota[i].uid == uid) return &v->quota[i];
+    return nullptr;
+}
+
+static int quota_hook(void* ctx, uint32_t uid, int32_t blocks, int32_t inodes, int mode) {
+    Volume::Quota* q = quota_find((Volume*)ctx, uid);
+    if (!q) return 0;
+    if (mode != MOSFS_Q_FORCE && (blocks > 0 || inodes > 0) && !proc::capable(MOS_CAP_SYS_RESOURCE)) {
+        if (blocks > 0 && q->blim && q->blocks + (uint32_t)blocks > q->blim) return -MOS_EDQUOT;
+        if (inodes > 0 && q->ilim && q->inodes + (uint32_t)inodes > q->ilim) return -MOS_EDQUOT;
+    }
+    if (mode == MOSFS_Q_CHECK) return 0;
+    q->blocks = blocks < 0 && (uint32_t)-blocks > q->blocks ? 0 : q->blocks + blocks;
+    q->inodes = inodes < 0 && (uint32_t)-inodes > q->inodes ? 0 : q->inodes + inodes;
+    return 0;
+}
+
+// usage of one user (uid) or of every user with a quota (uid ~0u)
+struct UsageScan { Volume* v; uint32_t uid, blocks, inodes; };
+static void usage_add(void* ctx, uint32_t uid, uint32_t blocks) {
+    UsageScan* s = (UsageScan*)ctx;
+    if (s->uid == ~0u) {
+        if (Volume::Quota* q = quota_find(s->v, uid)) {
+            q->blocks += blocks;
+            q->inodes++;
+        }
+    } else if (uid == s->uid) {
+        s->blocks += blocks;
+        s->inodes++;
+    }
+}
+
+static int quota_load(Volume* v) {
+    mosfs_quota_entry* e = (mosfs_quota_entry*)mm::kcalloc(MOSFS_QUOTA_MAX, sizeof *e);
+    if (!e) return -MOS_ENOMEM;
+    int n = mosfs_quota_read(&v->fs, e, MOSFS_QUOTA_MAX);
+    v->nquota = 0;
+    for (int i = 0; i < n; i++) v->quota[v->nquota++] = {e[i].uid, e[i].block_limit, e[i].inode_limit, 0, 0};
+    mm::kfree(e);
+    UsageScan s = {v, ~0u, 0, 0};
+    int r = n > 0 ? mosfs_scan_usage(&v->fs, usage_add, &s) : 0;
+    return n < 0 ? n : r;
+}
 
 static void note_change(Volume* v, uint32_t ino) {
     v->changed[ino % Volume::CHANGED] = {ino, v->clock};
@@ -649,6 +700,13 @@ static int sticky_ok(const mosfs_inode& dir, const mosfs_inode& victim) {
     return -MOS_EPERM;
 }
 
+// owner (and quota) of the next inode the core makes
+static void new_owner_ids(Volume* v) {
+    const proc::Cred* c = proc::current_cred();
+    v->fs.new_uid = c->euid;
+    v->fs.new_gid = c->egid;
+}
+
 static void set_new_owner(Volume* v, uint32_t ino, uint32_t mode) {
     const proc::Cred* c = proc::current_cred();
     mosfs_inode in;
@@ -672,6 +730,7 @@ static int m_open(Mount* m, const char* rel, uint32_t flags, uint32_t mode, File
     if (r == -MOS_ENOENT && (flags & MOS_O_CREAT)) {
         mosfs_inode parent;
         if ((r = parent_dir(v, rel, &parent))) return r;
+        new_owner_ids(v);
         r = mosfs_create(&v->fs, rel, MOSFS_TYPE_FILE | 0600, &ino);
         if (r) return r;
         set_new_owner(v, ino, mode & 07777 ? mode : 0666);
@@ -738,6 +797,7 @@ static int m_mkdir(Mount* m, const char* rel, uint32_t mode) {
     if (!r) r = parent_dir(v, rel, &parent);
     if (r) return r;
     uint32_t ino;
+    new_owner_ids(v);
     r = mosfs_create(&v->fs, rel, MOSFS_TYPE_DIR | 0700, &ino);
     if (!r) set_new_owner(v, ino, mode & 07777 ? mode : 0777);
     return r;
@@ -844,6 +904,10 @@ static int m_chown(Mount* m, const char* rel, uint32_t uid, uint32_t gid) {
         if (c->euid != in.uid || (uid != ~0u && uid != in.uid) || (gid != ~0u && !proc::in_group(c, gid)))
             return -MOS_EPERM;
         if (!is_dir(in)) in.mode &= (uint16_t)~(MOS_S_ISUID | MOS_S_ISGID);
+    }
+    if (uid != ~0u && uid != in.uid) { // the file's blocks and inode move to the new owner's quota
+        if ((r = quota_hook(v, uid, (int32_t)in.blocks, 1, MOSFS_Q_ENFORCE))) return r;
+        quota_hook(v, in.uid, -(int32_t)in.blocks, -1, MOSFS_Q_FORCE);
     }
     if (uid != ~0u) in.uid = (uint16_t)uid;
     if (gid != ~0u) in.gid = (uint16_t)gid;
@@ -995,8 +1059,65 @@ static int m_acl_set(Mount* m, const char* rel, const mos_acl_entry* e, int n) {
     return r;
 }
 
+static void quota_out(const Volume::Quota& q, mos_quota* out) {
+    *out = {};
+    out->uid = q.uid;
+    out->space = (uint64_t)q.blocks * (MOSFS_BLOCK_SIZE / 1024);
+    out->space_limit = (uint64_t)q.blim * (MOSFS_BLOCK_SIZE / 1024);
+    out->inodes = q.inodes;
+    out->inode_limit = q.ilim;
+}
+
+static int m_quota(Mount* m, int op, mos_quota* q, int n) {
+    Volume* v = vol(m);
+    sched::MutexGuard g(v->lock);
+    if (op == MOS_QUOTA_LIST) {
+        if (v->nquota > n) return -MOS_ERANGE;
+        for (int i = 0; i < v->nquota; i++) quota_out(v->quota[i], &q[i]);
+        return v->nquota;
+    }
+    if (q->uid > 0xFFFF) return -MOS_EINVAL;
+    Volume::Quota* e = quota_find(v, q->uid);
+    if (op == MOS_QUOTA_GET) {
+        if (e) {
+            quota_out(*e, q);
+        } else {
+            UsageScan s = {v, q->uid, 0, 0};
+            int r = mosfs_scan_usage(&v->fs, usage_add, &s);
+            if (r) return r;
+            quota_out({q->uid, 0, 0, s.blocks, s.inodes}, q);
+        }
+        return 0;
+    }
+    // MOS_QUOTA_SET: limits in whole blocks, rounded up
+    const uint64_t kb = MOSFS_BLOCK_SIZE / 1024;
+    uint64_t blim = (q->space_limit + kb - 1) / kb;
+    if (blim > 0xFFFFFFFFu || q->inode_limit > 0xFFFFFFFFu) return -MOS_EINVAL;
+    bool drop = blim == 0 && q->inode_limit == 0;
+    if (!e && drop) return 0;
+    if (!e && v->nquota >= MOSFS_QUOTA_MAX) return -MOS_ENOSPC;
+    Volume::Quota old = e ? *e : Volume::Quota{q->uid, 0, 0, 0, 0};
+    if (!e) {
+        UsageScan s = {v, q->uid, 0, 0};
+        int r = mosfs_scan_usage(&v->fs, usage_add, &s);
+        if (r) return r;
+        old.blocks = s.blocks;
+        old.inodes = s.inodes;
+        e = &v->quota[v->nquota++];
+    }
+    *e = {q->uid, (uint32_t)blim, (uint32_t)q->inode_limit, old.blocks, old.inodes};
+    if (drop) *e = v->quota[--v->nquota];
+    mosfs_quota_entry* list = (mosfs_quota_entry*)mm::kcalloc(MOSFS_QUOTA_MAX, sizeof *list);
+    if (!list) return -MOS_ENOMEM;
+    for (int i = 0; i < v->nquota; i++) list[i] = {v->quota[i].uid, v->quota[i].blim, v->quota[i].ilim, 0};
+    int r = mosfs_quota_write(&v->fs, list, v->nquota);
+    mm::kfree(list);
+    if (r) quota_load(v); // back to what the volume says
+    return r;
+}
+
 static const FsOps g_ops = {m_open, m_stat, m_mkdir, m_unlink, m_rmdir, m_rename, m_truncate, m_sync,
-                            m_chmod, m_chown, m_access, m_acl_get, m_acl_set};
+                            m_chmod, m_chown, m_access, m_acl_get, m_acl_set, m_quota};
 
 static void report(void*, const char* msg) { kern::kprintf("[mosfs] check: %s\n", msg); }
 
@@ -1046,6 +1167,10 @@ int mosfs_mount_device(const char* prefix, const char* blockdev) {
         int problems = mosfs_check(&v->fs, report, nullptr);
         kern::kprintf("[mosfs] %s: check after unclean shutdown: %d problem(s)\n", blockdev, problems);
     }
+    v->fs.quota = quota_hook;
+    v->fs.qctx = v;
+    if (int qr = quota_load(v)) kern::kprintf("[mosfs] %s: quotas not loaded (%d)\n", blockdev, qr);
+    else if (v->nquota) LOG("mosfs", "%s: quotas for %d user(s)", blockdev, v->nquota);
     mosfs_statfs s;
     mosfs_statfs_get(&v->fs, &s);
     LOG("mosfs", "%s: label '%s', %u/%u blocks free, %u/%u inodes free, %s", blockdev, s.label, s.free_blocks,

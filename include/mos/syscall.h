@@ -147,6 +147,7 @@
 #define SYS_SIGTIMEDWAIT  133  /* (const uint64_t* set, mos_siginfo* out, timeout_ms; -1 forever)
                                   -> signal taken from the pending set; EAGAIN on timeout */
 #define SYS_CAPCTL        134  /* (MOS_CAP_*, pid, arg): capabilities, see mos_caps */
+#define SYS_QUOTACTL      135  /* (MOS_QUOTA_*, path, mos_quota*, n): disk quotas, see mos_quota */
 #define SYS_COUNT         136
 
 /* error codes (returned negated) */
@@ -201,6 +202,7 @@
 #define MOS_EHOSTUNREACH 113
 #define MOS_EALREADY 114
 #define MOS_EINPROGRESS 115
+#define MOS_EDQUOT 122
 
 /* open flags */
 #define MOS_O_RDONLY  0x0
@@ -552,8 +554,9 @@ typedef struct {
 #define MOS_CAP_SYS_PTRACE       19  /* trace any process */
 #define MOS_CAP_SYS_ADMIN        21  /* swap, the display and input, SCM_CREDENTIALS pid */
 #define MOS_CAP_SYS_BOOT         22  /* power off and reboot (members of group wheel also may) */
-#define MOS_CAP_LAST             22
-#define MOS_CAP_ALL  0x6815FFull     /* the capabilities above */
+#define MOS_CAP_SYS_RESOURCE     24  /* go over disk quotas */
+#define MOS_CAP_LAST             24
+#define MOS_CAP_ALL  0x16815FFull    /* the capabilities above */
 #define MOS_CAP_BIT(c) (1ull << (c))
 
 /* SYS_CAPCTL operations
@@ -570,6 +573,29 @@ typedef struct {
 #define MOS_CAP_SET        2
 #define MOS_CAP_BOUND_DROP 3
 #define MOS_CAP_KEEPCAPS   4
+
+/* Disk quotas (SYS_QUOTACTL) on the MOSFS volume holding path: per-user limits on space and
+ * inodes; 0 means no limit. A user over a limit gets EDQUOT when a file or directory would
+ * grow or be made (unless it has MOS_CAP_SYS_RESOURCE). Space is in KiB, counted in whole
+ * blocks (data, index and ACL blocks). EOPNOTSUPP on other file systems.
+ *   MOS_QUOTA_GET  (path, mos_quota* q, 0): q->uid in; usage and limits out (own uid, or
+ *                  MOS_CAP_SYS_ADMIN)
+ *   MOS_QUOTA_SET  (path, const mos_quota* q, 0): set q->uid's limits (MOS_CAP_SYS_ADMIN);
+ *                  both 0 removes the user's quota
+ *   MOS_QUOTA_LIST (path, mos_quota* out, max): every user with a limit (MOS_CAP_SYS_ADMIN);
+ *                  the count, -ERANGE if more than max */
+#define MOS_QUOTA_GET  1
+#define MOS_QUOTA_SET  2
+#define MOS_QUOTA_LIST 3
+#define MOS_QUOTA_MAX  255
+typedef struct {
+    uint32_t uid;
+    uint32_t reserved;
+    uint64_t space;       /* KiB in use */
+    uint64_t space_limit; /* KiB, 0: none */
+    uint64_t inodes;      /* files and directories owned */
+    uint64_t inode_limit; /* 0: none */
+} mos_quota;
 typedef struct {
     uint64_t effective, permitted, inheritable, bounding;
     uint32_t keepcaps;

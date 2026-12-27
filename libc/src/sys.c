@@ -257,6 +257,7 @@ int mos_display_flush(const mos_rect* rects, int n) { return (int)R(mos_syscall2
 int mos_display_cursor(int op, long a, long b, long c) { return (int)R(mos_syscall4(SYS_DISPLAY_CURSOR, op, a, b, c)); }
 int mos_acl_get(const char* path, mos_acl_entry* out, int max) { return (int)R(mos_syscall3(SYS_ACL_GET, path, out, max)); }
 int mos_acl_set(const char* path, const mos_acl_entry* e, int n) { return (int)R(mos_syscall3(SYS_ACL_SET, path, e, n)); }
+int mos_quotactl(int op, const char* path, mos_quota* q, int n) { return (int)R(mos_syscall4(SYS_QUOTACTL, op, path, q, n)); }
 int mos_input_attach(int port) { return (int)R(mos_syscall1(SYS_INPUT_ATTACH, port)); }
 int mos_proc_watch(int port) { return (int)R(mos_syscall1(SYS_PROC_WATCH, port)); }
 int mos_set_affinity(int tid, unsigned long mask) { return (int)R(mos_syscall2(SYS_SET_AFFINITY, tid, mask)); }
@@ -310,7 +311,8 @@ int mos_cap_bound_drop(uint64_t mask) { return mos_capctl(MOS_CAP_BOUND_DROP, 0,
 int mos_cap_keep(int on) { return mos_capctl(MOS_CAP_KEEPCAPS, 0, (void*)(uintptr_t)on); }
 static const char* const cap_names[MOS_CAP_LAST + 1] = {
     "chown", "dac_override", "dac_read_search", "fowner", "fsetid", "kill", "setgid", "setuid", "setpcap",
-    0, "net_bind_service", 0, "net_admin", 0, 0, 0, 0, 0, 0, "sys_ptrace", 0, "sys_admin", "sys_boot"};
+    0, "net_bind_service", 0, "net_admin", 0, 0, 0, 0, 0, 0, "sys_ptrace", 0, "sys_admin", "sys_boot", 0,
+    "sys_resource"};
 const char* mos_cap_name(int cap) { return cap >= 0 && cap <= MOS_CAP_LAST ? cap_names[cap] : 0; }
 int mos_cap_from_name(const char* name) {
     if (!strncasecmp(name, "cap_", 4)) name += 4;

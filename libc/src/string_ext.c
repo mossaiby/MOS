@@ -127,6 +127,7 @@ char* strerror(int e) {
     case EHOSTUNREACH: return "Host unreachable";
     case EALREADY: return "Operation already in progress";
     case EINPROGRESS: return "Operation in progress";
+    case EDQUOT: return "Disk quota exceeded";
     }
     return "Unknown error";
 }

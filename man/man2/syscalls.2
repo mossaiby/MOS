@@ -96,6 +96,10 @@ SYSTEM CALLS
                         BOUND_DROP (0, mask), KEEPCAPS (0, 0 or 1);
                         see caps(8). "root" below means the
                         capability named there
+      135  QUOTACTL     (MOS_QUOTA_*, path, mos_quota*, n): GET (own
+                        uid, or sys_admin), SET (sys_admin), LIST
+                        (sys_admin; n entries at most) on a MOSFS
+                        volume; see quota(8)
        98  SETPGID      (pid or 0, pgid or 0)
        99  GETPGID      (pid or 0) -> pgid
       100  SETSID       () -> new session id

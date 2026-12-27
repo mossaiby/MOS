@@ -1200,7 +1200,7 @@ static void test_capabilities(void) {
         if (n > 0) buf[n] = 0;
         close(fd);
     }
-    CHECK("caps_proc_status", strstr(buf, "CapEff:\t00000000006815ff") && strstr(buf, "CapInh:\t0000000000000000"));
+    CHECK("caps_proc_status", strstr(buf, "CapEff:\t00000000016815ff") && strstr(buf, "CapInh:\t0000000000000000"));
     fd = open("/tmp/pt-cap", O_WRONLY | O_CREAT | O_TRUNC, 0600);
     write(fd, "x", 1);
     close(fd);
@@ -1237,6 +1237,109 @@ static void test_capabilities(void) {
         CHECK("caps_tool_drop", st == 0 && strstr(out, "effective   dac_override,") && !strstr(out, "chown") &&
                                     !strstr(out, ",kill"));
     }
+}
+
+/* Disk quotas: run as uid 1000 (no capabilities) against limits a little above its usage. */
+static int quota_get(uint32_t uid, mos_quota* q) {
+    memset(q, 0, sizeof *q);
+    q->uid = uid;
+    return mos_quotactl(MOS_QUOTA_GET, "/tmp", q, 0);
+}
+
+static int quota_set(uint32_t uid, uint64_t kib, uint64_t files) {
+    mos_quota q = {0};
+    q.uid = uid;
+    q.space_limit = kib;
+    q.inode_limit = files;
+    return mos_quotactl(MOS_QUOTA_SET, "/tmp", &q, 0);
+}
+
+static int quota_child(void) {
+    gid_t none[1];
+    if (setgroups(0, none) || setgid(100) || setuid(1000)) return 1;
+    static char blk[4096];
+    memset(blk, 'q', sizeof blk);
+    int r = 0, fd = open("/tmp/pt-q/a", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    for (int k = 0; k < 4 && fd >= 0; k++)
+        if (write(fd, blk, sizeof blk) != (ssize_t)sizeof blk) r |= 2;
+    if (fd < 0) r |= 2;
+    else close(fd);
+    /* more than the space left: stops with EDQUOT */
+    fd = open("/tmp/pt-q/b", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    long total = 0;
+    int err = 0;
+    for (int k = 0; k < 32 && fd >= 0; k++) {
+        ssize_t w = write(fd, blk, sizeof blk);
+        if (w < 0) { err = errno; break; }
+        total += w;
+        if (w < (ssize_t)sizeof blk) { err = write(fd, blk, sizeof blk) < 0 ? errno : 0; break; }
+    }
+    if (fd < 0 || err != EDQUOT || total >= 32 * 4096) r |= 4;
+    if (fd >= 0) close(fd);
+    /* inodes: two more files fit, the third does not */
+    int c = open("/tmp/pt-q/c", O_WRONLY | O_CREAT, 0644), d = open("/tmp/pt-q/d", O_WRONLY | O_CREAT, 0644);
+    if (c < 0 || d < 0) r |= 8;
+    if (c >= 0) close(c);
+    if (d >= 0) close(d);
+    errno = 0;
+    if (open("/tmp/pt-q/e", O_WRONLY | O_CREAT, 0644) >= 0 || errno != EDQUOT) r |= 8;
+    errno = 0;
+    if (mkdir("/tmp/pt-q/f", 0755) == 0 || errno != EDQUOT) r |= 8;
+    /* its own usage may be read, others' not; no limits may be set */
+    mos_quota q;
+    if (quota_get(1000, &q) || !q.space_limit || q.space > q.space_limit) r |= 16;
+    if (quota_get(0, &q) == 0 || errno != EPERM || quota_set(1000, 0, 0) == 0 || errno != EPERM) r |= 16;
+    return r;
+}
+
+static void test_quotas(void) {
+    if (geteuid() != 0) return;
+    mos_quota base, q;
+    system("rm -rf /tmp/pt-q");
+    int ok = mkdir("/tmp/pt-q", 0755) == 0 && chown("/tmp/pt-q", 1000, 100) == 0;
+    ok = ok && quota_get(1000, &base) == 0;
+    CHECK("quota_get", ok && base.space_limit == 0 && base.inode_limit == 0 && base.inodes > 0);
+    /* 10 blocks and 4 inodes above the current usage */
+    ok = ok && quota_set(1000, base.space + 40, base.inodes + 4) == 0 && quota_get(1000, &q) == 0;
+    CHECK("quota_set", ok && q.space_limit == base.space + 40 && q.inode_limit == base.inodes + 4);
+    static mos_quota list[MOS_QUOTA_MAX];
+    int n = mos_quotactl(MOS_QUOTA_LIST, "/tmp", list, MOS_QUOTA_MAX), found = 0;
+    for (int k = 0; k < n; k++) found |= list[k].uid == 1000;
+    CHECK("quota_list", n >= 1 && found);
+    pid_t pid = fork();
+    if (pid == 0) _exit(quota_child());
+    int st = 0;
+    waitpid(pid, &st, 0);
+    int code = WIFEXITED(st) ? WEXITSTATUS(st) : 255;
+    if (code) printf("  quota child: %d\n", code);
+    CHECK("quota_space_edquot", !(code & (1 | 2 | 4)));
+    CHECK("quota_inode_edquot", !(code & (1 | 8)));
+    CHECK("quota_permissions", !(code & (1 | 16)));
+    /* root is not limited: a file given to the user goes over its limit */
+    int fd = open("/tmp/pt-q/root", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    static char blk[4096];
+    ok = fd >= 0;
+    for (int k = 0; k < 16 && ok; k++) ok = write(fd, blk, sizeof blk) == (ssize_t)sizeof blk;
+    if (fd >= 0) close(fd);
+    mos_quota before;
+    ok = ok && quota_get(1000, &before) == 0 && chown("/tmp/pt-q/root", 1000, 100) == 0 && quota_get(1000, &q) == 0;
+    CHECK("quota_chown_moves", ok && q.space >= before.space + 64 && q.space <= before.space + 68 &&
+                                   q.inodes == before.inodes + 1);
+    CHECK("quota_root_exempt", ok && q.space > q.space_limit);
+    /* removing the files gives the space and inodes back */
+    system("rm -rf /tmp/pt-q/*");
+    ok = quota_get(1000, &q) == 0;
+    CHECK("quota_freed", ok && q.space <= base.space + 4 && q.inodes == base.inodes); /* the directory keeps its block */
+    char out[512] = {0};
+    char* qa[] = {"/bin/quota", "-u", "user", "/tmp", 0};
+    run_capture(qa, out, sizeof out, 0);
+    CHECK("quota_tool", strstr(out, "user ") && strstr(out, "files"));
+    ok = quota_set(1000, 0, 0) == 0 && quota_get(1000, &q) == 0;
+    CHECK("quota_remove", ok && q.space_limit == 0 && q.inode_limit == 0);
+    errno = 0;
+    CHECK("quota_not_mosfs", quota_get(0, &q) == 0 && mos_quotactl(MOS_QUOTA_GET, "/proc", &q, 0) < 0 &&
+                                 errno == EOPNOTSUPP);
+    system("rm -rf /tmp/pt-q");
 }
 
 static void test_permissions(void) {
@@ -3447,6 +3550,7 @@ int main(int argc, char** argv) {
     test_ipc();
     test_permissions();
     test_capabilities();
+    test_quotas();
     test_procfs();
     test_mmap_file();
     test_mmap_coherent();

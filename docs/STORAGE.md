@@ -60,6 +60,17 @@ owner, mask and other permissions stay in the mode bits (the group bits are the
 mask while named entries exist), so `chmod` changes the mask as on POSIX systems.
 The block is freed with the inode, and `mosfs_check` validates it.
 
+**Quotas**: the superblock's `quota_block` (0: none) names one block with magic
+`QOT1`, a count and up to 255 entries {uid, block limit, inode limit}, written
+with the journal. Usage is not stored: the kernel counts each limited user's
+inodes and blocks from the inode table at mount and then follows every
+allocation and free through the core's quota hook (`mosfs.quota`), which may
+refuse a data block, an index block before a write or a new inode with
+`EDQUOT`. Blocks needed to finish a change already under way (extent node
+splits) are charged without asking, so a tree is never left half split. Host
+tools set no hook, so they are never limited. `mosfs_check` marks the block in
+use and validates it.
+
 **Consistency**: `mosfs_check` verifies the layout and the journal header,
 recomputes the block and inode bitmaps from all reachable inodes (detecting
 doubly used blocks, out-of-range pointers, wrong block counts, directory
