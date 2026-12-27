@@ -15,7 +15,8 @@ and the upstream configure/Makefile (MOS builds tcc with mos.mk).
 
 Changes for MOS (search for TARGETOS_MOS and __MOS__):
   config.h         written by hand: version, MOS paths (/usr/include, /usr/lib, /usr/lib/tcc)
-  tcc.h            TARGETOS_MOS: chosen automatically when tcc is built on MOS; no -run,
+  tcc.h            TARGETOS_MOS: chosen automatically when tcc is built on MOS; -run links
+                   a temporary executable and runs it as a child (tcc.c, libtcc.c),
                    no bounds checking or backtraces
   tccpp.c          predefines __MOS__, __unix__ (not __linux__)
   libtcc.c         static linking by default; triplet <arch>-mos

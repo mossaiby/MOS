@@ -356,7 +356,69 @@ int spawn_image(const char* name, const uint8_t* elf, size_t len, const SpawnArg
     return pid;
 }
 
-int spawn_path(const char* path, const SpawnArgs& args) {
+// "#!interpreter [argument]" on the first line of an executable file (at most 255 bytes): the
+// program run is the interpreter, its arguments the optional one (the rest of the line, blanks
+// around it removed), the script's path and the script's own arguments after argv[0]. Returns
+// the new argv (one kmalloc'd block, interpreter first) or null: *err is 0 when the file is
+// not a script.
+static char** script_argv(const char* path, const uint8_t* data, size_t len, const char* const* argv,
+                          int* err) {
+    *err = 0;
+    if (len < 2 || data[0] != '#' || data[1] != '!') return nullptr;
+    size_t e = 2;
+    while (e < len && data[e] != '\n' && e < 256) e++;
+    if (e >= 256) {
+        *err = -MOS_ENOEXEC;
+        return nullptr;
+    }
+    char line[256];
+    memcpy(line, data + 2, e - 2);
+    line[e - 2] = 0;
+    for (size_t n = e - 2; n && (line[n - 1] == ' ' || line[n - 1] == '\t' || line[n - 1] == '\r'); n--)
+        line[n - 1] = 0;
+    char* s = line;
+    while (*s == ' ' || *s == '\t') s++;
+    char* ip = s;
+    while (*s && *s != ' ' && *s != '\t') s++;
+    if (s == ip) {
+        *err = -MOS_ENOEXEC;
+        return nullptr;
+    }
+    char* arg = nullptr;
+    if (*s) {
+        *s++ = 0;
+        while (*s == ' ' || *s == '\t') s++;
+        if (*s) arg = s;
+    }
+    int n = 0;
+    if (argv)
+        while (argv[n]) n++;
+    int cnt = 2 + (arg ? 1 : 0) + (n > 1 ? n - 1 : 0);
+    size_t strs = strlen(ip) + 1 + (arg ? strlen(arg) + 1 : 0) + strlen(path) + 1;
+    char** v = (char**)mm::kmalloc((cnt + 1) * sizeof(char*) + strs);
+    if (!v) {
+        *err = -MOS_ENOMEM;
+        return nullptr;
+    }
+    char* buf = (char*)(v + cnt + 1);
+    int k = 0;
+    auto put = [&](const char* x) {
+        size_t l = strlen(x) + 1;
+        memcpy(buf, x, l);
+        v[k++] = buf;
+        buf += l;
+    };
+    put(ip);
+    if (arg) put(arg);
+    put(path);
+    for (int i = 1; i < n; i++) v[k++] = (char*)argv[i];
+    v[k] = nullptr;
+    return v;
+}
+
+static const int SCRIPT_DEPTH = 4; // an interpreter may itself be a script, this deep
+
+static int spawn_path_depth(const char* path, const SpawnArgs& args, int depth) {
     uint8_t* data = nullptr;
     size_t len = 0;
     mos_stat st;
@@ -364,12 +426,27 @@ int spawn_path(const char* path, const SpawnArgs& args) {
     SpawnArgs a2 = args;
     a2.image = &st;
     if (r < 0) return r;
+    int err;
+    if (char** sv = script_argv(path, data, len, args.argv, &err)) {
+        mm::kfree(data);
+        // the interpreter runs with its own owner and mode: a setuid script gains nothing
+        SpawnArgs a3 = args;
+        a3.argv = sv;
+        r = depth < SCRIPT_DEPTH ? spawn_path_depth(sv[0], a3, depth + 1) : -MOS_ENOEXEC;
+        mm::kfree(sv);
+        return r;
+    } else if (err) {
+        mm::kfree(data);
+        return err;
+    }
     const char* base = strrchr(path, '/');
     base = base ? base + 1 : path;
     r = spawn_image(base, data, len, a2);
     mm::kfree(data);
     return r;
 }
+
+int spawn_path(const char* path, const SpawnArgs& args) { return spawn_path_depth(path, args, 0); }
 
 void on_thread_exit(sched::Thread* t) {
     Process* p = t->process;
@@ -586,13 +663,31 @@ static int become_single_threaded() {
     return killed ? -MOS_EINTR : 0;
 }
 
+static int exec_depth(const char* path, const char* const* argv, const char* const* envp,
+                      arch::InterruptFrame* frame, int depth);
+
 int exec(const char* path, const char* const* argv, const char* const* envp, arch::InterruptFrame* frame) {
+    return exec_depth(path, argv, envp, frame, 0);
+}
+
+static int exec_depth(const char* path, const char* const* argv, const char* const* envp,
+                      arch::InterruptFrame* frame, int depth) {
     Process* p = current();
     uint8_t* data = nullptr;
     size_t len = 0;
     mos_stat st;
     int r = fs::read_exec_file(path, &data, &len, &st);
     if (r < 0) return r;
+    int err;
+    if (char** sv = script_argv(path, data, len, argv, &err)) { // #!: exec the interpreter
+        mm::kfree(data);
+        r = depth < SCRIPT_DEPTH ? exec_depth(sv[0], sv, envp, frame, depth + 1) : -MOS_ENOEXEC;
+        mm::kfree(sv); // still here: the exec failed, or it succeeded and copied sv first
+        return r;
+    } else if (err) {
+        mm::kfree(data);
+        return err;
+    }
     mm::AddressSpace* as = mm::create_address_space();
     if (!as) {
         mm::kfree(data);

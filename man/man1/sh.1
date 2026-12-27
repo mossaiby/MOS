@@ -3,15 +3,18 @@ NAME
 
 SYNOPSIS
        sh
-       sh -c COMMAND-LINE
-       sh FILE
+       sh -c COMMAND-LINE [NAME [ARGUMENT...]]
+       sh FILE [ARGUMENT...]
 
 DESCRIPTION
        sh reads command lines and runs them. Without arguments it is
        interactive: it shows a prompt (user@mos:DIR$, or # for root),
        edits the line and keeps a history. With -c it runs one command
        line; with FILE it runs a script, one command line per line (lines
-       starting with # are comments).
+       starting with # are comments). A script whose first line is
+       #!/bin/sh and that has execute permission runs by name. The
+       ARGUMENTs are the positional parameters $1, $2, ...; $0 is FILE
+       (with -c: NAME, else sh).
 
        A program name without a slash is looked up in the directories of
        $PATH (default /bin).
@@ -34,7 +37,9 @@ SYNTAX
 
        'single quotes' keep everything literal; "double quotes" keep
        spaces but expand variables. $NAME expands an environment variable,
-       $? the exit status of the last command, and a leading ~ the home
+       $? the exit status of the last command, $0 to $9 and ${10} ... the
+       positional parameters, $# their number, $@ and $* all of them (a
+       word each; "$@" too, "$*" is one word), and a leading ~ the home
        directory. There are no subshells or grouping, no
        backquotes, no $((arithmetic)) and no NAME=VALUE prefix: use export.
 
@@ -74,6 +79,7 @@ BUILTINS
        export NAME=VALUE  set an environment variable
        unset NAME         remove it
        set, env           list the environment
+       shift [N]          drop the first N positional parameters (1)
        source FILE, . FILE
                           run a script in this shell
        run PROG [ARGS]    start a program detached in the background

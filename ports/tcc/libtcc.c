@@ -2048,6 +2048,12 @@ PUB_FUNC int tcc_parse_args(TCCState *s, int *pargc, char ***pargv)
             run = optarg;
             x = TCC_OUTPUT_MEMORY;
             goto set_output_type;
+#elif defined TARGETOS_MOS && defined __MOS__
+            /* MOS: an executable in $TMPDIR (or /tmp), run as a child and removed */
+            run = optarg;
+            s->run_file = 1;
+            x = TCC_OUTPUT_EXE;
+            goto set_output_type;
 #else
             return tcc_error_noabort("-run is not available in a cross compiler");
 #endif

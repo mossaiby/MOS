@@ -63,6 +63,7 @@ documented limitations; **planned** = not implemented.
 | 53 Desktop 4 | Thread-safe libmosgui: one receiving thread at a time files events and replies for the others, `mgui_post_event` (`MOS_EV_USER`) wakes the event loop, shared glyph cache under a lock | done on every platform |
 | 54 Tools 4 | `make` job server: `-j N` puts N - 1 tokens in a pipe passed to recipes through `MAKEFLAGS` (`--jobserver-auth=R,W`, with `-k -s -i -n -B`), so recursive makes share the limit; the goals named on the command line are made at the same time under `-j`; a sub-make with its own `-j` leaves it; `MOS_SPAWN_INHERIT` passes a process's descriptors that are not close-on-exec to the child, and `sh` uses it (its own pipes and redirections are close-on-exec) | done on every platform |
 | 55 Tools 5 | `db` reads DWARF line tables (`.debug_line` versions 2 to 5, with `.debug_str` and `.debug_line_str`) when a program has no stabs: breakpoints by file:line, stops, `step`/`next`, `list` and backtraces show source lines in gcc-built programs such as the system's own | done on every platform |
+| 56 Tools 6 | `tcc -run`: the program is linked to a temporary file in `$TMPDIR` (or `/tmp`), run as a child with the arguments after the source file and removed, and its exit status is tcc's; `#!` scripts: `exec` and `mos_spawn` run the interpreter named on a file's first line (one optional argument, interpreters that are scripts up to 4 deep, the script's setuid bits ignored), so `#!/bin/tcc -run` C scripts and `#!/bin/sh` scripts run by name; `sh` gains positional parameters (`$0`... `${10}`, `$#`, `$*`, `$@` and `"$@"` a word per argument, `sh -c CMD NAME ARGS`) and `shift` | done on every platform |
 
 ## Definition-of-success checklist
 
@@ -98,7 +99,7 @@ documented limitations; **planned** = not implemented.
 - USB: UHCI, EHCI and xHCI (several controllers) with hubs and hot-plug; HID and mass storage (bulk-only, xHCI only); no isochronous transfers.
 - Network: no TCP segmentation offload; checksum offload and jumbo frames on the e1000e only.
 - Memory: the page cache holds only pages of `MAP_SHARED` mappings (`read` and `write` go through the file systems' block caches); swap and the OOM killer act on page faults and on the system calls that can run again (others, such as `write` to a pipe, get `ENOMEM`).
-- Native tools: tcc, `make`, `ar`, `edit` and `db` (no C++ compiler on MOS); no `-run`; `db` has
+- Native tools: tcc, `make`, `ar`, `edit` and `db` (no C++ compiler on MOS); `tcc -run` runs a temporary executable as a child (not in tcc's process); `db` has
   four hardware watchpoints of up to 8 bytes (no software watchpoints for larger objects) and reads variable types only from tcc's stabs (DWARF gives it lines, not types);
   `make` has no GPATH and reads only short-name archives (members of up to 15 characters); man pages are plain text (no
   roff); the console (shared by the screen and the serial line) does not report its size

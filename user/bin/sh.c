@@ -2,8 +2,8 @@
  * (* ? [...]), pipes (|), redirection (< > >>), command lists (; && ||), builtins and scripts. Interactive shells run
  * every pipeline as a job in its own process group: & ^Z jobs fg bg wait kill %N.
  *   sh              interactive
- *   sh -c "cmd"     run one command line
- *   sh FILE         run a script */
+ *   sh -c "cmd" [NAME ARGS...]   run one command line ($0 NAME, $1... ARGS)
+ *   sh FILE [ARGS...]            run a script ($0 FILE, $1... ARGS; also through a #!/bin/sh line) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,6 +24,9 @@
 #define HIST 32
 
 static int g_status;
+static char** g_args; /* positional parameters: g_args[0] is $0, then $1 ... */
+static int g_nargs = 1;
+static char* g_arg0[] = {(char*)"sh", 0};
 static int g_interactive;
 static int g_eof_typed; /* ^D, as opposed to a terminal that went away */
 static char* g_hist[HIST];
@@ -153,19 +156,40 @@ static void store_glob(char c) {
     pat_char(c);
 }
 
+static void store_str(const char* v) {
+    while (v && *v) store_char(*v++);
+}
+
 static void expand_var(const char** p) {
     const char* s = *p + 1;
     char name[64];
     int n = 0;
-    if (*s == '?') {
+    if (*s == '?' || *s == '#') {
         char tmp[16];
-        snprintf(tmp, sizeof tmp, "%d", g_status);
-        for (char* t = tmp; *t; t++) store_char(*t);
+        snprintf(tmp, sizeof tmp, "%d", *s == '?' ? g_status : g_nargs - 1);
+        store_str(tmp);
+        *p = s + 1;
+        return;
+    }
+    if (*s == '*' || *s == '@') { /* the arguments joined by spaces (unquoted $@ and "$@": parse()) */
+        for (int i = 1; i < g_nargs; i++) {
+            if (i > 1) store_char(' ');
+            store_str(g_args[i]);
+        }
         *p = s + 1;
         return;
     }
     int brace = *s == '{';
     if (brace) s++;
+    if (isdigit((unsigned char)*s)) { /* $0 ... $9, ${10} ... */
+        int k = 0;
+        if (brace) while (isdigit((unsigned char)*s)) k = k * 10 + (*s++ - '0');
+        else k = *s++ - '0';
+        if (brace && *s == '}') s++;
+        if (k < g_nargs) store_str(g_args[k]);
+        *p = s;
+        return;
+    }
     while ((isalnum((unsigned char)*s) || *s == '_') && n < 63) name[n++] = *s++;
     name[n] = 0;
     if (brace && *s == '}') s++;
@@ -302,6 +326,16 @@ static int parse(const char** line, pipeline_t* pl) {
                         }
                         p = e + 1;
                     }
+                    else if (*p == '$' && p[1] == '@') { /* "$@": each argument a word of its own */
+                        for (int i = 1; i < g_nargs; i++) {
+                            if (i > 1) { END_WORD(); BEGIN_WORD(); have = 1; }
+                            store_str(g_args[i]);
+                        }
+                        if (g_nargs == 1 && p[-1] == '"' && p[2] == '"' && word == store_begin()
+                            && (!p[3] || p[3] == ' ' || p[3] == '\t' || p[3] == ';' || p[3] == '|' || p[3] == '&'))
+                            have = 0; /* "$@" alone without arguments: no word */
+                        p += 2;
+                    }
                     else if (*p == '$') expand_var(&p);
                     else store_char(*p++);
                 }
@@ -326,6 +360,13 @@ static int parse(const char** line, pipeline_t* pl) {
                     free(out);
                 }
                 p = e + 1;
+            } else if (*p == '$' && (p[1] == '@' || p[1] == '*')) { /* a word per argument */
+                for (int i = 1; i < g_nargs; i++) {
+                    if (i > 1) { END_WORD(); BEGIN_WORD(); }
+                    store_str(g_args[i]);
+                    have = 1;
+                }
+                p += 2;
             } else if (*p == '$') {
                 size_t pos = g_store_pos;
                 expand_var(&p); /* unquoted and empty: no word */
@@ -734,6 +775,15 @@ static int builtin(cmd_t* c) {
     }
     if (!strcmp(n, "help")) { help(); return 1; }
     if (!strcmp(n, "clear")) { out("\033[2J\033[H"); return 1; }
+    if (!strcmp(n, "shift")) { /* shift [N]: drop $1 ... $N */
+        int k = c->argc > 1 ? atoi(c->argv[1]) : 1;
+        if (k < 0 || k > g_nargs - 1) { fputs("sh: shift: count out of range\n", stderr); g_status = 1; return 1; }
+        g_args[k] = g_args[0];
+        g_args += k;
+        g_nargs -= k;
+        g_status = 0;
+        return 1;
+    }
     if (!strcmp(n, "source") || !strcmp(n, ".")) {
         g_status = c->argc > 1 ? run_script(c->argv[1]) : 1;
         return 1;
@@ -876,8 +926,15 @@ static int run_script(const char* path) {
 
 int main(int argc, char** argv) {
     if (!getenv("PATH")) setenv("PATH", "/bin", 1);
-    if (argc > 2 && !strcmp(argv[1], "-c")) return run_line(argv[2]);
-    if (argc > 1) return run_script(argv[1]);
+    g_args = g_arg0;
+    if (argc > 2 && !strcmp(argv[1], "-c")) {
+        if (argc > 3) g_args = argv + 3, g_nargs = argc - 3;
+        return run_line(argv[2]);
+    }
+    if (argc > 1) {
+        g_args = argv + 1, g_nargs = argc - 1;
+        return run_script(argv[1]);
+    }
     g_interactive = isatty(0);
     if (g_interactive) job_control_init();
     char line[MAX_LINE];

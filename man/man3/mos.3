@@ -30,9 +30,10 @@ DESCRIPTION
        pid_t mos_spawn_group(path, argv, envp, stdio_fds, flags,
                              pid_t pgid);
               Start the program path in a new process (fork(3) and
-              exec also exist). stdio_fds is {in, out, err}: the
-              caller's descriptors to give the child as 0, 1 and 2, or
-              NULL to pass the caller's own. Flags:
+              exec also exist); path may be a #! script, as for
+              exec. stdio_fds is {in, out, err}: the caller's
+              descriptors to give the child as 0, 1 and 2, or NULL
+              to pass the caller's own. Flags:
                 MOS_SPAWN_DETACH      not a child of the caller (no
                                       wait needed)
                 MOS_SPAWN_PGROUP      put the child in process group
