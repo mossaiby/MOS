@@ -4,7 +4,10 @@
  *   db [-q] -p PID [PROGRAM]      attach to a running process
  *
  * Symbols come from the ELF symbol table; file and line information and local
- * variables come from the stabs that "tcc -g" writes. Commands are read from
+ * variables come from the stabs that "tcc -g" writes. A program without stabs (one gcc
+ * built with -g) gets its file and line information from the DWARF line table
+ * (.debug_line, versions 2 to 5), and its functions from the symbol table; it has no
+ * local variables. Commands are read from
  * standard input, one per line, so a script can be piped in. Type "help".
  */
 #include <ctype.h>
@@ -214,6 +217,267 @@ static void load_stabs(const unsigned char* img, size_t len, const Shdr* stab, c
     qsort(g_lines, (size_t)g_nlines, sizeof *g_lines, cmp_line);
 }
 
+/* ---- DWARF line tables (gcc -g) ------------------------------------------ */
+
+typedef struct { const unsigned char *p, *end; int bad; } Rd;
+
+static uint64_t rd_n(Rd* r, int n) {
+    if (r->end - r->p < n) { r->bad = 1; r->p = r->end; return 0; }
+    uint64_t v = 0;
+    for (int i = 0; i < n; i++) v |= (uint64_t)r->p[i] << (8 * i);
+    r->p += n;
+    return v;
+}
+
+static uint64_t rd_uleb(Rd* r) {
+    uint64_t v = 0;
+    for (int sh = 0; r->p < r->end; sh += 7) {
+        unsigned char b = *r->p++;
+        if (sh < 64) v |= (uint64_t)(b & 0x7f) << sh;
+        if (!(b & 0x80)) return v;
+    }
+    r->bad = 1;
+    return v;
+}
+
+static int64_t rd_sleb(Rd* r) {
+    int64_t v = 0;
+    int sh = 0;
+    unsigned char b = 0x80;
+    while (r->p < r->end && (b & 0x80)) {
+        b = *r->p++;
+        if (sh < 64) v |= (int64_t)(b & 0x7f) << sh;
+        sh += 7;
+    }
+    if (b & 0x80) r->bad = 1;
+    else if (sh < 64 && (b & 0x40)) v |= -((int64_t)1 << sh);
+    return v;
+}
+
+static const char* rd_str(Rd* r) {
+    const char* s = (const char*)r->p;
+    while (r->p < r->end && *r->p) r->p++;
+    if (r->p >= r->end) { r->bad = 1; return ""; }
+    r->p++;
+    return s;
+}
+
+typedef struct { const unsigned char* p; size_t n; } Sect;
+
+static const char* sect_str(const Sect* s, uint64_t off) {
+    if (!s->p || off >= s->n || !memchr(s->p + off, 0, s->n - off)) return "";
+    return (const char*)s->p + off;
+}
+
+/* one attribute of a v5 directory or file entry: a string, a number, or skipped */
+static void rd_form(Rd* r, uint64_t form, int off64, const Sect* str, const Sect* lstr,
+                    const char** s, uint64_t* v) {
+    *s = NULL;
+    *v = 0;
+    switch (form) {
+    case 0x08: *s = rd_str(r); break;                                  /* string */
+    case 0x0e: *s = sect_str(str, rd_n(r, off64 ? 8 : 4)); break;      /* strp */
+    case 0x1f: *s = sect_str(lstr, rd_n(r, off64 ? 8 : 4)); break;     /* line_strp */
+    case 0x0b: *v = rd_n(r, 1); break;                                 /* data1 */
+    case 0x05: *v = rd_n(r, 2); break;                                 /* data2 */
+    case 0x06: *v = rd_n(r, 4); break;                                 /* data4 */
+    case 0x07: *v = rd_n(r, 8); break;                                 /* data8 */
+    case 0x1e: rd_n(r, 8); rd_n(r, 8); break;                          /* data16 (MD5) */
+    case 0x0f: *v = rd_uleb(r); break;                                 /* udata */
+    case 0x09: { uint64_t n = rd_uleb(r);                              /* block */
+        if ((uint64_t)(r->end - r->p) < n) r->bad = 1; else r->p += n; break; }
+    default: r->bad = 1;
+    }
+}
+
+typedef struct { uint64_t addr; int line, file; } Row;
+
+static Row* g_rows;
+static int g_nrows, g_rowcap;
+
+static void add_row(uint64_t addr, int line, int file) {
+    if (file < 0 || line <= 0) return;
+    if (g_nrows && g_rows[g_nrows - 1].addr == addr) { /* the last row at an address wins */
+        g_rows[g_nrows - 1] = (Row){ addr, line, file };
+        return;
+    }
+    g_rows = grow(g_rows, g_nrows, &g_rowcap, sizeof *g_rows);
+    g_rows[g_nrows++] = (Row){ addr, line, file };
+}
+
+/* a file's name: dir is a directory name or NULL */
+static int dwarf_file(const char* dir, const char* name) {
+    char d[400];
+    if (!name || !name[0]) return -1;
+    if (!dir || !dir[0] || name[0] == '/') return add_file(NULL, name);
+    snprintf(d, sizeof d, "%s/", dir);
+    return add_file(d, name);
+}
+
+/* every unit of .debug_line: its rows (address, file, line) go to g_rows */
+static void load_dwarf_lines(const Sect* line, const Sect* str, const Sect* lstr) {
+    Rd all = { line->p, line->p + line->n, 0 };
+    while (all.p < all.end && !all.bad) {
+        uint64_t ulen = rd_n(&all, 4);
+        int off64 = 0;
+        if (ulen == 0xffffffffull) { ulen = rd_n(&all, 8); off64 = 1; }
+        if (all.bad || ulen > (uint64_t)(all.end - all.p)) return;
+        Rd r = { all.p, all.p + ulen, 0 };
+        all.p += ulen;
+        int ver = (int)rd_n(&r, 2);
+        if (ver < 2 || ver > 5) continue;
+        int asize = 8;
+        if (ver >= 5) { asize = (int)rd_n(&r, 1); rd_n(&r, 1); }
+        uint64_t hlen = rd_n(&r, off64 ? 8 : 4);
+        if (hlen > (uint64_t)(r.end - r.p)) continue;
+        const unsigned char* prog = r.p + hlen;
+        int min_inst = (int)rd_n(&r, 1);
+        if (ver >= 4) rd_n(&r, 1); /* maximum operations per instruction: 1 on these machines */
+        int def_stmt = (int)rd_n(&r, 1);
+        int line_base = (int)(signed char)rd_n(&r, 1);
+        int line_range = (int)rd_n(&r, 1);
+        int op_base = (int)rd_n(&r, 1);
+        unsigned char oplen[256] = {0};
+        for (int i = 1; i < op_base; i++) oplen[i] = (unsigned char)rd_n(&r, 1);
+        if (r.bad || !line_range) continue;
+        /* directories and files: our numbers in g_files */
+        const char* dirs[256];
+        int ndirs = 0;
+        int files[512];
+        int nfiles = 0;
+        if (ver < 5) {
+            dirs[ndirs++] = NULL; /* 0: the compilation directory (relative names stay so) */
+            files[nfiles++] = -1; /* files count from 1 */
+            for (;;) {
+                const char* d = rd_str(&r);
+                if (r.bad || !d[0]) break;
+                if (ndirs < 256) dirs[ndirs++] = d;
+            }
+            for (;;) {
+                const char* f = rd_str(&r);
+                if (r.bad || !f[0]) break;
+                uint64_t di = rd_uleb(&r);
+                rd_uleb(&r);
+                rd_uleb(&r);
+                if (nfiles < 512) files[nfiles++] = dwarf_file(di < (uint64_t)ndirs ? dirs[di] : NULL, f);
+            }
+        } else {
+            for (int pass = 0; pass < 2 && !r.bad; pass++) { /* directories, then files */
+                int nfmt = (int)rd_n(&r, 1);
+                uint64_t fmt[16][2];
+                for (int i = 0; i < nfmt; i++) {
+                    uint64_t ct = rd_uleb(&r), fo = rd_uleb(&r);
+                    if (i < 16) { fmt[i][0] = ct; fmt[i][1] = fo; }
+                }
+                if (nfmt > 16) { r.bad = 1; break; }
+                uint64_t n = rd_uleb(&r);
+                for (uint64_t k = 0; k < n && !r.bad; k++) {
+                    const char* path = NULL;
+                    uint64_t di = 0;
+                    for (int i = 0; i < nfmt; i++) {
+                        const char* s;
+                        uint64_t v;
+                        rd_form(&r, fmt[i][1], off64, str, lstr, &s, &v);
+                        if (fmt[i][0] == 1) path = s;      /* DW_LNCT_path */
+                        else if (fmt[i][0] == 2) di = v;   /* DW_LNCT_directory_index */
+                    }
+                    if (!pass) {
+                        if (ndirs < 256) dirs[ndirs++] = path;
+                    } else if (nfiles < 512) {
+                        /* directory 0 is the compilation directory: keep names relative to it */
+                        files[nfiles++] = dwarf_file(di && di < (uint64_t)ndirs ? dirs[di] : NULL, path);
+                    }
+                }
+            }
+        }
+        if (r.bad) continue;
+        /* the line number program */
+        r.p = prog;
+        uint64_t addr = 0;
+        int file = 1, ln = 1, stmt = def_stmt;
+        /* a sequence counts from its DW_LNE_set_address on; the linker sets the address of a
+           discarded function's sequence to 0 (or -1, -2), which would overlap real code */
+        int live = 0;
+        while (r.p < r.end && !r.bad) {
+            int op = *r.p++;
+            if (op >= op_base) {
+                int adj = op - op_base;
+                addr += (uint64_t)(adj / line_range) * (uint64_t)min_inst;
+                ln += line_base + adj % line_range;
+                if (stmt && live) add_row(addr, ln, file >= 0 && file < nfiles ? files[file] : -1);
+                continue;
+            }
+            switch (op) {
+            case 0: {
+                uint64_t n = rd_uleb(&r);
+                if (!n || n > (uint64_t)(r.end - r.p)) { r.bad = 1; break; }
+                const unsigned char* next = r.p + n;
+                int sub = *r.p++;
+                if (sub == 1) { /* end of a sequence (functions end where their symbols say) */
+                    addr = 0;
+                    file = 1;
+                    ln = 1;
+                    stmt = def_stmt;
+                    live = 0;
+                } else if (sub == 2) {
+                    addr = rd_n(&r, asize);
+                    live = addr && addr < (uint64_t)-2;
+                }
+                r.p = next;
+                break;
+            }
+            case 1: if (stmt && live) add_row(addr, ln, file >= 0 && file < nfiles ? files[file] : -1); break;
+            case 2: addr += rd_uleb(&r) * (uint64_t)min_inst; break;
+            case 3: ln += (int)rd_sleb(&r); break;
+            case 4: file = (int)rd_uleb(&r); break;
+            case 6: stmt = !stmt; break;
+            case 8: addr += (uint64_t)((255 - op_base) / line_range) * (uint64_t)min_inst; break;
+            case 9: addr += rd_n(&r, 2); break;
+            default:
+                for (int i = 0; i < oplen[op]; i++) rd_uleb(&r);
+            }
+        }
+    }
+}
+
+static int cmp_row(const void* a, const void* b) {
+    const Row *x = a, *y = b;
+    return x->addr < y->addr ? -1 : x->addr > y->addr;
+}
+
+/* no stabs: functions from the symbol table, lines from the rows inside them */
+static void dwarf_tables(void) {
+    qsort(g_rows, (size_t)g_nrows, sizeof *g_rows, cmp_row);
+    static int fcap, lcap;
+    for (int i = 0; i < g_nsyms; i++) {
+        const Symbol* s = &g_syms[i];
+        if (!s->func || (g_nfuncs && g_funcs[g_nfuncs - 1].lo == s->addr)) continue;
+        uint64_t hi = s->addr + s->size;
+        if (!s->size) /* no size: up to the next function */
+            for (int k = i + 1; k < g_nsyms; k++)
+                if (g_syms[k].func && g_syms[k].addr > s->addr) { hi = g_syms[k].addr; break; }
+        if (hi <= s->addr) continue;
+        /* the first row at or after the entry */
+        int lo = 0, top = g_nrows;
+        while (lo < top) {
+            int mid = (lo + top) / 2;
+            if (g_rows[mid].addr < s->addr) lo = mid + 1; else top = mid;
+        }
+        if (lo >= g_nrows || g_rows[lo].addr >= hi) continue; /* no line information */
+        g_funcs = grow(g_funcs, g_nfuncs, &fcap, sizeof *g_funcs);
+        int f = g_nfuncs++;
+        g_funcs[f] = (Func){ s->name, s->addr, hi, g_rows[lo].file, g_rows[lo].line, g_nvars, 0 };
+        for (int k = lo; k < g_nrows && g_rows[k].addr < hi; k++) {
+            g_lines = grow(g_lines, g_nlines, &lcap, sizeof *g_lines);
+            g_lines[g_nlines++] = (Line){ g_rows[k].addr, g_rows[k].line, g_rows[k].file, f };
+        }
+    }
+    free(g_rows);
+    g_rows = NULL;
+    g_nrows = 0;
+    qsort(g_lines, (size_t)g_nlines, sizeof *g_lines, cmp_line);
+}
+
 static const Symbol* sym_named(const char* name);
 
 static int load_program(const char* path) {
@@ -244,8 +508,15 @@ static int load_program(const char* path) {
     const Shdr* sh = (const Shdr*)(img + eh->shoff);
     const char* shstr = eh->shstrndx < eh->shnum ? (const char*)img + sh[eh->shstrndx].offset : "";
     static int scap;
+    Sect dline = {0}, dstr = {0}, dlstr = {0};
     for (int i = 0; i < eh->shnum; i++) {
         const char* nm = shstr + sh[i].name;
+        if (sh[i].offset + sh[i].size <= (uint64_t)len && sh[i].type != 8 /* SHT_NOBITS */) {
+            Sect s = { img + sh[i].offset, (size_t)sh[i].size };
+            if (!strcmp(nm, ".debug_line")) dline = s;
+            else if (!strcmp(nm, ".debug_str")) dstr = s;
+            else if (!strcmp(nm, ".debug_line_str")) dlstr = s;
+        }
         if (sh[i].type == SHT_SYMTAB && sh[i].link < eh->shnum) {
             const Sym* sy = (const Sym*)(img + sh[i].offset);
             const char* strs = (const char*)img + sh[sh[i].link].offset;
@@ -266,6 +537,10 @@ static int load_program(const char* path) {
         }
     }
     qsort(g_syms, (size_t)g_nsyms, sizeof *g_syms, cmp_sym);
+    if (!g_nfuncs && dline.p) {
+        load_dwarf_lines(&dline, &dstr, &dlstr);
+        dwarf_tables();
+    }
     for (int f = 0; f < g_nfuncs; f++) { /* stabs give no end to the last function of a file */
         const Symbol* s = sym_named(g_funcs[f].name);
         if (s && s->addr == g_funcs[f].lo && s->size) g_funcs[f].hi = s->addr + s->size;
@@ -303,10 +578,14 @@ static int func_named(const char* name) {
 static const Line* line_at(uint64_t addr) { /* the line entry that covers addr */
     int f = func_at(addr);
     if (f < 0) return NULL;
-    const Line* best = NULL;
-    for (int i = 0; i < g_nlines && g_lines[i].addr <= addr; i++)
-        if (g_lines[i].func == f) best = &g_lines[i];
-    return best;
+    int lo = 0, top = g_nlines; /* the first entry after addr */
+    while (lo < top) {
+        int mid = (lo + top) / 2;
+        if (g_lines[mid].addr <= addr) lo = mid + 1; else top = mid;
+    }
+    for (int i = lo - 1; i >= 0 && g_lines[i].addr >= g_funcs[f].lo; i--)
+        if (g_lines[i].func == f) return &g_lines[i];
+    return NULL;
 }
 
 static int is_line_start(uint64_t addr) {

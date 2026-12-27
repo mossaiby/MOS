@@ -1079,7 +1079,9 @@ def run_shell_session(plat, results):
          "Breakpoint 1, square () at dbt.c:7\n7\t    int r = x * x;"),
         ("db -q -batch -ex 'b square' -ex r -ex bt dbt", "in main () at dbt.c:15"),
         # a static PIE built by gcc: db moves its symbols to where the image was loaded
-        ("db -q -batch -ex 'b main' -ex r -ex c /bin/echo hi", "in main+0\n(db) c\nhi"),
+        # the system's programs are built by the host gcc: their lines come from DWARF
+        ("db -q -batch -ex 'b main' -ex r -ex c /bin/echo hi", "\nBreakpoint 1, main () at fileutils.c:5"),
+        ("db -q -batch -ex 'b main' -ex r -ex bt -ex c /bin/echo hi", "#0  main () at fileutils.c:5"),
         ("db -q -batch -ex 'b square' -ex r -ex c -ex 'p x' dbt", "(db) p x\n$ = 2"),
         ("db -q -batch -ex 'b square' -ex r -ex finish dbt", "Value returned: 1"),
         ("db -q -batch -ex 'b square' -ex r -ex delete -ex c dbt", "total=14 counter=21 debug me\n[process"),
