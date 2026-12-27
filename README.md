@@ -181,8 +181,12 @@ This list is kept up to date as features land; limitations and plans are in
   `clip` to use it from the shell.
 
 **Shell and tools**
-- `/bin/sh` with history, pipes, redirection, `&&` and `||` lists, wildcards (`*`, `?`,
-  `[...]`), `$(command)` substitution, background jobs, environment variables and scripts (`#!` lines, `$1`... `$#` `"$@"`, `shift`);
+- `/bin/sh` with a line editor (cursor movement, word motions, kill and yank, `^R` history search),
+  Tab completion of commands, files and variables, a 500-line history kept in `~/.sh_history` with
+  `!!`/`!N`/`!$` expansion, aliases, `~/.shrc`, builtins in pipelines and with redirections,
+  pipes, redirection, `&&` and `||` lists, wildcards (`*`, `?`, `[...]`), `$(command)`
+  substitution, background jobs, environment variables and scripts (`#!` lines, `$1`... `$#`
+  `"$@"`, `shift`);
   about 50 utilities (`ls`, `cp`, `grep`, `ps`, `kill`,
   `free`, `dmesg`, `stty`, `su`, `passwd`, ...).
 - Native development on MOS: the TinyCC C compiler (x86_64 and AArch64, rebuilds itself, `tcc -run` and C scripts),

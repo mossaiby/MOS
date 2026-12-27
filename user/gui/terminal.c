@@ -296,6 +296,9 @@ static void key(const mos_event* e) {
     case MOS_KEY_DOWN: send_str("\033[B"); return;
     case MOS_KEY_RIGHT: send_str("\033[C"); return;
     case MOS_KEY_LEFT: send_str("\033[D"); return;
+    case MOS_KEY_HOME: send_str("\033[H"); return;
+    case MOS_KEY_END: send_str("\033[F"); return;
+    case MOS_KEY_DELETE: send_str("\033[3~"); return;
     case MOS_KEY_PGUP: g_scroll += g_rows / 2; if (g_scroll > g_hist_n) g_scroll = g_hist_n; g_dirty = 1; return;
     case MOS_KEY_PGDN: g_scroll -= g_rows / 2; if (g_scroll < 0) g_scroll = 0; g_dirty = 1; return;
     }

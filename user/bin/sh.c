@@ -1,6 +1,7 @@
-/* MOS shell: line editing with history, quoting, $VAR and $(command) expansion, wildcards
- * (* ? [...]), pipes (|), redirection (< > >>), command lists (; && ||), builtins and scripts. Interactive shells run
- * every pipeline as a job in its own process group: & ^Z jobs fg bg wait kill %N.
+/* MOS shell: quoting, $VAR and $(command) expansion, wildcards (* ? [...]), pipes (|),
+ * redirection (< > >>), command lists (; && ||), aliases, builtins and scripts. Interactive shells
+ * edit lines on the screen with Tab completion and a history kept in ~/.sh_history (!! !N ^R),
+ * read ~/.shrc, and run every pipeline as a job in its own process group: & ^Z jobs fg bg wait kill %N.
  *   sh              interactive
  *   sh -c "cmd" [NAME ARGS...]   run one command line ($0 NAME, $1... ARGS)
  *   sh FILE [ARGS...]            run a script ($0 FILE, $1... ARGS; also through a #!/bin/sh line) */
@@ -16,12 +17,14 @@
 #include <pwd.h>
 #include <signal.h>
 #include <glob.h>
+#include <dirent.h>
+#include <sys/ioctl.h>
 #include <mos/mos.h>
 
 #define MAX_LINE 1024
 #define MAX_ARGS 256
 #define MAX_CMDS 8
-#define HIST 32
+#define HIST 500 /* lines of history kept */
 
 static int g_status;
 static char** g_args; /* positional parameters: g_args[0] is $0, then $1 ... */
@@ -29,11 +32,241 @@ static int g_nargs = 1;
 static char* g_arg0[] = {(char*)"sh", 0};
 static int g_interactive;
 static int g_eof_typed; /* ^D, as opposed to a terminal that went away */
+static int g_subshell;  /* a forked copy running a builtin in a pipeline */
+
+/* ------------------------------------------------------------ history */
 static char* g_hist[HIST];
 static int g_hist_n;
+static int g_hist_base = 1;     /* the number of g_hist[0] (history numbers go on rising) */
+static char g_histfile[256];    /* "" for none */
+
+static void hist_push(const char* s) {
+    if (g_hist_n == HIST) {
+        free(g_hist[0]);
+        memmove(g_hist, g_hist + 1, sizeof(char*) * (HIST - 1));
+        g_hist_n--;
+        g_hist_base++;
+    }
+    g_hist[g_hist_n++] = strdup(s);
+}
+
+static void hist_save_all(void) { /* rewrite the file with what is in memory */
+    if (!g_histfile[0]) return;
+    FILE* f = fopen(g_histfile, "w");
+    if (!f) return;
+    for (int i = 0; i < g_hist_n; i++) fprintf(f, "%s\n", g_hist[i]);
+    fclose(f);
+}
+
+/* $HISTFILE, else ~/.sh_history; an empty HISTFILE keeps history in memory only. */
+static void hist_load(void) {
+    const char* hf = getenv("HISTFILE");
+    const char* home = getenv("HOME");
+    if (hf) snprintf(g_histfile, sizeof g_histfile, "%s", hf);
+    else if (home && *home) snprintf(g_histfile, sizeof g_histfile, "%s/.sh_history", strcmp(home, "/") ? home : "");
+    if (!g_histfile[0]) return;
+    FILE* f = fopen(g_histfile, "r");
+    if (!f) return;
+    char line[MAX_LINE];
+    int lines = 0;
+    while (fgets(line, sizeof line, f)) {
+        size_t n = strlen(line);
+        while (n && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
+        if (n) hist_push(line), lines++;
+    }
+    fclose(f);
+    g_hist_base = 1;
+    if (lines > 2 * HIST) hist_save_all(); /* keep the file from growing without end */
+}
+
+/* Lines starting with a space, and repeats of the last line, are not kept. */
+static void hist_add(const char* s) {
+    if (!*s || *s == ' ' || *s == '\t') return;
+    if (g_hist_n && !strcmp(g_hist[g_hist_n - 1], s)) return;
+    hist_push(s);
+    if (!g_histfile[0]) return;
+    int fd = open(g_histfile, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+    if (fd < 0) return;
+    write(fd, s, strlen(s));
+    write(fd, "\n", 1);
+    close(fd);
+}
+
+/* The words of a history line, split at unquoted blanks: [first, last) word indices into w. */
+static int hist_words(const char* s, const char* w[], int lens[], int max) {
+    int n = 0;
+    while (*s && n < max) {
+        while (*s == ' ' || *s == '\t') s++;
+        if (!*s) break;
+        const char* b = s;
+        char q = 0;
+        while (*s && (q || (*s != ' ' && *s != '\t'))) {
+            if (q) { if (*s == q) q = 0; }
+            else if (*s == '\'' || *s == '"') q = *s;
+            else if (*s == '\\' && s[1]) s++;
+            s++;
+        }
+        w[n] = b;
+        lens[n++] = (int)(s - b);
+    }
+    return n;
+}
+
+/* !! !N !-N !prefix !$ !* : returns 1 if the line changed (the result is in out),
+ * 0 if not, -1 if an event was not found (reported). Not inside '...', not after \ . */
+static int hist_expand(const char* in, char* out, int cap) {
+    int o = 0, changed = 0;
+    char q = 0;
+    for (const char* p = in; *p;) {
+        char c = *p;
+        if (q == '\'') {
+            if (c == '\'') q = 0;
+        } else if (c == '\\' && p[1]) {
+            if (o + 2 >= cap) return -1;
+            out[o++] = *p++;
+            out[o++] = *p++;
+            continue;
+        } else if (c == '\'' && !q) q = c;
+        else if (c == '"') q = q ? 0 : c;
+        else if (c == '!' && p[1] && !strchr(" \t\n=(", p[1]) && !(p > in && p[-1] == '$') && !(q && p[1] == '"')) {
+            const char* ev = 0;
+            const char* e = p + 1;
+            int which = 0; /* 0 the whole line, 1 the last word, 2 all words after the first */
+            if (*e == '!') ev = g_hist_n ? g_hist[g_hist_n - 1] : 0, e++;
+            else if (*e == '$' || *e == '*') which = *e == '$' ? 1 : 2, ev = g_hist_n ? g_hist[g_hist_n - 1] : 0, e++;
+            else if (isdigit((unsigned char)*e) || (*e == '-' && isdigit((unsigned char)e[1]))) {
+                int neg = *e == '-';
+                long v = strtol(e + neg, (char**)&e, 10);
+                int i = neg ? g_hist_n - (int)v : (int)v - g_hist_base;
+                if (i >= 0 && i < g_hist_n && v > 0) ev = g_hist[i];
+            } else {
+                while (*e && !strchr(" \t;&|()<>\"'", *e)) e++;
+                size_t n = (size_t)(e - p - 1);
+                for (int i = g_hist_n - 1; i >= 0 && !ev; i--)
+                    if (!strncmp(g_hist[i], p + 1, n)) ev = g_hist[i];
+            }
+            if (!ev) {
+                fprintf(stderr, "sh: %.*s: event not found\n", (int)(e - p), p);
+                return -1;
+            }
+            const char* from = ev;
+            int len = (int)strlen(ev);
+            if (which) {
+                const char* w[MAX_ARGS];
+                int wl[MAX_ARGS];
+                int nw = hist_words(ev, w, wl, MAX_ARGS);
+                if (which == 1) from = nw ? w[nw - 1] : "", len = nw ? wl[nw - 1] : 0;
+                else if (nw > 1) from = w[1], len = (int)(w[nw - 1] + wl[nw - 1] - w[1]);
+                else len = 0;
+            }
+            if (o + len >= cap) return -1;
+            memcpy(out + o, from, len);
+            o += len;
+            p = e;
+            changed = 1;
+            continue;
+        }
+        if (o + 1 >= cap) return -1;
+        out[o++] = *p++;
+    }
+    out[o] = 0;
+    return changed;
+}
+
+/* ------------------------------------------------------------ aliases */
+#define MAX_ALIAS 64
+static struct { char* name; char* value; int busy; } g_alias[MAX_ALIAS];
+static int g_nalias;
+
+static int alias_find(const char* name, size_t n) {
+    for (int i = 0; i < g_nalias; i++)
+        if (strlen(g_alias[i].name) == n && !strncmp(g_alias[i].name, name, n)) return i;
+    return -1;
+}
+
+static void alias_set(const char* name, size_t n, const char* value) {
+    int i = alias_find(name, n);
+    if (i < 0) {
+        if (g_nalias == MAX_ALIAS) { fputs("alias: too many aliases\n", stderr); return; }
+        i = g_nalias++;
+        g_alias[i].name = strndup(name, n);
+    } else free(g_alias[i].value);
+    g_alias[i].value = strdup(value);
+}
+
+static void alias_print(int i) {
+    printf("alias %s='", g_alias[i].name);
+    for (const char* s = g_alias[i].value; *s; s++) /* quoted so that it can be read back */
+        if (*s == '\'') fputs("'\\''", stdout);
+        else putchar(*s);
+    puts("'");
+}
+
+static int g_alias_len;
+static int alias_put(char* o, int cap, const char* s, int n) {
+    if (g_alias_len + n >= cap) return -1;
+    memcpy(o + g_alias_len, s, n);
+    g_alias_len += n;
+    return 0;
+}
+
+/* Replace an alias name in command position (the first word of a command, or the word after an
+ * alias whose value ends in a blank) by its value; a name is not expanded inside its own value. */
+static int alias_expand(const char* s, char* o, int cap, int depth) {
+    int cmdpos = 1;
+    while (*s) {
+        char c = *s;
+        if (c == ' ' || c == '\t') { if (alias_put(o, cap, s++, 1)) return -1; continue; }
+        if (c == '#') return alias_put(o, cap, s, (int)strlen(s)); /* a comment */
+        if (strchr(";&|()<>", c)) {
+            if (alias_put(o, cap, s++, 1)) return -1;
+            cmdpos = !strchr("<>", c);
+            continue;
+        }
+        const char* w = s;
+        int plain = 1;
+        while (*s && !strchr(" \t;&|()<>", *s)) {
+            if (*s == '\'' || *s == '"') {
+                char q = *s++;
+                plain = 0;
+                while (*s && *s != q) s += q == '"' && *s == '\\' && s[1] ? 2 : 1;
+                if (*s) s++;
+            } else if (*s == '\\' && s[1]) plain = 0, s += 2;
+            else if (*s == '$' && s[1] == '(') { /* $(...) as one piece */
+                int d = 0;
+                plain = 0;
+                do { if (*s == '(') d++; else if (*s == ')') d--; s++; } while (*s && d);
+            } else s++;
+        }
+        int ai = cmdpos && plain && depth < 16 ? alias_find(w, (size_t)(s - w)) : -1;
+        if (ai >= 0 && !g_alias[ai].busy) {
+            const char* v = g_alias[ai].value;
+            size_t vl = strlen(v);
+            g_alias[ai].busy = 1;
+            int r = alias_expand(v, o, cap, depth + 1);
+            g_alias[ai].busy = 0;
+            if (r < 0) return -1;
+            cmdpos = vl && (v[vl - 1] == ' ' || v[vl - 1] == '\t');
+            continue;
+        }
+        if (alias_put(o, cap, w, (int)(s - w))) return -1;
+        cmdpos = 0;
+    }
+    return 0;
+}
 
 /* ------------------------------------------------------------ line editor */
 static void out(const char* s) { write(1, s, strlen(s)); }
+
+static char g_prompt[400]; /* kept to be drawn again after a listing or a search */
+static int g_pw;           /* its width on the screen */
+
+static char g_ob[2048];    /* screen output, written in one go per key */
+static int g_obn;
+static void ob_flush(void) { if (g_obn) write(1, g_ob, g_obn); g_obn = 0; }
+static void ob_put(char c) { if (g_obn == (int)sizeof g_ob) ob_flush(); g_ob[g_obn++] = c; }
+static void ob_mem(const char* s, int n) { while (n-- > 0) ob_put(*s++); }
+static void ob_str(const char* s) { ob_mem(s, (int)strlen(s)); }
 
 static void prompt(void) {
     static char user[32];
@@ -47,11 +280,374 @@ static void prompt(void) {
     }
     char cwd[256];
     if (!getcwd(cwd, sizeof cwd)) strcpy(cwd, "?");
-    printf("\033[92m%s@mos\033[0m:\033[94m%s\033[0m%c ", user, cwd, root ? '#' : '$');
+    snprintf(g_prompt, sizeof g_prompt, "\033[92m%s@mos\033[0m:\033[94m%s\033[0m%c ", user, cwd, root ? '#' : '$');
+    g_pw = 0;
+    for (const char* s = g_prompt; *s; s++) { /* the width leaves out ESC [ ... m */
+        if (*s == 27) { while (*s && *s != 'm') s++; if (!*s) break; continue; }
+        g_pw++;
+    }
+    fputs(g_prompt, stdout);
     fflush(stdout);
 }
 
-/* Returns length, or -1 on EOF. */
+/* The line being edited. Screen positions count from the prompt's first column: position i is
+ * row i / cols, column i % cols, so a line longer than the screen wraps onto more rows. */
+typedef struct {
+    char* buf;
+    int cap, len, pos; /* bytes in buf; the cursor is before buf[pos] */
+    int cols;
+    int cur;           /* the cursor's screen position */
+    int shown;         /* screen positions drawn so far (cleared when the line shrinks) */
+    int wrap;          /* the last write ended at the end of a row */
+} ed_t;
+
+static char g_kill[MAX_LINE]; /* ^K ^U ^W put text here, ^Y brings it back */
+
+/* A write that ends at the end of a row leaves some terminals at the start of the next row and
+ * others (which wrap only at the next character) still on it. Before the cursor moves, put it at
+ * the start of the next row on both; writing more text settles it too. */
+static void ed_settle(ed_t* e) {
+    if (e->wrap) ob_str(" \r");
+    e->wrap = 0;
+}
+
+static void ed_write(ed_t* e, const char* s, int n) {
+    if (n <= 0) return;
+    ob_mem(s, n);
+    e->cur += n;
+    e->wrap = e->cur % e->cols == 0;
+}
+
+static void ed_moveto(ed_t* e, int to) {
+    char s[16];
+    if (to == e->cur) return;
+    ed_settle(e);
+    int r0 = e->cur / e->cols, c0 = e->cur % e->cols, r1 = to / e->cols, c1 = to % e->cols;
+    if (r1 != r0) {
+        snprintf(s, sizeof s, "\033[%d%c", r1 < r0 ? r0 - r1 : r1 - r0, r1 < r0 ? 'A' : 'B');
+        ob_str(s);
+    }
+    if (c1 < c0 && c0 - c1 <= 4) while (c0-- > c1) ob_put('\b');
+    else if (c1 < c0) { snprintf(s, sizeof s, "\033[%dD", c0 - c1); ob_str(s); }
+    else if (c1 > c0) { snprintf(s, sizeof s, "\033[%dC", c1 - c0); ob_str(s); }
+    e->cur = to;
+}
+
+/* Draw buf from index k to the end, clear what was drawn past it, put the cursor back. */
+static void ed_refresh(ed_t* e, int k) {
+    ed_moveto(e, g_pw + k);
+    ed_write(e, e->buf + k, e->len - k);
+    int pad = e->shown - e->cur;
+    if (pad > 0) {
+        static const char sp[] = "                                ";
+        while (pad > 0) { int n = pad < 32 ? pad : 32; ed_write(e, sp, n); pad -= n; }
+    }
+    e->shown = g_pw + e->len;
+    ed_moveto(e, g_pw + e->pos);
+}
+
+/* The prompt and line drawn again from a fresh row (after a listing or ^L). */
+static void ed_redraw(ed_t* e) {
+    ob_str(g_prompt);
+    e->cur = g_pw;
+    e->wrap = g_pw && g_pw % e->cols == 0;
+    e->shown = 0;
+    ed_refresh(e, 0);
+}
+
+static void ed_set(ed_t* e, const char* s) {
+    int n = (int)strlen(s);
+    if (n > e->cap - 1) n = e->cap - 1;
+    memcpy(e->buf, s, n);
+    e->buf[n] = 0;
+    e->len = e->pos = n;
+    ed_refresh(e, 0);
+}
+
+static void ed_insert(ed_t* e, const char* s, int n) {
+    if (e->len + n > e->cap - 1) n = e->cap - 1 - e->len;
+    if (n <= 0) return;
+    memmove(e->buf + e->pos + n, e->buf + e->pos, e->len - e->pos);
+    memcpy(e->buf + e->pos, s, n);
+    e->len += n;
+    e->pos += n;
+    e->buf[e->len] = 0;
+    if (e->pos == e->len) { ed_write(e, s, n); if (e->cur > e->shown) e->shown = e->cur; }
+    else ed_refresh(e, e->pos - n);
+}
+
+/* Delete [from, to); keep it for ^Y if asked. */
+static void ed_delete(ed_t* e, int from, int to, int keep) {
+    if (from < 0) from = 0;
+    if (to > e->len) to = e->len;
+    if (from >= to) return;
+    if (keep) { memcpy(g_kill, e->buf + from, to - from); g_kill[to - from] = 0; }
+    memmove(e->buf + from, e->buf + to, e->len - to);
+    e->len -= to - from;
+    e->buf[e->len] = 0;
+    e->pos = from;
+    ed_refresh(e, from);
+}
+
+static int is_blank(char c) { return c == ' ' || c == '\t'; }
+static int word_left(ed_t* e) { int i = e->pos; while (i && is_blank(e->buf[i - 1])) i--; while (i && !is_blank(e->buf[i - 1])) i--; return i; }
+static int alnum_left(ed_t* e) { int i = e->pos; while (i && !isalnum((unsigned char)e->buf[i - 1])) i--; while (i && isalnum((unsigned char)e->buf[i - 1])) i--; return i; }
+static int alnum_right(ed_t* e) { int i = e->pos; while (i < e->len && !isalnum((unsigned char)e->buf[i])) i++; while (i < e->len && isalnum((unsigned char)e->buf[i])) i++; return i; }
+
+static int read_key(unsigned char* c) { return read(0, c, 1) == 1; }
+
+/* ^R: search the history backwards for lines containing what is typed. Returns the key that
+ * ended the search, to be handled as usual (Enter runs the line found), or -1 (^G ^C: the
+ * line is as before). */
+static int ed_search(ed_t* e) {
+    char q[65], saved[MAX_LINE];
+    int qn = 0, at = g_hist_n, failed = 0;
+    snprintf(saved, sizeof saved, "%s", e->buf);
+    for (;;) {
+        const char* m = at < g_hist_n ? g_hist[at] : "";
+        char line[MAX_LINE + 100];
+        int n = snprintf(line, sizeof line, "(%sreverse-i-search)`%.*s': %s", failed ? "failed " : "", qn, q, m);
+        if (n >= (int)sizeof line) n = sizeof line - 1;
+        ed_moveto(e, 0);
+        ed_write(e, line, n);
+        int pad = e->shown - e->cur;
+        while (pad-- > 0) ed_write(e, " ", 1);
+        e->shown = e->cur > n ? e->cur : n;
+        ed_moveto(e, n);
+        ob_flush();
+        unsigned char c;
+        if (!read_key(&c)) c = 7;
+        int from = -1; /* where to search from (inclusive), going back */
+        if (c == 18) from = at - 1;                             /* ^R: the next older match */
+        else if ((c == 127 || c == 8) && qn) qn--, from = g_hist_n - 1;
+        else if (c >= 32 && c < 127 && qn < (int)sizeof q - 1) q[qn++] = (char)c, from = at < g_hist_n ? at : g_hist_n - 1;
+        else if (c == 127 || c == 8) continue;
+        else { /* done: the match (or, cancelled, the line as it was) is the line again */
+            int cancel = c == 7 || c == 3;
+            const char* text = cancel || at >= g_hist_n || !qn ? saved : g_hist[at];
+            int len = (int)strlen(text);
+            memcpy(e->buf, text, len + 1);
+            e->len = e->pos = len;
+            ed_moveto(e, 0);
+            ob_str(g_prompt);
+            e->cur = g_pw;
+            e->wrap = g_pw && g_pw % e->cols == 0;
+            ed_refresh(e, 0);
+            return cancel ? -1 : c;
+        }
+        q[qn] = 0;
+        if (!qn) { at = g_hist_n; failed = 0; continue; }
+        int i;
+        for (i = from; i >= 0; i--)
+            if (strstr(g_hist[i], q)) break;
+        failed = i < 0;
+        if (!failed) at = i;
+    }
+}
+
+/* ---- Tab completion */
+typedef struct { char** v; int n, cap; } names_t;
+
+static void names_add(names_t* l, const char* s, const char* suffix) {
+    for (int i = 0; i < l->n; i++) {
+        size_t sl = strlen(s);
+        if (!strncmp(l->v[i], s, sl) && !strcmp(l->v[i] + sl, suffix)) return;
+    }
+    if (l->n == l->cap) {
+        int cap = l->cap ? l->cap * 2 : 32;
+        char** v = realloc(l->v, sizeof(char*) * cap);
+        if (!v) return;
+        l->v = v;
+        l->cap = cap;
+    }
+    size_t a = strlen(s), b = strlen(suffix);
+    char* m = malloc(a + b + 1);
+    if (!m) return;
+    memcpy(m, s, a);
+    memcpy(m + a, suffix, b + 1);
+    l->v[l->n++] = m;
+}
+
+static void names_free(names_t* l) {
+    for (int i = 0; i < l->n; i++) free(l->v[i]);
+    free(l->v);
+}
+
+static int names_cmp(const void* a, const void* b) { return strcmp(*(char* const*)a, *(char* const*)b); }
+
+static const char* const k_builtins[] = {
+    "alias", "bg", "cd", "clear", "exit", "export", "false", "fg", "help", "history", "jobs",
+    "pwd", "run", "set", "shift", "source", "true", "unalias", "unset", "wait", 0};
+
+/* Entries of dir that start with base; directories get a '/'. Hidden ones only if asked. */
+static void comp_dir(names_t* l, const char* dir, const char* base, int programs) {
+    DIR* d = opendir(*dir ? dir : ".");
+    if (!d) return;
+    size_t bl = strlen(base);
+    struct dirent* de;
+    while ((de = readdir(d))) {
+        const char* n = de->d_name;
+        if (strncmp(n, base, bl)) continue;
+        if (n[0] == '.' && (base[0] != '.' || !strcmp(n, ".") || !strcmp(n, ".."))) continue;
+        int isdir = de->d_type == DT_DIR;
+        if (de->d_type == 0) { /* not known: ask */
+            char p[512];
+            struct stat st;
+            snprintf(p, sizeof p, "%s%s", *dir ? dir : "./", n);
+            isdir = stat(p, &st) == 0 && S_ISDIR(st.st_mode);
+        }
+        if (programs && isdir) continue;
+        names_add(l, n, isdir ? "/" : "");
+    }
+    closedir(d);
+}
+
+/* Quote what is inserted so that it reads back as the same word. */
+static int comp_quote(const char* s, char* o, int cap, char q) {
+    int n = 0;
+    for (; *s && n < cap - 2; s++) {
+        if ((!q && strchr(" \t\\'\"$&|;()<>*?[]#!`", *s)) || (q == '"' && strchr("\"\\$`", *s))) o[n++] = '\\';
+        o[n++] = *s;
+    }
+    o[n] = 0;
+    return n;
+}
+
+static void comp_list(ed_t* e, names_t* l) {
+    ed_moveto(e, g_pw + e->len);
+    ed_settle(e);
+    ob_str("\n");
+    if (l->n > 100) {
+        char s[64];
+        snprintf(s, sizeof s, "Display all %d possibilities? (y or n)", l->n);
+        ob_str(s);
+        ob_flush();
+        unsigned char c = 'n';
+        read_key(&c);
+        ob_str("\n");
+        if (c != 'y' && c != 'Y') { ed_redraw(e); return; }
+    }
+    int w = 0;
+    for (int i = 0; i < l->n; i++) if ((int)strlen(l->v[i]) > w) w = (int)strlen(l->v[i]);
+    w += 2;
+    int per = e->cols / w;
+    if (per < 1) per = 1;
+    int rows = (l->n + per - 1) / per;
+    for (int r = 0; r < rows; r++) {
+        for (int c = 0; c < per; c++) {
+            int i = c * rows + r;
+            if (i >= l->n) break;
+            ob_str(l->v[i]);
+            if (c < per - 1 && i + rows < l->n)
+                for (int k = (int)strlen(l->v[i]); k < w; k++) ob_put(' ');
+        }
+        ob_str("\n");
+    }
+    ed_redraw(e);
+}
+
+/* Complete the word before the cursor: a command name in command position, $NAME, or a file
+ * name. A second Tab in a row lists the choices. */
+static void ed_complete(ed_t* e, int again) {
+    int start = e->pos, cmdpos = 1, inword = 0;
+    char q = 0;
+    for (int i = 0; i < e->pos; i++) { /* find the word and its quoting */
+        char c = e->buf[i];
+        if (q) {
+            if (c == q) q = 0;
+            else if (c == '\\' && q == '"') i++;
+            continue;
+        }
+        if (is_blank(c) || strchr(";&|()<>", c)) {
+            if (inword) cmdpos = 0;
+            if (strchr(";&|(", c)) cmdpos = 1;
+            inword = 0;
+            continue;
+        }
+        if (!inword) inword = 1, start = i;
+        if (c == '\'' || c == '"') q = c;
+        else if (c == '\\') i++;
+    }
+    char word[MAX_LINE]; /* the word as it reads, quotes taken out */
+    int wn = 0, dollar = 0;
+    {
+        char wq = 0;
+        for (int i = start; i < e->pos && wn < (int)sizeof word - 1; i++) {
+            char c = e->buf[i];
+            if (wq) { if (c == wq) wq = 0; else if (c == '\\' && wq == '"' && i + 1 < e->pos) word[wn++] = e->buf[++i]; else word[wn++] = c; continue; }
+            if (c == '\'' || c == '"') { wq = c; continue; }
+            if (c == '\\' && i + 1 < e->pos) { word[wn++] = e->buf[++i]; continue; }
+            word[wn++] = c;
+        }
+        word[wn] = 0;
+    }
+    names_t l = {0, 0, 0};
+    const char* base = word; /* the part the choices start with */
+    char* slash = strrchr(word, '/');
+    if (q != '\'' && word[0] == '$' && !strpbrk(word + 1, "/{(")) {
+        base = word + 1;
+        dollar = 1;
+        size_t bl = strlen(base);
+        for (char** v = environ; v && *v; v++) {
+            const char* eq = strchr(*v, '=');
+            if (!eq || (size_t)(eq - *v) < bl || strncmp(*v, base, bl)) continue;
+            char n[128];
+            snprintf(n, sizeof n, "%.*s", (int)(eq - *v), *v);
+            names_add(&l, n, "");
+        }
+    } else if (cmdpos && !slash) {
+        size_t bl = strlen(word);
+        for (int i = 0; k_builtins[i]; i++)
+            if (!strncmp(k_builtins[i], word, bl)) names_add(&l, k_builtins[i], "");
+        for (int i = 0; i < g_nalias; i++)
+            if (!strncmp(g_alias[i].name, word, bl)) names_add(&l, g_alias[i].name, "");
+        const char* path = getenv("PATH");
+        char pb[512];
+        snprintf(pb, sizeof pb, "%s", path ? path : "/bin");
+        char* save;
+        for (char* d = strtok_r(pb, ":", &save); d; d = strtok_r(0, ":", &save)) {
+            char dir[300];
+            snprintf(dir, sizeof dir, "%s/", d);
+            comp_dir(&l, dir, word, 1);
+        }
+        if (bl && word[0] == '.') comp_dir(&l, "", word, 0); /* ./ and ../ */
+    } else {
+        char dir[MAX_LINE] = "";
+        if (slash) {
+            base = slash + 1;
+            const char* home = getenv("HOME");
+            if (word[0] == '~' && word[1] == '/' && home) snprintf(dir, sizeof dir, "%s%.*s", home, (int)(slash - word), word + 1);
+            else snprintf(dir, sizeof dir, "%.*s", (int)(slash - word + 1), word);
+            if (dir[strlen(dir) - 1] != '/') strcat(dir, "/");
+        }
+        comp_dir(&l, dir, base, 0);
+    }
+    if (!l.n) { ob_put('\a'); names_free(&l); return; }
+    qsort(l.v, l.n, sizeof(char*), names_cmp);
+    size_t common = strlen(l.v[0]); /* the longest prefix they all share */
+    for (int i = 1; i < l.n; i++) {
+        size_t k = 0;
+        while (k < common && l.v[i][k] == l.v[0][k]) k++;
+        common = k;
+    }
+    size_t bl = strlen(base);
+    if (common > bl || l.n == 1) {
+        char add[MAX_LINE], quoted[2 * MAX_LINE + 4];
+        snprintf(add, sizeof add, "%.*s", (int)(common - bl), l.v[0] + bl);
+        int n = dollar ? (int)strlen(strcpy(quoted, add)) : comp_quote(add, quoted, sizeof quoted - 2, q);
+        if (l.n == 1 && (common == 0 || l.v[0][common - 1] != '/')) { /* finished: end the word */
+            if (q) quoted[n++] = q;
+            if (e->pos == e->len || !is_blank(e->buf[e->pos])) quoted[n++] = ' ';
+            quoted[n] = 0;
+        }
+        ed_insert(e, quoted, n);
+    } else if (again) comp_list(e, &l);
+    else ob_put('\a');
+    names_free(&l);
+}
+
+/* Returns the length, or -1 at the end of input. Interactive input is edited on the screen:
+ * see "Line editing" in sh(1) for the keys. */
 static int read_line(char* buf, int cap) {
     if (!g_interactive) {
         if (!fgets(buf, cap, stdin)) return -1;
@@ -59,56 +655,132 @@ static int read_line(char* buf, int cap) {
         while (n && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) buf[--n] = 0;
         return n;
     }
-    mos_ioctl(0, MOS_TTY_SET_RAW, 1);
-    int len = 0, hpos = g_hist_n;
+    struct winsize ws;
+    ed_t e = {buf, cap, 0, 0, 80, g_pw, g_pw, 0};
+    if (ioctl(0, TIOCGWINSZ, &ws) == 0 && ws.ws_col >= 10) e.cols = ws.ws_col;
+    e.wrap = g_pw && g_pw % e.cols == 0;
     buf[0] = 0;
+    mos_ioctl(0, MOS_TTY_SET_RAW, 1);
+    int hpos = g_hist_n, last_tab = 0, pending = -1, result = 0;
+    char* draft = 0; /* the line being typed, while browsing history */
     for (;;) {
-        char c;
-        if (read(0, &c, 1) != 1) { mos_ioctl(0, MOS_TTY_SET_RAW, 0); return -1; }
-        if (c == '\r' || c == '\n') {
-            out("\n");
-            break;
-        } else if (c == 127 || c == 8) {
-            if (len) { len--; out("\b \b"); }
-        } else if (c == 3) { /* ^C */
-            out("^C\n");
-            len = 0;
-            break;
-        } else if (c == 4) { /* ^D */
-            if (len == 0) { g_eof_typed = 1; out("\n"); mos_ioctl(0, MOS_TTY_SET_RAW, 0); return -1; }
-        } else if (c == 21) { /* ^U */
-            while (len) { len--; out("\b \b"); }
-        } else if (c == 27) { /* ESC [ A/B: history */
-            char s[2];
-            if (read(0, &s[0], 1) != 1 || s[0] != '[' || read(0, &s[1], 1) != 1) continue;
-            int np = hpos;
-            if (s[1] == 'A' && hpos > 0) np = hpos - 1;
-            else if (s[1] == 'B' && hpos < g_hist_n) np = hpos + 1;
-            else continue;
-            while (len) { len--; out("\b \b"); }
-            hpos = np;
-            if (hpos < g_hist_n) {
-                strncpy(buf, g_hist[hpos], cap - 1);
-                buf[cap - 1] = 0;
-                len = (int)strlen(buf);
-                write(1, buf, len);
+        ob_flush();
+        unsigned char c;
+        if (pending >= 0) c = (unsigned char)pending, pending = -1;
+        else if (!read_key(&c)) { result = -1; break; }
+        int tab = c == '\t';
+        int key = c; /* control keys, or the keys below from escape sequences */
+        enum { K_UP = 0x100, K_DOWN, K_RIGHT, K_LEFT, K_HOME, K_END, K_DEL, K_WLEFT, K_WRIGHT, K_WDEL };
+        if (c == 27) {
+            unsigned char s;
+            if (!read_key(&s)) continue;
+            if (s == 'b' || s == 'B') key = K_WLEFT;
+            else if (s == 'f' || s == 'F') key = K_WRIGHT;
+            else if (s == 'd' || s == 'D') key = K_WDEL;
+            else if (s == 127 || s == 8) key = 23;
+            else if (s == '[' || s == 'O') {
+                int num = 0, mod = 0;
+                unsigned char t = 0;
+                while (read_key(&t) && ((t >= '0' && t <= '9') || t == ';')) {
+                    if (t == ';') mod = 1;
+                    else if (!mod) num = num * 10 + (t - '0');
+                }
+                switch (t) {
+                case 'A': key = K_UP; break;
+                case 'B': key = K_DOWN; break;
+                case 'C': key = mod ? K_WRIGHT : K_RIGHT; break;
+                case 'D': key = mod ? K_WLEFT : K_LEFT; break;
+                case 'H': key = K_HOME; break;
+                case 'F': key = K_END; break;
+                case '~': key = num == 1 || num == 7 ? K_HOME : num == 4 || num == 8 ? K_END : num == 3 ? K_DEL : 0; break;
+                default: key = 0;
+                }
+            } else key = 0;
+        }
+        switch (key) {
+        case '\r': case '\n':
+            ed_moveto(&e, g_pw + e.len);
+            ed_settle(&e);
+            ob_str("\n");
+            goto done;
+        case 3: /* ^C: a fresh line */
+            ed_moveto(&e, g_pw + e.len);
+            ed_settle(&e);
+            ob_str("^C\n");
+            e.len = 0;
+            goto done;
+        case 4: /* ^D: delete, or the end of input on an empty line */
+            if (e.len) { ed_delete(&e, e.pos, e.pos + 1, 0); break; }
+            g_eof_typed = 1;
+            ob_str("\n");
+            result = -1;
+            goto done;
+        case K_DEL: ed_delete(&e, e.pos, e.pos + 1, 0); break;
+        case 127: case 8: /* backspace */
+            if (!e.pos) break;
+            if (e.pos == e.len && e.cur % e.cols) { /* the usual case: no redraw */
+                e.len = --e.pos;
+                buf[e.len] = 0;
+                ob_str("\b \b");
+                e.cur--;
+                e.shown = e.cur;
+                break;
             }
-        } else if ((unsigned char)c >= 32 && len < cap - 1) {
-            buf[len++] = c;
-            write(1, &c, 1);
+            ed_delete(&e, e.pos - 1, e.pos, 0);
+            break;
+        case 1: case K_HOME: e.pos = 0; ed_moveto(&e, g_pw); break;
+        case 5: case K_END: e.pos = e.len; ed_moveto(&e, g_pw + e.len); break;
+        case 2: case K_LEFT: if (e.pos) e.pos--, ed_moveto(&e, g_pw + e.pos); break;
+        case 6: case K_RIGHT: if (e.pos < e.len) e.pos++, ed_moveto(&e, g_pw + e.pos); break;
+        case K_WLEFT: e.pos = alnum_left(&e); ed_moveto(&e, g_pw + e.pos); break;
+        case K_WRIGHT: e.pos = alnum_right(&e); ed_moveto(&e, g_pw + e.pos); break;
+        case K_WDEL: ed_delete(&e, e.pos, alnum_right(&e), 1); break;
+        case 11: ed_delete(&e, e.pos, e.len, 1); break; /* ^K */
+        case 21: ed_delete(&e, 0, e.pos, 1); break;     /* ^U */
+        case 23: ed_delete(&e, word_left(&e), e.pos, 1); break; /* ^W */
+        case 25: ed_insert(&e, g_kill, (int)strlen(g_kill)); break; /* ^Y */
+        case 20: /* ^T: swap the two characters before the cursor */
+            if (e.pos && e.len > 1) {
+                int i = e.pos == e.len ? e.pos - 1 : e.pos;
+                char t = buf[i]; buf[i] = buf[i - 1]; buf[i - 1] = t;
+                e.pos = i + 1;
+                ed_refresh(&e, i - 1);
+            }
+            break;
+        case 12: /* ^L */
+            ob_str("\033[2J\033[H");
+            ed_redraw(&e);
+            break;
+        case 16: case K_UP: case 14: case K_DOWN: { /* history */
+            int up = key == 16 || key == K_UP;
+            if (up ? hpos == 0 : hpos >= g_hist_n) break;
+            if (hpos == g_hist_n) { free(draft); draft = strdup(buf); }
+            hpos += up ? -1 : 1;
+            ed_set(&e, hpos < g_hist_n ? g_hist[hpos] : draft ? draft : "");
+            break;
         }
+        case 18: /* ^R */
+            pending = ed_search(&e);
+            hpos = g_hist_n;
+            break;
+        case '\t':
+            ed_complete(&e, last_tab);
+            break;
+        default:
+            if (key >= 32 && key < 256 && key != 127) {
+                char ch = (char)key;
+                ed_insert(&e, &ch, 1);
+            }
+        }
+        last_tab = tab;
     }
-    buf[len] = 0;
+done:
+    ob_flush();
+    free(draft);
     mos_ioctl(0, MOS_TTY_SET_RAW, 0);
-    if (len && (g_hist_n == 0 || strcmp(g_hist[g_hist_n - 1], buf))) {
-        if (g_hist_n == HIST) {
-            free(g_hist[0]);
-            memmove(g_hist, g_hist + 1, sizeof(char*) * (HIST - 1));
-            g_hist_n--;
-        }
-        g_hist[g_hist_n++] = strdup(buf);
-    }
-    return len;
+    if (result < 0) return -1;
+    buf[e.len] = 0;
+    return e.len;
 }
 
 /* ------------------------------------------------------------ parsing */
@@ -709,6 +1381,9 @@ static void help(void) {
          "  cd [dir]  pwd  true  false  exit [code]  export NAME=VALUE  unset NAME  set  help  clear\n"
          "  run PROG [ARGS]   start a program detached in the background\n"
          "  source FILE       run a script in this shell\n"
+         "  history [N|-c]    list (the last N) or clear the history; !! !N !-N !text !$ !* reuse it\n"
+         "  alias [NAME[=VALUE]]  unalias NAME|-a\n"
+         "Editing: arrows Home End Del, ^A ^E ^B ^F ^K ^U ^W ^Y ^T ^L, ^P ^N history, ^R search, Tab completes\n"
          "  jobs  fg [%N]  bg [%N]  wait [%N]  kill [-SIG] %N   (^Z stops the running program)\n"
          "Syntax: cmd args | cmd > file >> file < file & ; && || 'quotes' \"$VAR\" $(cmd) $? ~ * ? [a-z]\n"
          "Programs in /bin: ls cat cp mv rm mkdir rmdir touch echo ps kill free meminfo cpuinfo uname\n"
@@ -720,7 +1395,7 @@ static void help(void) {
 static int exit_blocked(void) {
     int stopped = 0;
     for (int i = 0; i < MAX_JOBS; i++) stopped |= g_jobs[i].used && job_state(&g_jobs[i]) == STOPPED;
-    if (!stopped || g_exit_warned) return 0;
+    if (!stopped || g_exit_warned || g_subshell) return 0;
     g_exit_warned = 2;
     fputs("There are stopped jobs.\n", stderr);
     return 1;
@@ -750,8 +1425,10 @@ static int builtin(cmd_t* c) {
     if (!strcmp(n, "exit")) {
         if (exit_blocked()) { g_status = 1; return 1; }
         fflush(stdout);
-        if (g_job_control) tcsetpgrp(0, g_orig_pgid);
-        exit(c->argc > 1 ? atoi(c->argv[1]) : g_status);
+        if (g_job_control && !g_subshell) tcsetpgrp(0, g_orig_pgid);
+        if (!g_subshell) exit(c->argc > 1 ? atoi(c->argv[1]) : g_status);
+        g_status = c->argc > 1 ? atoi(c->argv[1]) : g_status;
+        return 1;
     }
     if (!strcmp(n, "export")) {
         for (int i = 1; i < c->argc; i++) {
@@ -788,6 +1465,47 @@ static int builtin(cmd_t* c) {
         g_status = c->argc > 1 ? run_script(c->argv[1]) : 1;
         return 1;
     }
+    if (!strcmp(n, "history")) {
+        g_status = 0;
+        if (c->argc > 1 && !strcmp(c->argv[1], "-c")) {
+            for (int i = 0; i < g_hist_n; i++) free(g_hist[i]);
+            g_hist_n = 0;
+            g_hist_base = 1;
+            hist_save_all();
+            return 1;
+        }
+        int k = c->argc > 1 ? atoi(c->argv[1]) : g_hist_n;
+        if (k < 0 || k > g_hist_n) k = g_hist_n;
+        for (int i = g_hist_n - k; i < g_hist_n; i++) printf("%5d  %s\n", g_hist_base + i, g_hist[i]);
+        return 1;
+    }
+    if (!strcmp(n, "alias")) { /* alias, alias NAME, alias NAME=VALUE */
+        g_status = 0;
+        if (c->argc == 1)
+            for (int i = 0; i < g_nalias; i++) alias_print(i);
+        for (int i = 1; i < c->argc; i++) {
+            char* eq = strchr(c->argv[i], '=');
+            int k = eq ? -1 : alias_find(c->argv[i], strlen(c->argv[i]));
+            if (eq && eq > c->argv[i]) alias_set(c->argv[i], (size_t)(eq - c->argv[i]), eq + 1);
+            else if (k >= 0) alias_print(k);
+            else { fprintf(stderr, "alias: %s: not found\n", c->argv[i]); g_status = 1; }
+        }
+        return 1;
+    }
+    if (!strcmp(n, "unalias")) {
+        g_status = 0;
+        if (c->argc < 2) { fputs("usage: unalias NAME... | -a\n", stderr); g_status = 2; return 1; }
+        for (int i = 1; i < c->argc; i++) {
+            int all = !strcmp(c->argv[i], "-a");
+            int k = all ? 0 : alias_find(c->argv[i], strlen(c->argv[i]));
+            if (k < 0) { fprintf(stderr, "unalias: %s: not found\n", c->argv[i]); g_status = 1; continue; }
+            for (int j = k; j < (all ? g_nalias : k + 1); j++) free(g_alias[j].name), free(g_alias[j].value);
+            if (all) { g_nalias = 0; continue; }
+            memmove(g_alias + k, g_alias + k + 1, sizeof g_alias[0] * (g_nalias - k - 1));
+            g_nalias--;
+        }
+        return 1;
+    }
     if (job_builtin(c)) return 1;
     if (!strcmp(n, "run")) {
         if (c->argc < 2) { fputs("usage: run PROG [ARGS]\n", stderr); g_status = 1; return 1; }
@@ -806,8 +1524,82 @@ static int builtin(cmd_t* c) {
     return 0;
 }
 
+/* Whether builtin() would run c. */
+static int is_builtin(const cmd_t* c) {
+    static const char* const names[] = {"true", ":", "false", "cd", "pwd", "exit", "export", "unset", "set",
+        "help", "clear", "shift", "source", ".", "history", "alias", "unalias", "jobs", "fg", "bg", "wait", "run", 0};
+    const char* n = c->argv[0];
+    for (int i = 0; names[i]; i++)
+        if (!strcmp(n, names[i])) return 1;
+    if (!strcmp(n, "env")) return c->argc == 1;
+    if (!strcmp(n, "kill"))
+        for (int i = 1; i < c->argc; i++)
+            if (c->argv[i][0] == '%') return 1;
+    return 0;
+}
+
+static int open_redir(const cmd_t* c, int fds[2]) {
+    fds[0] = fds[1] = -1;
+    if (c->in && (fds[0] = open(c->in, O_RDONLY | O_CLOEXEC)) < 0) {
+        fprintf(stderr, "sh: %s: %s\n", c->in, strerror(errno));
+        return -1;
+    }
+    if (c->out && (fds[1] = open(c->out, O_WRONLY | O_CREAT | O_CLOEXEC | (c->append ? O_APPEND : O_TRUNC), 0644)) < 0) {
+        fprintf(stderr, "sh: %s: %s\n", c->out, strerror(errno));
+        if (fds[0] >= 0) close(fds[0]);
+        return -1;
+    }
+    return 0;
+}
+
+/* A builtin in this shell, its < and > in place for the time it runs. */
+static int run_builtin(cmd_t* c) {
+    int fds[2], saved[2] = {-1, -1};
+    if (open_redir(c, fds)) return g_status = 1;
+    fflush(stdout);
+    for (int k = 0; k < 2; k++) {
+        if (fds[k] < 0) continue;
+        saved[k] = fcntl(k, F_DUPFD_CLOEXEC, 10);
+        dup2(fds[k], k);
+        close(fds[k]);
+    }
+    builtin(c);
+    fflush(stdout);
+    for (int k = 0; k < 2; k++) {
+        if (saved[k] < 0) continue;
+        dup2(saved[k], k);
+        close(saved[k]);
+    }
+    return g_status;
+}
+
+/* A builtin in a pipeline runs in a forked copy of the shell. */
+static pid_t fork_builtin(cmd_t* c, const int fds[3], const int* to_close, int ntc, int other, pid_t pgid, int fg) {
+    fflush(stdout);
+    fflush(stderr);
+    pid_t pid = fork();
+    if (pid) return pid;
+    g_subshell = 1;
+    if (g_job_control) {
+        setpgid(0, pgid);
+        if (fg) tcsetpgrp(0, pgid ? pgid : getpid());
+        signal(SIGINT, SIG_DFL);
+        signal(SIGQUIT, SIG_DFL);
+        signal(SIGTSTP, SIG_DFL);
+        signal(SIGTTIN, SIG_DFL);
+        signal(SIGTTOU, SIG_DFL);
+    }
+    for (int k = 0; k < 3; k++)
+        if (fds[k] != k) dup2(fds[k], k);
+    for (int k = 0; k < ntc; k++) close(to_close[k]);
+    if (other >= 0) close(other);
+    builtin(c);
+    fflush(stdout);
+    _exit(g_status);
+}
+
 static int execute(pipeline_t* pl) {
-    if (pl->n == 1 && !pl->cmds[0].in && !pl->cmds[0].out && builtin(&pl->cmds[0])) return g_status;
+    if (pl->n == 1 && is_builtin(&pl->cmds[0])) return run_builtin(&pl->cmds[0]);
     pid_t pids[MAX_CMDS];
     int npids = 0;
     int prev_read = -1;
@@ -837,12 +1629,27 @@ static int execute(pipeline_t* pl) {
             else { fds[1] = fd; to_close[ntc++] = fd; }
         }
         char path[256];
-        if (!failed && find_program(c->argv[0], path, sizeof path)) {
+        int bi = !failed && is_builtin(c);
+        if (bi) {
+            c->argv[c->argc] = 0;
+            pid_t pid = fork_builtin(c, fds, to_close, ntc, pipefd[0], job ? job->pgid : 0, job && !pl->background);
+            if (pid < 0) { perror("sh: fork"); failed = 1; }
+            else {
+                pids[npids++] = pid;
+                if (job) {
+                    if (!job->pgid) job->pgid = pid;
+                    setpgid(pid, job->pgid);
+                    if (!pl->background) tcsetpgrp(0, job->pgid);
+                    job->pids[job->n++] = pid;
+                }
+            }
+        }
+        if (!bi && !failed && find_program(c->argv[0], path, sizeof path)) {
             fprintf(stderr, "sh: %s: command not found\n", c->argv[0]);
             g_status = 127;
             failed = 1;
         }
-        if (!failed) {
+        if (!bi && !failed) {
             c->argv[c->argc] = 0;
             fflush(stdout);
             pid_t pid = mos_spawn_group(path, c->argv, environ, fds, flags | MOS_SPAWN_INHERIT, job ? job->pgid : 0);
@@ -890,6 +1697,16 @@ static int execute(pipeline_t* pl) {
  * (a && b || c), each pipeline runs only if the one before it succeeded (&&) or failed (||);
  * a skipped pipeline leaves $? as it was, so the next operator tests the last one that ran. */
 static int run_line(const char* line) {
+    char expanded[2 * MAX_LINE];
+    if (g_nalias) {
+        g_alias_len = 0;
+        if (alias_expand(line, expanded, sizeof expanded, 0)) {
+            fputs("sh: line too long after aliases\n", stderr);
+            return g_status = 2;
+        }
+        expanded[g_alias_len] = 0;
+        line = expanded;
+    }
     const char* p = line;
     int op = OP_SEQ; /* the operator before the next pipeline */
     while (*p || op != OP_SEQ) {
@@ -936,7 +1753,14 @@ int main(int argc, char** argv) {
         return run_script(argv[1]);
     }
     g_interactive = isatty(0);
-    if (g_interactive) job_control_init();
+    if (g_interactive) {
+        job_control_init();
+        hist_load();
+        const char* home = getenv("HOME");
+        char rc[300];
+        snprintf(rc, sizeof rc, "%s/.shrc", home && strcmp(home, "/") ? home : "");
+        if (access(rc, R_OK) == 0) run_script(rc);
+    }
     char line[MAX_LINE];
     for (;;) {
         if (g_job_control) jobs_notify();
@@ -946,6 +1770,13 @@ int main(int argc, char** argv) {
         if (n < 0) {
             if (g_eof_typed && exit_blocked()) { g_eof_typed = 0; continue; }
             break;
+        }
+        if (g_interactive) {
+            char ex[MAX_LINE];
+            int r = hist_expand(line, ex, sizeof ex);
+            if (r < 0) { g_status = 1; continue; }
+            if (r > 0) { strcpy(line, ex); puts(line); fflush(stdout); }
+            hist_add(line);
         }
         run_line(line);
     }

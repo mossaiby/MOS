@@ -10,7 +10,8 @@ static uint32_t g_mods;
 void set_sink(const Sink* s) { g_sink = s; }
 uint32_t modifiers() { return g_mods; }
 
-// Without a window system, keys feed the console TTY (arrows become VT100 sequences).
+// Without a window system, keys feed the console TTY (arrows, Home, End, Delete, Page Up and
+// Page Down become VT100 sequences).
 static void to_console(uint32_t key, uint32_t ch) {
     const char* seq = nullptr;
     switch (key) {
@@ -18,6 +19,11 @@ static void to_console(uint32_t key, uint32_t ch) {
     case MOS_KEY_DOWN: seq = "\033[B"; break;
     case MOS_KEY_RIGHT: seq = "\033[C"; break;
     case MOS_KEY_LEFT: seq = "\033[D"; break;
+    case MOS_KEY_HOME: seq = "\033[H"; break;
+    case MOS_KEY_END: seq = "\033[F"; break;
+    case MOS_KEY_DELETE: seq = "\033[3~"; break;
+    case MOS_KEY_PGUP: seq = "\033[5~"; break;
+    case MOS_KEY_PGDN: seq = "\033[6~"; break;
     }
     if (seq) {
         for (; *seq; seq++) dev::console::input_char(*seq);

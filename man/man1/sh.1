@@ -9,15 +9,19 @@ SYNOPSIS
 DESCRIPTION
        sh reads command lines and runs them. Without arguments it is
        interactive: it shows a prompt (user@mos:DIR$, or # for root),
-       edits the line and keeps a history. With -c it runs one command
-       line; with FILE it runs a script, one command line per line (lines
-       starting with # are comments). A script whose first line is
+       edits the line on the screen, completes names with Tab and keeps a
+       history (see LINE EDITING and HISTORY). An interactive shell first
+       runs ~/.shrc, if there is one, as with source. With -c it runs one
+       command line; with FILE it runs a script, one command line per line
+       (lines starting with # are comments). A script whose first line is
        #!/bin/sh and that has execute permission runs by name. The
        ARGUMENTs are the positional parameters $1, $2, ...; $0 is FILE
        (with -c: NAME, else sh).
 
        A program name without a slash is looked up in the directories of
-       $PATH (default /bin).
+       $PATH (default /bin). Builtins take redirections (pwd > FILE) and
+       can be part of a pipeline (history | grep ls), where each runs in
+       a copy of the shell.
 
 SYNTAX
        cmd ARG...           run a program or builtin
@@ -65,11 +69,68 @@ EXPANSION
        A command has up to 255 arguments.
 
 LINE EDITING
+       Typing inserts at the cursor. Lines longer than the screen wrap
+       onto the next rows and can be edited as a whole.
+
+       Left, Right, Ctrl+B, Ctrl+F
+                     move by a character
+       Alt+B, Alt+F, Ctrl+Left, Ctrl+Right
+                     move by a word
+       Home, End, Ctrl+A, Ctrl+E
+                     go to the start or the end of the line
        Backspace     delete the character before the cursor
-       Ctrl+U        delete the whole line
-       Up, Down      walk through the history (32 lines)
+       Delete        delete the character under the cursor
+       Ctrl+D        the same; on an empty line: exit
+       Ctrl+K        delete to the end of the line
+       Ctrl+U        delete to the start of the line
+       Ctrl+W        delete the word before the cursor (Alt+D: after it)
+       Ctrl+Y        insert the text deleted last by Ctrl+K, U, W or Alt+D
+       Ctrl+T        swap the two characters before the cursor
+       Ctrl+L        clear the screen
+       Up, Down, Ctrl+P, Ctrl+N
+                     the previous or next line of the history; Down after
+                     the newest line brings back what was being typed
+       Ctrl+R        search the history backwards for lines containing
+                     what is typed next; Ctrl+R again finds an older one,
+                     Enter runs the line found, another key edits it,
+                     Ctrl+G or Ctrl+C gives up
+       Tab           complete the word before the cursor (see below)
        Ctrl+C        discard the line
-       Ctrl+D        on an empty line: exit
+       Enter         run the line
+
+   Completion
+       The first word of a command completes to a builtin, an alias or a
+       program in $PATH; a word starting with $ to a variable name; any
+       other word to a file name (with a / after a directory; names
+       starting with . only when the word does). One choice is inserted
+       whole, quoted as needed, with a space after it; several insert
+       what they have in common, and a second Tab lists them.
+
+HISTORY
+       An interactive shell keeps the last 500 lines in ~/.sh_history, or
+       in $HISTFILE (set but empty: in memory only). A line that starts
+       with a space, or that repeats the line before it, is not kept. In
+       a line typed in, these words are replaced before it runs (and the
+       line is shown as it becomes):
+
+       !!        the previous line
+       !N        line N of the history list
+       !-N       the line N lines back
+       !TEXT     the latest line starting with TEXT
+       !$        the last word of the previous line
+       !*        all words of the previous line but the first
+
+       There is no expansion inside '...', after \ or before a blank, =
+       or (. An event that is not in the history is an error and the line
+       does not run.
+
+ALIASES
+       alias NAME=VALUE makes NAME, as the first word of a command, stand
+       for VALUE (which may hold several words, | and ;). If VALUE ends
+       with a blank, the word after the alias is looked up too. An alias
+       is not expanded inside its own value, and a quoted or escaped
+       name (\ls) is not expanded. Aliases take effect from the next
+       line: a line that defines one does not use it.
 
 BUILTINS
        cd [DIR]           change directory (default $HOME)
@@ -82,6 +143,13 @@ BUILTINS
        shift [N]          drop the first N positional parameters (1)
        source FILE, . FILE
                           run a script in this shell
+       history [N]        list the history (the last N lines), numbered
+       history -c         clear it, and the history file
+       alias [NAME[=VALUE]...]
+                          define aliases, or show them (all, or NAME)
+                          in a form the shell can read back
+       unalias NAME..., unalias -a
+                          remove aliases (all with -a)
        run PROG [ARGS]    start a program detached in the background
        clear              clear the screen
        help               short summary
@@ -107,7 +175,12 @@ EXIT STATUS
        gives 128+N (130 after Ctrl+C).
 
 ENVIRONMENT
-       PATH, HOME, USER, SHELL (set by login(1)).
+       PATH, HOME, USER, SHELL (set by login(1)). HISTFILE: where the
+       history is kept.
+
+FILES
+       ~/.shrc          run by interactive shells when they start
+       ~/.sh_history    the history
 
 EXAMPLES
        ps | grep sh
@@ -116,6 +189,7 @@ EXAMPLES
        man sh > /tmp/sh.txt
        tcc *.c -o prog && ./prog || echo "failed: $?"
        echo "$(ps | wc -l) lines" ; rm /tmp/*.log
+       alias ll='ls -l'; history 20 | grep tcc; !tcc
 
 SEE ALSO
        glob(3), login(1), fileutils(1), mos(7)
