@@ -1,5 +1,12 @@
 /* libmosgui implementation: client side of the compositor protocol (mos/compositor.h),
- * 2D drawing, bitmap and TrueType text (ttf.c). */
+ * 2D drawing, bitmap and TrueType text (ttf.c).
+ *
+ * Threads: every call may be made from any thread. The process has one reply port; at most
+ * one thread at a time receives from it (g_reading) while the others wait on g_cv. The
+ * receiving thread files what arrives: events into the local queue, replies into a list
+ * that the thread waiting for that sequence number takes them from. A thread that queues an
+ * event (mgui_post_event) while another thread is blocked receiving sends a small message to
+ * the port itself, so the receiver wakes up and the waiters look at the queue again. */
 #include <mos/mosgui.h>
 #include <mos/compositor.h>
 #include <mos/mos.h>
@@ -9,15 +16,15 @@
 #include <errno.h>
 #include <mos/usys.h>
 #include <mos/syscall.h>
+#include <pthread.h>
+#include <time.h>
 
 static uint8_t g_font[4096];
-static int g_font_loaded;
+static pthread_once_t g_font_once = PTHREAD_ONCE_INIT;
 
+static void load_font(void) { mos_syscall2(SYS_GET_FONT, g_font, sizeof g_font); }
 static const uint8_t* font(void) {
-    if (!g_font_loaded) {
-        mos_syscall2(SYS_GET_FONT, g_font, sizeof g_font);
-        g_font_loaded = 1;
-    }
+    pthread_once(&g_font_once, load_font);
     return g_font;
 }
 
@@ -26,9 +33,23 @@ static int g_server = -1, g_server_pid, g_port = -1;
 static uint32_t g_seq;
 static mos_screen_info g_screen;
 
+/* g_lk guards everything below and the connection fields above */
+static pthread_mutex_t g_lk = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_cv = PTHREAD_COND_INITIALIZER;
+static int g_reading;                 /* a thread is in mos_port_recv on g_port */
+
 #define LOCALQ 256
 static mos_event g_q[LOCALQ];
 static int g_qhead, g_qcount;
+
+#define MAXREPLIES 32                 /* replies nobody waits for any more are dropped */
+typedef struct reply { struct reply* next; mos_smsg m; } reply;
+static reply* g_replies;
+static int g_nreplies;
+
+#define KICK 0x6B69636B               /* "kick": sent to our own port to wake the receiver */
+
+static uint32_t next_seq(void) { return __atomic_add_fetch(&g_seq, 1, __ATOMIC_RELAXED); }
 
 static void enqueue(const mos_event* e) {
     if (g_qcount && e->type == MOS_EV_MOUSE_MOVE) { /* coalesce motion of the same window */
@@ -48,52 +69,127 @@ static int send_msg(mos_cmsg* m) {
     return -1;
 }
 
-/* Receive until a reply of `type` with `seq` arrives; events are queued locally. */
+/* With g_lk held: let one message in, or wait while another thread does (deadline 0 =
+ * forever). Returns 0 when the queue or the reply list may have changed (look again),
+ * -ETIMEDOUT past the deadline, -EINTR if the receive was interrupted, other -errno. */
+static int pump(uint64_t deadline) {
+    unsigned wait = 0;
+    if (deadline) {
+        uint64_t now = mos_uptime_ms();
+        if (now >= deadline) return -ETIMEDOUT;
+        wait = (unsigned)(deadline - now);
+    }
+    if (g_reading) {
+        if (!wait) {
+            pthread_cond_wait(&g_cv, &g_lk);
+        } else {
+            struct timespec ts;
+            clock_gettime(CLOCK_MONOTONIC, &ts);
+            ts.tv_sec += wait / 1000;
+            ts.tv_nsec += (long)(wait % 1000) * 1000000;
+            if (ts.tv_nsec >= 1000000000) { ts.tv_sec++; ts.tv_nsec -= 1000000000; }
+            pthread_cond_timedwait(&g_cv, &g_lk, &ts);
+        }
+        return 0;
+    }
+    reply* r = (reply*)malloc(sizeof *r);
+    if (!r) return -ENOMEM;
+    g_reading = 1;
+    pthread_mutex_unlock(&g_lk);
+    mos_port_msg_info info;
+    int n = mos_port_recv(g_port, &r->m, sizeof r->m, wait, &info);
+    int err = errno;
+    pthread_mutex_lock(&g_lk);
+    g_reading = 0;
+    pthread_cond_broadcast(&g_cv);    /* whatever came in, and somebody else may receive now */
+    if (n < 0) {
+        free(r);
+        return -err;
+    }
+    if (g_server_pid && info.sender_pid != g_server_pid) {
+        free(r);                      /* a kick (or a stranger): nothing to file */
+    } else if (r->m.type == SMSG_EVENT) {
+        enqueue(&r->m.event);
+        free(r);
+    } else {
+        r->next = 0;
+        reply** tail = &g_replies;
+        while (*tail) tail = &(*tail)->next;
+        *tail = r;
+        if (++g_nreplies > MAXREPLIES) {
+            reply* old = g_replies;
+            g_replies = old->next;
+            g_nreplies--;
+            free(old);
+        }
+    }
+    return 0;
+}
+
+/* With g_lk held: wait until a reply of `type` with `seq` arrives (events are queued). */
 static int wait_reply(uint32_t type, uint32_t seq, mos_smsg* out, unsigned timeout_ms) {
     uint64_t deadline = mos_uptime_ms() + timeout_ms;
     for (;;) {
-        uint64_t now = mos_uptime_ms();
-        if (now >= deadline) return -1;
-        mos_port_msg_info info;
-        int n = mos_port_recv(g_port, out, sizeof *out, (unsigned)(deadline - now), &info);
-        if (n < 0) {
-            if (errno == ETIMEDOUT) return -1;
-            if (errno == EINTR) continue;
-            return -1;
+        for (reply** pp = &g_replies; *pp; pp = &(*pp)->next) {
+            reply* r = *pp;
+            if (r->m.type != type || r->m.seq != seq) continue;
+            *out = r->m;
+            *pp = r->next;
+            g_nreplies--;
+            free(r);
+            return 0;
         }
-        if (info.sender_pid != g_server_pid && g_server_pid) continue;
-        if (out->type == SMSG_EVENT) { enqueue(&out->event); continue; }
-        if (out->type == type && (type == SMSG_WELCOME || out->seq == seq)) return 0;
+        int rc = pump(deadline);
+        if (rc && rc != -EINTR) return -1;
     }
 }
 
-static int connect_server(void) {
+/* Send a request and wait for its reply (the lock is taken only to wait). */
+static int call(mos_cmsg* m, uint32_t reply_type, mos_smsg* out) {
+    if (send_msg(m)) return -1;
+    pthread_mutex_lock(&g_lk);
+    int rc = wait_reply(reply_type, m->seq, out, 5000);
+    pthread_mutex_unlock(&g_lk);
+    return rc;
+}
+
+static int connect_locked(void) {
     if (g_server >= 0) return 0;
-    for (int i = 0; i < 200 && g_server < 0; i++) { /* the compositor may still be starting */
-        g_server = mos_port_lookup(MOS_COMPOSITOR_PORT);
-        if (g_server < 0) mos_sleep_ms(25);
+    int srv = -1;
+    for (int i = 0; i < 200 && srv < 0; i++) { /* the compositor may still be starting */
+        srv = mos_port_lookup(MOS_COMPOSITOR_PORT);
+        if (srv < 0) mos_sleep_ms(25);
     }
-    if (g_server < 0) return -1;
+    if (srv < 0) return -1;
     if (g_port < 0) g_port = mos_port_create(0, 64 * 1024);
     if (g_port < 0) return -1;
     mos_cmsg m;
     memset(&m, 0, sizeof m);
     m.type = CMSG_HELLO;
     m.port = g_port;
-    if (send_msg(&m)) return -1;
+    if (mos_port_send(srv, &m, sizeof m)) return -1;
     mos_smsg r;
     mos_port_msg_info info;
     for (;;) { /* the first reply also tells us the compositor's pid */
         int n = mos_port_recv(g_port, &r, sizeof r, 5000, &info);
         if (n < 0 && errno == EINTR) continue;
-        if (n < 0) { g_server = -1; return -1; }
+        if (n < 0) return -1;
         if (r.type == SMSG_WELCOME) break;
     }
     g_server_pid = info.sender_pid;
     g_screen.width = (uint32_t)r.w;
     g_screen.height = (uint32_t)r.h;
     g_screen.bpp = 32;
+    __atomic_store_n(&g_server, srv, __ATOMIC_RELEASE);   /* connected: the fast path may skip the lock */
     return 0;
+}
+
+static int connect_server(void) {
+    if (__atomic_load_n(&g_server, __ATOMIC_ACQUIRE) >= 0) return 0;
+    pthread_mutex_lock(&g_lk);
+    int rc = connect_locked();
+    pthread_mutex_unlock(&g_lk);
+    return rc;
 }
 
 /* ---------------------------------------------------------------- clipboard */
@@ -115,12 +211,12 @@ int mgui_clipboard_set(const char* data, size_t len, int kind) {
     mos_cmsg m;
     memset(&m, 0, sizeof m);
     m.type = CMSG_CLIP_SET;
-    m.seq = ++g_seq;
+    m.seq = next_seq();
     m.shm = shm;
     m.w = (uint32_t)len;
     m.action = kind;
     mos_smsg r;
-    int rc = send_msg(&m) || wait_reply(SMSG_CLIP, m.seq, &r, 5000) || r.result < 0 ? -1 : 0;
+    int rc = call(&m, SMSG_CLIP, &r) || r.result < 0 ? -1 : 0;
     if (p) mos_shm_unmap(p);
     if (shm >= 0) mos_shm_release(shm);
     return rc;
@@ -132,9 +228,9 @@ char* mgui_clipboard_get(size_t* len, int* kind) {
     mos_cmsg m;
     memset(&m, 0, sizeof m);
     m.type = CMSG_CLIP_GET;
-    m.seq = ++g_seq;
+    m.seq = next_seq();
     mos_smsg r;
-    if (send_msg(&m) || wait_reply(SMSG_CLIP, m.seq, &r, 5000) || r.result < 0) return 0;
+    if (call(&m, SMSG_CLIP, &r) || r.result < 0) return 0;
     if (kind) *kind = r.x;
     char* out = malloc(r.w + 1);
     if (!out) return 0;
@@ -230,7 +326,7 @@ mgui_window* mgui_create(const char* title, int x, int y, int w, int h, unsigned
     mos_cmsg m;
     memset(&m, 0, sizeof m);
     m.type = CMSG_CREATE;
-    m.seq = ++g_seq;
+    m.seq = next_seq();
     m.shm = shm;
     m.w = (uint32_t)w;
     m.h = (uint32_t)h;
@@ -241,7 +337,7 @@ mgui_window* mgui_create(const char* title, int x, int y, int w, int h, unsigned
     m.params.flags = flags;
     strncpy(m.params.title, title ? title : "", sizeof m.params.title - 1);
     mos_smsg r;
-    if (send_msg(&m) || wait_reply(SMSG_CREATED, m.seq, &r, 5000) || r.result < 0) {
+    if (call(&m, SMSG_CREATED, &r) || r.result < 0) {
         drop_surface(px, shm);
         free(back);
         return 0;
@@ -268,6 +364,7 @@ void mgui_destroy(mgui_window* win) {
     mos_shm_unmap(win->surface);
     free(win->px);
     /* drop queued events of this window */
+    pthread_mutex_lock(&g_lk);
     int n = g_qcount;
     for (int i = 0; i < n; i++) {
         mos_event e = g_q[g_qhead];
@@ -275,6 +372,7 @@ void mgui_destroy(mgui_window* win) {
         g_qcount--;
         if (e.wid != win->wid) enqueue(&e);
     }
+    pthread_mutex_unlock(&g_lk);
     free(win);
 }
 
@@ -295,13 +393,13 @@ int mgui_resize(mgui_window* win, int w, int h) {
     mos_cmsg m;
     memset(&m, 0, sizeof m);
     m.type = CMSG_ATTACH;
-    m.seq = ++g_seq;
+    m.seq = next_seq();
     m.wid = win->wid;
     m.shm = shm;
     m.w = (uint32_t)w;
     m.h = (uint32_t)h;
     mos_smsg r;
-    if (send_msg(&m) || wait_reply(SMSG_ATTACHED, m.seq, &r, 5000) || r.result < 0) {
+    if (call(&m, SMSG_ATTACHED, &r) || r.result < 0) {
         drop_surface(px, shm);
         free(back);
         return -MOS_EIO;
@@ -361,9 +459,9 @@ int mgui_set_title(mgui_window* win, const char* t) {
     return send_msg(&m);
 }
 
-int mgui_next_event(mgui_window* win, mos_event* ev, unsigned timeout_ms) {
-    if (connect_server()) return -1;
-    for (int i = 0; i < g_qcount; i++) { /* already received? */
+/* With g_lk held: take the first queued event of `win` (any window if NULL). */
+static int take_event(mgui_window* win, mos_event* ev) {
+    for (int i = 0; i < g_qcount; i++) {
         int k = (g_qhead + i) % LOCALQ;
         if (win && g_q[k].wid != win->wid) continue;
         *ev = g_q[k];
@@ -372,26 +470,39 @@ int mgui_next_event(mgui_window* win, mos_event* ev, unsigned timeout_ms) {
         g_qcount--;
         return 1;
     }
-    uint64_t deadline = mos_uptime_ms() + timeout_ms;
+    return 0;
+}
+
+int mgui_next_event(mgui_window* win, mos_event* ev, unsigned timeout_ms) {
+    if (connect_server()) return -1;
+    uint64_t deadline = timeout_ms ? mos_uptime_ms() + timeout_ms : 0;
+    pthread_mutex_lock(&g_lk);
+    int rc;
     for (;;) {
-        unsigned wait = 0;
-        if (timeout_ms) {
-            uint64_t now = mos_uptime_ms();
-            if (now >= deadline) return 0;
-            wait = (unsigned)(deadline - now);
-        }
-        mos_smsg r;
-        mos_port_msg_info info;
-        int n = mos_port_recv(g_port, &r, sizeof r, wait, &info);
-        if (n < 0) {
-            if (errno == ETIMEDOUT) return 0;
-            return errno == EINTR ? -MOS_EINTR : -1;
-        }
-        if (r.type != SMSG_EVENT) continue;
-        if (win && r.event.wid != win->wid) { enqueue(&r.event); continue; }
-        *ev = r.event;
-        return 1;
+        if (take_event(win, ev)) { rc = 1; break; }
+        int p = pump(deadline);
+        if (!p) continue;
+        rc = p == -ETIMEDOUT ? 0 : p == -EINTR ? -MOS_EINTR : -1;
+        break;
     }
+    pthread_mutex_unlock(&g_lk);
+    return rc;
+}
+
+int mgui_post_event(mgui_window* win, const mos_event* ev) {
+    if (connect_server()) return -1;
+    mos_event e = *ev;
+    if (win) e.wid = win->wid;
+    pthread_mutex_lock(&g_lk);
+    enqueue(&e);
+    pthread_cond_broadcast(&g_cv);
+    int kick = g_reading;
+    pthread_mutex_unlock(&g_lk);
+    if (kick) { /* the receiving thread is blocked in the kernel: wake it */
+        uint32_t k = KICK;
+        mos_port_send(g_port, &k, sizeof k);
+    }
+    return 0;
 }
 
 int mgui_screen(mos_screen_info* out) {
@@ -399,9 +510,9 @@ int mgui_screen(mos_screen_info* out) {
     mos_cmsg m;
     memset(&m, 0, sizeof m);
     m.type = CMSG_SCREEN;
-    m.seq = ++g_seq;
+    m.seq = next_seq();
     mos_smsg r;
-    if (send_msg(&m) || wait_reply(SMSG_SCREEN, m.seq, &r, 5000)) return -1;
+    if (call(&m, SMSG_SCREEN, &r)) return -1;
     *out = r.screen;
     return 0;
 }
@@ -411,15 +522,18 @@ int mgui_window_list(mos_win_entry* out, int max) {
     mos_cmsg m;
     memset(&m, 0, sizeof m);
     m.type = CMSG_LIST;
-    m.seq = ++g_seq;
+    m.seq = next_seq();
     if (send_msg(&m)) return -1;
     int n = 0;
+    pthread_mutex_lock(&g_lk);
     for (;;) {
         mos_smsg r;
-        if (wait_reply(SMSG_LIST, m.seq, &r, 5000)) return n ? n : -1;
+        if (wait_reply(SMSG_LIST, m.seq, &r, 5000)) { if (!n) n = -1; break; }
         for (uint32_t i = 0; i < r.count && n < max; i++) out[n++] = r.entries[i];
-        if (!r.more) return n;
+        if (!r.more) break;
     }
+    pthread_mutex_unlock(&g_lk);
+    return n;
 }
 
 /* ---------------------------------------------------------------- drawing */

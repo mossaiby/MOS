@@ -60,6 +60,7 @@ documented limitations; **planned** = not implemented.
 | 50 Desktop 1 | TrueType kerning (GPOS PairPos formats 1 and 2 through extension lookups, legacy `kern` format 0) applied to text widths and drawing, `mgui_font_kerning`; light vertical hinting: alignment zones (baseline, x-height, cap height, ascender, descender, with overshoots) measured from the font, snapped to pixels, other points interpolated | done on every platform |
 | 51 Desktop 2 | Background blur in the compositor (`MOS_WIN_BLUR`): the task bar and menu frost what shows through them | done on every platform |
 | 52 Desktop 3 | Two monitors on virtio-gpu: one desktop over both outputs, pointer, maximise and task bar per monitor | done on every platform |
+| 53 Desktop 4 | Thread-safe libmosgui: one receiving thread at a time files events and replies for the others, `mgui_post_event` (`MOS_EV_USER`) wakes the event loop, shared glyph cache under a lock | done on every platform |
 
 ## Definition-of-success checklist
 
@@ -91,7 +92,7 @@ documented limitations; **planned** = not implemented.
   them; ASLR for stack, mmap, thread stacks and the program image, but programs that
   `tcc` builds on MOS are fixed-address and their image does not move.
 - Storage: up to 8 requests in flight on virtio-blk and AHCI (NCQ), one per IDE channel; zero-copy DMA with bounce-buffer fallback; the MOSFS cache reads ahead asynchronously (one background read-ahead thread; misses and write-back are still synchronous for the caller); metadata journal with ordered data, 5 s write-back; `fsync` writes the cache up to the file's last change (blocks written before it, of any file, go too).
-- GUI: user-space compositor with alpha blending and background blur (box blur, no GPU effects); display drivers for QEMU's std VGA/bochs-display and virtio-gpu (2D only, no 3D acceleration) and the firmware framebuffers, no drivers for real GPUs (Intel, AMD, NVIDIA), two monitors only on virtio-gpu (side by side, equal sizes); TrueType hinting is vertical alignment zones only (the fonts' instructions are not run); libmosgui single-threaded.
+- GUI: user-space compositor with alpha blending and background blur (box blur, no GPU effects); display drivers for QEMU's std VGA/bochs-display and virtio-gpu (2D only, no 3D acceleration) and the firmware framebuffers, no drivers for real GPUs (Intel, AMD, NVIDIA), two monitors only on virtio-gpu (side by side, equal sizes); TrueType hinting is vertical alignment zones only (the fonts' instructions are not run).
 - USB: UHCI, EHCI and xHCI (several controllers) with hubs and hot-plug; HID and mass storage (bulk-only, xHCI only); no isochronous transfers.
 - Network: no TCP segmentation offload; checksum offload and jumbo frames on the e1000e only.
 - Memory: the page cache holds only pages of `MAP_SHARED` mappings (`read` and `write` go through the file systems' block caches); swap and the OOM killer act on page faults and on the system calls that can run again (others, such as `write` to a pipe, get `ENOMEM`).

@@ -195,7 +195,8 @@ This list is kept up to date as features land; limitations and plans are in
 - MOS libc (stdio, stdlib, string, math, pthreads, sockets, DNS, time, signals, `glob`, wide
   characters and UTF-8, a "C" locale) and MOS
   libc++ (containers, strings, iostream, threads, exceptions, RTTI).
-- libmosgui for windows, drawing, TrueType text and images.
+- libmosgui for windows, drawing, TrueType text and images, callable from any thread (worker
+  threads post events to the event loop with `mgui_post_event`).
 - An SDK for Linux hosts: `moscc` and `mosc++` cross-compile C and C++ programs for any
   platform, `mosinstall` copies them into an image.
 

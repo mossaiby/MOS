@@ -140,6 +140,19 @@ KTEST("late", gui_user_compositor) {
         proc::wait(pid, &status, 0);
         KEXPECT(wait_pixel(426, 400, 0x1E2A3A, true, 3000));
     }
+    // a client with five threads sharing one connection (libmosgui's dispatcher): the window
+    // turns blue once every worker's events arrived in order and no compositor call failed
+    {
+        pid = spawn("/bin/gtest", "gtest", "threads");
+        KEXPECT(pid > 0);
+        bool done = wait_pixel(700, 160, 0x2050C0, true, 20000);
+        int r2 = done ? 0 : proc::wait(pid, &status, MOS_WNOHANG);
+        kern::kprintf("  threads client %s (pixel %06x)\n", done ? "done" : "FAILED", ipc::screen_pixel(700, 160));
+        KEXPECT(done && r2 == 0);
+        proc::kill(pid);
+        proc::wait(pid, &status, 0);
+        KEXPECT(wait_pixel(700, 160, 0x2050C0, false, 3000));
+    }
     // compositor exit returns the display (and keyboard) to the kernel console, which shows
     // what was logged while the window system had the screen (the reason it went away)
     kern::kprintf("  gui test marker before the compositor exits\n");

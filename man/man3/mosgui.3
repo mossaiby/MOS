@@ -1,7 +1,7 @@
 NAME
        mosgui, libmosgui, mgui_create, mgui_destroy, mgui_resize, mgui_move,
        mgui_present, mgui_present_rect, mgui_set_title, mgui_set_opacity,
-       mgui_next_event,
+       mgui_next_event, mgui_post_event,
        mgui_screen, mgui_window_list, mgui_activate, mgui_clipboard_set,
        mgui_clipboard_get, mgui_clipboard_paste_line, mgui_canvas_of,
        mgui_canvas_sub, mgui_clear,
@@ -61,6 +61,19 @@ DESCRIPTION
               Wait for an event of win (NULL: any window of the
               process); timeout 0 waits forever. Returns 1 with an
               event, 0 on timeout, negative on error.
+
+       int mgui_post_event(mgui_window* win, const mos_event* ev);
+              Queue ev (usually type MOS_EV_USER, with your own x, y)
+              for win, or for ev->wid if win is NULL, and wake a thread
+              waiting in mgui_next_event: how a worker thread tells the
+              event loop that it has finished.
+
+   Threads
+       Every libmosgui call may be made from any thread: one thread at
+       a time receives from the compositor and hands events and replies
+       to the others. The pixels of a window are the application's to
+       share: do not draw into a window while another thread presents
+       or resizes it. mgui_image_error is kept per thread.
 
        ev->type is one of MOS_EV_KEY_DOWN, MOS_EV_KEY_UP (key: ASCII
        or MOS_KEY_UP, _DOWN, _LEFT, _RIGHT, _HOME, _END, _PGUP, _PGDN,
