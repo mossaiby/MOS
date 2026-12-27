@@ -7,6 +7,14 @@
 // after their commit block. Dirty blocks are flushed by mosfs_sync (journal checkpoints),
 // when the cache runs out of clean blocks, and every FLUSH_INTERVAL_MS by the "fsflush"
 // thread; consecutive blocks are merged into larger device writes.
+//
+// Read-ahead is asynchronous: vol_readahead queues runs of uncached blocks in a few request
+// slots per volume and the "mosfs-ra" thread reads them while the reader goes on with what
+// is cached. A reader that misses a block of a pending request takes the request over if
+// the thread has not started it, or waits for it. Finished requests enter the cache under
+// the volume lock (the thread takes it if it is free, else the next caller does); blocks
+// written while their request was pending are skipped, so a read from before a write never
+// replaces it.
 #include "fs/vfs.h"
 #include "fs/pcache.h"
 #include "fs/file.h"
@@ -29,6 +37,7 @@ static constexpr int HASH = 256;
 static constexpr int MERGE_BLOCKS = 16;   // up to 64 KiB per device write
 static constexpr int RA_BLOCKS = 32;      // up to 128 KiB per read-ahead device read
 static constexpr uint64_t FLUSH_INTERVAL_MS = 5000;
+static constexpr int RA_SLOTS = 4;        // read-ahead requests in flight per volume
 
 struct CacheEntry {
     uint32_t block;
@@ -40,6 +49,17 @@ struct CacheEntry {
     ListNode lru;
 };
 
+// A read-ahead request. State changes under the sched lock; the reader side (queue, reap,
+// skip marks) also holds the volume lock.
+struct RaReq {
+    enum : uint8_t { FREE, QUEUED, READING, DONE, FAILED };
+    uint8_t state;
+    bool waited;   // a reader waited for it or read it itself
+    uint32_t b, n;
+    uint32_t skip; // bit k: block b + k was written while pending
+    uint8_t* buf;
+};
+
 struct Volume {
     mosfs fs;
     sched::Mutex lock;
@@ -49,7 +69,9 @@ struct Volume {
     List lru; // front = most recent
     CacheEntry** sortbuf;   // flush order scratch
     uint8_t* mergebuf;
-    uint8_t* rabuf;
+    RaReq ra[RA_SLOTS];
+    sched::WaitQueue ra_done; // readers waiting for a request the thread is reading
+    uint64_t ra_waits, ra_taken, ra_background; // requests waited for, read by the reader, done unwaited
     uint64_t clock;
     int dirty;
     uint64_t hits, misses, flushes, block_writes, device_writes, readaheads, readahead_blocks;
@@ -202,16 +224,125 @@ static void cache_insert(Volume* v, CacheEntry* e, uint32_t b) {
     cache_touch(v, e);
 }
 
+// ---- asynchronous read-ahead
+static Volume* g_ra_vols[8];
+static int g_ra_nvols;
+static sched::WaitQueue g_ra_wq; // the read-ahead thread waits here for queued requests
+
+static int ra_find(Volume* v, uint32_t b) {
+    for (int i = 0; i < RA_SLOTS; i++) {
+        const RaReq& q = v->ra[i];
+        if (q.state != RaReq::FREE && b >= q.b && b < q.b + q.n) return i;
+    }
+    return -1;
+}
+
+// With the volume lock: put finished requests into the cache, except blocks cached since
+// (they may be newer) and blocks written while the request was pending.
+static void ra_reap(Volume* v) {
+    for (int i = 0; i < RA_SLOTS; i++) {
+        RaReq& q = v->ra[i];
+        uint8_t st = __atomic_load_n(&q.state, __ATOMIC_ACQUIRE);
+        if (st != RaReq::DONE && st != RaReq::FAILED) continue;
+        if (st == RaReq::DONE) {
+            for (uint32_t k = 0; k < q.n; k++) {
+                if ((q.skip >> k) & 1 || cache_lookup(v, q.b + k)) continue;
+                CacheEntry* e = cache_victim(v);
+                if (!e) break;
+                memcpy(e->data, q.buf + (size_t)k * MOSFS_BLOCK_SIZE, MOSFS_BLOCK_SIZE);
+                cache_insert(v, e, q.b + k);
+            }
+            v->readaheads++;
+            v->readahead_blocks += q.n;
+            if (!q.waited) v->ra_background++;
+        }
+        uint64_t f = sched::lock();
+        q.state = RaReq::FREE;
+        sched::unlock(f);
+    }
+}
+
+// With the volume lock: a reader needs a block of request i. Read it here if the thread has
+// not started it, else wait for the thread; then reap.
+static void ra_wait(Volume* v, int i) {
+    RaReq& q = v->ra[i];
+    q.waited = true;
+    uint64_t f = sched::lock();
+    if (q.state == RaReq::QUEUED) {
+        q.state = RaReq::READING;
+        sched::unlock(f);
+        v->ra_taken++;
+        int r = dev::block_read(v->bd, (uint64_t)q.b * 8, 8 * q.n, q.buf);
+        f = sched::lock();
+        q.state = r ? RaReq::FAILED : RaReq::DONE;
+    } else {
+        if (q.state == RaReq::READING) v->ra_waits++;
+        while (q.state == RaReq::READING) sched::block_locked(&v->ra_done);
+    }
+    sched::unlock(f);
+    ra_reap(v);
+}
+
+// With the volume lock: block b is being written into the cache.
+static void ra_note_write(Volume* v, uint32_t b) {
+    for (int i = 0; i < RA_SLOTS; i++) {
+        RaReq& q = v->ra[i];
+        if (q.state != RaReq::FREE && b >= q.b && b < q.b + q.n) {
+            uint64_t f = sched::lock();
+            q.skip |= 1u << (b - q.b);
+            sched::unlock(f);
+        }
+    }
+}
+
+static void ra_thread(void*) {
+    for (;;) {
+        Volume* v = nullptr;
+        RaReq* q = nullptr;
+        uint64_t f = sched::lock();
+        for (;;) {
+            for (int j = 0; j < g_ra_nvols && !q; j++)
+                for (int i = 0; i < RA_SLOTS && !q; i++)
+                    if (g_ra_vols[j]->ra[i].state == RaReq::QUEUED) {
+                        v = g_ra_vols[j];
+                        q = &v->ra[i];
+                    }
+            if (q) break;
+            sched::block_locked(&g_ra_wq);
+        }
+        q->state = RaReq::READING;
+        sched::unlock(f);
+        int r = dev::block_read(v->bd, (uint64_t)q->b * 8, 8 * q->n, q->buf);
+        f = sched::lock();
+        __atomic_store_n(&q->state, r ? RaReq::FAILED : RaReq::DONE, __ATOMIC_RELEASE);
+        sched::wake_all_locked(&v->ra_done);
+        sched::unlock(f);
+        if (v->lock.try_lock()) {
+            ra_reap(v);
+            v->lock.unlock();
+        }
+    }
+}
+
 static int vol_read(void* ctx, uint32_t b, void* buf) {
     Volume* v = (Volume*)ctx;
-    if (CacheEntry* e = cache_lookup(v, b)) {
+    ra_reap(v);
+    CacheEntry* e = cache_lookup(v, b);
+    if (!e) {
+        int i = ra_find(v, b);
+        if (i >= 0) {
+            ra_wait(v, i);
+            e = cache_lookup(v, b);
+        }
+    }
+    if (e) {
         v->hits++;
         memcpy(buf, e->data, MOSFS_BLOCK_SIZE);
         cache_touch(v, e);
         return 0;
     }
     v->misses++;
-    CacheEntry* e = cache_victim(v);
+    e = cache_victim(v);
     if (!e) return -MOS_EIO;
     int r = dev::block_read(v->bd, (uint64_t)b * 8, 8, e->data);
     if (r) return r;
@@ -220,39 +351,46 @@ static int vol_read(void* ctx, uint32_t b, void* buf) {
     return 0;
 }
 
-// Read blocks the cache does not hold in requests of up to RA_BLOCKS; cached blocks (which may
-// be newer than the disk) are left alone. At most half the cache is used, so read-ahead
-// never pushes out what the reader is working on. Not for a thread reading pages of a
+// Queue the blocks the cache does not hold in requests of up to RA_BLOCKS; cached blocks
+// (which may be newer than the disk) and blocks already requested are left alone. At most
+// half the cache is used, so read-ahead never pushes out what the reader is working on. With
+// every slot busy the rest is not read ahead. Not for a thread reading pages of a
 // MADV_RANDOM mapping.
 static void vol_readahead(void* ctx, uint32_t b, uint32_t count) {
     Volume* v = (Volume*)ctx;
     if (sched::Thread* t = sched::current(); t && t->no_readahead) return;
+    ra_reap(v);
     if (count > CACHE_BLOCKS / 2) count = CACHE_BLOCKS / 2;
     if (b >= v->fs.sb.total_blocks) return;
     if (count > v->fs.sb.total_blocks - b) count = v->fs.sb.total_blocks - b;
     while (count) {
-        while (count && cache_lookup(v, b)) {
+        while (count && (cache_lookup(v, b) || ra_find(v, b) >= 0)) {
             b++;
             count--;
         }
         uint32_t n = 0;
-        while (n < count && n < (uint32_t)RA_BLOCKS && !cache_lookup(v, b + n)) n++;
+        while (n < count && n < (uint32_t)RA_BLOCKS && !cache_lookup(v, b + n) && ra_find(v, b + n) < 0) n++;
         if (!n) break;
-        if (dev::block_read(v->bd, (uint64_t)b * 8, 8 * n, v->rabuf)) return; // just a hint
-        for (uint32_t k = 0; k < n; k++) {
-            CacheEntry* e = cache_victim(v);
-            if (!e) return;
-            memcpy(e->data, v->rabuf + (size_t)k * MOSFS_BLOCK_SIZE, MOSFS_BLOCK_SIZE);
-            cache_insert(v, e, b + k);
-        }
-        v->readaheads++;
-        v->readahead_blocks += n;
+        int slot = -1;
+        for (int i = 0; i < RA_SLOTS && slot < 0; i++)
+            if (v->ra[i].state == RaReq::FREE) slot = i;
+        if (slot < 0) return; // just a hint
+        RaReq& q = v->ra[slot];
+        q.b = b;
+        q.n = n;
+        q.skip = 0;
+        q.waited = false;
+        uint64_t f = sched::lock();
+        q.state = RaReq::QUEUED;
+        sched::wake_one_locked(&g_ra_wq);
+        sched::unlock(f);
         b += n;
         count -= n;
     }
 }
 
 static int cache_write(Volume* v, uint32_t b, const void* buf, bool data) {
+    ra_note_write(v, b);
     CacheEntry* e = cache_lookup(v, b);
     if (!e) {
         e = cache_victim(v);
@@ -764,6 +902,9 @@ int mosfs_cache_info(int i, mosfs_cache_stats* out) {
     out->journal = v->fs.journal;
     out->readaheads = v->readaheads;
     out->readahead_blocks = v->readahead_blocks;
+    out->ra_waits = v->ra_waits;
+    out->ra_taken = v->ra_taken;
+    out->ra_background = v->ra_background;
     out->fsyncs = v->fsyncs;
     out->fsync_kept = v->fsync_kept;
     return 0;
@@ -874,8 +1015,17 @@ int mosfs_mount_device(const char* prefix, const char* blockdev) {
     }
     v->sortbuf = (CacheEntry**)mm::kcalloc(CACHE_BLOCKS, sizeof(CacheEntry*));
     v->mergebuf = (uint8_t*)mm::kmalloc_aligned(MERGE_BLOCKS * MOSFS_BLOCK_SIZE, 16);
-    v->rabuf = (uint8_t*)mm::kmalloc_aligned(RA_BLOCKS * MOSFS_BLOCK_SIZE, 16);
-    if (!v->sortbuf || !v->mergebuf || !v->rabuf) return -MOS_ENOMEM;
+    for (int i = 0; i < RA_SLOTS; i++) {
+        v->ra[i].buf = (uint8_t*)mm::kmalloc_aligned(RA_BLOCKS * MOSFS_BLOCK_SIZE, 16);
+        if (!v->ra[i].buf) return -MOS_ENOMEM;
+    }
+    if (!v->sortbuf || !v->mergebuf) return -MOS_ENOMEM;
+    if (!g_ra_nvols) sched::start(sched::create_kernel_thread("mosfs-ra", ra_thread, nullptr));
+    if (g_ra_nvols < 8) {
+        uint64_t f = sched::lock();
+        g_ra_vols[g_ra_nvols++] = v;
+        sched::unlock(f);
+    }
     mosfs_dev d = {v,        vol_read,   vol_write,    vol_now, mm::kmalloc, mm::kfree, vol_write_data,
                    vol_sync, vol_in_use, vol_readahead};
     bool was_clean;
@@ -1063,11 +1213,44 @@ KTEST("late", mosfs_readahead) {
     uint64_t misses = s1.misses - s0.misses;
     kern::kprintf("  read-ahead: %lu device reads for %lu blocks, %lu misses\n", reqs, blocks, misses);
     KEXPECT(blocks >= 240 && reqs <= 16 && misses < 16);
-    // a thread reading for a MADV_RANDOM mapping gets no read-ahead
+    // asynchronous: once the reader is half way through the window, the next window is read
+    // by the read-ahead thread while the reader does something else
     {
         sched::MutexGuard g(v->lock);
         fs::drop_clean(v);
     }
+    fs::mosfs_cache_stats a0, a1, a2;
+    KEXPECT(fs::mosfs_cache_info(0, &a0) == 0);
+    f = nullptr;
+    ok = fs::open("/tmp/ra.dat", MOS_O_RDONLY, 0, &f) == 0;
+    for (size_t off = 0; ok && off < 24 * 4096; off += 4096) ok = f->ops->read(f, back + off, 4096) == 4096;
+    for (int i = 0; i < 100; i++) { // up to 1 s
+        KEXPECT(fs::mosfs_cache_info(0, &a1) == 0);
+        if (a1.ra_background > a0.ra_background) break;
+        sched::sleep_ms(10);
+    }
+    for (size_t off = 24 * 4096; ok && off < 48 * 4096; off += 4096)
+        ok = f->ops->read(f, back + off, 4096) == 4096;
+    if (f) fs::file_unref(f);
+    KEXPECT(ok && !memcmp(back, data, 48 * 4096));
+    KEXPECT(fs::mosfs_cache_info(0, &a2) == 0);
+    kern::kprintf("  read-ahead: %lu requests done in the background, %lu read by the reader, %lu waited for; "
+                  "%lu misses after the pause\n", a1.ra_background - a0.ra_background, a2.ra_taken - a0.ra_taken,
+                  a2.ra_waits - a0.ra_waits, a2.misses - a1.misses);
+    KEXPECT(a1.ra_background > a0.ra_background && a2.misses - a1.misses < 4);
+    // a thread reading for a MADV_RANDOM mapping gets no read-ahead
+    for (int tries = 0; tries < 100; tries++) { // let the requests still pending finish
+        bool busy = false;
+        {
+            sched::MutexGuard g(v->lock);
+            fs::ra_reap(v);
+            for (int i = 0; i < fs::RA_SLOTS; i++) busy |= v->ra[i].state != fs::RaReq::FREE;
+            if (!busy) fs::drop_clean(v);
+        }
+        if (!busy) break;
+        sched::sleep_ms(10);
+    }
+    KEXPECT(fs::mosfs_cache_info(0, &s1) == 0);
     sched::Thread* t = sched::current();
     t->no_readahead = true;
     f = nullptr;

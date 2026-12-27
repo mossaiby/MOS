@@ -116,9 +116,15 @@ it asks the device layer, through the optional `readahead(block, count)` hook,
 to fetch the blocks up to 32 file blocks ahead, in disk runs coalesced from the
 extent tree, at most 64 blocks per request; the window is renewed when the
 reader gets within half a window of its end. Scattered reads get no read-ahead.
-The kernel's hook reads missing blocks straight into the cache in device reads
-of up to 32 blocks (128 KiB), skipping blocks already cached (which may be newer
-than the disk) and using at most half the cache.
+The kernel's hook is asynchronous: it queues the missing blocks in requests of
+up to 32 blocks (128 KiB), four per volume, skipping blocks already cached (which
+may be newer than the disk) or already requested and using at most half the
+cache, and the `mosfs-ra` thread reads them while the reader goes on with cached
+blocks. A reader that needs a block of a request the thread has not started
+reads it itself; one the thread is reading, it waits for. Finished requests
+enter the cache under the volume lock, taken by the thread when it is free and
+otherwise by the next caller; blocks written while their request was pending
+are skipped, so an older disk read never replaces them.
 
 ## Host tool
 

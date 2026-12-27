@@ -49,6 +49,7 @@ documented limitations; **planned** = not implemented.
 | 39 Memory 7 | swap files on MOSFS (mapped to runs of device sectors at `swapon`, locked with `ETXTBSY` while on; holes refused) and up to 8 swap areas at once, each with a priority (`swapon -p`; the highest with room takes new pages, equal ones in turns); `swapon -a` turns on every swap partition, `swapoff` drains one area; `MOS_SWAP_LIST` and `/proc/swaps` | done on every platform |
 | 40 Memory 8 | system calls short of memory (`fork`, `execve`, `spawn`, `mmap`, `pipe`, sockets and others that undo their work) reclaim as a page fault does (cached pages, swap, the OOM killer) and run again instead of failing with `ENOMEM`; `OomKills` and `SyscallRetries` in `/proc/meminfo` | done on every platform |
 | 41 Memory 9 | `madvise` read-ahead advice: `MADV_SEQUENTIAL` fills 32 file pages per fault, `MADV_RANDOM` turns MOSFS read-ahead off for the region's faults; per-file `fsync` on MOSFS (the cache written in order up to the file's last change, no checkpoint, other files' later changes left cached) | done on every platform |
+| 42 Memory 10 | Asynchronous MOSFS read-ahead: requests queued in four slots per volume and read by the `mosfs-ra` thread while the reader works through cached blocks; a reader takes over a request not yet started or waits for one in progress; blocks written meanwhile are never replaced by the older read | done on every platform |
 
 ## Definition-of-success checklist
 
@@ -79,7 +80,7 @@ documented limitations; **planned** = not implemented.
   per-user quotas; ACLs are not supported on FAT/ext/NTFS); default passwords must be changed; SMEP/SMAP when the CPU has
   them; ASLR for stack, mmap, thread stacks and the program image, but programs that
   `tcc` builds on MOS are fixed-address and their image does not move.
-- Storage: up to 8 requests in flight on virtio-blk and AHCI (NCQ), one per IDE channel; zero-copy DMA with bounce-buffer fallback; the MOSFS cache issues its I/O synchronously (sequential read-ahead, no concurrent requests from the cache); metadata journal with ordered data, 5 s write-back; `fsync` writes the cache up to the file's last change (blocks written before it, of any file, go too).
+- Storage: up to 8 requests in flight on virtio-blk and AHCI (NCQ), one per IDE channel; zero-copy DMA with bounce-buffer fallback; the MOSFS cache reads ahead asynchronously (one background read-ahead thread; misses and write-back are still synchronous for the caller); metadata journal with ordered data, 5 s write-back; `fsync` writes the cache up to the file's last change (blocks written before it, of any file, go too).
 - GUI: user-space compositor with alpha blending but no blur; display drivers for QEMU's std VGA/bochs-display and virtio-gpu (2D only, no 3D acceleration) and the firmware framebuffers, no drivers for real GPUs (Intel, AMD, NVIDIA), one screen; TrueType without hinting/kerning; libmosgui single-threaded.
 - USB: UHCI, EHCI and xHCI (several controllers) with hubs and hot-plug; HID and mass storage (bulk-only, xHCI only); no isochronous transfers.
 - Network: e1000e without offloads/jumbo frames; TCP path MTU discovery only from ICMP (no PLPMTUD probing, and a lowered MSS is not raised again on a live connection); IPv6 without extension headers other than Fragment; `EPOLLET` approximate.
@@ -108,7 +109,7 @@ documented limitations; **planned** = not implemented.
 
 0. ~~Real-hardware bring-up on the development laptop (Ryzen 7 5800U, UEFI)~~ done: hardware audit (HARDWARE.md), UEFI loader robustness (staged kernel, relocatable boot structures, native GOP mode, RAM-disk root), x2APIC, ACPI PM timer, PCI MSI, uncached MMIO / write-combining framebuffer, multiple xHCI controllers, USB mass storage, ACPI S5 from the DSDT, a USB-stick writer, and a QEMU model of the laptop in the test suite; next: I2C HID touchpad, a NIC for the machine (Realtek USB / MT7921), confirmation on the machine itself (NVMe is done in QEMU).
 
-1. ~~VirtIO-blk and VirtIO-net drivers, ATA bus-master DMA, AHCI~~ done; ~~multiple outstanding requests (AHCI NCQ, virtqueue depth) and zero-copy DMA~~ done; next: read-ahead and concurrent I/O from the MOSFS cache; ~~MSI-X~~ done (phase 35).
+1. ~~VirtIO-blk and VirtIO-net drivers, ATA bus-master DMA, AHCI~~ done; ~~multiple outstanding requests (AHCI NCQ, virtqueue depth) and zero-copy DMA~~ done; ~~read-ahead and asynchronous read-ahead from the MOSFS cache~~ done (phases 23, 42); ~~MSI-X~~ done (phase 35).
 2. ~~Copy-on-write, `fork`/`exec`, POSIX signals~~ done; ~~process groups and job control, `alarm`/timers, close-on-exec, `poll`~~ done; ~~`sigaltstack`~~ done; ~~terminal window size (SIGWINCH)~~ done; ~~exec from multi-threaded processes~~ done.
 3. ~~MOSFS journal (metadata write-ahead log) and write-back cache with periodic sync~~ done; ~~`fsync`~~ done; next: extents, delayed allocation.
 4. ~~Per-CPU run queues with load balancing; SMEP/SMAP; ASLR~~ done; ~~per-CPU scheduler locks, KASLR~~ done; ~~PIE executables~~ done.

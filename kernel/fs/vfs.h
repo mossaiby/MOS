@@ -73,6 +73,8 @@ struct mosfs_cache_stats {
     uint64_t hits, misses, flushes, block_writes, device_writes;
     uint64_t commits, checkpoints, replayed;
     uint64_t readaheads, readahead_blocks; // read-ahead device reads and the blocks they fetched
+    uint64_t ra_waits, ra_taken, ra_background; // read-ahead requests a reader waited for, read
+                                                // itself, or found done without waiting
     uint64_t fsyncs, fsync_kept;           // fsync calls; dirty blocks of other changes they left
 };
 int mosfs_cache_info(int volume, mosfs_cache_stats* out); // volume 0 = root
