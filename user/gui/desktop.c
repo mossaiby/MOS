@@ -407,8 +407,8 @@ static void draw_menu(int hover) {
 static void open_menu(void) {
     int h = cfg.nl * MENU_ITEM_H + 2 * MENU_ITEM_H + 12, w = 220;
     int y = cfg.panel_top ? cfg.panel_h : g_sh - cfg.panel_h - h;
-    g_menu = mgui_create("menu", 4, y, w, h, MOS_WIN_PANEL);
-    if (g_menu) draw_menu(-1);
+    g_menu = mgui_create("menu", 4, y, w, h, MOS_WIN_PANEL | MOS_WIN_BLUR);
+    if (g_menu) { mgui_set_opacity(g_menu, 235); draw_menu(-1); }
 }
 
 static int menu_item(int y) {
@@ -430,8 +430,8 @@ int main(void) {
     g_sw = (int)si.width;
     g_sh = (int)si.height;
     g_desk = mgui_create("desktop", 0, 0, g_sw, g_sh, MOS_WIN_DESKTOP);
-    g_panel = mgui_create("panel", 0, cfg.panel_top ? 0 : g_sh - cfg.panel_h, g_sw, cfg.panel_h, MOS_WIN_PANEL);
-    if (g_panel) mgui_set_opacity(g_panel, 220);
+    g_panel = mgui_create("panel", 0, cfg.panel_top ? 0 : g_sh - cfg.panel_h, g_sw, cfg.panel_h, MOS_WIN_PANEL | MOS_WIN_BLUR);
+    if (g_panel) mgui_set_opacity(g_panel, 210);   /* the wallpaper shows through, blurred */
     if (!g_desk || !g_panel) return 1;
     load_wallpaper();
     draw_desktop();

@@ -26,6 +26,28 @@ static int alpha_test(void) {
     }
 }
 
+/* Background blur: at (420,380) a 120x60 window of 4-pixel black and white stripes, and over
+ * it at (450,390) a fully transparent 40x40 window with MOS_WIN_BLUR, which shows the stripes
+ * blurred to grey. Waits to be killed. */
+static int blur_test(void) {
+    mgui_window* s = mgui_create("stripes", 420, 380, 120, 60, 0);
+    if (!s) return 10;
+    mgui_canvas c = mgui_canvas_of(s);
+    for (int y = 0; y < 60; y++)
+        for (int x = 0; x < 120; x++) c.px[y * c.stride + x] = (x / 4) & 1 ? 0xFFFFFF : 0;
+    mgui_present(s);
+    mgui_window* g = mgui_create("glass", 450, 390, 40, 40, MOS_WIN_ALPHA | MOS_WIN_BLUR);
+    if (!g) return 11;
+    mgui_canvas d = mgui_canvas_of(g);
+    for (int y = 0; y < 40; y++)
+        for (int x = 0; x < 40; x++) d.px[y * d.stride + x] = 0;
+    mgui_present(g);
+    for (;;) {
+        mos_event ev;
+        mgui_next_event(0, &ev, 0);
+    }
+}
+
 /* TrueType kerning and hinting with DejaVu Sans (also checked by the host tests). */
 static int fonts_test(void) {
     mgui_font* f = mgui_font_open(MGUI_FONT_SANS, 32);
@@ -58,6 +80,7 @@ static int fonts_test(void) {
 int main(int argc, char** argv) {
     if (argc > 1 && !strcmp(argv[1], "alpha")) return alpha_test();
     if (argc > 1 && !strcmp(argv[1], "fonts")) return fonts_test();
+    if (argc > 1 && !strcmp(argv[1], "blur")) return blur_test();
     mgui_window* w = mgui_create("gtest", 200, 150, 200, 100, MOS_WIN_DECORATED);
     if (!w) return 10;
     mgui_canvas c = mgui_canvas_of(w);

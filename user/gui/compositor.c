@@ -13,7 +13,12 @@
  *
  * Window management: focus follows clicks, Alt+Tab cycles, Alt+F4 closes; title bars
  * drag, minimise/maximise/close buttons, resize grip; desktop windows stay at the bottom,
- * panels on top. A dead client's windows disappear (process-exit notifications). */
+ * panels on top. A dead client's windows disappear (process-exit notifications).
+ *
+ * Background blur (MOS_WIN_BLUR): before a translucent window with the flag is drawn, what
+ * lies below it is blurred (three box-blur passes, close to a Gaussian). The layers below
+ * are composed again over the rectangle widened by the blur's reach, so the blur never reads
+ * the window's own earlier pixels, and damage near such a window is widened into it. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,7 +48,7 @@ static rect runite(rect a, rect b) {
 }
 static int rcontains(rect r, int x, int y) { return x >= r.x0 && x < r.x1 && y >= r.y0 && y < r.y1; }
 
-typedef struct {
+typedef struct window_s {
     int wid, pid;
     unsigned flags;
     int x, y, w, h;          /* client area */
@@ -83,7 +88,25 @@ static window* g_capture;
 static uint32_t g_mods;
 
 /* ---------------------------------------------------------------- helpers */
+#define BLUR_R 3                   /* box radius; three passes reach 3 * BLUR_R pixels */
+#define BLUR_REACH (3 * BLUR_R)
+static rect rgrow(rect r, int d) { rect g = {r.x0 - d, r.y0 - d, r.x1 + d, r.y1 + d}; return g; }
+static int blurs(const struct window_s* w);
+static rect outer_of(const struct window_s* w);
+static void add_damage(rect r);
+
+/* Changes near a blurring window show through it blurred: widen the damage into it. */
 static void damage(rect r) {
+    add_damage(r);
+    for (int i = 0; i < g_nwin; i++) {
+        const struct window_s* w = (const struct window_s*)g_z[i];
+        if (!blurs(w)) continue;
+        rect o = outer_of(w);
+        if (!rempty(rinter(r, rgrow(o, BLUR_REACH)))) add_damage(rinter(rgrow(r, BLUR_REACH), o));
+    }
+}
+
+static void add_damage(rect r) {
     rect screen = {0, 0, g_w, g_h};
     r = rinter(r, screen);
     if (rempty(r)) return;
@@ -121,6 +144,8 @@ static rect extent(const window* w) {
 }
 /* Whether the window hides what is below it completely (no blending needed). */
 static int opaque(const window* w) { return w->opacity == 255 && !(w->flags & MOS_WIN_ALPHA); }
+static int blurs(const window* w) { return (w->flags & MOS_WIN_BLUR) && !opaque(w) && !w->minimized; }
+static rect outer_of(const window* w) { return outer(w); }
 
 static window* find_window(int wid) {
     for (int i = 0; i < g_nwin; i++) if (g_z[i]->wid == wid) return g_z[i];
@@ -414,18 +439,85 @@ static int rcovers(rect outer_r, rect inner) {
     return inner.x0 >= outer_r.x0 && inner.y0 >= outer_r.y0 && inner.x1 <= outer_r.x1 && inner.y1 <= outer_r.y1;
 }
 
+/* One box-blur pass over n pixels `step` apart, edges repeated; line is scratch for n pixels. */
+static void box_line(uint32_t* p, int n, long step, uint32_t* line) {
+    for (int i = 0; i < n; i++) line[i] = p[i * step];
+    const int r = BLUR_R, k = 2 * r + 1;
+    uint32_t sr = 0, sg = 0, sb = 0;
+    for (int j = -r; j <= r; j++) {
+        uint32_t v = line[j < 0 ? 0 : j >= n ? n - 1 : j];
+        sr += (v >> 16) & 0xFF; sg += (v >> 8) & 0xFF; sb += v & 0xFF;
+    }
+    for (int i = 0; i < n; i++) {
+        p[i * step] = (sr / k) << 16 | (sg / k) << 8 | sb / k;
+        uint32_t out = line[i - r < 0 ? 0 : i - r], in = line[i + r + 1 >= n ? n - 1 : i + r + 1];
+        sr += ((in >> 16) & 0xFF) - ((out >> 16) & 0xFF);
+        sg += ((in >> 8) & 0xFF) - ((out >> 8) & 0xFF);
+        sb += (in & 0xFF) - (out & 0xFF);
+    }
+}
+
+static void compose_layers(rect r, int top);
+
+/* Blur what layers 0..top-1 show in b (part of the damage being composed, below window
+ * `top`). The rectangle widened by the blur's reach is composed again from the bottom, so
+ * its margin holds what is below too, blurred into b, and then put back as it was. */
+static void blur_below(rect b, int top) {
+    rect screen = {0, 0, g_w, g_h};
+    rect bx = rinter(rgrow(b, BLUR_REACH), screen);
+    int bw = bx.x1 - bx.x0, bh = bx.y1 - bx.y0;
+    uint32_t* save = (uint32_t*)malloc((size_t)bw * bh * 4);
+    uint32_t* line = (uint32_t*)malloc((size_t)(bw > bh ? bw : bh) * 4);
+    if (!save || !line) { free(save); free(line); return; }
+    for (int y = 0; y < bh; y++) memcpy(save + (long)y * bw, g_back + (long)(bx.y0 + y) * g_w + bx.x0, (size_t)bw * 4);
+    compose_layers(bx, top);
+    uint32_t* base = g_back + (long)bx.y0 * g_w + bx.x0;
+    for (int pass = 0; pass < 3; pass++) {
+        for (int y = 0; y < bh; y++) box_line(base + (long)y * g_w, bw, 1, line);
+        for (int x = 0; x < bw; x++) box_line(base + x, bh, g_w, line);
+    }
+    /* the margin outside b back to what it was */
+    for (int y = 0; y < bh; y++) {
+        int sy = bx.y0 + y;
+        uint32_t* d = g_back + (long)sy * g_w + bx.x0;
+        const uint32_t* s = save + (long)y * bw;
+        if (sy < b.y0 || sy >= b.y1) { memcpy(d, s, (size_t)bw * 4); continue; }
+        memcpy(d, s, (size_t)(b.x0 - bx.x0) * 4);
+        memcpy(d + (b.x1 - bx.x0), s + (b.x1 - bx.x0), (size_t)(bx.x1 - b.x1) * 4);
+    }
+    free(save);
+    free(line);
+}
+
 /* Compose one rectangle into the back buffer, bottom to top. Drawing starts at the topmost
  * opaque window whose client area covers the whole rectangle; translucent windows, shadows
  * and per-pixel alpha blend with what is below them. */
 static void compose(rect r) {
+    compose_layers(r, g_nwin);
+    if (g_drag == DRAG_RESIZE && g_drag_win) {
+        window* w = g_drag_win;
+        rect o = {w->x, w->y, w->x + g_resize_w, w->y + g_resize_h};
+        rect a = {o.x0, o.y0, o.x1, o.y0 + 1}, b = {o.x0, o.y1 - 1, o.x1, o.y1};
+        rect c = {o.x0, o.y0, o.x0 + 1, o.y1}, d = {o.x1 - 1, o.y0, o.x1, o.y1};
+        fill(r, a, 0xFFFFFF); fill(r, b, 0xFFFFFF); fill(r, c, 0xFFFFFF); fill(r, d, 0xFFFFFF);
+    }
+    draw_cursor(r);
+}
+
+/* Windows 0..top-1 over r. */
+static void compose_layers(rect r, int top) {
     int first = 0, covered = 0;
-    for (int i = g_nwin - 1; i >= 0; i--)
+    for (int i = top - 1; i >= 0; i--)
         if (!g_z[i]->minimized && opaque(g_z[i]) && rcovers(client_rect(g_z[i]), r)) { first = i; covered = 1; break; }
     if (!covered) fill(r, r, 0x1E2A3A);
-    for (int i = first; i < g_nwin; i++) {
+    for (int i = first; i < top; i++) {
         window* w = g_z[i];
         if (w->minimized || rempty(rinter(extent(w), r))) continue;
         int base = covered && i == first;
+        if (blurs(w) && !base) {
+            rect b = rinter(r, outer(w));
+            if (!rempty(b)) blur_below(b, i);
+        }
         if (has_shadow(w) && !base) draw_shadow(r, w);
         if ((w->flags & MOS_WIN_DECORATED) && !base) {
             rect d = rinter(r, outer(w));
@@ -439,14 +531,6 @@ static void compose(rect r) {
         }
         draw_client(r, w);
     }
-    if (g_drag == DRAG_RESIZE && g_drag_win) {
-        window* w = g_drag_win;
-        rect o = {w->x, w->y, w->x + g_resize_w, w->y + g_resize_h};
-        rect a = {o.x0, o.y0, o.x1, o.y0 + 1}, b = {o.x0, o.y1 - 1, o.x1, o.y1};
-        rect c = {o.x0, o.y0, o.x0 + 1, o.y1}, d = {o.x1 - 1, o.y0, o.x1, o.y1};
-        fill(r, a, 0xFFFFFF); fill(r, b, 0xFFFFFF); fill(r, c, 0xFFFFFF); fill(r, d, 0xFFFFFF);
-    }
-    draw_cursor(r);
 }
 
 static void present(rect r) {

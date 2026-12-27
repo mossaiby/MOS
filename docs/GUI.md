@@ -46,6 +46,13 @@ kernel lost ~1000 lines of GUI code, and the IPC primitives are reusable.
   never count as covering, so whatever is under them is composed first. A
   translucent decoration is drawn opaque and then mixed with a saved copy of
   the pixels below it (a second full-screen buffer).
+- **Background blur.** A translucent window created with `MOS_WIN_BLUR` (the
+  task bar and the start menu use it) shows what is below it blurred: three
+  box-blur passes of radius 3, close to a Gaussian. Before such a window is
+  drawn, the layers below are composed again over its part of the damage
+  widened by the blur's reach (9 pixels), blurred, and only the part inside
+  the window kept, so the blur never reads the window's own earlier pixels.
+  Damage within the reach of a blurring window is widened into it.
 - **Shadows.** Decorated, non-maximised windows darken a band down and to the
   right of their frame (`SHADOW` pixels, fading quadratically). Damage for a
   whole window covers this extent, while hit testing still uses the frame.
