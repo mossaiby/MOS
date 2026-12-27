@@ -101,7 +101,8 @@ uint32_t wait_halt(uint32_t ms) {
     }
     wr(HC0 + HCCHAR, rd(HC0 + HCCHAR) | CH_ENA | CH_DIS);
     wait_bits(HC0 + HCINT, INT_HALT, INT_HALT, 10000);
-    return 0;   // timed out
+    uint32_t s = rd(HC0 + HCINT);
+    return s & INT_XFERC ? s : 0;   // timed out, unless the transfer completed while stopping
 }
 
 uint32_t next_frame_odd() { return (rd(HFNUM) + 1) & 1 ? CH_ODDFRM : 0; }
@@ -209,6 +210,8 @@ int xfer(Device* d, uint8_t addr, uint8_t ep, bool in, uint8_t type, uint16_t mp
         if (s & INT_STALL) return R_STALL;
         if (s & INT_NAK) {
             if (nak_returns) return R_NAK;
+        } else if (!s && nak_returns) {
+            return R_NAK;   // no answer in time: a poll sees no data (QEMU retries NAKs inside the channel)
         } else if (!s || ++errors > 3) {
             return R_ERROR;
         }
@@ -301,6 +304,28 @@ int d_bulk(Hcd*, Pipe* pp, void* data, uint32_t len, uint32_t timeout_ms) {
     if (n < 0) return -1;
     if (p->in) memcpy(data, g_dma, (size_t)n);
     return n;
+}
+
+// Non-blocking bulk-IN (Hcd::poll_bulk). DWC2 channels run one transfer at a time, so the
+// first packet is asked for with NAKs returning at once; once a full packet came, the rest
+// of the frame (up to a short packet) follows.
+int d_poll_bulk(Hcd*, Pipe* pp, uint8_t* buf, int cap) {
+    auto* p = (PipeImpl*)pp;
+    if (!p->in || cap < (int)p->maxp) return -1;
+    if (!g_lock.try_lock()) return 0;   // another transfer is running
+    uint32_t mps = p->maxp, limit = (uint32_t)(cap < BULK_POLL_MAX ? cap : BULK_POLL_MAX) / mps * mps;
+    int n = xfer(p->dev, p->dev->address, p->ep, true, EP_BULK, mps, &p->pid, g_dma, mps, true, 20);
+    if (n == (int)mps && limit > mps) {
+        int m = xfer(p->dev, p->dev->address, p->ep, true, EP_BULK, mps, &p->pid, g_dma + mps, limit - mps, false, 200);
+        n = m < 0 ? m : n + m;
+    }
+    if (n > 0) memcpy(buf, g_dma, (size_t)n);
+    g_lock.unlock();
+    if (n == R_STALL) {
+        p->pid = PID_DATA0;
+        return -2;
+    }
+    return n == R_NAK ? 0 : n < 0 ? -1 : n;
 }
 
 uint8_t d_pipe_endpoint(Pipe* pp) {
@@ -413,6 +438,7 @@ void dwc2_init() {
     g_hcd.root_status = d_root_status;
     g_hcd.root_reset = d_root_reset;
     g_hcd.release = d_release;
+    g_hcd.poll_bulk = d_poll_bulk;
     hprt_write(HPRT_PWR, 0);
     for (int i = 0; i < 50 && !(rd(HPRT) & HPRT_CONN); i++) sched::sleep_ms(10);
     uint32_t pt_status = rd(HPRT);

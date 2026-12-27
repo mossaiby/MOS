@@ -8,6 +8,8 @@
 #include "sched/sched.h"
 #include "drivers/block.h"
 #include "core/log.h"
+#include "net/net.h"
+#include "mos_common.h"
 
 KTEST("late", usb_hub_and_hid_enumeration) {
     bool uhci = dev::pci::find_class(0x0C, 0x03, 0x00), xhci = dev::pci::find_class(0x0C, 0x03, 0x30);
@@ -134,5 +136,48 @@ KTEST("late", usb_ehci_storage) {
         KEXPECT(dev::block_read(bd, 0, 128, big) == 0 && big[510] == 0x55);
         kern::kprintf("  %s on %s: %lu sectors\n", bd->name, stick->hc->name, bd->sectors);
     }
+    return true;
+}
+
+// CDC Ethernet: the test runner gives q35 (xHCI, next to the e1000) and the Raspberry Pi 3
+// (DWC2, its only NIC) a QEMU usb-net adapter on a user network of its own. An ARP request
+// for the user network's gateway, sent straight out of the adapter, must be answered.
+KTEST("late", usb_ecm_network) {
+    if (!usb::ecm_count()) {
+        kern::kprintf("  no USB network adapter: skipped\n");
+        return true;
+    }
+    usb::EcmStats st;
+    void* p = nullptr;
+    KEXPECT(usb::ecm_stats(0, &st, &p) && p);
+    if (!p) return true;
+    auto* nif = (net::NetIf*)p;
+    KEXPECT(st.link);
+    uint64_t before = st.arp_replies;
+    uint8_t f[60] = {};
+    memset(f, 0xFF, 6);
+    memcpy(f + 6, nif->mac, 6);
+    f[12] = 0x08, f[13] = 0x06;                         // ARP
+    f[14] = 0, f[15] = 1, f[16] = 0x08, f[17] = 0;      // Ethernet, IPv4
+    f[18] = 6, f[19] = 4, f[20] = 0, f[21] = 1;         // request
+    memcpy(f + 22, nif->mac, 6);
+    const uint8_t me[4] = {10, 0, 2, 15}, gw[4] = {10, 0, 2, 2};
+    memcpy(f + 28, me, 4);
+    memcpy(f + 38, gw, 4);
+    bool answered = false;
+    int sent = 0;
+    for (int attempt = 0; attempt < 5 && !answered; attempt++) {
+        if (nif->transmit(nif, f, sizeof f) == 0) sent++;
+        for (int i = 0; i < 100 && !answered; i++) {
+            sched::sleep_ms(10);
+            usb::ecm_stats(0, &st, &p);
+            answered = st.arp_replies > before;
+        }
+    }
+    kern::kprintf("  %s: %d ARP request(s) sent, %lu frame(s) in, %lu out, %lu receive error(s), %lu notification(s)\n",
+                  nif->name, sent, st.rx_frames, st.tx_frames, st.rx_errors, st.notifications);
+    KEXPECT(sent > 0);
+    KEXPECT(answered);
+    if (answered) kern::kprintf("USB-ECM-OK %s\n", nif->name);
     return true;
 }

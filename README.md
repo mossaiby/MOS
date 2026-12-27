@@ -144,7 +144,10 @@ This list is kept up to date as features land; limitations and plans are in
 **Networking**
 - NIC drivers: Intel e1000, e1000e (a Linux driver adapted through a small compatibility
   layer, GPL-2.0; TCP/UDP checksum offload both ways and jumbo frames up to a 9000-byte MTU)
-  and virtio-net; a loopback interface on every machine. Per-interface MTU (`ifconfig mtu N`).
+  and virtio-net; USB network adapters of the CDC Ethernet (ECM) class on xHCI and the Pi's
+  DWC2, with the link state from the adapter's notifications (the EHCI path and hot-plugging an
+  adapter are written but untested); a loopback interface on every machine. Per-interface MTU
+  (`ifconfig mtu N`).
 - IPv4 and IPv6 (SLAAC, neighbour discovery, RDNSS, extension headers with Parameter Problem
   replies), ARP, ICMP and ICMPv6, fragmentation and
   reassembly, path MTU discovery (from ICMP, and by TCP probing that also finds black holes and

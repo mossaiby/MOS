@@ -76,7 +76,7 @@ table of `tests/run_tests.py`.
 | PCI | PCI/PCIe (configuration ports), BIOS-assigned BARs, INTx, MSI and MSI-X | PCIe (ECAM root bus), BARs assigned by MOS, INTx (`interrupt-map`), MSI and MSI-X | none on the board |
 | Keyboard, mouse | PS/2, USB HID (UHCI, xHCI), virtio-input | USB HID (UHCI, xHCI), virtio-input | USB HID (DWC2) |
 | Storage | IDE, AHCI, NVMe, virtio-blk, USB mass storage, RAM disk | AHCI, NVMe, PCI IDE (native mode), virtio-blk, USB mass storage, RAM disk | SD card (SDHCI), USB mass storage |
-| Network | e1000, e1000e, virtio-net; loopback | e1000, e1000e, virtio-net; loopback | loopback only (no NIC driver yet) |
+| Network | e1000, e1000e, virtio-net, USB CDC Ethernet; loopback | e1000, e1000e, virtio-net, USB CDC Ethernet; loopback | USB CDC Ethernet; loopback |
 | Power off, reboot | ACPI S5, reset | PSCI | PM watchdog |
 | Power button | ACPI fixed event | GPIO key (PL061) | none (no button on the board) |
 | Kernel hardening | NX, SMEP, SMAP, KASLR | XN/PXN, PAN, KASLR | XN/PXN, PAN, KASLR |
@@ -186,17 +186,18 @@ accesses against DMA memory (`dmb osh*` on ARM, compiler barriers on x86) as Lin
 - **SDHCI** (`sdhci.cpp`): the Arasan controller at `0x3F300000` on GPIO 48–53. Polled PIO,
   CMD17/18/24/25 with auto CMD12, SDSC and SDHC/SDXC, 4-bit bus, clock from the mailbox.
 - **DWC2 USB** (`dwc2.cpp`): host mode, buffer DMA on channel 0, polled. Control, bulk and interrupt
-  transfers feed the shared USB core (hubs, HID, mass storage). Full- and low-speed devices behind
+  transfers feed the shared USB core (hubs, HID, mass storage, CDC Ethernet adapters). Full- and low-speed devices behind
   the Pi's high-speed hub (LAN9514) use split transactions.
 
 ## Limitations
 
 - QEMU's DWC2 has one full-speed root port, so split transactions are not tested; they run only on a
   real board. The real Pi 3 is untested.
-- No Pi Ethernet (SMSC LAN9514), Wi-Fi, Bluetooth, audio or GPU acceleration.
+- No driver for the board's own Ethernet (the SMSC LAN9514 speaks a vendor protocol, not CDC), Wi-Fi,
+  Bluetooth, audio or GPU acceleration. A USB Ethernet adapter of the CDC Ethernet (ECM) class works.
 - PCIe on `aarch64-virt` scans the root bus only: devices behind PCIe bridges or switches are not
   numbered (QEMU `virt` puts every `-device` on the root bus).
-- QEMU `raspi3b` has no NIC (the real board's Ethernet sits behind USB), so `aarch64-rpi3` runs no
-  network tests beyond the loopback ones in `ptest` (the loopback interface exists on every platform).
+- QEMU `raspi3b` has no NIC of its own (the real board's Ethernet sits behind USB); the tests give it a
+  QEMU `usb-net` adapter behind the hub, a CDC Ethernet device, which carries all the network tests.
 - AArch64 UEFI boot needs the firmware's device tree: ACPI-only firmware (ARM servers), GICv3,
   big-endian and 16/64 KiB pages are not supported.

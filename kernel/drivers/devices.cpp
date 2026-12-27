@@ -34,6 +34,7 @@ void probe_network() {
     mos_e1000e_init();         // 82574L: Linux e1000e adapted (kernel/drivers/linux/e1000e, GPL-2.0)
     net::virtio_net_init();
     arch::probe_network();     // platform adapters
+    usb::ecm_register_boot();  // USB network adapters (CDC Ethernet)
 }
 
 void devices_shutdown() {

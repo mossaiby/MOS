@@ -52,6 +52,15 @@ static int request(Device* d, uint8_t type, uint8_t req, uint16_t value, uint16_
     return d->hc->control(d->hc, d, s, nullptr, 0);
 }
 
+// Configuration descriptor `index` with its interfaces and endpoints (up to 512 bytes): its length, or 0.
+static int read_config(Device* d, uint8_t index, uint8_t* cfg) {
+    if (get_descriptor(d, 2, index, cfg, 9) < 9) return 0;
+    int total = cfg[2] | cfg[3] << 8;
+    if (total > 512) total = 512;
+    if (total < 9 || get_descriptor(d, 2, index, cfg, (uint16_t)total) < total) return 0;
+    return total;
+}
+
 // ---------------------------------------------------------------- HID
 static void setup_hid(Device* d, const uint8_t* cfg, int len) {
     int cls = -1, sub = 0, proto = 0, num = 0;
@@ -265,11 +274,20 @@ Device* attach(Hcd* hc, Device* parent, int port, Speed speed) {
     d->product = (uint16_t)(dev[10] | dev[11] << 8);
     d->dev_class = dev[4];
     uint8_t* cfg = (uint8_t*)mm::kmalloc(512);
-    int total = 0;
-    if (cfg && get_descriptor(d, 2, 0, cfg, 9) >= 9) {
-        total = cfg[2] | cfg[3] << 8;
-        if (total > 512) total = 512;
-        if (get_descriptor(d, 2, 0, cfg, (uint16_t)total) < total) total = 0;
+    int total = cfg ? read_config(d, 0, cfg) : 0;
+    // Devices with several configurations (USB network adapters: RNDIS first, CDC Ethernet
+    // second) get the first one a driver here handles, else the first one.
+    if (total && dev[17] > 1 && !ecm_supported(cfg, total)) {
+        uint8_t* alt = (uint8_t*)mm::kmalloc(512);
+        for (uint8_t i = 1; alt && i < dev[17] && i < 8; i++) {
+            int t = read_config(d, i, alt);
+            if (t && ecm_supported(alt, t)) {
+                memcpy(cfg, alt, (size_t)t);
+                total = t;
+                break;
+            }
+        }
+        mm::kfree(alt);
     }
     if (!total) {
         mm::kfree(cfg);
@@ -289,7 +307,7 @@ Device* attach(Hcd* hc, Device* parent, int port, Speed speed) {
     for (int o = 0; !is_hub && o + 1 < total && cfg[o]; o += cfg[o])
         if (cfg[o + 1] == 4 && cfg[o + 5] == 9) is_hub = true;
     if (is_hub) setup_hub(d, cfg, total);
-    else if (!msc_probe(d, cfg, total)) setup_hid(d, cfg, total);
+    else if (!msc_probe(d, cfg, total) && !ecm_probe(d, cfg, total)) setup_hid(d, cfg, total);
     mm::kfree(cfg);
     return d;
 }
@@ -336,6 +354,7 @@ static void detach(Device* d) {
         if (d->hub) g_nhubs--;
     }
     msc_detach(d);
+    ecm_detach(d);
     if (d->hc->release) d->hc->release(d->hc, d);
     LOG("usb", "%s: device %04x:%04x removed (port %d depth %d)", d->hc->name, d->vendor, d->product, d->port, d->depth);
     g_removed++;

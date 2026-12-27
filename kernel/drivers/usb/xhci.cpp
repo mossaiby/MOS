@@ -496,6 +496,39 @@ static int a_bulk(Hcd* hc, Pipe* p, void* data, uint32_t len, uint32_t timeout_m
     return (int)got;
 }
 
+// Non-blocking bulk-IN (Hcd::poll_bulk): one TRB of BULK_POLL_MAX bytes kept queued; the
+// event handler marks it done like any bulk TRB.
+static void poll_arm(Xhci* x, Pipe* p) {
+    p->done = false;
+    p->trb_len[0] = (uint32_t)BULK_POLL_MAX;
+    p->trb[0] = ring_push(p->ring, p->page_phys[0], (uint32_t)BULK_POLL_MAX, TRB_NORMAL << 10 | C_ISP | C_IOC);
+    p->ntrb = 1;
+    arch::mmio_write32(&x->db[((Slot*)p->dev->hc_data)->id], p->dci);
+}
+
+static int a_poll_bulk(Hcd* hc, Pipe* p, uint8_t* buf, int cap) {
+    Xhci* x = X(hc);
+    if (!p->in) return -1;
+    sched::MutexGuard g(x->lock);
+    if (!p->ntrb) {
+        poll_arm(x, p);
+        return 0;
+    }
+    process_events(x);
+    if (!p->done) return 0;
+    uint32_t cc = p->cc;
+    p->ntrb = 0;
+    if (cc == CC_STALL || (cc != CC_SUCCESS && cc != CC_SHORT_PACKET)) {
+        bulk_recover(x, p);   // queued again on the next call
+        return cc == CC_STALL ? -2 : -1;
+    }
+    uint32_t got = (uint32_t)BULK_POLL_MAX - (p->residual < (uint32_t)BULK_POLL_MAX ? p->residual : (uint32_t)BULK_POLL_MAX);
+    if (got > (uint32_t)cap) got = (uint32_t)cap;
+    memcpy(buf, p->page[0], got);
+    poll_arm(x, p);
+    return (int)got;
+}
+
 static uint8_t a_pipe_endpoint(Pipe* p) { return (uint8_t)((p->dci / 2) | (p->in ? 0x80 : 0)); }
 
 // The device is a hub: tell the controller (slot context Hub flag and port count).
@@ -688,6 +721,7 @@ static void controller_init(const dev::pci::Device* pd) {
     x->hcd.root_status = a_root_status;
     x->hcd.root_reset = a_root_reset;
     x->hcd.release = a_release;
+    x->hcd.poll_bulk = a_poll_bulk;
     g_xhci[g_nxhci++] = x;
     LOG("usb", "%s: xHCI %u.%x at %02x:%02x.%u (%lx): %d ports, %d slots, %u-byte contexts, %u scratchpad buffer(s)",
         x->name, rd32(x->cap, 0) >> 24, (rd32(x->cap, 0) >> 16) & 0xFF, pd->bus, pd->slot, pd->func, base,

@@ -64,7 +64,13 @@ struct Hcd {
     Speed (*root_reset)(Hcd* hc, int port);  // reset and enable a connected port: its speed, or 0
     // A device is gone: free its pipes and controller state (no transfers are running on them).
     void (*release)(Hcd* hc, Device* dev);
+    // Bulk-IN without blocking the controller (network adapters): the first call queues a
+    // transfer of up to BULK_POLL_MAX bytes, later calls return what it received (>0), 0 while
+    // nothing arrived, -1 on error or -2 on a stall; a finished transfer is queued again.
+    // Null on controllers without it.
+    int (*poll_bulk)(Hcd* hc, Pipe* p, uint8_t* buf, int cap);
 };
+constexpr int BULK_POLL_MAX = 2048;   // an Ethernet frame (1514 bytes) and its CDC framing
 
 // Called by controller drivers for each connected root port, and by the hub driver for
 // each connected hub port. Allocates the Device, addresses and configures it, binds class drivers.
@@ -96,5 +102,13 @@ int ehci_count();
 bool msc_probe(Device* d, const uint8_t* cfg, int len);
 void msc_detach(Device* d);  // the device is gone: its block devices fail all I/O from now on
 int msc_count();
+
+// USB network adapters: CDC Ethernet (ECM) communications interfaces, called by attach().
+bool ecm_supported(const uint8_t* cfg, int len);   // the configuration has one
+bool ecm_probe(Device* d, const uint8_t* cfg, int len);
+void ecm_detach(Device* d);   // the adapter is gone: its interface goes down for good
+int ecm_count();
+struct EcmStats { uint64_t rx_frames, tx_frames, rx_errors, notifications, arp_replies; bool link; };
+bool ecm_stats(int i, EcmStats* out, void** nif);
 
 } // namespace usb

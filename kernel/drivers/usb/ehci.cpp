@@ -72,6 +72,7 @@ struct Pipe {
     uint8_t* buf[BULK_PAGES];
     uint64_t buf_phys[BULK_PAGES];
     int nbuf;
+    bool polling;        // bulk-IN: a poll_bulk qTD is queued
 };
 
 namespace {
@@ -436,6 +437,40 @@ int e_bulk(Hcd* hc, Pipe* p, void* data, uint32_t len, uint32_t timeout_ms) {
     return -1;
 }
 
+// Non-blocking bulk-IN (Hcd::poll_bulk): one qTD of BULK_POLL_MAX bytes kept queued.
+void poll_arm(Pipe* p) {
+    Qtd* t = &p->qtd[0];
+    t->next = LP_T;
+    t->alt = LP_T;
+    qtd_fill(t, PID_IN, 0, p->buf_phys[0], (uint32_t)BULK_POLL_MAX, false);
+    qh_start(p->qh, t);
+    p->polling = true;
+}
+
+int e_poll_bulk(Hcd* hc, Pipe* p, uint8_t* buf, int cap) {
+    Ehci* e = E(hc);
+    if (!p->in) return -1;
+    sched::MutexGuard g(e->lock);
+    if (!p->polling) {
+        poll_arm(p);
+        return 0;
+    }
+    uint32_t tk = p->qtd[0].token;
+    if (tk & TK_ACTIVE) return 0;
+    p->polling = false;
+    if (tk & TK_HALTED) {
+        qh_reset(p->qh);
+        if (tk & TK_ERRORS) return -1;
+        p->qh->overlay.token &= ~TK_TOGGLE; // a STALL: CLEAR_FEATURE(ENDPOINT_HALT) resets the toggle
+        return -2;
+    }
+    uint32_t got = (uint32_t)BULK_POLL_MAX - ((tk >> 16) & 0x7FFF);
+    if (got > (uint32_t)cap) got = (uint32_t)cap;
+    memcpy(buf, p->buf[0], got);
+    poll_arm(p);
+    return (int)got;
+}
+
 uint8_t e_pipe_endpoint(Pipe* p) { return (uint8_t)(p->ep | (p->in ? 0x80 : 0)); }
 
 // ---------------------------------------------------------------- device removal
@@ -604,6 +639,7 @@ void controller_init(const dev::pci::Device* pd) {
     e->hcd.root_status = e_root_status;
     e->hcd.root_reset = e_root_reset;
     e->hcd.release = e_release;
+    e->hcd.poll_bulk = e_poll_bulk;
     g_ehci[g_nehci++] = e;
     uint32_t ver = arch::mmio_read32(e->cap) >> 16;
     LOG("usb", "%s: EHCI %x.%02x at %02x:%02x.%u (%lx): %d ports%s", e->name, ver >> 8, ver & 0xFF, pd->bus, pd->slot, pd->func, base, e->nports,

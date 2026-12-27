@@ -262,7 +262,9 @@ def run_qemu(image, smp, mem, timeout, log_path, extra, results, label, variant=
         devices = ["-drive", "file=%s,format=raw,if=none,id=d0" % image, "-device", "ide-hd,drive=d0,bus=ide.0",
                    "-netdev", "user,id=n0", "-device", "e1000,netdev=n0",
                    "-device", "qemu-xhci,id=xhci", "-device", "usb-hub,bus=xhci.0,port=1",
-                   "-device", "usb-kbd,bus=xhci.0,port=1.1,id=ukbd", "-device", "usb-tablet,bus=xhci.0,port=2,id=utab"]
+                   "-device", "usb-kbd,bus=xhci.0,port=1.1,id=ukbd", "-device", "usb-tablet,bus=xhci.0,port=2,id=utab",
+                   # a USB network adapter (CDC Ethernet) on a user network of its own: eth1
+                   "-netdev", "user,id=n1", "-device", "usb-net,bus=xhci.0,port=3,netdev=n1"]
         # and an EHCI controller with a USB stick (high speed: bulk transfers through qTD chains)
         estick = log_path + ".ehci-stick.img"
         usb_stick(estick)
@@ -352,7 +354,7 @@ def run_qemu(image, smp, mem, timeout, log_path, extra, results, label, variant=
     if hotplug:
         ok = ok and "USB-HOTPLUG-OK" in log
     if variant == "q35":
-        ok = ok and "ehci0: EHCI" in log
+        ok = ok and "ehci0: EHCI" in log and "USB-ECM-OK eth1" in log
     if variant == "ramdisk":
         ok = ok and "root file system on rd0" in log
     if variant == "virtio":   # virtio-blk and virtio-net on MSI-X
@@ -587,7 +589,7 @@ class Platform:
         self.hostfwd = HOSTFWD_PORT + index          # each platform's own host port
         self.slow = {"x86_64-pc": 1, "aarch64-virt": 2, "aarch64-rpi3": 3}.get(name, 2)   # TCG speed
         self.smp = 4 if self.machine == "rpi3" else 2   # the Pi always has 4 cores
-        self.net = self.machine != "rpi3"                # QEMU's raspi3b has no network device
+        self.net = True   # QEMU's raspi3b has no NIC of its own: the Pi gets a USB one (usb-net)
         self.power_button = self.machine in ("pc", "virt")
         self.kernel = os.path.join(self.out, "kernel.bin" if self.arch == "x86_64" else "Image")
 
@@ -674,7 +676,7 @@ class Platform:
                    "-dtb", os.path.join(self.out, "rpi3.dtb"), "-serial", "null", "-serial", serial,
                    "-drive", "file=%s,if=sd,format=raw" % img,
                    "-device", "usb-hub,bus=usb-bus.0,port=1", "-device", "usb-kbd,port=1.1", "-device", "usb-tablet,port=1.2"]
-            nic = None
+            nic = "usb-net,port=1.5"   # a USB network adapter (CDC Ethernet) behind the hub
         else:
             raise ValueError(self.name)
         cmd += ["-display", "none", "-monitor", "none", "-no-reboot"]

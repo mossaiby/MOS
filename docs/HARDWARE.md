@@ -19,7 +19,7 @@ The first real-hardware target is the development laptop:
 | USB | AMD xHCI controllers (1022:1639) | xHCI (all controllers), hubs, HID keyboard/mouse, **mass storage (new)** |
 | Keyboard | internal, PS/2 (i8042 emulated by the EC) | PS/2 keyboard driver |
 | Touchpad | Synaptics on I2C HID, also presented by the EC to the i8042 | works as a PS/2 mouse (pointer, buttons; reported with or without a wheel); no I2C HID driver |
-| Network | MediaTek MT7921 Wi-Fi (14c3:7961), Realtek USB Gigabit Ethernet | **no driver**: MOS runs offline on this machine |
+| Network | MediaTek MT7921 Wi-Fi (14c3:7961), Realtek USB Gigabit Ethernet | no Wi-Fi driver; the Realtek adapter may work through the USB CDC Ethernet driver if it offers a CDC configuration (RTL8153 adapters usually do), not yet tried on the machine |
 | Audio, camera, fingerprint, PSP | various | not used |
 
 ## What had to change for real hardware
@@ -90,5 +90,5 @@ walk of the faulting address.
 
 ## Not supported yet
 
-The touchpad's I2C HID mode (gestures), Wi-Fi, the Realtek USB NIC, GPU acceleration, battery and thermal
+The touchpad's I2C HID mode (gestures), Wi-Fi, the Realtek USB NIC's own protocol, GPU acceleration, battery and thermal
 status (ACPI EC/AML), suspend, USB hot-plug.
