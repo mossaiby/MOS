@@ -37,7 +37,7 @@ SECTIONS
     .kaslr : AT(ADDR(.kaslr) - KERNEL_VMA) {
         __kaslr_start = .;
         BYTE(0)
-        . = __kaslr_start + 0x5000;    /* 20 KiB: about 15.5 KiB used */
+        . = __kaslr_start + 0x8000;    /* 32 KiB: about 22.5 KiB used */
         __kaslr_end = .;
     }
 

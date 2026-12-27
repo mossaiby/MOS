@@ -19,7 +19,7 @@ CC_INC  := $(shell clang -print-resource-dir)/include
 KARCH_FLAGS   := -mgeneral-regs-only -mno-outline-atomics -mstrict-align
 LINUX_ARCH_FLAGS := -Wno-unknown-warning-option
 # generic sources this architecture cannot build (none: every driver is portable)
-KERNEL_EXCLUDE :=
+KERNEL_EXCLUDE := kernel/acpi/aml.cpp   # the device tree describes these machines
 KERNEL_LD     := kernel/arch/aarch64/kernel.ld
 KERNEL_IMG    := $(OUT)/Image
 BOOT_FILES     = $(UEFI_DIR)/$(EFI_APP)

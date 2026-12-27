@@ -124,7 +124,10 @@ This list is kept up to date as features land; limitations and plans are in
   in the `system.posix_acl_access` extended attribute that Linux reads; `getfacl`, `setfacl`,
   `+` in `ls -l`, kept by `cp -p`) and lock-out after repeated failed logins (`/etc/faillock.conf`,
   `faillock`) for the console, graphical login, `su` and `passwd`.
-- ACPI power-off, reboot and power button on x86.
+- ACPI on x86: an AML interpreter loads the DSDT and SSDTs, routes PCI interrupts through the
+  `_PRT` methods (also behind bridges and on GSIs 16–23), handles general-purpose events with
+  their `_Lxx`/`_Exx` methods and `Notify`, and reads `\_S5` for power-off; reboot and the
+  power button (fixed or a control-method button).
 
 **Storage and file systems**
 - Disk drivers: IDE (with bus-master DMA), AHCI (NCQ), NVMe, virtio-blk, USB mass storage,

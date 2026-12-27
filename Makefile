@@ -27,7 +27,7 @@ BUILD    ?= debug
 VBE      ?= 1024x768
 SMP      ?= 4
 MEM      ?= 512M
-IMG_MB   ?= 80
+IMG_MB   ?= 96
 SWAP_MB  ?= 16
 # GCC=1 adds GNU binutils and GCC for MOS (toolchain/build.sh) under /usr; needs IMG_MB=320
 GCC      ?= 0
@@ -236,6 +236,11 @@ $(HOST)/image-test: tests/image_test.c libgui/image.c
 $(HOST)/host-tests: tests/host/host_tests.c $(HOST_COMMON) common/mosfs_core.h include/mos/mosfs.h libgui/ttf.c libc/src/crypt.c
 	@mkdir -p $(dir $@)
 	$(HOSTCC) $(HOSTCFLAGS) -Ilibgui -o $@ tests/host/host_tests.c $(HOST_COMMON) libgui/ttf.c libc/src/crypt.c -lm
+
+# the kernel's AML interpreter, run against hand-assembled AML (tests/host/aml_unit.inc)
+$(HOST)/aml-test: tests/host/aml_test.cpp tests/host/aml_unit.inc kernel/acpi/aml.cpp kernel/acpi/aml.h
+	@mkdir -p $(dir $@)
+	g++ -std=c++20 -O1 -g -Wall -Wextra -Wno-unused-parameter -Ikernel -Icommon -o $@ tests/host/aml_test.cpp kernel/acpi/aml.cpp
 
 $(HOST)/mkfont: tools/mkfont.c libgui/ttf.c libgui/mos/mosgui.h
 	@mkdir -p $(dir $@)

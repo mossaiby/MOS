@@ -1,7 +1,7 @@
 // The PCI host bridge: what drivers/pci.cpp needs from the architecture. Each architecture
 // implements it (arch/<arch>/pci_host.cpp):
 //   x86_64:  configuration mechanism #1 (ports 0xCF8/0xCFC), firmware-assigned BARs, INTx
-//            through the I/O APIC (ISA line numbers), MSI to the local APIC
+//            through the I/O APIC (GSIs from the ACPI _PRT, else ISA lines), MSI to the local APIC
 //   aarch64: ECAM ("pci-host-ecam-generic" in the device tree), BARs assigned from the host's
 //            "ranges" windows, INTx through "interrupt-map" to GIC SPIs, MSI through a GICv2m frame
 #pragma once
@@ -17,8 +17,8 @@ void pci_cfg_write32(uint8_t bus, uint8_t slot, uint8_t func, uint8_t off, uint3
 // Called for every function found, before its BARs are read: firmware-less hosts assign the
 // BARs and enable decoding here.
 void pci_host_setup(uint8_t bus, uint8_t slot, uint8_t func);
-// The interrupt number of a function's INTx pin (1..4), from its Interrupt Line register on a
-// PC; -1 if it is not routed.
+// The interrupt number of a function's INTx pin (1..4): on a PC the GSI the ACPI namespace
+// gives, else its Interrupt Line register; -1 if it is not routed.
 int pci_intx_irq(uint8_t bus, uint8_t slot, uint8_t func, uint8_t irq_line, uint8_t pin);
 // Install the handler of an INTx interrupt (one per interrupt: drivers/pci.cpp chains the
 // devices sharing it) and unmask it. Level-triggered.

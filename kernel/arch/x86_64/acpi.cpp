@@ -53,7 +53,9 @@ static Rsdp* scan(uint64_t phys, uint64_t len) {
     return nullptr;
 }
 
-void* acpi_find_table(const char sig[4]) {
+void* acpi_find_table(const char sig[4]) { return acpi_find_table_n(sig, 0); }
+
+void* acpi_find_table_n(const char sig[4], int want) {
     if (!g_rsdp) return nullptr;
     bool x = g_rsdp->rev >= 2 && g_rsdp->xsdt;
     auto* root = mm::phys_to_virt<SdtHeader>(x ? g_rsdp->xsdt : g_rsdp->rsdt);
@@ -62,7 +64,7 @@ void* acpi_find_table(const char sig[4]) {
     for (size_t i = 0; i < n; i++) {
         uint64_t pa = x ? *(uint64_t*)(ents + i * 8) : *(uint32_t*)(ents + i * 4);
         auto* h = mm::phys_to_virt<SdtHeader>(pa);
-        if (!memcmp(h->sig, sig, 4)) return h;
+        if (!memcmp(h->sig, sig, 4) && want-- == 0) return h;
     }
     return nullptr;
 }
@@ -188,7 +190,7 @@ void acpi_poweroff() {
     if (g_acpi.fadt_phys) {
         uint8_t* f = mm::phys_to_virt<uint8_t>(g_acpi.fadt_phys);
         uint8_t ta = 0, tb = 0;
-        s5_sleep_type(&ta, &tb);
+        if (!acpi_s5_type(&ta, &tb)) s5_sleep_type(&ta, &tb);
         uint32_t pm1a = *(uint32_t*)(f + 64), pm1b = *(uint32_t*)(f + 68);
         if (pm1b) outw((uint16_t)pm1b, (uint16_t)(tb << 10 | 1 << 13));
         if (pm1a) outw((uint16_t)pm1a, (uint16_t)(ta << 10 | 1 << 13));
@@ -252,6 +254,13 @@ struct Pm1Blocks {
 };
 static Pm1Blocks pm1_evt_blocks() { return {{g_pm1a_evt, g_pm1b_evt}}; }
 
+static void button_pressed() {
+    if (!g_pressed) {
+        g_pressed = true;
+        g_button_sem.up();
+    }
+}
+
 static void sci_irq(InterruptFrame*) {
     uint16_t hit = 0;
     for (uint16_t blk : pm1_evt_blocks()) {
@@ -261,10 +270,8 @@ static void sci_irq(InterruptFrame*) {
         if (st & en) outw(blk, st & en); // write 1 to clear what is enabled
         hit |= st & en;
     }
-    if ((hit & PWRBTN) && !g_pressed) {
-        g_pressed = true;
-        g_button_sem.up();
-    }
+    acpi_gpe_sci();
+    if (hit & PWRBTN) button_pressed();
 }
 
 static void button_thread(void*) {
@@ -280,7 +287,8 @@ bool acpi_power_button_init(void (*on_press)()) {
     uint32_t len = ((SdtHeader*)f)->length;
     if (len < 116) return false;
     uint32_t flags = *(uint32_t*)(f + 112);
-    if (flags & (1u << 4)) return false;          // PWR_BUTTON: a control-method button (needs AML)
+    bool method_button = flags & (1u << 4);       // PWR_BUTTON: a control-method button (a GPE's method)
+    if (method_button && !acpi_aml_ready()) return false;
     uint16_t sci = *(uint16_t*)(f + 46);
     uint32_t smi_cmd = *(uint32_t*)(f + 48);
     uint8_t acpi_enable = f[52];
@@ -311,17 +319,13 @@ bool acpi_power_button_init(void (*on_press)()) {
     g_pm1b_evt = evt_b < 0x10000 ? (uint16_t)evt_b : 0;
     g_pm1_evt_len = evt_len;
     g_on_press = on_press;
-    // Nothing but the power button may raise the SCI: without an AML interpreter no one would
-    // answer general-purpose events, and a level-triggered SCI left asserted would storm.
-    if (gpe0 && gpe0 < 0x10000 && gpe0_len >= 2) {
-        for (int i = 0; i < gpe0_len / 2; i++) {
-            outb((uint16_t)(gpe0 + gpe0_len / 2 + i), 0); // enables
-            outb((uint16_t)(gpe0 + i), 0xFF);             // clear status
-        }
-    }
+    // Only the events someone answers may raise the SCI (a level-triggered SCI left asserted
+    // would storm): the fixed power button and the general-purpose events with an AML method.
+    acpi_set_button_handler(button_pressed);
+    int gpes = gpe0 && gpe0 < 0x10000 && gpe0_len >= 2 ? acpi_gpe_init((uint16_t)gpe0, gpe0_len) : 0;
     for (uint16_t blk : pm1_evt_blocks()) {
         if (!blk) continue;
-        outw((uint16_t)(blk + evt_len / 2), PWRBTN);      // enable only the power button
+        outw((uint16_t)(blk + evt_len / 2), method_button ? 0 : PWRBTN);
         outw(blk, 0xFFFF);                                // clear stale status
     }
     sched::start(sched::create_kernel_thread("acpi-button", button_thread, nullptr));
@@ -331,7 +335,7 @@ bool acpi_power_button_init(void (*on_press)()) {
     for (int i = 0; i < g_acpi.iso_count; i++) iso |= g_acpi.iso[i].source == sci;
     if (iso) ioapic_route_isa((uint8_t)sci, vec, 0);
     else ioapic_route_gsi(sci, vec, 0, true, true); // the SCI's default: level-triggered, active low
-    LOG("acpi", "power button enabled (SCI %u)", sci);
+    LOG("acpi", "power button enabled (SCI %u, %d general-purpose event(s))", sci, gpes);
     return true;
 }
 

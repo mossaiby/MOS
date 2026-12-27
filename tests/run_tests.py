@@ -65,6 +65,17 @@ def run_host_tests(build, results):
             results.append(Result(m.group(2), m.group(1), m.group(3) == "PASS", m.group(4).strip()))
     if r.returncode != 0 and not any(not x.ok for x in results):
         results.append(Result("host-tests", "host", False, "exit %d" % r.returncode))
+    # the ACPI AML interpreter (kernel/acpi/aml.cpp) on hand-assembled AML
+    exe = os.path.join(build, "aml-test")
+    r = subprocess.run(["make", "-s", exe], cwd=ROOT, capture_output=True, text=True)
+    if r.returncode != 0:
+        results.append(Result("aml-test-build", "aml", False, r.stderr[-2000:]))
+    else:
+        r = subprocess.run([exe], cwd=ROOT, capture_output=True, text=True, timeout=120)
+        if not any(re.match(r"HTEST aml \S+ PASS", l) for l in r.stdout.splitlines()):
+            results.append(Result("interpreter", "aml", False, (r.stdout + r.stderr)[-2000:]))
+        else:
+            results.append(Result("interpreter", "aml", True, r.stdout.strip().splitlines()[-1][len("HTEST aml interpreter PASS "):]))
     # image decoders (libgui/image.c) against references Pillow made (tests/mkimages.py)
     exe = os.path.join(build, "image-test")
     r = subprocess.run(["make", "-s", exe], cwd=ROOT, capture_output=True, text=True)

@@ -92,7 +92,7 @@ to one machine (BIOS vs UEFI boot, the Pi's SD card and USB hub).
 
 1. Download `bootcode.bin`, `start.elf` and `fixup.dat` from
    https://github.com/raspberrypi/firmware/tree/master/boot into `firmware/rpi3/` (not in the repository).
-2. `make ARCH=aarch64 MACHINE=rpi3` writes `build/aarch64-debug/rpi3/mos.img` (128 MiB). Partition 1 is FAT16 with the
+2. `make ARCH=aarch64 MACHINE=rpi3` writes `build/aarch64-debug/rpi3/mos.img` (256 MiB). Partition 1 is FAT16 with the
    firmware, `KERNEL8.IMG` and `CONFIG.TXT` (`arm_64bit=1`, `enable_uart=1`). Partition 2 is the MOSFS root.
 3. Write the image to a micro-SD card with any raw image writer (Raspberry Pi Imager "Use custom",
    balenaEtcher, `dd`). This erases the card.

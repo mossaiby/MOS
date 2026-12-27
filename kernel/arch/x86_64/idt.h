@@ -15,7 +15,7 @@ using InterruptHandler = void (*)(InterruptFrame* f);
 
 // Vector assignments
 constexpr int VEC_IRQ_BASE = 0x20;     // ISA IRQ n -> 0x20 + n (IOAPIC)
-constexpr int VEC_PCI_BASE = 0x30;     // PCI/MSI vectors 0x30..0x4F
+constexpr int VEC_PCI_BASE = 0x30;     // PCI INTx 0x30..0x47 (GSI 0..23), MSI 0x48..0x57
 constexpr int VEC_SYSCALL = 0x80;      // int 0x80 fallback syscall gate (DPL3)
 constexpr int VEC_LAPIC_TIMER = 0xF0;
 constexpr int VEC_IPI_RESCHED = 0xF1;
