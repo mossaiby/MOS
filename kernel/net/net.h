@@ -126,6 +126,19 @@ bool ip6_is_local(const uint8_t* a);           // ::1 or an address of this mach
 size_t ip6_mtu_payload(const uint8_t* dst);    // path MTU less the IPv6 header
 size_t ip6_link_payload(const uint8_t* dst);   // link MTU less the IPv6 header
 void icmp6_too_big(const uint8_t* msg, size_t len);   // an ICMPv6 Packet Too Big message
+// The extension headers of a received packet (RFC 8200 4): `pkt` starts with the IPv6 header
+// and holds `len` bytes; `mcast`: its destination is a multicast address. IP6_DELIVER and
+// IP6_FRAGMENT give the upper-layer protocol or Fragment header in next, at offset off;
+// IP6_PARAM asks for an ICMPv6 Parameter Problem with code and pointer.
+enum { IP6_DELIVER, IP6_FRAGMENT, IP6_DROP, IP6_PARAM };
+struct Ip6Walk {
+    uint8_t next;
+    size_t off;
+    uint8_t code;
+    uint32_t ptr;
+};
+int ip6_walk(const uint8_t* pkt, size_t len, bool mcast, Ip6Walk* w);
+extern uint32_t g_icmp6_param_sent;            // Parameter Problem messages sent
 void ipv6_timer(uint64_t now_ms);              // also starts IPv6 once the link is up
 int ping6(const uint8_t dst[16], uint16_t seq, uint32_t timeout_ms, uint32_t* rtt_ms);
 void ipv6_info(mos_netinfo6* out);

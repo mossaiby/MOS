@@ -141,7 +141,8 @@ This list is kept up to date as features land; limitations and plans are in
 **Networking**
 - NIC drivers: Intel e1000, e1000e (a Linux driver adapted through a small compatibility
   layer, GPL-2.0) and virtio-net; a loopback interface on every machine.
-- IPv4 and IPv6 (SLAAC, neighbour discovery, RDNSS), ARP, ICMP and ICMPv6, fragmentation and
+- IPv4 and IPv6 (SLAAC, neighbour discovery, RDNSS, extension headers with Parameter Problem
+  replies), ARP, ICMP and ICMPv6, fragmentation and
   reassembly, path MTU discovery (from ICMP, and by TCP probing that also finds black holes and
   raises a lowered MSS again), UDP, TCP (retransmission, flow and congestion control,
   out-of-order reception, window scaling, selective acknowledgements with loss recovery,

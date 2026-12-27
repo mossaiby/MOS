@@ -53,6 +53,62 @@ KTEST("late", net_fragment_reassembly) {
     return true;
 }
 
+// ---------------------------------------------------------------- IPv6 extension headers
+// A packet from ::1 to ::1: next header, extension headers, then 8 bytes of upper layer.
+static size_t pkt6(uint8_t* p, uint8_t next, const uint8_t* ext, size_t elen) {
+    memset(p, 0, 40 + elen + 8);
+    size_t plen = elen + 8;
+    p[0] = 0x60, p[4] = (uint8_t)(plen >> 8), p[5] = (uint8_t)plen, p[6] = next, p[7] = 64;
+    p[23] = 1, p[39] = 1;
+    if (elen) memcpy(p + 40, ext, elen);
+    return 40 + plen;
+}
+
+KTEST("late", net_ip6_extension_headers) {
+    uint8_t p[128];
+    net::Ip6Walk w;
+    auto walk = [&](uint8_t next, const uint8_t* ext, size_t elen, bool mcast = false) {
+        size_t n = pkt6(p, next, ext, elen);
+        memset(&w, 0, sizeof w);
+        return net::ip6_walk(p, n, mcast, &w);
+    };
+    auto param = [&](int r, uint8_t code, uint32_t ptr) { return r == net::IP6_PARAM && w.code == code && w.ptr == ptr; };
+    bool plain = walk(net::PROTO_UDP, nullptr, 0) == net::IP6_DELIVER && w.next == net::PROTO_UDP && w.off == 40;
+    // Hop-by-Hop (router alert, PadN), then Destination Options (Pad1s), then UDP
+    const uint8_t chain[] = {60, 0, 5, 2, 0, 0, 1, 0, net::PROTO_UDP, 0, 0, 0, 0, 0, 0, 0};
+    bool skipped = walk(0, chain, sizeof chain) == net::IP6_DELIVER && w.next == net::PROTO_UDP && w.off == 56;
+    // a Routing header: ignored with no segments left, otherwise refused (we forward nothing)
+    const uint8_t rt0[] = {net::PROTO_TCP, 0, 4, 0, 0, 0, 0, 0}, rt1[] = {net::PROTO_TCP, 0, 0, 1, 0, 0, 0, 0};
+    bool routing = walk(43, rt0, 8) == net::IP6_DELIVER && w.next == net::PROTO_TCP && w.off == 48 &&
+                   param(walk(43, rt1, 8), 0, 42);
+    // unknown options: the top two bits of their type say what to do
+    uint8_t opt[] = {net::PROTO_UDP, 0, 0, 1, 0, 1, 1, 0};
+    auto with = [&](uint8_t type, bool mcast) { opt[2] = type; return walk(60, opt, 8, mcast); };
+    bool options = with(0x3E, false) == net::IP6_DELIVER && with(0x7E, false) == net::IP6_DROP &&
+                   param(with(0xBE, false), 2, 42) && param(with(0xBE, true), 2, 42) &&
+                   param(with(0xFE, false), 2, 42) && with(0xFE, true) == net::IP6_DROP;
+    // Hop-by-Hop anywhere but first, unknown next headers (AH among them), No Next Header
+    const uint8_t hop2[] = {0, 0, 1, 4, 0, 0, 0, 0}, unk[] = {253, 0, 1, 4, 0, 0, 0, 0};
+    bool next = param(walk(60, hop2, 8), 1, 40) && param(walk(60, unk, 8), 1, 40) && param(walk(51, nullptr, 0), 1, 6) &&
+                walk(59, nullptr, 0) == net::IP6_DROP && walk(253, nullptr, 0, true) == net::IP6_DROP;
+    // malformed: a header longer than the packet, an option past its header
+    const uint8_t longer[] = {net::PROTO_UDP, 5, 1, 4, 0, 0, 0, 0}, over[] = {net::PROTO_UDP, 0, 1, 9, 0, 0, 0, 0};
+    bool malformed = walk(60, longer, 8) == net::IP6_DROP && walk(60, over, 8) == net::IP6_DROP;
+    // a Fragment header behind Destination Options
+    const uint8_t frag[] = {44, 0, 1, 4, 0, 0, 0, 0};
+    bool fragment = walk(60, frag, 8) == net::IP6_FRAGMENT && w.next == 44 && w.off == 48;
+    // through the network layer: an unknown next header from ::1 is answered
+    sched::MutexGuard g(net::g_lock);
+    uint32_t before = net::g_icmp6_param_sent;
+    size_t n = pkt6(p, 253, nullptr, 0);
+    net::ipv6_input(net::loopback_if(), p, n);
+    bool answered = net::g_icmp6_param_sent == before + 1;
+    kern::kprintf("  plain %d skipped %d routing %d options %d next %d malformed %d fragment %d answered %d\n", plain,
+                  skipped, routing, options, next, malformed, fragment, answered);
+    KEXPECT(plain && skipped && routing && options && next && malformed && fragment && answered);
+    return true;
+}
+
 // ---------------------------------------------------------------- TCP out-of-order reception
 static void feed(net::Tcb* t, uint32_t seq, uint16_t flags, const char* data, size_t len) {
     uint8_t pkt[20 + 64];

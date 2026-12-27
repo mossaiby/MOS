@@ -124,6 +124,19 @@ router, DNS server and DAD state; `ifconfig` prints them. libc's `inet_pton` and
 On QEMU's user network the router advertises `fec0::/64`; its host answers echo at
 `fec0::2`.
 
+**Extension headers** (RFC 8200 section 4). A received packet's chain is walked before the
+Fragment header or the upper layer: Hop-by-Hop Options (only right after the IPv6 header),
+Destination Options and Routing headers, in any order and number (up to 16). Pad1, PadN
+and options whose type starts with the bits 00 are skipped; 01 drops the packet, 10 drops
+it with an ICMPv6 Parameter Problem (code 2, pointing at the option), 11 the same unless
+the destination is multicast. A Routing header with segments left gets code 0 (this host
+forwards nothing; with none left it is ignored), an unknown next header (AH and ESP
+included) code 1, and No Next Header ends the packet quietly. After reassembly the
+fragmentable part is walked again. ICMPv6 errors carry as much of the packet as fits in
+1280 bytes, are rate-limited (10 at once, one more per 100 ms) and never sent about a
+multicast or unspecified source. A Packet Too Big quoting a packet with extension headers
+still finds its TCP segment. Only the Fragment header is ever sent.
+
 **Sockets.** UDP and TCP run over both protocols: the transport code keeps addresses
 in one 16-byte form (`net::Addr`, IPv4 stored IPv4-mapped) and computes the pseudo-header
 checksum of either family; `ip_send_any` picks IPv4 or IPv6 for the destination. `AF_INET6`
@@ -134,7 +147,7 @@ of the path MTU minus 60 (IPv6) or 40 (IPv4). A UDP datagram over IPv6 must carr
 checksum (zero: dropped). An `AF_INET6` socket is dual-stack unless `IPV6_V6ONLY` is set:
 it sends to and accepts IPv4 peers, which it reports as `::ffff:a.b.c.d`; a TCP listener
 on `::` accepts both families, an `AF_INET` one only IPv4. Not implemented:
-extension headers other than Fragment (such packets are dropped), MLD (the NICs receive all
+AH and ESP, MLD (the NICs receive all
 multicast instead of joining groups), DHCPv6, privacy addresses, neighbour
 unreachability detection and address lifetimes (an address stays until a router
 withdraws its prefix).
@@ -231,4 +244,4 @@ early FIN.
 
 ## Limitations / plans
 
-IPv6 extension headers other than Fragment, multiple interfaces/routes.
+IPsec (AH, ESP), multiple interfaces/routes.
