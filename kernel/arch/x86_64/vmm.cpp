@@ -9,6 +9,15 @@
 #include "mos_common.h"
 
 extern "C" char _start[];
+extern "C" char __kaslr_end[];
+
+// tests/kernel_pad.asm: only in the padded test kernel (x86_64-pc `make pad-image`)
+extern "C" {
+extern const uint64_t kpad_nwords __attribute__((weak));
+extern const uint64_t kpad_blob_size __attribute__((weak));
+extern const uint64_t kpad_words[] __attribute__((weak));
+extern const uint8_t kpad_blob[] __attribute__((weak));
+}
 
 namespace mm {
 
@@ -123,6 +132,16 @@ void vmm_init() {
     LOG("vmm", "kernel page tables active, direct map %lu MiB", top >> 20);
     if (g_kernel_slide) LOG("kaslr", "kernel at %lx (slide %lx)", (uint64_t)_start, g_kernel_slide);
     else LOG("kaslr", "off: kernel at its link address %lx", (uint64_t)_start);
+    if (&kpad_nwords) {   // the padded test kernel: every relocated word and filler byte
+        uint64_t n = kpad_nwords, size = kpad_blob_size, bad = 0;
+        for (uint64_t i = 0; i < n; i++)
+            if (kpad_words[i] != (uint64_t)(kpad_blob + (i % 4096) * 8)) bad++;
+        for (uint64_t i = 0; i < size; i++)
+            if (kpad_blob[i] != 0x5A) bad++;
+        uint64_t kib = (uint64_t)(__kaslr_end - _start) / 1024;
+        if (bad) LOG("kpad", "FAILED: %lu wrong words or filler bytes (of %lu words, %lu KiB of filler)", bad, n, size / 1024);
+        else LOG("kpad", "%lu relocated words and %lu KiB of filler OK, image %lu KiB", n, size / 1024, kib);
+    }
 }
 
 AddressSpace* kernel_space() { return &g_kernel_space; }

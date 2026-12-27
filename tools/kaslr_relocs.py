@@ -14,6 +14,12 @@ x86_64 R_X86_64_32S.) The boot code adds the slide to each word before it runs a
 the randomized address.
 
 usage: kaslr_relocs.py kernel.elf image.bin
+       kaslr_relocs.py --size kernel.elf
+
+The .kaslr section is sized at link time (the linker script's __kaslr_size, from
+--defsym): the kernel is linked once with a small table, --size prints the bytes the
+table needs (rounded up to 4 KiB), and the final link uses that. The relocations are
+the same in both links, so the count does not change.
 """
 import struct
 import sys
@@ -33,9 +39,10 @@ def fail(msg):
 
 
 def main():
+    size_only = len(sys.argv) == 3 and sys.argv[1] == "--size"
     if len(sys.argv) != 3:
-        fail("usage: kaslr_relocs.py kernel.elf image.bin")
-    elf = open(sys.argv[1], "rb").read()
+        fail("usage: kaslr_relocs.py kernel.elf image.bin | --size kernel.elf")
+    elf = open(sys.argv[2] if size_only else sys.argv[1], "rb").read()
     if elf[:4] != b"\x7fELF" or elf[4] != 2:
         fail("not an ELF64 file")
     machine = struct.unpack_from("<H", elf, 18)[0]
@@ -134,6 +141,9 @@ def main():
     table = struct.pack("<IIII", MAGIC, len(w64), len(w32), 0)
     table += b"".join(struct.pack("<I", o) for o in sorted(w64))
     table += b"".join(struct.pack("<I", o) for o in sorted(w32))
+    if size_only:
+        print((len(table) + 4095) // 4096 * 4096)
+        return
     room = kend - kstart
     if len(table) > room:
         fail(".kaslr section too small: need %d bytes, have %d" % (len(table), room))

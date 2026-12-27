@@ -644,8 +644,9 @@ class Platform:
         return code * 2 + 1 if self.arch == "x86_64" else code   # isa-debug-exit / semihosting
 
     def make(self):
+        extra = ["pad-image"] if self.machine == "pc" else []   # the large-kernel image (run_large_kernel)
         return subprocess.run(["make", "-s", "-j8", "ARCH=" + self.arch, "MACHINE=" + self.machine,
-                               "BUILD=" + self.build_type] + GCC_MAKE + ["image", "test-image"],
+                               "BUILD=" + self.build_type] + GCC_MAKE + ["image", "test-image"] + extra,
                               cwd=ROOT, capture_output=True, text=True)
 
     def variant(self, name):
@@ -904,6 +905,38 @@ def run_power_sessions(plat, results):
         results.append(Result(name, "power", ok, detail))
         if os.path.exists(qmp_path):
             os.remove(qmp_path)
+
+
+def run_large_kernel(plat, results, uefi):
+    """mos-pad.img (x86_64-pc `make pad-image`) has a kernel of about 2 MiB: the normal objects
+    plus tests/kernel_pad.asm, filler and 16384 relocated words. Stage 2 (BIOS) and BOOTX64.EFI
+    (UEFI) must load all of it, KASLR must relocate all of it (the kernel checks every word and
+    filler byte: "[kpad] ... OK"), and MOS must come up to its login prompt."""
+    pad = os.path.join(plat.pout, "mos-pad.img")
+    for fw in ("bios", "uefi") if uefi else ("bios",):
+        name = "large_kernel_%s" % fw
+        if not os.path.exists(pad):
+            results.append(Result(name, "boot", False, "mos-pad.img missing (make pad-image)"))
+            continue
+        img = os.path.join(WORK, "mos-pad-%s.img" % fw)
+        shutil.copyfile(pad, img)
+        extra = []
+        if fw == "uefi":
+            shutil.copyfile(OVMF_VARS, img + ".vars.fd")
+            extra = ["-drive", "if=pflash,format=raw,readonly=on,file=%s" % OVMF_CODE,
+                     "-drive", "if=pflash,format=raw,file=%s" % (img + ".vars.fd")]
+        con = Console(plat.qemu_cmd(img, net=False, extra=extra))
+        booted = con.wait_for("MOS login:", 90 * plat.slow)
+        con.kill()
+        out = con.text()
+        m = re.search(r"^\[kpad\] (.*)$", out, re.M)
+        ok = booted and bool(m) and m.group(1).endswith(" KiB") and "FAILED" not in m.group(1) and kaslr_ok(out, plat.arch)
+        if fw == "uefi":
+            ok = ok and "MOS uefi: loader started" in out and "] UEFI boot" in out
+        detail = m.group(1) if m else "no [kpad] line"
+        if not ok:
+            detail += "; " + repr(out[-300:])
+        results.append(Result(name, "boot", ok, detail))
 
 
 def run_crash_recovery(plat, results):
@@ -1413,7 +1446,7 @@ def main():
     ap.add_argument("--no-host", action="store_true", help="skip the host-side tests")
     ap.add_argument("--no-build", action="store_true", help="test what is built (no make)")
     ap.add_argument("--only", help="comma-separated parts to run: host, fsx; on every platform test, shell, "
-                                   "power, crash; x86_64-pc variant chains pc, q35, uefi, ramdisk, nvme, big")
+                                   "power, crash; x86_64-pc variant chains pc, q35, uefi, ramdisk, nvme, big, and kpad (the large-kernel boots)")
     ap.add_argument("--gcc", action="store_true", help="build the image with GNU binutils and GCC for MOS "
                     "(make GCC=1; toolchain/build.sh first) and test them in the shell session")
     a = ap.parse_args()
@@ -1504,6 +1537,7 @@ def main():
                 parts.append(("ramdisk", plat, lambda r, p=plat: chain(p, "ramdisk", ["ramdisk"], r), 0))
                 parts.append(("nvme", plat, lambda r, p=plat: chain(p, "nvme", ["nvme", "nvme-reboot"], r), 0))
             parts.append(("big", plat, lambda r, p=plat: chain(p, "big", ["big"], r), 0))
+            parts.append(("kpad", plat, lambda r, p=plat: run_large_kernel(p, r, uefi), 2))
         elif plat.machine == "virt":   # the test image on virtio-mmio, then on PCIe devices
             parts.append(("test", plat, lambda r, p=plat: run_virt_chain(p, r), 4))
         else:

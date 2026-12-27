@@ -8,12 +8,12 @@
 $(POUT)/esp.img: $(UEFI_DIR)/$(EFI_APP) $(KERNEL_IMG) tools/mkfat.py
 	@mkdir -p $(dir $@)
 	printf 'flags=0\nvideo=native\nramdisk=1\n' > $(POUT)/boot.cfg
-	$(PY) tools/mkfat.py $@ 14336 2048 /EFI/BOOT/$(EFI_APP)=$< /MOS/KERNEL.BIN=$(KERNEL_IMG) /EFI/MOS/BOOT.CFG=$(POUT)/boot.cfg
+	$(PY) tools/mkfat.py $@ 10240 6144 /EFI/BOOT/$(EFI_APP)=$< /MOS/KERNEL.BIN=$(KERNEL_IMG) /EFI/MOS/BOOT.CFG=$(POUT)/boot.cfg
 
 $(POUT)/esp-test.img: $(UEFI_DIR)/$(EFI_APP) $(KERNEL_IMG) tools/mkfat.py
 	@mkdir -p $(dir $@)
 	printf 'flags=1\nvideo=1024x768\nramdisk=1\n' > $(POUT)/boot-test.cfg
-	$(PY) tools/mkfat.py $@ 14336 2048 /EFI/BOOT/$(EFI_APP)=$< /MOS/KERNEL.BIN=$(KERNEL_IMG) /EFI/MOS/BOOT.CFG=$(POUT)/boot-test.cfg
+	$(PY) tools/mkfat.py $@ 10240 6144 /EFI/BOOT/$(EFI_APP)=$< /MOS/KERNEL.BIN=$(KERNEL_IMG) /EFI/MOS/BOOT.CFG=$(POUT)/boot-test.cfg
 
 IMAGE_DEPS := $(OUT)/boot/stage1.bin $(OUT)/boot/stage2.bin $(KERNEL_IMG) tools/mkimage.py $(ROOTFS)
 MKIMAGE    = $(PY) tools/mkimage.py --stage1 $(OUT)/boot/stage1.bin --stage2 $(OUT)/boot/stage2.bin \
@@ -25,6 +25,30 @@ $(IMAGE): $(IMAGE_DEPS) $(POUT)/esp.img
 # test image: same binaries and root fs, flag bit 0 set (the kernel runs its self-tests and exits QEMU)
 $(TEST_IMAGE): $(IMAGE_DEPS) $(POUT)/esp-test.img
 	$(MKIMAGE) --flags 1 --esp $(POUT)/esp-test.img --out $@
+
+# large-kernel test image (tests/run_tests.py boots it with the BIOS and with UEFI): the kernel
+# objects plus tests/kernel_pad.asm, about 2 MiB of flat image, which checks itself at boot
+PAD_IMAGE := $(POUT)/mos-pad.img
+.PHONY: pad-image
+pad-image: $(PAD_IMAGE)
+
+$(OUT)/kernel_pad.o: tests/kernel_pad.asm $(KERNEL_IMG)
+	p=$$(( 2048 - $$(stat -c %s $(KERNEL_IMG)) / 1024 )); if [ $$p -lt 256 ]; then p=256; fi; \
+	$(NASM) -f elf64 -DNWORDS=16384 -DPAD_KB=$$p -o $@ $<
+
+$(OUT)/kernel-pad.elf: $(KERNEL_OBJ) $(OUT)/kernel_pad.o $(KERNEL_LD)
+	$(call kernel_link_elf,$(KERNEL_OBJ) $(OUT)/kernel_pad.o)
+
+$(OUT)/kernel-pad.bin: $(OUT)/kernel-pad.elf tools/kaslr_relocs.py
+	$(OBJCOPY) -O binary $< $@ && python3 tools/kaslr_relocs.py $< $@
+
+$(POUT)/esp-pad.img: $(UEFI_DIR)/$(EFI_APP) $(OUT)/kernel-pad.bin tools/mkfat.py
+	@mkdir -p $(dir $@)
+	printf 'flags=0\nvideo=1024x768\nramdisk=0\n' > $(POUT)/boot-pad.cfg
+	$(PY) tools/mkfat.py $@ 10240 6144 /EFI/BOOT/$(EFI_APP)=$< /MOS/KERNEL.BIN=$(OUT)/kernel-pad.bin /EFI/MOS/BOOT.CFG=$(POUT)/boot-pad.cfg
+
+$(PAD_IMAGE): $(IMAGE_DEPS) $(OUT)/kernel-pad.bin $(POUT)/esp-pad.img
+	$(MKIMAGE) --kernel $(OUT)/kernel-pad.bin --esp $(POUT)/esp-pad.img --out $@
 
 QEMU_BASE := -machine pc -cpu qemu64,+apic,+smep,+smap,+rdrand -smp $(SMP) -m $(MEM) \
              -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot \

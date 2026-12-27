@@ -43,7 +43,12 @@ $(OUT)/kernel/arch/x86_64/ap_blob.asm.o: kernel/arch/x86_64/ap_blob.asm $(OUT)/k
 
 # kernel link (rules in the Makefile): ELF for debugging, then a flat binary loaded at 1 MiB
 # by the BIOS and UEFI loaders
-KERNEL_LINK_ELF = $(LD) -nostdlib -z max-page-size=0x1000 --emit-relocs -T $(KERNEL_LD) -o $@ $(KERNEL_OBJ)
+# Two links: the first, with a 4 KiB .kaslr section, measures the KASLR table
+# (kaslr_relocs.py --size); the second, over it, gives the section that size.
+KERNEL_LD_CMD = $(LD) -nostdlib -z max-page-size=0x1000 --emit-relocs
+kernel_link_elf = $(KERNEL_LD_CMD) -T $(KERNEL_LD) -o $@ $(1) && \
+                  $(KERNEL_LD_CMD) --defsym=__kaslr_size=$$(python3 tools/kaslr_relocs.py --size $@) -T $(KERNEL_LD) -o $@ $(1)
+KERNEL_LINK_ELF = $(call kernel_link_elf,$(KERNEL_OBJ))
 KERNEL_IMG_DEPS = $(OUT)/kernel.elf tools/kaslr_relocs.py
 # the flat image gets the KASLR relocation table (kernel.elf keeps --emit-relocs for it)
 KERNEL_LINK_IMG = $(OBJCOPY) -O binary $(OUT)/kernel.elf $@ && python3 tools/kaslr_relocs.py $(OUT)/kernel.elf $@

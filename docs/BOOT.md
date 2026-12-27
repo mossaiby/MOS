@@ -6,8 +6,8 @@
 |---|---|---|
 | 0 | 1 | Stage 1 (MBR boot sector) + partition table |
 | 1 – 63 | 63 sectors (31.5 KiB) | Stage 2 |
-| 64 – 2047 | ≈1 MiB | Kernel flat binary (`kernel.bin`) for the BIOS path |
-| 2048 – 16383 | 7 MiB | EFI system partition: FAT16 (MBR entry 1, type `0xEF`) with `\EFI\BOOT\BOOTX64.EFI`, `\MOS\KERNEL.BIN`, `\EFI\MOS\BOOT.CFG` |
+| 64 – 6143 | ≈3 MiB | Kernel flat binary (`kernel.bin`) for the BIOS path |
+| 6144 – 16383 | 5 MiB | EFI system partition: FAT16 (MBR entry 1, type `0xEF`) with `\EFI\BOOT\BOOTX64.EFI`, `\MOS\KERNEL.BIN`, `\EFI\MOS\BOOT.CFG` |
 | 16384 – end | rest | MOSFS partition (MBR partition entry 0, type `0x4D`) |
 
 Every image is **hybrid**: a BIOS runs the MBR code (stage 1 → stage 2 → kernel at
@@ -16,6 +16,12 @@ machine state and `BootInfo`.
 
 The image builder (`tools/mkimage.py`) writes the kernel location into the
 stage 2 *locator* block, so stage 2 needs no file system.
+
+The kernel image may be up to 6080 sectors (about 3 MiB): `mkimage` refuses a larger one.
+Stage 2 counts sectors in 32 bits, and the UEFI loader reads `KERNEL.BIN` from the 5 MiB
+ESP. Under OVMF the image and its bss must also end below 8 MiB (ACPI NVS starts there).
+`make pad-image` builds `mos-pad.img` with a padded kernel of about 2 MiB (the normal
+objects plus `tests/kernel_pad.asm`); the test runner boots it with both firmware types.
 
 ## Stage 1 (`boot/x86_64/bios/stage1.asm`)
 

@@ -2,7 +2,7 @@
 """Build a bootable MOS raw disk image.
 
 Layout (docs/BOOT.md): LBA 0 stage1 + MBR, LBA 1..63 stage2, LBA 64.. kernel,
-LBA 2048..16383 EFI system partition (FAT16, MBR entry 1, type 0xEF; with --esp),
+LBA 6144..16383 EFI system partition (FAT16, MBR entry 1, type 0xEF; with --esp),
 LBA 16384.. MOSFS partition (MBR entry 0, type 0x4D), then with --swap-mb a swap partition
 at the end (MBR entry 2, type 0x82, with the MOS swap header).
 The same image boots with a BIOS (MBR -> stage 2) and with UEFI (ESP -> BOOTX64.EFI)."""
@@ -16,7 +16,7 @@ STAGE2_MAX = 63
 KERNEL_LBA = 64
 MOSFS_LBA = 16384
 MOSFS_TYPE = 0x4D
-ESP_LBA = 2048
+ESP_LBA = 6144                  # the BIOS kernel may fill LBA 64..6143 (about 3 MiB)
 ESP_SECTORS = MOSFS_LBA - ESP_LBA
 ESP_TYPE = 0xEF
 SWAP_TYPE = 0x82

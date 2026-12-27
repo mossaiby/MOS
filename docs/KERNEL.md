@@ -110,10 +110,12 @@ threads; the kernel itself is compiled without SSE.
 ## Hardening
 
 - **KASLR**: the kernel runs at a random 2 MiB-aligned address chosen at every
-  boot. It is linked once with `--emit-relocs`; `tools/kaslr_relocs.py` keeps
+  boot. It is linked with `--emit-relocs`; `tools/kaslr_relocs.py` keeps
   the absolute relocations that point into the image (x86_64 `R_X86_64_64` and
   `R_X86_64_32S`, AArch64 `R_AARCH64_ABS64`) and stores their offsets in the
-  image's `.kaslr` section. Before anything else runs, the entry code adds the
+  image's `.kaslr` section, which the link sizes to fit: the kernel is linked
+  twice, the first time with a 4 KiB section that `kaslr_relocs.py --size`
+  measures. Before anything else runs, the entry code adds the
   slide to each of those words and moves to the new address. On x86_64
   (`entry.asm`) the image moves into the top GiB (about 500 slots; entropy from
   RDRAND when the CPU has it, mixed with the TSC), and the loaders' window at

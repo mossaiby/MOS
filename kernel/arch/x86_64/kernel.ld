@@ -37,7 +37,8 @@ SECTIONS
     .kaslr : AT(ADDR(.kaslr) - KERNEL_VMA) {
         __kaslr_start = .;
         BYTE(0)
-        . = __kaslr_start + 0x8000;    /* 32 KiB: about 22.5 KiB used */
+        /* __kaslr_size: --defsym from the link rule (two links, see kaslr_relocs.py) */
+        . = __kaslr_start + (DEFINED(__kaslr_size) ? __kaslr_size : 0x1000);
         __kaslr_end = .;
     }
 

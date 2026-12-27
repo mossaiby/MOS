@@ -37,7 +37,8 @@ SECTIONS
     .kaslr : {
         __kaslr_start = .;
         BYTE(0)
-        . = __kaslr_start + 0x1000;    /* 4 KiB: about 1.4 KiB used */
+        /* __kaslr_size: --defsym from the link rule (two links, see kaslr_relocs.py) */
+        . = __kaslr_start + (DEFINED(__kaslr_size) ? __kaslr_size : 0x1000);
         __kaslr_end = .;
     }
     . = ALIGN(4096);

@@ -79,7 +79,8 @@ This list is kept up to date as features land; limitations and plans are in
 
 **Boot**
 - Own BIOS bootloader (MBR, stage 2: A20, E820, VBE, long mode) and own UEFI loader for
-  x86_64 and AArch64; one hybrid x86 image boots with either firmware.
+  x86_64 and AArch64; one hybrid x86 image boots with either firmware (kernel images up to
+  about 3 MiB).
 - Raspberry Pi 3 boots from an SD card through the VideoCore firmware; AArch64 `virt` boots
   by UEFI (AAVMF) or as a Linux-style `Image`.
 - A common boot protocol: memory map, framebuffer, ACPI or device tree, boot modules.

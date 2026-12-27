@@ -54,10 +54,15 @@ $(OUT)/kernel/arch/aarch64/platform.o: KCXXFLAGS += -I$(UEFI_DIR)
 
 # kernel link (rules in the Makefile): ELF for debugging, and the Linux arm64 Image format
 # (header in boot.S) that UEFI, QEMU -kernel and the Pi firmware load
-KERNEL_LINK_ELF = $(LD) -nostdlib -static --emit-relocs -T $(KERNEL_LD) -o $@ $(KERNEL_OBJ)
-# KASLR: the relocations kept in kernel.elf give the table boot.S uses to move the image
+# KASLR: the relocations kept in kernel.elf give the table boot.S uses to move the image. Two
+# links: the first, with a 4 KiB .kaslr section, measures the table (kaslr_relocs.py --size);
+# the second, over it, gives the section that size, and the Image link uses the same size.
+KERNEL_LD_CMD = $(LD) -nostdlib -static --emit-relocs
+KERNEL_LINK_ELF = $(KERNEL_LD_CMD) -T $(KERNEL_LD) -o $@ $(KERNEL_OBJ) && \
+                  $(KERNEL_LD_CMD) --defsym=__kaslr_size=$$(python3 tools/kaslr_relocs.py --size $@) -T $(KERNEL_LD) -o $@ $(KERNEL_OBJ)
 KERNEL_IMG_DEPS = $(KERNEL_OBJ) $(KERNEL_LD) $(OUT)/kernel.elf tools/kaslr_relocs.py
-KERNEL_LINK_IMG = $(LD) -nostdlib -static -T $(KERNEL_LD) --oformat binary -o $@ $(KERNEL_OBJ) && \
+KERNEL_LINK_IMG = $(LD) -nostdlib -static --oformat binary \
+                  --defsym=__kaslr_size=$$(python3 tools/kaslr_relocs.py --size $(OUT)/kernel.elf) -T $(KERNEL_LD) -o $@ $(KERNEL_OBJ) && \
                   python3 tools/kaslr_relocs.py $(OUT)/kernel.elf $@
 
 # ---------------------------------------------------------------- boot loader
