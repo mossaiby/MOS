@@ -63,6 +63,7 @@ struct Tcb {
     int backlog;
     int children;
     sched::CondVar cv;
+    uint32_t seq;            // wake-ups (FileOps::poll_seq)
     ListNode link;           // global list
     ListNode qlink;          // parent's accept queue
 };
@@ -108,6 +109,7 @@ struct UdpSocket {
     List queue;
     int qlen;
     sched::CondVar cv;
+    uint32_t seq;            // datagrams queued (FileOps::poll_seq)
     ListNode link;
 };
 

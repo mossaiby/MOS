@@ -33,6 +33,7 @@ struct Ring {
 };
 
 struct Tty {
+    uint32_t seq;                  // wake-ups of either side (FileOps::poll_seq)
     Ring in;                       // characters ready for read() on the terminal side
     char line[512];                // cooked-mode line being edited
     size_t line_len;
@@ -66,7 +67,7 @@ static void tty_output(Tty* t, const char* s, size_t n) {
         t->out.push(s[i]);
     }
     sched::wake_all_locked(&t->master_readers);
-    fs::poll_notify_locked();
+    t->seq++, fs::poll_notify_locked();
     sched::unlock(f);
 }
 
@@ -85,7 +86,7 @@ static void tty_input(Tty* t, char c) {
     if (t->raw) {
         t->in.push(c);
         sched::wake_all_locked(&t->readers);
-        fs::poll_notify_locked();
+        t->seq++, fs::poll_notify_locked();
         sched::unlock(f);
         return;
     }
@@ -105,13 +106,13 @@ static void tty_input(Tty* t, char c) {
         echo[0] = '\n';
         en = 1;
         sched::wake_all_locked(&t->readers);
-        fs::poll_notify_locked();
+        t->seq++, fs::poll_notify_locked();
     } else if (c == 4) { // ^D: flush line, EOF if empty
         for (size_t i = 0; i < t->line_len; i++) t->in.push(t->line[i]);
         if (!t->line_len) t->in.push(4);
         t->line_len = 0;
         sched::wake_all_locked(&t->readers);
-        fs::poll_notify_locked();
+        t->seq++, fs::poll_notify_locked();
     } else if ((uint8_t)c >= 32 && t->line_len < sizeof t->line - 1) {
         t->line[t->line_len++] = c;
         echo[0] = c;
@@ -226,7 +227,7 @@ static void pty_release(Tty* t) {
     else { // the other side sees the hang-up
         sched::wake_all_locked(&t->master_readers);
         sched::wake_all_locked(&t->readers);
-        fs::poll_notify_locked();
+        t->seq++, fs::poll_notify_locked();
     }
     sched::unlock(f);
     if (dead) mm::kfree(t);
@@ -247,7 +248,10 @@ static uint32_t tty_poll(fs::File* f) {
     return r;
 }
 
-static const fs::FileOps g_tty_ops = {tty_read, tty_write, nullptr, nullptr, tty_stat, tty_ioctl, slave_close, tty_poll};
+static uint32_t tty_seq(fs::File* f) { return __atomic_load_n(&((Tty*)f->priv)->seq, __ATOMIC_ACQUIRE); }
+
+static const fs::FileOps g_tty_ops = {tty_read, tty_write, nullptr, nullptr, tty_stat, tty_ioctl,
+                                      slave_close, tty_poll, nullptr, nullptr, nullptr, tty_seq};
 
 // ---- job control
 template <typename F> static void for_each_tty(F fn) {
@@ -346,7 +350,8 @@ static int master_ioctl(fs::File* f, uint64_t req, uint64_t arg) {
     return -MOS_ENOTTY;
 }
 
-static const fs::FileOps g_master_ops = {master_read, master_write, nullptr, nullptr, master_stat, master_ioctl, master_close, master_poll};
+static const fs::FileOps g_master_ops = {master_read, master_write, nullptr, nullptr, master_stat, master_ioctl,
+                                         master_close, master_poll, nullptr, nullptr, nullptr, tty_seq};
 
 int pty_open(fs::File** master, fs::File** slave) {
     Tty* t = (Tty*)mm::kcalloc(1, sizeof(Tty));

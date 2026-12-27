@@ -5,8 +5,9 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-/* Level-triggered by default. EPOLLET is approximate: a condition is reported when it was
-   absent at the previous scan, so read or write until EAGAIN. Closing a descriptor removes it. */
+/* Level-triggered by default. EPOLLET reports an entry once per wake-up of its object (new data,
+   a connection, room to write, a hang-up), so read or write until EAGAIN. Closing a descriptor
+   removes it. */
 #define EPOLLIN MOS_EPOLLIN
 #define EPOLLPRI MOS_EPOLLPRI
 #define EPOLLOUT MOS_EPOLLOUT

@@ -54,6 +54,7 @@ documented limitations; **planned** = not implemented.
 | 44 Security 2 | Disk quotas on MOSFS: per-user limits on space and inodes in a journaled quota block (checked by fsck), usage counted from the inode table at mount and kept up to date by the allocator; `EDQUOT` for writes, new files and directories over a limit; `CAP_SYS_RESOURCE` exempt; `chown` moves usage; `SYS_QUOTACTL`; the `quota` and `setquota` tools | done on every platform |
 | 45 Security 2 | ACLs on ext2/3/4: POSIX access ACLs read and written in the `system.posix_acl_access` extended attribute (in the inode's extra space or an attribute block, with hashes and checksums; other attributes kept), used for permission checks, kept in step by `chmod`; checked against `debugfs` and `e2fsck` both ways; `fsxtool getfacl/setfacl/chmod` | done on every platform |
 | 46 Networking 6 | Packetization-layer path MTU discovery (RFC 4821) for TCP: two timeouts in a row halve the MSS (black hole), and a binary search of single probe segments (never fragmented) raises a lowered MSS again, and the path MTU cache with it; lost probes (timeout, duplicate ACKs, ICMP "too big") narrow the search without a congestion response | done on every platform |
+| 47 Networking 7 | Exact `EPOLLET`: pipes, terminals and TCP, UDP and Unix sockets count their wake-ups, so an edge-triggered entry is reported once per arrival of data, a connection, room to write or a hang-up, even while the descriptor stays ready | done on every platform |
 
 ## Definition-of-success checklist
 
@@ -87,7 +88,7 @@ documented limitations; **planned** = not implemented.
 - Storage: up to 8 requests in flight on virtio-blk and AHCI (NCQ), one per IDE channel; zero-copy DMA with bounce-buffer fallback; the MOSFS cache reads ahead asynchronously (one background read-ahead thread; misses and write-back are still synchronous for the caller); metadata journal with ordered data, 5 s write-back; `fsync` writes the cache up to the file's last change (blocks written before it, of any file, go too).
 - GUI: user-space compositor with alpha blending but no blur; display drivers for QEMU's std VGA/bochs-display and virtio-gpu (2D only, no 3D acceleration) and the firmware framebuffers, no drivers for real GPUs (Intel, AMD, NVIDIA), one screen; TrueType without hinting/kerning; libmosgui single-threaded.
 - USB: UHCI, EHCI and xHCI (several controllers) with hubs and hot-plug; HID and mass storage (bulk-only, xHCI only); no isochronous transfers.
-- Network: e1000e without offloads/jumbo frames; IPv6 without extension headers other than Fragment; `EPOLLET` approximate.
+- Network: e1000e without offloads/jumbo frames; IPv6 without extension headers other than Fragment.
 - Memory: the page cache holds only pages of `MAP_SHARED` mappings (`read` and `write` go through the file systems' block caches); swap and the OOM killer act on page faults and on the system calls that can run again (others, such as `write` to a pipe, get `ENOMEM`).
 - Native tools: tcc, `make`, `ar`, `edit` and `db` (no C++ compiler on MOS); no `-run`; `db` has
   four hardware watchpoints of up to 8 bytes (no software watchpoints for larger objects) and reads line information only from tcc's stabs;

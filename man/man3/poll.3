@@ -44,7 +44,8 @@ DESCRIPTION
        epoll_ctl op: EPOLL_CTL_ADD, EPOLL_CTL_MOD, EPOLL_CTL_DEL.
        struct epoll_event { uint32_t events; epoll_data_t data; } where
        events is EPOLLIN, EPOLLOUT, EPOLLPRI, EPOLLRDHUP, plus
-       EPOLLET (edge-triggered: report a change once) and EPOLLONESHOT
+       EPOLLET (edge-triggered: report once per wake-up, such as new data
+       or room to write, even if the descriptor stayed ready) and EPOLLONESHOT
        (disable after one report until EPOLL_CTL_MOD). EPOLLERR and
        EPOLLHUP are always reported. epoll_wait stores up to max ready
        events with their data and returns how many.

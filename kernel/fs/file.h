@@ -30,6 +30,10 @@ struct FileOps {
     // and lock the file against opening, writing, truncation, renaming and removal; returns
     // the run count or -errno. off: unlock (the other arguments are unused).
     int (*swap_file)(File* f, bool on, uint64_t npages, void** bd, SwapExtent* out, int max);
+    // A counter of the object's wake-ups: it changes whenever data, a connection, room to write
+    // or a hang-up arrives, even while the descriptor stays ready (exact EPOLLET); null: only
+    // changes of the poll() bits count.
+    uint32_t (*poll_seq)(File* f);
 };
 
 struct File {

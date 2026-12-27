@@ -272,8 +272,11 @@ counter is read before the scan, so no change is lost. `select` is built on `pol
 `epoll_create1`, `epoll_ctl` and `epoll_wait` keep an interest list (up to 1024
 descriptors) and wait on the same generation counter as `poll`. Level-triggered by
 default; `EPOLLONESHOT` disarms an entry after one report until `EPOLL_CTL_MOD`;
-`EPOLLET` is approximate (an entry is reported when it shows a ready bit it did not
-show at the previous report). An epoll descriptor is itself pollable, but adding one
+`EPOLLET` reports an entry once per wake-up of its object, as on Linux: pipes, terminals
+and TCP, UDP and Unix sockets count their wake-ups (`FileOps::poll_seq`: new data, a
+connection, room to write, a hang-up), so a second arrival is reported although the
+descriptor never stopped being readable; other files report a ready bit they did not show
+at the previous report. An epoll descriptor is itself pollable, but adding one
 epoll set to another is refused (`EINVAL`). An entry is dropped when its descriptor is
 closed or now refers to another file.
 

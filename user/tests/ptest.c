@@ -2551,7 +2551,30 @@ static void test_epoll(void) {
     write(pf[1], "d", 1);
     ok = ok && epoll_wait(ep, out, 8, 0) == 1;
     CHECK("epoll_edge_triggered", ok);
-    read(pf[0], &c, 1);
+    /* exact edges: each new arrival is reported once, though the pipe never stopped being readable */
+    write(pf[1], "e", 1);
+    ok = epoll_wait(ep, out, 8, 0) == 1 && out[0].events == EPOLLIN && epoll_wait(ep, out, 8, 0) == 0;
+    write(pf[1], "f", 1);
+    ok = ok && epoll_wait(ep, out, 8, 0) == 1 && epoll_wait(ep, out, 8, 0) == 0;
+    CHECK("epoll_edge_new_data", ok && read(pf[0], two, 2) == 2 && read(pf[0], &c, 1) == 1);
+    /* the same on a Unix stream socket, and room to write as an edge on the writing end */
+    ev.events = EPOLLIN | EPOLLET;
+    ev.data.fd = sv[1];
+    epoll_ctl(ep, EPOLL_CTL_MOD, sv[1], &ev);
+    write(sv[0], "x", 1);
+    ok = epoll_wait(ep, out, 8, 0) == 1 && epoll_wait(ep, out, 8, 0) == 0;
+    write(sv[0], "y", 1);
+    ok = ok && epoll_wait(ep, out, 8, 0) == 1 && out[0].data.fd == sv[1] && epoll_wait(ep, out, 8, 0) == 0;
+    ev.events = EPOLLOUT | EPOLLET;
+    ev.data.fd = sv[0];
+    ok = ok && epoll_ctl(ep, EPOLL_CTL_ADD, sv[0], &ev) == 0 && epoll_wait(ep, out, 8, 0) == 1 &&
+         epoll_wait(ep, out, 8, 0) == 0;
+    ok = ok && read(sv[1], two, 2) == 2; /* the reader made room: the writer hears of it */
+    ok = ok && epoll_wait(ep, out, 8, 0) == 1 && out[0].data.fd == sv[0] && out[0].events == EPOLLOUT;
+    CHECK("epoll_edge_socket", ok && epoll_wait(ep, out, 8, 0) == 0);
+    epoll_ctl(ep, EPOLL_CTL_DEL, sv[0], 0);
+    ev.events = EPOLLIN;
+    epoll_ctl(ep, EPOLL_CTL_MOD, sv[1], &ev);
     /* hang-up and removal */
     close(sv[0]);
     n = epoll_wait(ep, out, 8, 0);

@@ -15,6 +15,7 @@ struct Pipe {
     size_t head, count;
     int readers, writers;
     sched::WaitQueue rq, wq;
+    uint32_t seq;        // wake-ups (FileOps::poll_seq)
 };
 
 static bool interrupted() { return proc::interrupted(); }
@@ -32,6 +33,7 @@ static int64_t p_read(File* f, void* out, size_t n) {
     for (size_t i = 0; i < c; i++) ((uint8_t*)out)[i] = p->buf[(p->head + i) % PIPE_SIZE];
     p->head = (p->head + c) % PIPE_SIZE;
     p->count -= c;
+    p->seq++;
     sched::wake_all_locked(&p->wq);
     poll_notify_locked();
     sched::unlock(fl);
@@ -64,6 +66,7 @@ static int64_t p_write(File* f, const void* in, size_t n) {
         for (size_t i = 0; i < c; i++) p->buf[(tail + i) % PIPE_SIZE] = ((const uint8_t*)in)[done + i];
         p->count += c;
         done += c;
+        p->seq++;
         sched::wake_all_locked(&p->rq);
         poll_notify_locked();
     }
@@ -84,6 +87,7 @@ static void p_close(File* f) {
     uint64_t fl = sched::lock();
     if ((f->flags & MOS_O_ACCMODE) == MOS_O_RDONLY) p->readers--;
     else p->writers--;
+    p->seq++;
     sched::wake_all_locked(&p->rq);
     sched::wake_all_locked(&p->wq);
     poll_notify_locked();
@@ -110,7 +114,10 @@ static uint32_t p_poll(File* f) {
     return r;
 }
 
-static const FileOps g_pipe = {p_read, p_write, nullptr, nullptr, p_stat, nullptr, p_close, p_poll};
+static uint32_t p_seq(File* f) { return __atomic_load_n(&((Pipe*)f->priv)->seq, __ATOMIC_ACQUIRE); }
+
+static const FileOps g_pipe = {p_read,  p_write, nullptr, nullptr, p_stat, nullptr, p_close, p_poll,
+                               nullptr, nullptr, nullptr, p_seq};
 
 int pipe_create(File** r, File** w) {
     Pipe* p = (Pipe*)mm::kcalloc(1, sizeof(Pipe));

@@ -84,6 +84,7 @@ struct UDgram {
 struct USock {
     int type;
     int state;
+    uint32_t seq;                // wake-ups (FileOps::poll_seq)
     UName name;                  // bound name
     ListNode bound_link;         // in g_bound while named
     ListNode all_link;           // in g_all
@@ -243,6 +244,7 @@ static void usock_destroy(USock* s) {
             o->peer = nullptr;
             o->peer_gone = true;
             o->eof = true;
+            o->seq++;
             o->rcv.broadcast();
             o->wcv.broadcast();
         }
@@ -311,6 +313,7 @@ static int64_t stream_send(USock* s, const uint8_t* data, size_t n, bool nb, boo
         p->count += c;
         p->tx_off += c;
         done += c;
+        p->seq++;
         p->rcv.broadcast();
         fs::poll_notify();
     }
@@ -372,7 +375,7 @@ static int64_t stream_recv(USock* s, uint8_t* out, size_t n, bool nb, bool peek,
         s->head = (s->head + c) % RING;
         s->count -= c;
         s->rx_off += c;
-        if (s->peer) s->peer->wcv.broadcast();
+        if (s->peer) s->peer->seq++, s->peer->wcv.broadcast();
         fs::poll_notify();
     }
     return (int64_t)c;
@@ -407,6 +410,7 @@ static int64_t dgram_send(USock* s, const uint8_t* data, size_t n, bool nb, cons
             memcpy(d->data, data, n);
             t->dq.push_back(&d->link);
             t->dq_n++;
+            t->seq++;
             t->rcv.broadcast();
             fs::poll_notify();
             return (int64_t)n;
@@ -414,6 +418,14 @@ static int64_t dgram_send(USock* s, const uint8_t* data, size_t n, bool nb, cons
         if (nb) return -MOS_EAGAIN;
         g_dgram_room.wait(g_ulock); // t may be gone afterwards: look it up again
         if (interrupted()) return -MOS_EINTR;
+    }
+}
+
+// A datagram left s's queue: sockets sending to it by default have room again.
+static void senders_wake(USock* s) {
+    list_for_each(it, g_all) {
+        USock* o = container_of(it, USock, all_link);
+        if (o->peer == s) o->seq++;
     }
 }
 
@@ -437,6 +449,7 @@ static int64_t dgram_recv(USock* s, uint8_t* out, size_t n, bool nb, bool peek, 
         s->dq.remove(&d->link);
         s->dq_n--;
         mm::kfree(d);
+        senders_wake(s);
         g_dgram_room.broadcast();
         fs::poll_notify();
     }
@@ -507,8 +520,13 @@ static void u_unref(fs::File*) {
     wake_net_thread();
 }
 
+static uint32_t u_seq(fs::File* f) {
+    sched::MutexGuard g(g_ulock);
+    return us_of(f)->seq;
+}
+
 static const fs::FileOps g_unix_ops = {u_read, u_write, nullptr, nullptr, u_stat, nullptr, u_close, u_poll, nullptr,
-                                       u_unref};
+                                       u_unref, nullptr, u_seq};
 
 bool unix_is(fs::File* f) { return f && f->ops == &g_unix_ops; }
 
@@ -649,6 +667,7 @@ int64_t unix_connect(fs::File* f, uint64_t uaddr, uint64_t len) {
             c->listener = l;
             l->pending.push_back(&c->pend_link);
             l->npending++;
+            l->seq++, s->seq++;
             l->rcv.broadcast();
             fs::poll_notify();
             return 0;
@@ -774,8 +793,9 @@ int64_t unix_shutdown(fs::File* f, uint64_t how) {
     if (how == MOS_SHUT_RD || how == MOS_SHUT_RDWR) s->shut_rd = true;
     if (how == MOS_SHUT_WR || how == MOS_SHUT_RDWR) {
         s->shut_wr = true;
-        if (s->peer) { s->peer->eof = true; s->peer->rcv.broadcast(); }
+        if (s->peer) { s->peer->eof = true; s->peer->seq++; s->peer->rcv.broadcast(); }
     }
+    s->seq++;
     s->rcv.broadcast();
     s->wcv.broadcast();
     fs::poll_notify();

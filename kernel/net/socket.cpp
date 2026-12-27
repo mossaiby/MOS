@@ -70,6 +70,7 @@ void udp_deliver(const Addr& src, uint16_t sport, uint16_t dport, const uint8_t*
         memcpy(d->data, data, len);
         u->queue.push_back(&d->link);
         u->qlen++;
+        u->seq++;
         u->cv.broadcast();
         fs::poll_notify();
         return;
@@ -155,7 +156,15 @@ static uint32_t s_poll(fs::File* f) {
     return MOS_POLLOUT | (s->udp && !s->udp->queue.empty() ? MOS_POLLIN : 0);
 }
 
-static const fs::FileOps g_sock_ops = {s_read, s_write, nullptr, nullptr, s_stat, nullptr, s_close, s_poll};
+static uint32_t s_seq(fs::File* f) {
+    Socket* s = sock_of(f);
+    sched::MutexGuard g(g_lock);
+    if (s->type == MOS_SOCK_STREAM) return s->tcb ? s->tcb->seq : 0;
+    return s->udp ? s->udp->seq : 0;
+}
+
+static const fs::FileOps g_sock_ops = {s_read,  s_write, nullptr, nullptr, s_stat, nullptr, s_close, s_poll,
+                                       nullptr, nullptr, nullptr, s_seq};
 
 static Socket* get_socket(int fd, fs::File** fout) {
     fs::File* f = proc::fd_get(proc::current(), fd);

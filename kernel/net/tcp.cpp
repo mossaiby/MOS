@@ -231,11 +231,18 @@ bool tcp_port_in_use(uint16_t port) {
     return false;
 }
 
+// Waiters on the connection, poll and epoll: something changed (counted for exact EPOLLET).
+static void wake(Tcb* t) {
+    t->seq++;
+    t->cv.broadcast();
+    fs::poll_notify();
+}
+
 static void become_closed(Tcb* t, int err) {
     t->state = TcpState::Closed;
     t->rtx_deadline = 0;
     if (err) t->error = err;
-    t->cv.broadcast(), fs::poll_notify();
+    wake(t);
 }
 
 // Send new data / FIN as allowed by the windows.
@@ -509,7 +516,7 @@ static void process_ack(Tcb* t, uint32_t ack, uint32_t wnd, uint32_t tsecr) {
                 become_closed(t, 0);
             }
         }
-        t->cv.broadcast(), fs::poll_notify();
+        wake(t);
     } else if (ack == t->snd_una && t->snd_una == t->snd_nxt && t->slen && wnd == 0) {
         // answer to a zero-window probe: the peer is alive, only its window is shut.
         // Keep probing (backed off) but don't count it toward giving up on the connection.
@@ -692,7 +699,7 @@ void tcp_input(NetIf*, const Addr& src, const Addr& dst, const uint8_t* data, si
             t->rtx_deadline = 0;
             t->retries = 0;
             send_segment(t, t->snd_nxt, ACK, nullptr, 0);
-            t->cv.broadcast(), fs::poll_notify();
+            wake(t);
         }
         return;
     }
@@ -732,7 +739,7 @@ void tcp_input(NetIf*, const Addr& src, const Addr& dst, const uint8_t* data, si
         t->retries = 0;
         if (t->parent) {
             t->parent->accept_q.push_back(&t->qlink);
-            t->parent->cv.broadcast(), fs::poll_notify();
+            wake(t->parent);
         }
     }
     if (t->sack_ok)
@@ -764,7 +771,7 @@ void tcp_input(NetIf*, const Addr& src, const Addr& dst, const uint8_t* data, si
                 t->rlen += n;
                 t->rcv_nxt += (uint32_t)n;
                 ooo_merge(t);
-                t->cv.broadcast(), fs::poll_notify();
+                wake(t);
             }
         }
     } else if (plen) {
@@ -789,7 +796,7 @@ void tcp_input(NetIf*, const Addr& src, const Addr& dst, const uint8_t* data, si
         default: break;
         }
         if (t->state == TcpState::TimeWait) t->timewait_deadline = kern::uptime_ms() + 2000;
-        t->cv.broadcast(), fs::poll_notify();
+        wake(t);
     }
     if (need_ack) send_segment(t, t->snd_nxt, ACK, nullptr, 0);
     output(t);
@@ -961,7 +968,7 @@ void tcp_close(Tcb* t) {
         return;
     default:
         tcp_shutdown_write(t);
-        t->cv.broadcast(), fs::poll_notify();
+        wake(t);
     }
 }
 

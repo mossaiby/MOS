@@ -110,7 +110,7 @@ This list is kept up to date as features land; limitations and plans are in
   pointers.
 - POSIX processes: `fork`, `execve` (also from threaded processes), `waitpid`, signals with
   `sigaction` and `sigaltstack`, queued real-time signals (`sigqueue`, `sigtimedwait`), process groups and job control, `alarm` and interval timers,
-  `poll`, `epoll`, pipes, PTYs, `/proc`.
+  `poll`, `epoll` (level- and edge-triggered), pipes, PTYs, `/proc`.
 - `ptrace` with breakpoints and single-stepping on both architectures.
 - Users and groups: `/etc/passwd`, `/etc/group`, `/etc/shadow` (PBKDF2-HMAC-SHA256), Unix
   permissions with setuid/setgid and the sticky bit; `useradd`, `userdel`, `groupadd`,
