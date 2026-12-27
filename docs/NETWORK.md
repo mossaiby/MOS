@@ -240,7 +240,37 @@ options, `SO_PEERCRED`, numeric IPv6 `getaddrinfo` and the collector freeing soc
 both loopbacks with `EMSGSIZE` one byte beyond, and non-blocking `connect` (`EINPROGRESS`,
 `poll` and `epoll`, `SO_ERROR`, refused). Kernel tests feed the reassembler fragments out of
 order, overlapping and malformed, and feed a TCP connection segments out of order with an
-early FIN.
+early FIN. `net_tx_checksum_offload` sends through fake interfaces with and without
+`NETIF_TX_CSUM`: offsets passed to the hardware path, checksums finished on every other path,
+fragments never offloaded, and 0xFFFF for a zero UDP checksum. On the 82574L,
+`e1000e_offload_and_jumbo_frames` sets a 9000-byte MTU, sends 9014-byte UDP and TCP frames
+to its own address in MAC loopback with the checksum left to the card, and checks that the card
+filled in a checksum that it also accepts on receive.
+
+## Link MTU and checksum offload
+
+Every `NetIf` has an MTU (1500 by default) and the largest it takes (`max_mtu`).
+`ifconfig mtu N` (`SYS_NET_CONFIG`, `MOS_NETCFG_MTU`, needs `CAP_NET_ADMIN`) sets it from
+1280 up to that limit. The driver applies its part first (the e1000e enables long-packet
+reception and sets new flow-control thresholds). IPv4 and IPv6 size their packets and the
+TCP MSS from the outgoing interface's MTU. Frames above 1536 bytes go to a pool of 32
+receive buffers, allocated by the first MTU above 1500.
+
+A driver with `NETIF_TX_CSUM` provides `transmit_csum(frame, css, cso)`. TCP and UDP ask
+`tx_csum_offload` whether the packet leaves unfragmented through such an interface. If it
+does, they put only the folded pseudo-header sum in the checksum field and set
+`g_tx_csum_proto` around the send. `eth_send` gives the frame to `transmit_csum`, with the
+offsets of the TCP/UDP header and its checksum field. Any other path (a packet queued
+behind ARP or neighbour discovery, a fragment, or an interface without the feature)
+finishes the checksum in software, so the request is only a hint. The e1000e loads a TCP/IP
+context descriptor (cached while the offsets stay the same). The hardware writes 0xFFFF in
+place of a zero UDP checksum.
+
+A driver with `NETIF_RX_CSUM` passes `csum_ok` to `receive()` when the hardware checked a
+TCP or UDP checksum and found it right (the 82574L's TCPCS/UDPCS bits with no TCPE/IPE
+error, and IXSM clear). TCP and UDP then skip their own check. Reassembled packets are always
+checked in software. The loopback interface does both: local traffic is never checksummed.
+There is no segmentation offload (TSO).
 
 ## Limitations / plans
 

@@ -526,3 +526,115 @@ KTEST("late", net_tcp_plpmtud) {
     KEXPECT(probed && raised && lost && halfway && search && icmp && first && hole);
     return true;
 }
+
+// Checksum offload in the stack, with fake interfaces: one that takes frames with the
+// TCP/UDP checksum left for it (NETIF_TX_CSUM) and one that does not.
+static uint8_t g_off_frame[2048];
+static size_t g_off_len;
+static unsigned g_off_css, g_off_cso;
+static bool g_off_used;
+static int off_transmit(net::NetIf*, const void* f, size_t len) {
+    memcpy(g_off_frame, f, len < sizeof g_off_frame ? len : sizeof g_off_frame);
+    g_off_len = len, g_off_used = false;
+    return 0;
+}
+static int off_transmit_csum(net::NetIf*, const void* f, size_t len, unsigned css, unsigned cso) {
+    memcpy(g_off_frame, f, len < sizeof g_off_frame ? len : sizeof g_off_frame);
+    g_off_len = len, g_off_css = css, g_off_cso = cso, g_off_used = true;
+    return 0;
+}
+
+// An IPv4 packet of protocol proto with an L4 segment of len bytes whose checksum field holds
+// the folded pseudo-header sum, as a sender asking for offload leaves it.
+static size_t offload_packet(uint8_t* p, uint8_t proto, size_t len, net::ip4 src, net::ip4 dst) {
+    memset(p, 0, 20 + len);
+    p[0] = 0x45, p[2] = (uint8_t)((20 + len) >> 8), p[3] = (uint8_t)(20 + len), p[8] = 64, p[9] = proto;
+    put32(p + 12, src), put32(p + 16, dst);
+    uint16_t c = net::checksum(p, 20);
+    memcpy(p + 10, &c, 2);
+    uint8_t* l4 = p + 20;
+    for (size_t i = 0; i < len; i++) l4[i] = (uint8_t)(i * 7 + 3);
+    l4[0] = 0x12, l4[1] = 0x34, l4[2] = 0x56, l4[3] = 0x78;
+    size_t at = proto == net::PROTO_TCP ? 16 : 6;
+    if (proto == net::PROTO_UDP) l4[4] = (uint8_t)(len >> 8), l4[5] = (uint8_t)len;
+    else l4[12] = 0x50;
+    uint32_t ps = net::pseudo_sum(net::Addr::v4(src), net::Addr::v4(dst), proto, (uint32_t)len);
+    uint16_t f = (uint16_t)~net::checksum_finish(ps);
+    memcpy(l4 + at, &f, 2);
+    return 20 + len;
+}
+
+static bool l4_valid(const uint8_t* ip, size_t len) {
+    uint8_t proto = ip[9];
+    net::ip4 src = (net::ip4)ip[12] << 24 | ip[13] << 16 | ip[14] << 8 | ip[15];
+    net::ip4 dst = (net::ip4)ip[16] << 24 | ip[17] << 16 | ip[18] << 8 | ip[19];
+    uint32_t ps = net::pseudo_sum(net::Addr::v4(src), net::Addr::v4(dst), proto, (uint32_t)(len - 20));
+    return net::checksum(ip + 20, len - 20, ps) == 0;
+}
+
+KTEST("late", net_tx_checksum_offload) {
+    sched::MutexGuard g(net::g_lock);
+    static const uint8_t mac[6] = {2, 0, 0, 0, 0, 0x49};
+    net::NetIf soft = {};
+    net::NetIf hard = {};
+    soft.transmit = hard.transmit = off_transmit;
+    hard.transmit_csum = off_transmit_csum;
+    hard.features = net::NETIF_TX_CSUM;
+    static uint8_t pkt[20 + 1000];
+    net::ip4 a = net::make_ip(192, 0, 2, 2), b = net::make_ip(192, 0, 2, 9);
+    static const uint8_t protos[] = {net::PROTO_UDP, net::PROTO_TCP};
+    for (uint8_t proto : protos) {
+        size_t at = 14 + 20 + (proto == net::PROTO_TCP ? 16 : 6);
+        // the hardware path: the frame goes out unfinished, with the offsets
+        size_t n = offload_packet(pkt, proto, 1000, a, b);
+        net::g_tx_csum_proto = proto;
+        KEXPECT(net::eth_send(&hard, mac, 0x0800, pkt, n) == 0);
+        KEXPECT(g_off_used && g_off_len == 14 + n);
+        KEXPECT(g_off_css == 14 + 20 && g_off_cso == at);
+        KEXPECT(!memcmp(g_off_frame + 14, pkt, n));   // left for the hardware
+        // the software path: the same request on an interface without the feature
+        KEXPECT(net::eth_send(&soft, mac, 0x0800, pkt, n) == 0);
+        KEXPECT(!g_off_used && g_off_len == 14 + n);
+        KEXPECT(l4_valid(g_off_frame + 14, n));
+        // queued packets (ARP pending) are finished before they wait
+        memcpy(g_off_frame, pkt, n);
+        net::tx_csum_finish_packet(g_off_frame, n);
+        KEXPECT(l4_valid(g_off_frame, n));
+        // no request: nothing touched
+        net::g_tx_csum_proto = 0;
+        KEXPECT(net::eth_send(&soft, mac, 0x0800, pkt, n) == 0);
+        KEXPECT(!memcmp(g_off_frame + 14, pkt, n));
+    }
+    // a fragment (offset or MF set) is never handed over: its checksum covers the whole packet
+    size_t n = offload_packet(pkt, net::PROTO_UDP, 600, a, b);
+    pkt[6] = 0x20;   // MF
+    net::g_tx_csum_proto = net::PROTO_UDP;
+    KEXPECT(net::eth_send(&hard, mac, 0x0800, pkt, n) == 0);
+    KEXPECT(!g_off_used);
+    net::g_tx_csum_proto = 0;
+    // a UDP checksum that comes out 0 is sent as 0xFFFF: add the checksum to a payload word
+    // (ones' complement), which makes the sum 0xFFFF and the checksum 0
+    n = offload_packet(pkt, net::PROTO_UDP, 64, a, b);
+    net::g_tx_csum_proto = net::PROTO_UDP;
+    uint8_t* c = net::tx_csum_finished_copy(pkt + 20, 64);
+    KEXPECT(c != nullptr);
+    if (c) {
+        uint32_t w = (uint32_t)(pkt[28] << 8 | pkt[29]) + (uint32_t)(c[6] << 8 | c[7]);
+        w = (w & 0xFFFF) + (w >> 16);
+        pkt[28] = (uint8_t)(w >> 8), pkt[29] = (uint8_t)w;
+        mm::kfree(c);
+        c = net::tx_csum_finished_copy(pkt + 20, 64);
+        KEXPECT(c && c[6] == 0xFF && c[7] == 0xFF);
+        mm::kfree(c);
+    }
+    net::g_tx_csum_proto = 0;
+    // the loopback interface offloads: no checksum is computed for local traffic
+    KEXPECT(net::loopback_if()->features & net::NETIF_TX_CSUM);
+    KEXPECT(net::tx_csum_offload(net::Addr::v4(net::make_ip(127, 0, 0, 1)), 1000));
+    // the MTU range
+    KEXPECT(net::set_link_mtu(&soft, 1279) == -MOS_EINVAL);
+    KEXPECT(net::set_link_mtu(&soft, 1501) == -MOS_EINVAL);   // max_mtu 1500
+    KEXPECT(net::set_link_mtu(&soft, 1400) == 0 && soft.mtu == 1400);
+    kern::kprintf("  offload: frames handed to the fake card with css %u cso %u\n", g_off_css, g_off_cso);
+    return true;
+}

@@ -56,6 +56,7 @@ documented limitations; **planned** = not implemented.
 | 46 Networking 6 | Packetization-layer path MTU discovery (RFC 4821) for TCP: two timeouts in a row halve the MSS (black hole), and a binary search of single probe segments (never fragmented) raises a lowered MSS again, and the path MTU cache with it; lost probes (timeout, duplicate ACKs, ICMP "too big") narrow the search without a congestion response | done on every platform |
 | 47 Networking 7 | Exact `EPOLLET`: pipes, terminals and TCP, UDP and Unix sockets count their wake-ups, so an edge-triggered entry is reported once per arrival of data, a connection, room to write or a hang-up, even while the descriptor stays ready | done on every platform |
 | 48 Networking 8 | IPv6 extension headers (RFC 8200): Hop-by-Hop, Destination Options and Routing headers walked before the Fragment header or upper layer, options handled by their type bits, ICMPv6 Parameter Problem replies (codes 0, 1, 2; rate-limited, RFC 4443 multicast rules), Packet Too Big matched behind extension headers | done on every platform |
+| 49 Networking 9 | e1000e checksum offload and jumbo frames: TCP/UDP checksums inserted by the 82574L through a context descriptor (IPv4 and IPv6) and checked by it on receive, so the stack skips its own; long receive frames gathered from descriptor chains (LPE); per-interface MTU from 1280 up to the driver's maximum (9000 on the e1000e) set with `ifconfig mtu N`, used by IPv4, IPv6 and the TCP MSS; loopback skips checksums; `ifconfig` shows the offloads | done on every platform |
 
 ## Definition-of-success checklist
 
@@ -89,7 +90,7 @@ documented limitations; **planned** = not implemented.
 - Storage: up to 8 requests in flight on virtio-blk and AHCI (NCQ), one per IDE channel; zero-copy DMA with bounce-buffer fallback; the MOSFS cache reads ahead asynchronously (one background read-ahead thread; misses and write-back are still synchronous for the caller); metadata journal with ordered data, 5 s write-back; `fsync` writes the cache up to the file's last change (blocks written before it, of any file, go too).
 - GUI: user-space compositor with alpha blending but no blur; display drivers for QEMU's std VGA/bochs-display and virtio-gpu (2D only, no 3D acceleration) and the firmware framebuffers, no drivers for real GPUs (Intel, AMD, NVIDIA), one screen; TrueType without hinting/kerning; libmosgui single-threaded.
 - USB: UHCI, EHCI and xHCI (several controllers) with hubs and hot-plug; HID and mass storage (bulk-only, xHCI only); no isochronous transfers.
-- Network: e1000e without offloads/jumbo frames.
+- Network: no TCP segmentation offload; checksum offload and jumbo frames on the e1000e only.
 - Memory: the page cache holds only pages of `MAP_SHARED` mappings (`read` and `write` go through the file systems' block caches); swap and the OOM killer act on page faults and on the system calls that can run again (others, such as `write` to a pipe, get `ENOMEM`).
 - Native tools: tcc, `make`, `ar`, `edit` and `db` (no C++ compiler on MOS); no `-run`; `db` has
   four hardware watchpoints of up to 8 bytes (no software watchpoints for larger objects) and reads line information only from tcc's stabs;

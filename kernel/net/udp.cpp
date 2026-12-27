@@ -42,9 +42,17 @@ int udp_send(const Addr& src, const Addr& dst, uint16_t sport, uint16_t dport, c
     h->len = htons((uint16_t)(sizeof(UdpHdr) + len));
     h->csum = 0;
     memcpy(pkt + sizeof(UdpHdr), data, len);
-    uint16_t c = checksum(pkt, sizeof(UdpHdr) + len, pseudo_sum(s, dst, PROTO_UDP, (uint32_t)(sizeof(UdpHdr) + len)));
-    h->csum = c ? c : 0xFFFF;
+    uint32_t ps = pseudo_sum(s, dst, PROTO_UDP, (uint32_t)(sizeof(UdpHdr) + len));
+    bool offload = tx_csum_offload(dst, sizeof(UdpHdr) + len);
+    if (offload) {
+        h->csum = (uint16_t)~checksum_finish(ps);   // the hardware finishes it
+    } else {
+        uint16_t c = checksum(pkt, sizeof(UdpHdr) + len, ps);
+        h->csum = c ? c : 0xFFFF;
+    }
+    g_tx_csum_proto = offload ? PROTO_UDP : 0;
     int r = ip_send_any(dst, PROTO_UDP, pkt, sizeof(UdpHdr) + len, s);
+    g_tx_csum_proto = 0;
     mm::kfree(pkt);
     return r;
 }
@@ -55,7 +63,7 @@ void udp_input(NetIf*, const Addr& src, const Addr& dst, const uint8_t* data, si
     size_t ulen = ntohs(h->len);
     if (ulen < sizeof(UdpHdr) || ulen > len) return;
     if (!h->csum && !src.is_v4()) return;   // the checksum is mandatory over IPv6
-    if (h->csum && checksum(data, ulen, pseudo_sum(src, dst, PROTO_UDP, (uint32_t)ulen)) != 0) return;
+    if (h->csum && !g_rx_csum_ok && checksum(data, ulen, pseudo_sum(src, dst, PROTO_UDP, (uint32_t)ulen)) != 0) return;
     uint16_t dport = ntohs(h->dport), sport = ntohs(h->sport);
     for (int i = 0; src.is_v4() && i < 4; i++) {
         if (g_hook_ports[i] == dport && g_hooks[i]) {

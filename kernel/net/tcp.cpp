@@ -132,7 +132,9 @@ static size_t build_options(const Tcb* t, uint16_t flags, size_t len, uint8_t* o
 }
 
 static int send_segment(Tcb* t, uint32_t seq, uint16_t flags, const uint8_t* data, size_t len) {
-    uint8_t pkt[sizeof(TcpHdr) + 40 + 1460];
+    uint8_t small[sizeof(TcpHdr) + 40 + 1460];
+    uint8_t* pkt = len <= 1460 ? small : (uint8_t*)mm::kmalloc(sizeof(TcpHdr) + 40 + len);   // jumbo MSS
+    if (!pkt) return -MOS_ENOMEM;
     size_t opt = build_options(t, flags, len, pkt + sizeof(TcpHdr));
     TcpHdr* h = (TcpHdr*)pkt;
     h->sport = htons(t->lport);
@@ -146,12 +148,19 @@ static int send_segment(Tcb* t, uint32_t seq, uint16_t flags, const uint8_t* dat
     h->urg = 0;
     if (len) memcpy(pkt + sizeof(TcpHdr) + opt, data, len);
     size_t total = sizeof(TcpHdr) + opt + len;
-    h->csum = checksum(pkt, total, pseudo_sum(t->lip, t->rip, PROTO_TCP, (uint32_t)total));
+    uint32_t ps = pseudo_sum(t->lip, t->rip, PROTO_TCP, (uint32_t)total);
+    bool offload = !g_tcp_tx_hook && tx_csum_offload(t->rip, total);
+    h->csum = offload ? (uint16_t)~checksum_finish(ps) : checksum(pkt, total, ps);
+    int r = 0;
     if (g_tcp_tx_hook) {
         g_tcp_tx_hook(pkt, total);
-        return 0;
+    } else {
+        g_tx_csum_proto = offload ? PROTO_TCP : 0;
+        r = ip_send_any(t->rip, PROTO_TCP, pkt, total, t->lip);
+        g_tx_csum_proto = 0;
     }
-    return ip_send_any(t->rip, PROTO_TCP, pkt, total, t->lip);
+    if (pkt != small) mm::kfree(pkt);
+    return r;
 }
 
 // The largest segment payload to `to`: the peer's MSS option, within our path MTU.
@@ -621,7 +630,7 @@ static void ooo_merge(Tcb* t) {
 void tcp_input(NetIf*, const Addr& src, const Addr& dst, const uint8_t* data, size_t len) {
     if (len < sizeof(TcpHdr)) return;
     const TcpHdr* h = (const TcpHdr*)data;
-    if (checksum(data, len, pseudo_sum(src, dst, PROTO_TCP, (uint32_t)len)) != 0) return;
+    if (!g_rx_csum_ok && checksum(data, len, pseudo_sum(src, dst, PROTO_TCP, (uint32_t)len)) != 0) return;
     uint16_t of = ntohs(h->off_flags);
     size_t hlen = (of >> 12) * 4;
     if (hlen < sizeof(TcpHdr) || hlen > len) return;

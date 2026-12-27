@@ -140,7 +140,8 @@ This list is kept up to date as features land; limitations and plans are in
 
 **Networking**
 - NIC drivers: Intel e1000, e1000e (a Linux driver adapted through a small compatibility
-  layer, GPL-2.0) and virtio-net; a loopback interface on every machine.
+  layer, GPL-2.0; TCP/UDP checksum offload both ways and jumbo frames up to a 9000-byte MTU)
+  and virtio-net; a loopback interface on every machine. Per-interface MTU (`ifconfig mtu N`).
 - IPv4 and IPv6 (SLAAC, neighbour discovery, RDNSS, extension headers with Parameter Problem
   replies), ARP, ICMP and ICMPv6, fragmentation and
   reassembly, path MTU discovery (from ICMP, and by TCP probing that also finds black holes and
@@ -150,7 +151,7 @@ This list is kept up to date as features land; limitations and plans are in
 - BSD sockets for IPv4, IPv6 (dual stack) and Unix domain sockets, `sendmsg`/`recvmsg`
   with descriptor passing (`SCM_RIGHTS`) and sender credentials (`SCM_CREDENTIALS`,
   `SO_PASSCRED`), socket options including `SO_PEERCRED`.
-- Utilities: `ifconfig`, `ping`, `ping6`, `nslookup`, `nc`, `udpsend`.
+- Utilities: `ifconfig` (also MTU and offloads), `ping`, `ping6`, `nslookup`, `nc`, `udpsend`.
 
 **Input and USB**
 - USB host controllers UHCI, EHCI, xHCI (several per machine) and DWC2 on the Pi, external

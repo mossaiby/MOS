@@ -131,8 +131,10 @@ static void multicast_mac(const uint8_t* ip, uint8_t mac[6]) {
 // Build and send an IPv6 packet (g_lock held). `mac` given: send there directly.
 static int ip6_xmit(NetIf* nif, const uint8_t* mac, const uint8_t* src, const uint8_t* dst, uint8_t next,
                     uint8_t hop, const void* payload, size_t len) {
-    uint8_t pkt[MTU];
-    if (len + sizeof(Ip6Hdr) > MTU) return -MOS_EMSGSIZE;
+    uint8_t small[MTU];
+    if (len + sizeof(Ip6Hdr) > nif->mtu && len + sizeof(Ip6Hdr) > MTU) return -MOS_EMSGSIZE;
+    uint8_t* pkt = len + sizeof(Ip6Hdr) <= MTU ? small : (uint8_t*)mm::kmalloc(sizeof(Ip6Hdr) + len);
+    if (!pkt) return -MOS_ENOMEM;
     Ip6Hdr* h = (Ip6Hdr*)pkt;
     h->vtf = htonl(6u << 28);
     h->plen = htons((uint16_t)len);
@@ -141,7 +143,9 @@ static int ip6_xmit(NetIf* nif, const uint8_t* mac, const uint8_t* src, const ui
     memcpy(h->src, src, 16);
     memcpy(h->dst, dst, 16);
     memcpy(pkt + sizeof(Ip6Hdr), payload, len);
-    return eth_send(nif, mac, ETH_IP6, pkt, sizeof(Ip6Hdr) + len);
+    int r = eth_send(nif, mac, ETH_IP6, pkt, sizeof(Ip6Hdr) + len);
+    if (pkt != small) mm::kfree(pkt);
+    return r;
 }
 
 static void send_ns(NetIf* nif, const uint8_t* target, bool dad) {
@@ -214,16 +218,27 @@ const uint8_t* ip6_source(const uint8_t* dst) {
     return source_for(dst);
 }
 
+// Before IPv6 starts: the interface's MTU.
+static uint32_t link_mtu6() {
+    if (g6.mtu) return g6.mtu;
+    NetIf* nif = default_if();
+    return nif ? nif->mtu : MTU;
+}
+
 size_t ip6_mtu_payload(const uint8_t* dst) {
-    uint32_t link = g6.mtu ? g6.mtu : MTU;  // before configuration: the Ethernet MTU
-    if (ip6_is_local(dst)) return MTU - sizeof(Ip6Hdr);
+    uint32_t link = link_mtu6();
+    if (ip6_is_local(dst)) return loopback_if()->mtu - sizeof(Ip6Hdr);
     uint32_t p = pmtu_get(Addr::v6(dst));   // learned from a Packet Too Big
     return (p && p < link ? p : link) - sizeof(Ip6Hdr);
 }
 
 size_t ip6_link_payload(const uint8_t* dst) {
-    if (ip6_is_local(dst)) return MTU - sizeof(Ip6Hdr);
-    return (g6.mtu ? g6.mtu : MTU) - sizeof(Ip6Hdr);
+    if (ip6_is_local(dst)) return loopback_if()->mtu - sizeof(Ip6Hdr);
+    return link_mtu6() - sizeof(Ip6Hdr);
+}
+
+void ipv6_set_link_mtu(uint32_t mtu) {
+    if (g6.started) g6.mtu = mtu;
 }
 
 // Send one packet of at most the MTU to `dst`, resolving the next hop through the
@@ -260,6 +275,7 @@ static int ip6_send_one(const uint8_t* dst, uint8_t next, const void* payload, s
         memcpy(h->src, src, 16);
         memcpy(h->dst, dst, 16);
         memcpy(pkt + sizeof(Ip6Hdr), payload, len);
+        tx_csum_finish_packet(pkt, total);   // sent later, outside the offload request
         n->pending[n->npending++] = {pkt, total};
     }
     if (!n->requests) {
@@ -399,7 +415,14 @@ int ip6_send(const uint8_t* dst, uint8_t next, const void* payload, size_t len, 
     if (!g_frag_id) g_frag_id = (uint32_t)(arch::cycle_counter() >> 8) | 1;
     uint32_t id = g_frag_id++;
     size_t chunk = (room - 8) & ~(size_t)7;
-    uint8_t frag[MTU];
+    uint8_t* frag = (uint8_t*)mm::kmalloc(8 + chunk);
+    uint8_t* finished = g_tx_csum_proto ? tx_csum_finished_copy(payload, len) : nullptr;   // no offload
+    if (!frag || (g_tx_csum_proto && !finished)) {
+        mm::kfree(frag);
+        mm::kfree(finished);
+        return -MOS_ENOMEM;
+    }
+    if (finished) payload = finished;
     int result = 0;
     for (size_t off = 0; off < len; off += chunk) {
         size_t n = len - off < chunk ? len - off : chunk;
@@ -417,6 +440,8 @@ int ip6_send(const uint8_t* dst, uint8_t next, const void* payload, size_t len, 
         int r = ip6_send_one(dst, NH_FRAG, frag, 8 + n, src);
         if (r && !result) result = r;
     }
+    mm::kfree(frag);
+    mm::kfree(finished);
     return result;
 }
 
@@ -462,7 +487,7 @@ static void ipv6_start_locked() {
     if (!nif || !nif->up || g6.started) return;
     g6.nif = nif;
     g6.started = true;
-    g6.mtu = MTU;
+    g6.mtu = nif->mtu;
     uint8_t ll[16] = {0xFE, 0x80};
     interface_id(nif, ll);
     start_dad(g6.ll, ll);
@@ -540,7 +565,7 @@ static void handle_ra(NetIf* nif, const Ip6Hdr* h, const uint8_t* m, size_t len)
             }
         } else if (opt[0] == 5 && l == 8) {              // MTU
             uint32_t mtu = (uint32_t)opt[4] << 24 | opt[5] << 16 | opt[6] << 8 | opt[7];
-            if (mtu >= 1280 && mtu <= MTU) g6.mtu = mtu;
+            if (mtu >= 1280 && mtu <= g6.nif->mtu) g6.mtu = mtu;
         } else if (opt[0] == 25 && l >= 24) {            // recursive DNS server
             memcpy(g6.dns, opt + 8, 16);
             g6.have_dns = true;

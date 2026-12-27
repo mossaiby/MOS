@@ -110,7 +110,11 @@ typedef struct {
     uint64_t rx_packets, tx_packets, rx_bytes, tx_bytes, rx_dropped;
     uint32_t mtu;
     uint32_t tcp_connections;
+    uint32_t max_mtu;        /* the largest MTU the interface takes */
+    uint32_t offloads;       /* MOS_NETIF_* */
 } mos_netinfo;
+#define MOS_NETIF_TX_CSUM 1  /* TCP/UDP checksums computed by the hardware on transmit */
+#define MOS_NETIF_RX_CSUM 2  /* ... and checked by it on receive */
 
 /* SYS_NET_INFO6 */
 #define MOS_AF_INET6 10
@@ -130,9 +134,11 @@ typedef struct {
 
 #define MOS_NETCFG_STATIC 0
 #define MOS_NETCFG_DHCP 1
+#define MOS_NETCFG_MTU 2     /* set the MTU (needs CAP_NET_ADMIN like the rest) */
 typedef struct {
     uint32_t action;
     uint32_t ip, netmask, gateway, dns; /* network byte order (static) */
+    uint32_t mtu;                       /* MOS_NETCFG_MTU */
 } mos_netcfg;
 
 #endif

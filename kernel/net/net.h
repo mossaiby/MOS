@@ -71,7 +71,18 @@ struct NetIf {
     void (*poll)(NetIf* nif);   // optional: drain completed RX work (interrupt fallback)
     void* priv;
     uint64_t rx_packets, tx_packets, rx_bytes, tx_bytes, rx_dropped;
+    uint32_t mtu = MTU;       // link MTU: the largest IP packet
+    uint32_t max_mtu = MTU;   // the most set_link_mtu accepts
+    uint32_t features = 0;    // NETIF_*
+    // Optional (NETIF_TX_CSUM): send a frame whose TCP/UDP checksum the hardware fills in;
+    // css is the frame offset of the TCP/UDP header, cso that of its checksum field, which
+    // holds the folded pseudo-header sum.
+    int (*transmit_csum)(NetIf* nif, const void* frame, size_t len, unsigned css, unsigned cso) = nullptr;
+    int (*set_mtu)(NetIf* nif, unsigned mtu) = nullptr;   // optional: the driver's part of an MTU change
 };
+constexpr uint32_t NETIF_TX_CSUM = 1;   // transmit_csum works
+constexpr uint32_t NETIF_RX_CSUM = 2;   // receive() may vouch for TCP/UDP checksums
+constexpr size_t JUMBO_FRAME_MAX = 9216;   // the longest frame receive() takes (a 9000-byte MTU fits)
 
 extern sched::Mutex g_lock;
 
@@ -79,7 +90,24 @@ extern sched::Mutex g_lock;
 void init();                                   // start the stack (after NIC drivers registered)
 void register_netif(NetIf* nif);
 NetIf* default_if();
-void receive(NetIf* nif, const void* frame, size_t len); // from drivers, any context
+// From drivers, any context. csum_ok: the hardware checked the TCP or UDP checksum and found
+// it right. Frames longer than 1536 bytes are taken once an MTU above 1500 was set.
+void receive(NetIf* nif, const void* frame, size_t len, bool csum_ok = false);
+// Change an interface's MTU (g_lock held): 1280 up to nif->max_mtu.
+int set_link_mtu(NetIf* nif, uint32_t mtu);
+// Checksum offload (g_lock held). A TCP or UDP sender asks tx_csum_offload whether its packet
+// to dst can leave with the checksum unfinished (the egress interface has NETIF_TX_CSUM and
+// the packet goes unfragmented); if so it stores the folded pseudo-header sum in the field
+// and sets g_tx_csum_proto around ip_send_any. eth_send then hands the frame to
+// transmit_csum, and every path that cannot (a queued or fragmented packet) finishes the
+// checksum in software. g_rx_csum_ok is set while a frame the hardware vouched for is
+// handled (cleared for reassembled packets); TCP and UDP then skip their check.
+bool tx_csum_offload(const Addr& dst, size_t len);
+extern uint8_t g_tx_csum_proto;
+extern bool g_rx_csum_ok;
+extern uint64_t g_tx_csum_offloaded;
+void tx_csum_finish_packet(uint8_t* ip, size_t len);         // an IP packet, if it needs it
+uint8_t* tx_csum_finished_copy(const void* l4, size_t len);  // kmalloc'd, finished (for fragmenting)
 uint16_t checksum(const void* data, size_t len, uint32_t initial = 0);
 uint32_t checksum_partial(const void* data, size_t len, uint32_t sum);
 uint16_t checksum_finish(uint32_t sum);
@@ -139,6 +167,7 @@ struct Ip6Walk {
 };
 int ip6_walk(const uint8_t* pkt, size_t len, bool mcast, Ip6Walk* w);
 extern uint32_t g_icmp6_param_sent;            // Parameter Problem messages sent
+void ipv6_set_link_mtu(uint32_t mtu);         // the interface's MTU changed
 void ipv6_timer(uint64_t now_ms);              // also starts IPv6 once the link is up
 int ping6(const uint8_t dst[16], uint16_t seq, uint32_t timeout_ms, uint32_t* rtt_ms);
 void ipv6_info(mos_netinfo6* out);

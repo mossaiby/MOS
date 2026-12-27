@@ -804,7 +804,9 @@ static int64_t sys_net_info(uint64_t uinfo, uint64_t, uint64_t, uint64_t, uint64
         i.rx_bytes = nif->rx_bytes;
         i.tx_bytes = nif->tx_bytes;
         i.rx_dropped = nif->rx_dropped;
-        i.mtu = MTU;
+        i.mtu = nif->mtu;
+        i.max_mtu = nif->max_mtu;
+        i.offloads = nif->features;
         i.tcp_connections = (uint32_t)tcp_connection_count();
     }
     return copy_to_user((void*)uinfo, &i, sizeof i);
@@ -818,6 +820,7 @@ static int64_t sys_net_config(uint64_t ucfg, uint64_t, uint64_t, uint64_t, uint6
     if (copy_from_user(&c, (void*)ucfg, sizeof c) < 0) return -MOS_EFAULT;
     if (c.action == MOS_NETCFG_DHCP) return dhcp_configure(nif, 4000);
     sched::MutexGuard g(g_lock);
+    if (c.action == MOS_NETCFG_MTU) return set_link_mtu(nif, c.mtu);
     nif->ip = ntohl(c.ip);
     nif->mask = ntohl(c.netmask);
     nif->gw = ntohl(c.gateway);
