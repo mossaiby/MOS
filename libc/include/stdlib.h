@@ -58,6 +58,8 @@ void qsort(void* base, size_t n, size_t size, int (*cmp)(const void*, const void
 void* bsearch(const void* key, const void* base, size_t n, size_t size, int (*cmp)(const void*, const void*));
 
 char* getenv(const char* name);
+char* secure_getenv(const char* name);
+int putenv(char* s);
 char* mktemp(char* tmpl);
 int mkstemp(char* tmpl);
 int setenv(const char* name, const char* value, int overwrite);

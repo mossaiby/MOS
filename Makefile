@@ -29,7 +29,7 @@ SMP      ?= 4
 MEM      ?= 512M
 IMG_MB   ?= 80
 SWAP_MB  ?= 16
-# GCC=1 adds GNU binutils and GCC for MOS (toolchain/build.sh) under /usr; needs a bigger IMG_MB
+# GCC=1 adds GNU binutils and GCC for MOS (toolchain/build.sh) under /usr; needs IMG_MB=320
 GCC      ?= 0
 GCC_ROOT ?= build/toolchain/native/root
 FS_MB    := $(shell echo $$(( $(IMG_MB) - 8 - $(SWAP_MB) )))

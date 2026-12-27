@@ -35,9 +35,22 @@ char* getcwd(char* buf, size_t n);
 #define _PC_NAME_MAX 3
 #define _PC_PATH_MAX 4
 #define _PC_PIPE_BUF 5
+#define _SC_ARG_MAX 0
+#define _SC_CHILD_MAX 1
+#define _SC_CLK_TCK 2
+#define _SC_OPEN_MAX 4
+#define _SC_PAGESIZE 30
+#define _SC_PAGE_SIZE _SC_PAGESIZE
+#define _SC_NPROCESSORS_CONF 83
+#define _SC_NPROCESSORS_ONLN 84
+#define _SC_PHYS_PAGES 85
+#define _SC_AVPHYS_PAGES 86
+long sysconf(int name);
+int getpagesize(void);
 long pathconf(const char* path, int name);
 long fpathconf(int fd, int name);
 int truncate(const char* path, off_t len);
+int ftruncate(int fd, off_t len);
 pid_t getpid(void);
 pid_t getppid(void);
 int setpgid(pid_t pid, pid_t pgid);

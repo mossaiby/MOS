@@ -35,7 +35,7 @@ documented limitations; **planned** = not implemented.
 | 25 Networking 4 | TCP window scaling (256 KiB buffers, shift 3) and selective acknowledgements: SACK blocks for data held out of order, a sender scoreboard and fast recovery that resends only the holes; options negotiated in the handshake | done on every platform |
 | 26 USB 2 | hot-plug on every controller (root-port connect changes and hub status-change endpoints; a removed device is detached with everything behind it, its mass-storage I/O fails, the controller frees its slot and pipes); an EHCI driver (high-speed control, bulk and interrupt transfers; full/low-speed ports handed to the companion) | done on every platform |
 | 27 Tools 2 | `make -j` (parallel jobs): every target whose prerequisites are made starts while a job slot is free; after a failure make waits for the running jobs (`-k` keeps starting others); no job server for recursive makes | done on every platform |
-| 28 C++ on MOS | step 1 done: wide characters (UTF-8 `mbrtowc`/`wcrtomb` and the string conversions, `wcs*`/`wmem*`, `wcsto*`, `isw*`/`tow*`, `wcwidth`, wide stdio and `swprintf`) and a "C" locale with UTF-8 (`setlocale`, `localeconv`, `newlocale`, `nl_langinfo`), with `<cwchar>`, `<cwctype>` and `<clocale>`; steps 2–4 (libstdc++, binutils, `cc1plus`) not started, see the assessment below | step 1 of 4 done |
+| 28 C++ on MOS | step 1 done: wide characters (UTF-8 `mbrtowc`/`wcrtomb` and the string conversions, `wcs*`/`wmem*`, `wcsto*`, `isw*`/`tow*`, `wcwidth`, wide stdio and `swprintf`) and a "C" locale with UTF-8 (`setlocale`, `localeconv`, `newlocale`, `nl_langinfo`), with `<cwchar>`, `<cwctype>` and `<clocale>`; steps 2–4 (libstdc++, binutils, `cc1plus`) done in phase 38 | done (steps 2–4 on x86_64, phase 38) |
 | 29 Debugger 2 | hardware watchpoints: `ptrace(PTRACE_SETWATCH)` with four slots per process (1/2/4/8 bytes, stores or all accesses), loaded into the debug registers on a switch to one of its threads (x86 DR0–DR3/DR7; AArch64 DBGWVR/DBGWCR, the faulting access stepped over before the stop is reported), only user accesses reported, cleared on exec and detach; `db`: `watch`, `awatch` (old and new values), `break LOC if COND`, `condition N` | done on every platform |
 | 30 Tools 3 | `make`: `VPATH` and `vpath PATTERN DIRS` (prerequisites found in other directories, `$<`/`$^` give the found path, a target that must be remade is made here), archive members `lib.a(m.o)` (dated by the member's time in the archive, `lib.a(a.o b.o)` groups, `$%`, the built-in `(%): %` rule, members of one archive put in one at a time under `-j`); `ar r` replaces or adds members and keeps the others, and records each member's modification time | done on every platform |
 | 31 Networking 5 | TCP timestamps (RFC 7323: offered on every SYN, on every segment once agreed, an RTT sample from each echo, PAWS drops old duplicates, the MSS 12 bytes smaller); path MTU discovery for IPv4 and IPv6 (segments sent with "don't fragment", ICMP "fragmentation needed" and ICMPv6 "packet too big" checked against the connection's sequence numbers, the MSS lowered and the data in flight resent at once, a per-destination cache that ages out after 10 minutes and also sizes UDP fragments) | done on every platform |
@@ -45,6 +45,7 @@ documented limitations; **planned** = not implemented.
 | 35 Interrupts 2 | PCI MSI-X: one vector (table entry 0, the others masked) per function, tried before MSI and INTx; NVMe enables it before the controller and completes its commands through it (QEMU's NVMe has MSI-X but no MSI); virtio-pci block, network and input devices map their configuration and queue interrupts to it; works through the local APIC on x86 and GICv2m on `virt`; a kernel test checks NVMe interrupts on MSI-X | done on every platform with PCI |
 | 36 Memory 5 | `kpaged`, a kernel thread: pages out to swap space while free memory is under a low watermark (the user reserve plus 1/128 of memory), up to a high one, so allocations rarely wait for the disk (`bg_pageouts`, `low_pages`, `high_pages` in `mos_swapinfo`, an Ahead column in `swapon`); writes dirty `MAP_SHARED` pages back every 3 s without `msync` (`WrittenBack` in `/proc/meminfo`); stopped before shutdown | done on every platform |
 | 37 System interfaces 6 | `SCM_CREDENTIALS` on Unix sockets: with `SO_PASSCRED` set (inherited by accepted sockets) `recvmsg` reports each message's sender pid, uid and gid, a stream read never mixing two senders' bytes; a sender may name its own pid and any of its real, effective or saved ids (root: any), else `EPERM`; `cp -p` keeps the permission bits, the owner (as root) and an ACL, and a plain `cp` gives new files the source's mode less the umask | done on every platform |
+| 38 Toolchain | GNU binutils 2.44 and GCC 15.2 ported to MOS (`x86_64-pc-mos`, MOS target patches fetched with `scripts/fetch-toolchain.sh` and built by `toolchain/build.sh`): a cross toolchain on Linux and a static native one in the image with `make GCC=1`; on MOS `gcc` compiles C and `g++` compiles C++ against libstdc++ (containers, iostream, exceptions, RTTI); libc gained `scanf`/`fscanf`, `tmpfile`, `fgetpos`, `mktime`/`timegm`, `sysconf`, `strxfrm`, `sinh`/`cosh`/`tanh`, more errno codes, `<endian.h>` and `<sys/param.h>`; `printf` `%e`/`%g` now follow C (they printed like `%f`) | done on x86_64-pc; AArch64 not yet |
 
 ## Definition-of-success checklist
 
@@ -85,18 +86,12 @@ documented limitations; **planned** = not implemented.
   `make -j` has no job server (a recursive make runs its own jobs), and `make` has no GPATH and reads only short-name archives (members of up to 15 characters); man pages are plain text (no
   roff); the console (shared by the screen and the serial line) does not report its size
   (`stty rows N cols M` sets it); terminal windows do.
-- C++ on MOS (assessed in phases 12 and 28): MOS libc++ is a subset (no `std::list`, `deque`,
-  locales or iostream formatting), so no C++ compiler builds against it. The path is a
-  cross-built GCC: (1) ~~wide characters and a "C" locale in libc~~ done in phase 28 (one
-  locale, UTF-8; case mapping for Latin, Greek and Cyrillic only); (2) GCC's libstdc++ built for
-  MOS, next to or in place of libc++; (3) binutils (`as`, `ld`) for MOS, since tcc's assembler
-  cannot take GCC's output on AArch64; (4) `cc1plus` and the driver, statically linked, which
-  needs about 100–200 MB of memory per compile and file-backed `mmap`. How hard the rest is:
-  each of steps 2–4 is a port of a large GNU package (GCC alone is millions of lines, and
-  libstdc++ needs a working `configure` against MOS's libc), so each is a project of its own
-  rather than a phase, and none can start until the GCC and binutils sources are available to
-  the build (they are not vendored, and the development sandbox could not download them).
-  Expect gaps in libc to turn up during step 2 (`iconv`, `<fenv.h>`, the `_l` locale variants).
+- C++ on MOS: GCC 15.2 and binutils 2.44 run on MOS on x86_64 only (`make GCC=1`, a
+  320 MB image); not yet on AArch64. GCC's sources are not in git: `scripts/fetch-toolchain.sh`
+  downloads them and `toolchain/build.sh` applies the patches in `toolchain/patches` and builds
+  them. No shared libraries, plugins or LTO; tested with small programs in the default
+  512 MB of memory. Missing libc pieces (`ftruncate` returns `ENOSYS`, `mktime` treats local
+  time as UTC) limit some programs.
 - Boot: BIOS and UEFI on x86 (hybrid image), UEFI or a Linux-style `Image` load on AArch64; x86 kernel image limited to ~1 MiB by the disk layout (LBA 64–2047); no Secure Boot.
 - Real hardware (see HARDWARE.md): NVMe untested on the laptop; no I2C HID touchpads, Wi-Fi, USB NICs, GPU drivers or ACPI AML (battery, thermal, sleep, lid; the power button works only as a fixed-feature button); root file system from a USB stick or the loader's RAM copy.
 

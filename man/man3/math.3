@@ -1,9 +1,9 @@
 NAME
        math, fabs, fabsf, sqrt, sqrtf, floor, ceil, round, trunc, floorf,
-       ceilf, roundf, fmod, fmodf, sin, cos, tan, sinf, cosf, sincos,
-       sincosf, asin, acos, atan, atan2, atan2f, exp, log, log10, log2,
-       pow, powf, hypot, fmin, fmax, ldexp, ldexpf, ldexpl, frexp, modf -
-       mathematical functions
+       ceilf, roundf, fmod, fmodf, sin, cos, tan, sinf, cosf, sincos, sincosf,
+       asin, acos, atan, atan2, atan2f, exp, log, log10, log2, pow, powf,
+       hypot, fmin, fmax, ldexp, ldexpf, ldexpl, frexp, modf, sinh, cosh, tanh
+       - mathematical functions
 
 SYNOPSIS
        #include <math.h>
@@ -35,6 +35,9 @@ SYNOPSIS
        Macros: M_PI, M_E, HUGE_VAL, INFINITY, NAN, isnan(x), isinf(x),
        isfinite(x), signbit(x).
 
+       double sinh(double x);  double cosh(double x);
+       double tanh(double x);
+
 DESCRIPTION
        The usual C functions on IEEE 754 doubles and floats. Results are
        accurate to a few units in the last place; sqrt is exact. Domain
@@ -47,6 +50,11 @@ DESCRIPTION
        integer and fractional parts with the sign of x.
 
        All functions are in libc.a; -lm is accepted for portability.
+
+       sinh, cosh and tanh are the hyperbolic functions, computed from
+       exp. math.h also has fpclassify with FP_NAN, FP_INFINITE, FP_ZERO,
+       FP_SUBNORMAL and FP_NORMAL, isnormal and the isgreater family, for
+       compilers with the GCC built-ins (not tcc).
 
 SEE ALSO
        stdlib(3)

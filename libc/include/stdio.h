@@ -50,6 +50,10 @@ int ferror(FILE* f);
 void clearerr(FILE* f);
 int fileno(FILE* f);
 int setvbuf(FILE* f, char* buf, int mode, size_t size);
+void setbuf(FILE* f, char* buf);
+int fgetpos(FILE* f, fpos_t* pos);
+int fsetpos(FILE* f, const fpos_t* pos);
+FILE* tmpfile(void);
 ssize_t getline(char** line, size_t* cap, FILE* f);
 int remove(const char* path);
 int rename(const char* oldp, const char* newp);
@@ -66,6 +70,10 @@ int vsprintf(char* buf, const char* fmt, va_list ap);
 int vsnprintf(char* buf, size_t n, const char* fmt, va_list ap);
 int sscanf(const char* s, const char* fmt, ...);
 int vsscanf(const char* s, const char* fmt, va_list ap);
+int scanf(const char* fmt, ...);
+int fscanf(FILE* f, const char* fmt, ...);
+int vscanf(const char* fmt, va_list ap);
+int vfscanf(FILE* f, const char* fmt, va_list ap);
 
 #ifdef __cplusplus
 }

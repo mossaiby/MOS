@@ -30,6 +30,19 @@ static __inline__ int __mos_signbit(double x) {
 #define isinf(x) __builtin_isinf(x)
 #define isfinite(x) __builtin_isfinite(x)
 #define signbit(x) __builtin_signbit(x)
+#define FP_NAN 0
+#define FP_INFINITE 1
+#define FP_ZERO 2
+#define FP_SUBNORMAL 3
+#define FP_NORMAL 4
+#define fpclassify(x) __builtin_fpclassify(FP_NAN, FP_INFINITE, FP_NORMAL, FP_SUBNORMAL, FP_ZERO, x)
+#define isnormal(x) __builtin_isnormal(x)
+#define isgreater(x, y) __builtin_isgreater(x, y)
+#define isgreaterequal(x, y) __builtin_isgreaterequal(x, y)
+#define isless(x, y) __builtin_isless(x, y)
+#define islessequal(x, y) __builtin_islessequal(x, y)
+#define islessgreater(x, y) __builtin_islessgreater(x, y)
+#define isunordered(x, y) __builtin_isunordered(x, y)
 #endif
 double fabs(double x);
 float fabsf(float x);
@@ -70,6 +83,9 @@ float ldexpf(float x, int e);
 long double ldexpl(long double x, int e);
 double frexp(double x, int* e);
 double modf(double x, double* ip);
+double sinh(double x);
+double cosh(double x);
+double tanh(double x);
 #ifdef __cplusplus
 }
 #endif

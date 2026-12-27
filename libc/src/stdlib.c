@@ -397,6 +397,18 @@ int setenv(const char* name, const char* value, int overwrite) {
     return 0;
 }
 
+/* stores a copy of s, unlike POSIX, which keeps s itself: later changes to s are not seen */
+int putenv(char* s) {
+    char* eq = s ? strchr(s, '=') : 0;
+    if (!eq || eq == s) { errno = EINVAL; return -1; }
+    size_t n = (size_t)(eq - s);
+    char name[256];
+    if (n >= sizeof name) { errno = EINVAL; return -1; }
+    memcpy(name, s, n);
+    name[n] = 0;
+    return setenv(name, eq + 1, 1);
+}
+
 int unsetenv(const char* name) {
     if (!name || !*name || strchr(name, '=')) { errno = EINVAL; return -1; }
     if (env_own()) return -1;

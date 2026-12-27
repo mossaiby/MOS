@@ -36,7 +36,7 @@ run() { # dir logname command...
 }
 
 COMMON="--disable-nls --disable-werror"
-GCC_OPTS="--enable-languages=c,c++ --disable-shared --enable-threads=posix --disable-multilib
+GCC_OPTS="--enable-languages=c,c++ --enable-initfini-array --disable-shared --enable-threads=posix --disable-multilib
           --disable-libssp --disable-libquadmath --disable-libgomp --disable-libsanitizer --disable-libvtv
           --disable-libitm --disable-libatomic --disable-lto --disable-bootstrap --enable-default-pie
           --disable-libstdcxx-pch --enable-cxx-flags=-ffunction-sections --with-system-zlib=no"
@@ -88,7 +88,7 @@ native_gcc() {
     b=$TC_WORK/b-gcc-native
     run "$b" configure env $NATIVE_ENV CXX_FOR_BUILD="$HOST_CXX" "$src/$GCC/configure" --build="$(sh "$src/$GCC/config.guess")" \
         --host=$TARGET --target=$TARGET --prefix=/usr --with-sysroot=/ --with-build-sysroot="$sysroot" \
-        $COMMON $GCC_OPTS --disable-plugin
+        $COMMON $GCC_OPTS --disable-plugin --enable-host-pie
     run "$b" make make -j"$JOBS" all-gcc
     rm -rf "$native/gcc"
     run "$b" install make DESTDIR="$native/gcc" install-gcc
@@ -103,9 +103,21 @@ stage() {
     for d in "$native/binutils" "$native/gcc"; do [ -d "$d" ] && cp -a "$d/." "$native/root/"; done
     r=$native/root/usr
     # usr/$TARGET/bin repeats usr/bin (gcc finds as and ld on PATH); libbfd and friends are for gdb-style tools
-    rm -rf "$r/share" "$r/include" "$r/lib/bfd-plugins" "$r/$TARGET" "$r"/lib/lib{bfd,opcodes,sframe,ctf,ctf-nobfd}.*
-    rm -f "$r/bin/ld.bfd"
-    find "$r" -type f -perm -u+x | while read -r f; do
+    rm -rf "$r/share" "$r/include" "$r/lib/bfd-plugins" "$r/$TARGET" "$r"/lib/libbfd.* "$r"/lib/libopcodes.* "$r"/lib/libsframe.* "$r"/lib/libctf*
+    rm -f "$r/bin/ld.bfd" "$r/bin/$TARGET"-* "$r"/bin/gcov* && rm -rf "$r/libexec/gcc/$TARGET"/*/install-tools "$r/lib/gcc/$TARGET"/*/install-tools
+    find "$r/lib/gcc" -path "*/include-fixed/*" ! -name README ! -name limits.h ! -name syslimits.h -delete 2>/dev/null || true
+    # the target libraries come from the cross build: libgcc and crt files next to cc1, libstdc++
+    # in /usr/lib and its headers in /usr/include/c++ where the native g++ looks for them
+    if [ -d "$native/gcc" ]; then
+        v=$(ls "$cross/lib/gcc/$TARGET")
+        mkdir -p "$r/lib/gcc/$TARGET/$v" "$r/include"
+        cp "$cross/lib/gcc/$TARGET/$v"/*.a "$r/lib/gcc/$TARGET/$v/"  # MOS programs start from libc's crt0.o only
+        cp "$cross/$TARGET/lib/libstdc++.a" "$cross/$TARGET/lib/libsupc++.a" "$r/lib/"
+        cp -r "$cross/$TARGET/include/c++" "$r/include/"
+        "$TARGET-strip" -g "$r"/lib/*.a "$r/lib/gcc/$TARGET/$v"/*.a
+    fi
+    # only programs: on a Windows-mounted tree every file looks executable
+    find "$r/bin" "$r/libexec" -type f 2>/dev/null | while read -r f; do
         "$TARGET-strip" "$f" 2>/dev/null || true
     done
     du -sh "$native/root" >&2

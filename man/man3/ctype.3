@@ -1,7 +1,7 @@
 NAME
-       ctype, isalnum, isalpha, isdigit, isxdigit, isspace, isupper,
-       islower, isprint, isgraph, ispunct, iscntrl, isblank, toupper,
-       tolower - character classes
+       ctype, isalnum, isalpha, isdigit, isxdigit, isspace, isupper, islower,
+       isprint, isgraph, ispunct, iscntrl, isblank, toupper, tolower, isascii,
+       toascii - character classes
 
 SYNOPSIS
        #include <ctype.h>
@@ -11,6 +11,8 @@ SYNOPSIS
        int islower(int c);   int isprint(int c);   int isgraph(int c);
        int ispunct(int c);   int iscntrl(int c);   int isblank(int c);
        int toupper(int c);   int tolower(int c);
+
+       int isascii(int c);   int toascii(int c);
 
 DESCRIPTION
        Classify ASCII characters (the C locale): the functions return
@@ -22,6 +24,8 @@ DESCRIPTION
 
        toupper and tolower convert letters and return anything else
        unchanged.
+
+       isascii tests for 0 to 127; toascii keeps the low seven bits.
 
 SEE ALSO
        string(3)

@@ -58,6 +58,16 @@ char* strtok(char* s, const char* delim) {
 }
 
 int strcoll(const char* a, const char* b) { return strcmp(a, b); }
+/* only the C locale: the transformed string is the string itself */
+size_t strxfrm(char* d, const char* s, size_t n) {
+    size_t len = strlen(s);
+    if (n) {
+        size_t c = len < n - 1 ? len : n - 1;
+        memcpy(d, s, c);
+        d[c] = 0;
+    }
+    return len;
+}
 
 int strcasecmp(const char* a, const char* b) {
     for (;; a++, b++) {
@@ -126,6 +136,35 @@ char* strerror(int e) {
     case EHOSTUNREACH: return "Host unreachable";
     case EALREADY: return "Operation already in progress";
     case EINPROGRESS: return "Operation in progress";
+    case ENXIO: return "No such device or address";
+    case ENOTBLK: return "Block device required";
+    case ETXTBSY: return "Text file busy";
+    case EMLINK: return "Too many links";
+    case EDEADLK: return "Resource deadlock avoided";
+    case ENOLCK: return "No locks available";
+    case ELOOP: return "Too many levels of symbolic links";
+    case ENOMSG: return "No message of desired type";
+    case EIDRM: return "Identifier removed";
+    case ENOSTR: return "Not a stream";
+    case ENODATA: return "No data available";
+    case ETIME: return "Timer expired";
+    case ENOSR: return "Out of streams resources";
+    case ENOLINK: return "Link has been severed";
+    case EPROTO: return "Protocol error";
+    case EBADMSG: return "Bad message";
+    case EDESTADDRREQ: return "Destination address required";
+    case EPROTONOSUPPORT: return "Protocol not supported";
+    case ENETDOWN: return "Network is down";
+    case ENETRESET: return "Connection reset by network";
+    case ECONNABORTED: return "Connection aborted";
+    case ENOBUFS: return "No buffer space available";
+    case ECANCELED: return "Operation canceled";
+    case EOWNERDEAD: return "Owner died";
+    case ENOTRECOVERABLE: return "State not recoverable";
+    case EDOM: return "Numerical argument out of domain";
+    case EOVERFLOW: return "Value too large";
+    case EILSEQ: return "Invalid or incomplete multibyte character";
+    case ENFILE: return "Too many open files in system";
     }
     return "Unknown error";
 }
@@ -133,6 +172,8 @@ char* strerror(int e) {
 int isalnum(int c) { return isalpha(c) || isdigit(c); }
 int isalpha(int c) { return (unsigned)((c | 32) - 'a') < 26; }
 int isdigit(int c) { return (unsigned)(c - '0') < 10; }
+int isascii(int c) { return (unsigned)c < 128; }
+int toascii(int c) { return c & 0x7f; }
 int isxdigit(int c) { return isdigit(c) || (unsigned)((c | 32) - 'a') < 6; }
 int isspace(int c) { return c == ' ' || (unsigned)(c - '\t') < 5; }
 int isupper(int c) { return (unsigned)(c - 'A') < 26; }

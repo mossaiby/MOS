@@ -61,6 +61,33 @@ int* __errno_location(void);
 #define EINPROGRESS MOS_EINPROGRESS
 #define EOVERFLOW 75
 #define EILSEQ 84
+#define EDEADLOCK EDEADLK
+/* not produced by the kernel: for programs and libraries that name them (Linux numbers) */
+#define ENXIO 6
+#define ENOTBLK 15
+#define ETXTBSY 26
+#define EMLINK 31
+#define EDEADLK 35
+#define ENOLCK 37
+#define ELOOP 40
+#define ENOMSG 42
+#define EIDRM 43
+#define ENOSTR 60
+#define ENODATA 61
+#define ETIME 62
+#define ENOSR 63
+#define ENOLINK 67
+#define EPROTO 71
+#define EBADMSG 74
+#define EDESTADDRREQ 89
+#define EPROTONOSUPPORT 93
+#define ENETDOWN 100
+#define ENETRESET 102
+#define ECONNABORTED 103
+#define ENOBUFS 105
+#define ECANCELED 125
+#define EOWNERDEAD 130
+#define ENOTRECOVERABLE 131
 #ifdef __cplusplus
 }
 #endif

@@ -182,6 +182,22 @@ static double exp2_(double x) {
 #endif
 }
 double exp(double x) { return exp2_(x * 1.44269504088896340736); }
+double sinh(double x) {
+    if (fabs(x) < 1e-5) return x + x * x * x / 6;
+    double e = exp(x);
+    return (e - 1 / e) / 2;
+}
+double cosh(double x) {
+    double e = exp(x);
+    return (e + 1 / e) / 2;
+}
+double tanh(double x) {
+    if (x > 20) return 1;
+    if (x < -20) return -1;
+    if (fabs(x) < 1e-5) return x - x * x * x / 3;
+    double e = exp(2 * x);
+    return (e - 1) / (e + 1);
+}
 
 double pow(double x, double y) {
     if (y == 0) return 1;

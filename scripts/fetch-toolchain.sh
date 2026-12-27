@@ -65,5 +65,7 @@ for d in $GMP:gmp $MPFR:mpfr $MPC:mpc $ISL:isl; do
     case $n in mpc-*) t=$n.tar.gz ;; *) t=$n.tar.bz2 ;; esac
     [ -d "$src/$n" ] || tar -C "$src" -xf "$dl/$t"
     ln -sfn "../$n" "$src/$GCC/$l"
+    # their own config.sub predates the mos system name: take GCC's patched one
+    find "$src/$n" -name config.sub -exec cp "$src/$GCC/config.sub" {} \;
 done
 echo "fetch-toolchain: sources ready in $src"

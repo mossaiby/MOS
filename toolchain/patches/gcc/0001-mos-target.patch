@@ -1,5 +1,5 @@
 diff --git a/config.sub b/config.sub
-index 38f3d03..a46b1b1 100644
+index 38f3d037a..a46b1b1cd 100644
 --- a/config.sub
 +++ b/config.sub
 @@ -1748,7 +1748,7 @@ case $os in
@@ -12,7 +12,7 @@ index 38f3d03..a46b1b1 100644
  		;;
  	# This one is extra strict with allowed versions
 diff --git a/gcc/config.gcc b/gcc/config.gcc
-index 087aaa7..dae11e6 100644
+index 087aaa7be..dae11e650 100644
 --- a/gcc/config.gcc
 +++ b/gcc/config.gcc
 @@ -879,6 +879,13 @@ case ${target} in
@@ -60,7 +60,7 @@ index 087aaa7..dae11e6 100644
  	tm_file="${tm_file} i386/unix.h i386/att.h elfos.h newlib-stdint.h i386/i386elf.h i386/x86-64.h fuchsia.h"
 diff --git a/gcc/config/mos.h b/gcc/config/mos.h
 new file mode 100644
-index 0000000..11a0e4f
+index 000000000..11a0e4f47
 --- /dev/null
 +++ b/gcc/config/mos.h
 @@ -0,0 +1,63 @@
@@ -128,7 +128,7 @@ index 0000000..11a0e4f
 +#undef  TARGET_LIBC_HAS_FUNCTION
 +#define TARGET_LIBC_HAS_FUNCTION default_libc_has_function
 diff --git a/libgcc/config.host b/libgcc/config.host
-index 6a88ee5..848c473 100644
+index 6a88ee5a2..848c47310 100644
 --- a/libgcc/config.host
 +++ b/libgcc/config.host
 @@ -306,6 +306,9 @@ case ${host} in
@@ -166,7 +166,7 @@ index 6a88ee5..848c473 100644
  	tmake_file="$tmake_file t-libgcc-pic"
  	;;
 diff --git a/libgcc/unwind-dw2-fde-dip.c b/libgcc/unwind-dw2-fde-dip.c
-index 5c19838..0facb42 100644
+index 5c19838e0..0facb42c7 100644
 --- a/libgcc/unwind-dw2-fde-dip.c
 +++ b/libgcc/unwind-dw2-fde-dip.c
 @@ -57,6 +57,11 @@
@@ -181,3 +181,29 @@ index 5c19838..0facb42 100644
  #if !defined(inhibit_libc) && defined(HAVE_LD_EH_FRAME_HDR) \
      && defined(TARGET_DL_ITERATE_PHDR) \
      && defined(__linux__)
+diff --git a/libstdc++-v3/configure b/libstdc++-v3/configure
+index 819a1d828..2bf9caeba 100644
+--- a/libstdc++-v3/configure
++++ b/libstdc++-v3/configure
+@@ -38856,7 +38856,7 @@ $as_echo "#define HAVE_TLS 1" >>confdefs.h
+ 
+   fi
+     ;;
+-  *-linux* | *-uclinux* | *-gnu* | *-kfreebsd*-gnu | *-cygwin* | *-solaris*)
++  *-linux* | *-uclinux* | *-gnu* | *-kfreebsd*-gnu | *-cygwin* | *-solaris* | *-mos*)
+ 
+   # All these tests are for C++; save the language and the compiler flags.
+   # The CXXFLAGS thing is suspicious, but based on similar bits previously
+diff --git a/libstdc++-v3/crossconfig.m4 b/libstdc++-v3/crossconfig.m4
+index b3269cb88..ca3401ebb 100644
+--- a/libstdc++-v3/crossconfig.m4
++++ b/libstdc++-v3/crossconfig.m4
+@@ -174,7 +174,7 @@ case "${host}" in
+ 
+     GCC_CHECK_TLS
+     ;;
+-  *-linux* | *-uclinux* | *-gnu* | *-kfreebsd*-gnu | *-cygwin* | *-solaris*)
++  *-linux* | *-uclinux* | *-gnu* | *-kfreebsd*-gnu | *-cygwin* | *-solaris* | *-mos*)
+     GLIBCXX_CHECK_COMPILER_FEATURES
+     GLIBCXX_CHECK_LINKER_FEATURES
+     GLIBCXX_CHECK_MATH_SUPPORT

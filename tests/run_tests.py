@@ -905,6 +905,13 @@ def gcc_steps(plat):
          + ld + " calc_main.o libcalc.a -L/usr/lib -lc -lm /usr/lib/tcc/libtcc1.a -o calcg; ./calcg '2 3 *'",
          "calc: 2 3 * = 6.00"),
         ("nm libcalc.a | grep -q ' T ' && echo nm-ok; objdump -d m.o | grep -c call", "\nnm-ok\n1\n"),
+        # GCC: the C compiler on tcc's test programs, then g++ with libstdc++
+        ("gcc --version | head -n 1", "gcc (GCC) 15.2.0"),
+        ("echo '#include <stdio.h>' > hello.c; echo 'int main(void) { return puts(\"gcc on MOS\") < 0; }' >> hello.c; "
+         "gcc -O2 hello.c && ./a.out", "\ngcc on MOS", 240),
+        ("gcc -O2 -Wall $T/calc.c $T/calc_main.c -lm -o calcgcc && ./calcgcc '2 3 + 4 *'", "calc: 2 3 + 4 * = 20.00", 240),
+        ("g++ -O2 $T/cxx.cc -o cxx && ./cxx",
+         "hello g++ map=2 sum=12 list=3\ncaught boom\narea 9 rtti 11", 600),
     ]
 
 
@@ -1249,7 +1256,7 @@ def main():
                     "(make GCC=1; toolchain/build.sh first) and test them in the shell session")
     a = ap.parse_args()
     if a.gcc:
-        GCC_MAKE[:] = ["GCC=1", "IMG_MB=192"]
+        GCC_MAKE[:] = ["GCC=1", "IMG_MB=320"]
     names = Platform.ALL if a.platform == "all" else a.platform.split(",")
     for n in names:
         if n not in Platform.ALL:

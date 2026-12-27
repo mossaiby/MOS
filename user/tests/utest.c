@@ -7,6 +7,7 @@
 #include <pthread.h>
 #include <setjmp.h>
 #include <math.h>
+#include <time.h>
 #include <mos/mos.h>
 #include <fnmatch.h>
 #include <glob.h>
@@ -128,12 +129,13 @@ int main(int argc, char** argv) {
     /* formatted output and parsing */
     {
         char b[128];
-        snprintf(b, sizeof b, "%.3f|%5.1f|%e", 3.14159, -2.25, 0.0);
+        snprintf(b, sizeof b, "%.3f|%5.1f|%e|%g|%g|%.3G|%#g", 3.14159, -2.25, 0.0, 9.0, 1e-5, 123456.0, 1.5);
         int x = 0;
         char word[16];
         double d = 0;
         int n = sscanf("42 abc 2.5", "%d %15s %lf", &x, word, &d);
-        CHECK("printf_float", !strcmp(b, "3.142| -2.3|0.000000") || !strcmp(b, "3.142| -2.2|0.000000"));
+        CHECK("printf_float", !strcmp(b, "3.142| -2.3|0.000000e+00|9|1e-05|1.23E+05|1.50000") ||
+                                  !strcmp(b, "3.142| -2.2|0.000000e+00|9|1e-05|1.23E+05|1.50000"));
         CHECK("sscanf", n == 3 && x == 42 && !strcmp(word, "abc") && d == 2.5);
         CHECK("strtol", strtol("-0x1f", 0, 0) == -31 && strtoul("777", 0, 8) == 511);
     }
@@ -161,6 +163,39 @@ int main(int argc, char** argv) {
         ok = ok && pathconf("/", _PC_PATH_MAX) >= 256 && fpathconf(0, _PC_NAME_MAX) >= 14;
         unlink(t1);
         CHECK("mkstemp_freopen_pathconf", ok);
+    }
+
+    /* scanf on streams, tmpfile, fgetpos, mktime, strxfrm, sinh/cosh/tanh, errno names */
+    {
+        int bad = 0;
+        FILE* f = tmpfile();
+        if (!f) bad |= 1 << 1;
+        else {
+            fputs("  42 0x1f word 2.5e1 [rest]\n7", f);
+            rewind(f);
+            int a = 0, b = 0, n = 0;
+            char w[16], r[16];
+            double d = 0;
+            if (fscanf(f, "%d %i %15s %lf [%15[^]]]%n", &a, &b, w, &d, r, &n) != 5) bad |= 1 << 2;
+            if (a != 42 || b != 31 || strcmp(w, "word") || d != 25.0 || strcmp(r, "rest") || n != 27) bad |= 1 << 3;
+            fpos_t p;
+            if (fgetpos(f, &p) || p != 27) bad |= 1 << 4;
+            if (fscanf(f, "%d", &a) != 1 || a != 7 || fscanf(f, "%d", &a) != EOF) bad |= 1 << 5;
+            if (fsetpos(f, &p) || fgetc(f) != '\n') bad |= 1 << 6;
+            fclose(f);
+        }
+        struct tm tm = {0};
+        tm.tm_year = 124; tm.tm_mon = 13; tm.tm_mday = 1; tm.tm_hour = 25; /* 2025-02-02 01:00 */
+        time_t t = mktime(&tm);
+        if (t != 1738458000 || tm.tm_year != 125 || tm.tm_mon != 1 || tm.tm_mday != 2 || tm.tm_hour != 1 ||
+            tm.tm_wday != 0 || tm.tm_yday != 32 || difftime(t, t - 5) != 5.0) bad |= 1 << 7;
+        char x[4];
+        if (strxfrm(x, "abcdef", sizeof x) != 6 || strcmp(x, "abc")) bad |= 1 << 8;
+        if (fabs(sinh(1.0) - 1.1752011936) > 1e-9 || fabs(cosh(1.0) - 1.5430806348) > 1e-9 ||
+            fabs(tanh(0.5) - 0.4621171573) > 1e-9) bad |= 1 << 9;
+        if (strcmp(strerror(ELOOP), "Too many levels of symbolic links") || ENOBUFS == EINVAL) bad |= 1 << 10;
+        if (bad) printf("utest: scanf_stream_mktime_misc bad %#x\n", bad);
+        CHECK("scanf_stream_mktime_misc", bad == 0);
     }
 
     /* math */

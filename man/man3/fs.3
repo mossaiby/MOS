@@ -1,8 +1,8 @@
 NAME
        fs, stat, fstat, mkdir, rmdir, unlink, chdir, getcwd, access, chmod,
        chown, umask, opendir, readdir, closedir, mmap, munmap, msync, mprotect,
-       madvise, posix_madvise, lstat, fchmod, utime, pathconf, fpathconf -
-       files, directories and memory mappings
+       madvise, posix_madvise, lstat, fchmod, utime, pathconf, fpathconf,
+       ftruncate, sysconf, getpagesize - files, directories and memory mappings
 
 SYNOPSIS
        #include <sys/stat.h>
@@ -44,6 +44,10 @@ SYNOPSIS
        int utime(const char* path, const struct utimbuf* times);
        long pathconf(const char* path, int name);
        long fpathconf(int fd, int name);
+
+       int ftruncate(int fd, off_t len);
+       long sysconf(int name);
+       int getpagesize(void);
 
 DESCRIPTION
    Files
@@ -106,6 +110,14 @@ DESCRIPTION
        _PC_NAME_MAX 255, _PC_PATH_MAX 4096, _PC_PIPE_BUF 4096,
        _PC_LINK_MAX 127, _PC_MAX_CANON and _PC_MAX_INPUT 255; another
        name fails with EINVAL.
+
+       ftruncate fails with ENOSYS: truncate works by path only.
+
+       sysconf answers _SC_PAGESIZE (4096, also getpagesize),
+       _SC_NPROCESSORS_CONF and _SC_NPROCESSORS_ONLN (the CPUs the kernel
+       runs), _SC_PHYS_PAGES and _SC_AVPHYS_PAGES (from mos_get_sysinfo),
+       _SC_CLK_TCK 100, _SC_OPEN_MAX 64, _SC_CHILD_MAX 1024 and
+       _SC_ARG_MAX 131072; another name fails with EINVAL.
 
 FILE SYSTEMS
        /         MOSFS on the system disk (journal, write-back cache,

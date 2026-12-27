@@ -29,6 +29,13 @@ int unlink(const char* p) { return (int)R(mos_syscall1(SYS_UNLINK, p)); }
 int rmdir(const char* p) { return (int)R(mos_syscall1(SYS_RMDIR, p)); }
 int chdir(const char* p) { return (int)R(mos_syscall1(SYS_CHDIR, p)); }
 int truncate(const char* p, off_t len) { return (int)R(mos_syscall2(SYS_TRUNCATE, p, len)); }
+/* no system call truncates by descriptor */
+int ftruncate(int fd, off_t len) {
+    (void)fd;
+    (void)len;
+    errno = ENOSYS;
+    return -1;
+}
 pid_t getpid(void) { return (pid_t)mos_syscall0(SYS_GETPID); }
 pid_t getppid(void) { return (pid_t)mos_syscall0(SYS_GETPPID); }
 int rename(const char* a, const char* b) { return (int)R(mos_syscall2(SYS_RENAME, a, b)); }
@@ -204,6 +211,27 @@ struct tm* gmtime(const time_t* t) {
     return &tm;
 }
 struct tm* localtime(const time_t* t) { return gmtime(t); }
+static long days_from_civil(long y, long mo, long d) { /* mo 0..11 */
+    long yy = mo < 2 ? y - 1 : y, era = (yy >= 0 ? yy : yy - 399) / 400, yoe = yy - era * 400;
+    long mp = mo < 2 ? mo + 10 : mo - 2, doy = (153 * mp + 2) / 5 + d - 1;
+    return era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
+}
+/* MOS keeps UTC as local time, so mktime is timegm. Out-of-range fields are normalised, and
+ * tm_wday and tm_yday are filled in. */
+time_t timegm(struct tm* tm) {
+    long y = tm->tm_year + 1900L, mo = tm->tm_mon;
+    y += mo / 12;
+    mo %= 12;
+    if (mo < 0) { mo += 12; y--; }
+    long days = days_from_civil(y, mo, tm->tm_mday);
+    time_t t = (time_t)(days * 86400L + tm->tm_hour * 3600L + tm->tm_min * 60L + tm->tm_sec);
+    *tm = *gmtime(&t);
+    tm->tm_yday = (int)(days_from_civil(tm->tm_year + 1900L, tm->tm_mon, tm->tm_mday) -
+                        days_from_civil(tm->tm_year + 1900L, 0, 1));
+    return t;
+}
+time_t mktime(struct tm* tm) { return timegm(tm); }
+double difftime(time_t a, time_t b) { return (double)a - (double)b; }
 size_t strftime(char* s, size_t max, const char* fmt, const struct tm* tm) {
     static const char* const wd[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
     static const char* const mn[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};

@@ -2,8 +2,8 @@ NAME
        string, memcpy, memmove, memset, memcmp, memchr, strlen, strnlen,
        strcmp, strncmp, strcoll, strcpy, strncpy, strlcpy, strlcat, strcat,
        strncat, strchr, strrchr, strstr, strdup, strndup, strtok, strtok_r,
-       strspn, strcspn, strpbrk, strerror, strcasecmp, strncasecmp - string
-       and memory functions
+       strspn, strcspn, strpbrk, strerror, strcasecmp, strncasecmp, strxfrm -
+       string and memory functions
 
 SYNOPSIS
        #include <string.h>          (<strings.h> for strcasecmp)
@@ -38,6 +38,8 @@ SYNOPSIS
        char* strtok_r(char* s, const char* delim, char** save);
        char* strerror(int err);
 
+       size_t strxfrm(char* d, const char* s, size_t n);
+
 DESCRIPTION
        The usual ISO C and POSIX functions. Notes:
 
@@ -56,6 +58,9 @@ DESCRIPTION
        *save and is safe in threads.
 
        strerror returns a description of an errno value, see errno(3).
+
+       strxfrm copies at most n - 1 bytes of s to d and returns
+       strlen(s): in the C locale the transformed string is the string.
 
 SEE ALSO
        ctype(3), stdlib(3)

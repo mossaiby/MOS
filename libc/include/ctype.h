@@ -6,6 +6,8 @@ extern "C" {
 int isalnum(int c);
 int isalpha(int c);
 int isdigit(int c);
+int isascii(int c);
+int toascii(int c);
 int isxdigit(int c);
 int isspace(int c);
 int isupper(int c);

@@ -47,33 +47,90 @@ static void emit_number(sink* s, uint64_t v, int neg, unsigned base, int upper,
 }
 
 #ifdef MOS_FORMAT_FLOAT
-static void emit_float(sink* s, double d, int width, int prec, int left, int zero, char sign) {
+/* digits of d (finite, 0 <= d < 1.8e19) with prec digits after the point, rounded */
+static int fixed_digits(char* buf, double d, int prec) {
+    int len = 0;
+    double r = 0.5;
+    for (int i = 0; i < prec; i++) r /= 10.0;
+    d += r;
+    uint64_t ip = (uint64_t)d;
+    double fp = d - (double)ip;
+    char ib[24];
+    int il = 0;
+    if (ip == 0) ib[il++] = '0';
+    while (ip) { ib[il++] = (char)('0' + ip % 10); ip /= 10; }
+    while (il) buf[len++] = ib[--il];
+    if (prec > 0) {
+        buf[len++] = '.';
+        for (int i = 0; i < prec; i++) {
+            fp *= 10.0;
+            int dg = (int)fp;
+            buf[len++] = (char)('0' + dg);
+            fp -= dg;
+        }
+    }
+    return len;
+}
+
+/* d = m * 10^e with 1 <= m < 10 after rounding m to prec digits after the point (d > 0) */
+static double normalize(double d, int prec, int* e) {
+    int x = 0;
+    while (d >= 10.0) { d /= 10.0; x++; }
+    while (d < 1.0) { d *= 10.0; x--; }
+    double r = 0.5;
+    for (int i = 0; i < prec; i++) r /= 10.0;
+    if (d + r >= 10.0) { d /= 10.0; x++; }
+    *e = x;
+    return d;
+}
+
+static int exp_digits(char* buf, double d, int prec, char ec) {
+    int x = 0;
+    if (d != 0) d = normalize(d, prec, &x);
+    int len = fixed_digits(buf, d, prec);
+    if (len > 1 && buf[0] == '1' && buf[1] == '0' && (len == 2 || buf[2] == '.')) {   /* 9.99 -> 10.0 */
+        len = fixed_digits(buf, 1.0, prec); x++;
+    }
+    buf[len++] = ec;
+    buf[len++] = x < 0 ? '-' : '+';
+    if (x < 0) x = -x;
+    if (x >= 100) buf[len++] = (char)('0' + x / 100);
+    buf[len++] = (char)('0' + x / 10 % 10);
+    buf[len++] = (char)('0' + x % 10);
+    return len;
+}
+
+/* c is one of f F e E g G */
+static void emit_float(sink* s, double d, int width, int prec, int left, int zero, char sign, char c, int alt) {
     char buf[64];
     int len = 0;
-    int neg = 0;
+    int neg = 0, up = c == 'F' || c == 'E' || c == 'G';
     if (prec < 0) prec = 6;
     if (prec > 17) prec = 17;
-    if (d != d) { const char* n = "nan"; while (*n) buf[len++] = *n++; goto out; }
-    if (d < 0) { neg = 1; d = -d; }
-    if (d > 1.8e19) { const char* n = "inf"; while (*n) buf[len++] = *n++; goto out; }
-    {
-        double r = 0.5;
-        for (int i = 0; i < prec; i++) r /= 10.0;
-        d += r;
-        uint64_t ip = (uint64_t)d;
-        double fp = d - (double)ip;
-        char ib[24];
-        int il = 0;
-        if (ip == 0) ib[il++] = '0';
-        while (ip) { ib[il++] = (char)('0' + ip % 10); ip /= 10; }
-        while (il) buf[len++] = ib[--il];
-        if (prec > 0) {
-            buf[len++] = '.';
-            for (int i = 0; i < prec; i++) {
-                fp *= 10.0;
-                int dg = (int)fp;
-                buf[len++] = (char)('0' + dg);
-                fp -= dg;
+    if (d != d) { const char* n = up ? "NAN" : "nan"; while (*n) buf[len++] = *n++; zero = 0; goto out; }
+    if (d < 0 || (d == 0 && 1 / d < 0)) { neg = 1; d = -d; }
+    if (d > 1.8e308 || ((c == 'f' || c == 'F') && d > 1.8e19)) {
+        const char* n = up ? "INF" : "inf"; while (*n) buf[len++] = *n++; zero = 0; goto out;
+    }
+    if (c == 'f' || c == 'F') len = fixed_digits(buf, d, prec);
+    else if (c == 'e' || c == 'E') len = exp_digits(buf, d, prec, up ? 'E' : 'e');
+    else {   /* %g: %e or %f by the exponent, P significant digits, trailing zeros dropped */
+        int p = prec == 0 ? 1 : prec, x = 0;
+        if (d != 0) normalize(d, p - 1, &x);
+        if (x >= -4 && x < p && d < 1.8e19) len = fixed_digits(buf, d, p - 1 - x);
+        else len = exp_digits(buf, d, p - 1, up ? 'E' : 'e');
+        if (!alt) {
+            int dot = -1, ep = len;
+            for (int i = 0; i < len; i++) {
+                if (buf[i] == '.') dot = i;
+                if (buf[i] == 'e' || buf[i] == 'E') { ep = i; break; }
+            }
+            if (dot >= 0) {
+                int k = ep;
+                while (k > dot + 1 && buf[k - 1] == '0') k--;
+                if (k == dot + 1) k = dot;
+                for (int i = ep; i < len; i++) buf[k + i - ep] = buf[i];
+                len = k + len - ep;
             }
         }
     }
@@ -187,7 +244,7 @@ int mos_vformat(mos_putc_fn out, void* ctx, const char* fmt, va_list ap) {
         case 'G':
         case 'e':
         case 'E':
-            emit_float(&s, va_arg(ap, double), width, prec, left, zero, sign);
+            emit_float(&s, va_arg(ap, double), width, prec, left, zero, sign, c, alt);
             break;
 #endif
         case '%':

@@ -415,49 +415,83 @@ int dprintf(int fd, const char* fmt, ...) {
     return r;
 }
 
-/* ---- sscanf (subset: %d %i %u %x %o %c %s %[set] %f %e %g %n %%, with l/ll/h modifiers and width) */
-int vsscanf(const char* s, const char* fmt, va_list ap) {
+/* ---- scanf family (subset: %d %i %u %x %o %c %s %[set] %f %e %g %n %%, with l/ll/h modifiers and
+ * width). One engine reads from a string or a stream through peek/advance with one character of
+ * lookahead, which goes back to the stream (ungetc) at the end. */
+typedef struct {
+    const char* s; /* string source, or 0 */
+    FILE* f;       /* stream source (its lock held) */
+    int la;        /* stream lookahead; -2 none */
+    int pos;       /* characters consumed, for %n */
+} scan_src;
+
+static int sc_peek(scan_src* in) {
+    if (in->s) return *in->s ? (unsigned char)*in->s : EOF;
+    if (in->la == -2) in->la = getc_locked(in->f);
+    return in->la;
+}
+static void sc_adv(scan_src* in) {
+    in->pos++;
+    if (in->s) in->s++;
+    else in->la = -2;
+}
+/* appends the next character to tmp[*n] when it passes ok and there is room */
+static int sc_take(scan_src* in, char* tmp, int* n, int maxw, int ok) {
+    if (!ok || *n >= maxw) return 0;
+    tmp[(*n)++] = (char)sc_peek(in);
+    sc_adv(in);
+    return 1;
+}
+
+static int digit_ok(int c, int base) {
+    if (base == 8) return c >= '0' && c <= '7';
+    if (base == 16) return isxdigit(c);
+    return isdigit(c);
+}
+
+static int vscan(scan_src* in, const char* fmt, va_list ap) {
     int count = 0;
-    const char* start = s;
     while (*fmt) {
         if (isspace((unsigned char)*fmt)) {
-            while (isspace((unsigned char)*s)) s++;
+            while (isspace(sc_peek(in))) sc_adv(in);
             fmt++;
             continue;
         }
-        if (*fmt != '%') {
-            if (*s != *fmt) return count;
-            s++;
+        if (*fmt != '%' || fmt[1] == '%') {
+            if (*fmt == '%') fmt++;
+            if (sc_peek(in) != (unsigned char)*fmt) return count ? count : (sc_peek(in) == EOF ? EOF : 0);
+            sc_adv(in);
             fmt++;
             continue;
         }
         fmt++;
-        if (*fmt == '%') {
-            if (*s++ != '%') return count;
-            fmt++;
-            continue;
-        }
         int suppress = 0, width = 0, lng = 0;
         if (*fmt == '*') { suppress = 1; fmt++; }
         while (isdigit((unsigned char)*fmt)) width = width * 10 + (*fmt++ - '0');
-        while (*fmt == 'l' || *fmt == 'h' || *fmt == 'z') { if (*fmt == 'l') lng++; else if (*fmt == 'h') lng--; fmt++; }
+        while (*fmt == 'l' || *fmt == 'h' || *fmt == 'z' || *fmt == 'j' || *fmt == 't' || *fmt == 'L') {
+            if (*fmt == 'h') lng--; else lng++;
+            fmt++;
+        }
         char c = *fmt++;
-        if (c != 'c' && c != '[' && c != 'n') while (isspace((unsigned char)*s)) s++;
-        if (!*s && c != 'n') return count ? count : EOF;
+        if (c != 'c' && c != '[' && c != 'n') while (isspace(sc_peek(in))) sc_adv(in);
+        if (sc_peek(in) == EOF && c != 'n') return count ? count : EOF;
+        char tmp[64];
+        int n = 0;
+        int maxw = width && width < 63 ? width : 63; /* tmp holds 63 characters */
         switch (c) {
         case 'd': case 'i': case 'u': case 'x': case 'X': case 'o': case 'p': {
-            char tmp[64];
-            int n = 0;
-            int maxw = width && width < 63 ? width : 63; /* tmp holds 63 characters */
-            while (*s && n < maxw && (isxdigit((unsigned char)*s) || ((*s == '-' || *s == '+') && n == 0) ||
-                                      ((*s == 'x' || *s == 'X') && n == 1 + (tmp[0] == '-' || tmp[0] == '+'))))
-                tmp[n++] = *s++;
+            int base = c == 'x' || c == 'X' || c == 'p' ? 16 : c == 'o' ? 8 : c == 'i' ? 0 : 10;
+            sc_take(in, tmp, &n, maxw, sc_peek(in) == '-' || sc_peek(in) == '+');
+            if ((base == 0 || base == 16) && sc_take(in, tmp, &n, maxw, sc_peek(in) == '0')) {
+                if (sc_take(in, tmp, &n, maxw, sc_peek(in) == 'x' || sc_peek(in) == 'X')) base = 16;
+                else if (base == 0) base = 8;
+            }
+            if (!base) base = 10;
+            while (sc_take(in, tmp, &n, maxw, digit_ok(sc_peek(in), base))) {}
             tmp[n] = 0;
             char* end;
-            int base = c == 'x' || c == 'X' || c == 'p' ? 16 : c == 'o' ? 8 : c == 'i' ? 0 : 10;
             long long v = (c == 'u' || c == 'p') ? (long long)strtoull(tmp, &end, base) : strtoll(tmp, &end, base);
             if (end == tmp) return count;
-            s -= (tmp + n) - end;
             if (!suppress) {
                 if (c == 'p') *va_arg(ap, void**) = (void*)(unsigned long)v;
                 else if (lng >= 1) *va_arg(ap, long*) = (long)v;
@@ -468,22 +502,24 @@ int vsscanf(const char* s, const char* fmt, va_list ap) {
             }
             break;
         }
-        case 'f': case 'e': case 'g': case 'E': case 'G': {
-            char* end;
-            double v;
-            if (width) { /* honour the field width: parse a bounded copy */
-                char tmp[64];
-                int n = 0;
-                while (s[n] && n < width && n < 63) { tmp[n] = s[n]; n++; }
-                tmp[n] = 0;
-                v = strtod(tmp, &end);
-                if (end == tmp) return count;
-                s += end - tmp;
+        case 'f': case 'e': case 'g': case 'E': case 'G': case 'a': {
+            sc_take(in, tmp, &n, maxw, sc_peek(in) == '-' || sc_peek(in) == '+');
+            int alpha = isalpha(sc_peek(in)); /* inf, infinity, nan */
+            if (alpha) {
+                while (sc_take(in, tmp, &n, maxw, isalpha(sc_peek(in)))) {}
             } else {
-                v = strtod(s, &end);
-                if (end == s) return count;
-                s = end;
+                while (sc_take(in, tmp, &n, maxw, isdigit(sc_peek(in)))) {}
+                if (sc_take(in, tmp, &n, maxw, sc_peek(in) == '.'))
+                    while (sc_take(in, tmp, &n, maxw, isdigit(sc_peek(in)))) {}
+                if (n && sc_take(in, tmp, &n, maxw, sc_peek(in) == 'e' || sc_peek(in) == 'E')) {
+                    sc_take(in, tmp, &n, maxw, sc_peek(in) == '-' || sc_peek(in) == '+');
+                    while (sc_take(in, tmp, &n, maxw, isdigit(sc_peek(in)))) {}
+                }
             }
+            tmp[n] = 0;
+            char* end;
+            double v = strtod(tmp, &end);
+            if (end == tmp) return count;
             if (!suppress) {
                 if (lng >= 1) *va_arg(ap, double*) = v;
                 else *va_arg(ap, float*) = (float)v;
@@ -493,21 +529,20 @@ int vsscanf(const char* s, const char* fmt, va_list ap) {
         }
         case 's': {
             char* out = suppress ? 0 : va_arg(ap, char*);
-            int n = 0;
-            while (*s && !isspace((unsigned char)*s) && (!width || n < width)) {
-                if (out) out[n] = *s;
-                n++;
-                s++;
+            int k = 0;
+            for (int ch; (ch = sc_peek(in)) != EOF && !isspace(ch) && (!width || k < width); k++) {
+                if (out) out[k] = (char)ch;
+                sc_adv(in);
             }
-            if (out) { out[n] = 0; count++; }
+            if (out) { out[k] = 0; count++; }
             break;
         }
         case 'c': {
             char* out = suppress ? 0 : va_arg(ap, char*);
-            int n = width ? width : 1;
-            for (int i = 0; i < n && *s; i++) {
-                if (out) out[i] = *s;
-                s++;
+            int k = width ? width : 1;
+            for (int i = 0; i < k && sc_peek(in) != EOF; i++) {
+                if (out) out[i] = (char)sc_peek(in);
+                sc_adv(in);
             }
             if (out) count++;
             break;
@@ -521,26 +556,76 @@ int vsscanf(const char* s, const char* fmt, va_list ap) {
             size_t setlen = (size_t)(fmt - set);
             if (*fmt) fmt++;
             char* out = suppress ? 0 : va_arg(ap, char*);
-            int n = 0;
-            while (*s && (!width || n < width)) {
-                int in = memchr(set, *s, setlen) != 0;
-                if (in == neg) break;
-                if (out) out[n] = *s;
-                n++;
-                s++;
+            int k = 0;
+            for (int ch; (ch = sc_peek(in)) != EOF && (!width || k < width); k++) {
+                int inset = memchr(set, ch, setlen) != 0;
+                if (inset == neg) break;
+                if (out) out[k] = (char)ch;
+                sc_adv(in);
             }
-            if (!n) return count;
-            if (out) { out[n] = 0; count++; }
+            if (!k) return count;
+            if (out) { out[k] = 0; count++; }
             break;
         }
         case 'n':
-            if (!suppress) *va_arg(ap, int*) = (int)(s - start);
+            if (!suppress) *va_arg(ap, int*) = in->pos;
             break;
         default:
             return count;
         }
     }
     return count;
+}
+
+void setbuf(FILE* f, char* buf) { setvbuf(f, buf, buf ? _IOFBF : _IONBF, BUFSIZ); }
+int fgetpos(FILE* f, fpos_t* pos) {
+    long p = ftell(f);
+    if (p < 0) return -1;
+    *pos = p;
+    return 0;
+}
+int fsetpos(FILE* f, const fpos_t* pos) { return fseek(f, *pos, SEEK_SET); }
+/* a file in /tmp that is unlinked at once, so it goes away when closed */
+FILE* tmpfile(void) {
+    char name[] = "/tmp/tmpfXXXXXX";
+    int fd = mkstemp(name);
+    if (fd < 0) return 0;
+    unlink(name);
+    FILE* f = fdopen(fd, "w+");
+    if (!f) close(fd);
+    return f;
+}
+
+int vsscanf(const char* s, const char* fmt, va_list ap) {
+    scan_src in = {s, 0, -2, 0};
+    return vscan(&in, fmt, ap);
+}
+
+int vfscanf(FILE* f, const char* fmt, va_list ap) {
+    scan_src in = {0, f, -2, 0};
+    __mos_lock_acquire(&f->lock);
+    int r = vscan(&in, fmt, ap);
+    if (in.la >= 0) { f->ungot = in.la; f->eof = 0; }
+    __mos_lock_release(&f->lock);
+    return r;
+}
+
+int vscanf(const char* fmt, va_list ap) { return vfscanf(stdin, fmt, ap); }
+
+int fscanf(FILE* f, const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    int r = vfscanf(f, fmt, ap);
+    va_end(ap);
+    return r;
+}
+
+int scanf(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    int r = vfscanf(stdin, fmt, ap);
+    va_end(ap);
+    return r;
 }
 
 int sscanf(const char* s, const char* fmt, ...) {

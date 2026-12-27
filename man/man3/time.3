@@ -1,7 +1,7 @@
 NAME
        time, clock, clock_gettime, nanosleep, gmtime, localtime, strftime,
-       gettimeofday, setitimer, getitimer, asctime, ctime - clocks, timers and
-       dates
+       gettimeofday, setitimer, getitimer, asctime, ctime, mktime, timegm,
+       difftime - clocks, timers and dates
 
 SYNOPSIS
        #include <time.h>
@@ -22,6 +22,10 @@ SYNOPSIS
 
        char* asctime(const struct tm* tm);
        char* ctime(const time_t* t);
+
+       time_t mktime(struct tm* tm);
+       time_t timegm(struct tm* tm);
+       double difftime(time_t a, time_t b);
 
 DESCRIPTION
        time returns the seconds since 1970-01-01 00:00 UTC, read from
@@ -48,6 +52,11 @@ DESCRIPTION
 
        asctime formats tm as "Sun Sep 16 01:03:52 1973\n" in a static
        buffer; ctime(t) is asctime(localtime(t)).
+
+       mktime and timegm turn tm into seconds since the epoch; they are
+       the same because local time is UTC. Fields out of range are
+       normalised, and tm_wday and tm_yday are filled in. difftime
+       returns a - b.
 
 SEE ALSO
        process(3), signal(3), pthread(3)

@@ -3,8 +3,9 @@ NAME
        getchar, ungetc, fgets, getline, fputc, putc, putchar, fputs, puts,
        fseek, ftell, rewind, feof, ferror, clearerr, fileno, setvbuf, remove,
        rename, perror, printf, fprintf, sprintf, snprintf, dprintf, vprintf,
-       vfprintf, vsprintf, vsnprintf, sscanf, vsscanf, freopen - standard input
-       and output
+       vfprintf, vsprintf, vsnprintf, sscanf, vsscanf, freopen, scanf, fscanf,
+       vscanf, vfscanf, setbuf, fgetpos, fsetpos, tmpfile - standard input and
+       output
 
 SYNOPSIS
        #include <stdio.h>
@@ -45,6 +46,15 @@ SYNOPSIS
 
        FILE* freopen(const char* path, const char* mode, FILE* f);
 
+       int scanf(const char* fmt, ...);
+       int fscanf(FILE* f, const char* fmt, ...);
+       int vscanf(const char* fmt, va_list ap);
+       int vfscanf(FILE* f, const char* fmt, va_list ap);
+       void setbuf(FILE* f, char* buf);
+       int fgetpos(FILE* f, fpos_t* pos);
+       int fsetpos(FILE* f, const fpos_t* pos);
+       FILE* tmpfile(void);
+
 DESCRIPTION
        Streams buffer a file descriptor. Streams on a terminal (stdout
        included) are line-buffered, streams on files and pipes are fully
@@ -81,6 +91,15 @@ DESCRIPTION
        freopen flushes f, opens path with mode and puts the new file
        under the descriptor of f, so stdin, stdout and stderr can be
        redirected. It returns f, or NULL with errno set.
+
+       scanf and fscanf read their input from a stream with the sscanf
+       conversions. They read one character past a field and push it back
+       with ungetc.
+
+       setbuf(f, buf) is setvbuf with _IOFBF and BUFSIZ, or _IONBF when
+       buf is NULL. fgetpos and fsetpos store and restore the ftell
+       offset. tmpfile opens a new file in /tmp for reading and writing
+       and unlinks it at once, so it goes away when closed.
 
 RETURN VALUE
        The character functions return the character as unsigned char,

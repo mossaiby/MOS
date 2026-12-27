@@ -3,7 +3,7 @@ NAME
        strtod, strtof, strtold, abs, labs, llabs, div, ldiv, rand, srand,
        qsort, bsearch, getenv, setenv, unsetenv, system, exit, _Exit, abort,
        atexit, realpath, assert, getrandom, mkstemp, mktemp, strtoimax,
-       strtoumax - general utilities
+       strtoumax, secure_getenv, putenv - general utilities
 
 SYNOPSIS
        #include <stdlib.h>
@@ -44,6 +44,10 @@ SYNOPSIS
        #include <inttypes.h>
        intmax_t strtoimax(const char* s, char** end, int base);
        uintmax_t strtoumax(const char* s, char** end, int base);
+
+       char* secure_getenv(const char* name);
+
+       int putenv(char* s);
 
 DESCRIPTION
    Number conversion
@@ -98,6 +102,13 @@ DESCRIPTION
 
        strtoimax and strtoumax are strtoll and strtoull for intmax_t.
        <inttypes.h> has the PRI and SCN format macros.
+
+       secure_getenv is getenv: MOS has no set-user-ID programs that
+       would need it to return NULL.
+
+       putenv(s) takes "name=value" and is setenv(name, value, 1): it
+       stores a copy, so later changes to s do not change the
+       environment.
 
 SEE ALSO
        malloc(3), process(3), string(3)
