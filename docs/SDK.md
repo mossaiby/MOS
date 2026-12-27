@@ -105,21 +105,23 @@ program in `/bin` or a `SYS_*` call has no page; the test suite runs it on every
 to start a program; `fork` + `exec*` work as on POSIX systems. `abort()` raises
 SIGABRT.
 
-**Not supported**: locales, wide characters, `long double` printf,
+**Not supported**: locales other than "C" (UTF-8), `long double` printf,
 dynamic linking.
 
 ## MOS libc++ (`libcpp/`)
 
 Supported: exceptions, RTTI, `dynamic_cast`, global constructors/destructors,
 `new`/`delete`, `thread_local`; `<string>`, `<string_view>`, `<vector>`,
-`<array>`, `<map>`, `<set>`, `<unordered_map>`, `<memory>` (unique_ptr,
+`<array>`, `<deque>`, `<list>`, `<map>`, `<set>`, `<unordered_map>`, `<queue>`
+(queue, priority_queue), `<stack>`, `<tuple>`, `<memory>` (unique_ptr,
 shared_ptr, weak_ptr), `<functional>`, `<optional>`, `<algorithm>`,
-`<numeric>`, `<iterator>`, `<utility>`, `<type_traits>`, `<iostream>` (cout,
-cerr, cin, getline), `<stdexcept>`, `<thread>`, `<mutex>`,
+`<numeric>`, `<iterator>`, `<utility>` (with index_sequence), `<type_traits>`,
+`<iostream>` (cout, cerr, clog, cin, getline, format flags and manipulators),
+`<iomanip>`, `<sstream>`, `<fstream>`, `<stdexcept>`, `<thread>`, `<mutex>`,
 `<condition_variable>`, `<atomic>`, `<chrono>`, `<c*>` wrappers.
 
 Differences from ISO C++: `std::map`/`std::set` are sorted vectors (insert and
 erase invalidate iterators, element type is `pair<K, V>`); iostreams are not
-templates and do not support formatting manipulators; no `std::list`,
-`std::deque`, `std::regex`, `std::filesystem`, `std::format`, locales, or
-allocator customisation.
+templates (char only, no `streambuf`, `seekg`/`tellg` or `hexfloat`, and a
+`stringstream` appends what is written to the end); no `std::regex`,
+`std::filesystem`, `std::format`, locales, or allocator customisation.

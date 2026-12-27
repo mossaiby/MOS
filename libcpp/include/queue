@@ -1,0 +1,65 @@
+// MOS libc++ <queue>: queue and priority_queue adaptors.
+#pragma once
+#include <deque>
+#include <vector>
+#include <functional>
+#include <algorithm>
+
+namespace std {
+
+template <class T, class C = deque<T>> class queue {
+public:
+    using value_type = T;
+    using container_type = C;
+    using size_type = size_t;
+    queue() = default;
+    explicit queue(const C& c) : c(c) {}
+    explicit queue(C&& c) : c(std::move(c)) {}
+    bool empty() const { return c.empty(); }
+    size_t size() const { return c.size(); }
+    T& front() { return c.front(); }
+    const T& front() const { return c.front(); }
+    T& back() { return c.back(); }
+    const T& back() const { return c.back(); }
+    void push(const T& v) { c.push_back(v); }
+    void push(T&& v) { c.push_back(std::move(v)); }
+    template <class... A> decltype(auto) emplace(A&&... a) { return c.emplace_back(std::forward<A>(a)...); }
+    void pop() { c.pop_front(); }
+    void swap(queue& o) { std::swap(c, o.c); }
+    friend bool operator==(const queue& a, const queue& b) { return a.c == b.c; }
+    friend bool operator!=(const queue& a, const queue& b) { return !(a.c == b.c); }
+
+protected:
+    C c;
+};
+
+template <class T, class C = vector<T>, class Cmp = less<typename C::value_type>> class priority_queue {
+public:
+    using value_type = T;
+    using container_type = C;
+    using value_compare = Cmp;
+    using size_type = size_t;
+    priority_queue() = default;
+    explicit priority_queue(const Cmp& cmp) : comp(cmp) {}
+    priority_queue(const Cmp& cmp, const C& cont) : c(cont), comp(cmp) { make_heap(c.begin(), c.end(), comp); }
+    template <class It> priority_queue(It f, It l, const Cmp& cmp = Cmp()) : c(f, l), comp(cmp) {
+        make_heap(c.begin(), c.end(), comp);
+    }
+    bool empty() const { return c.empty(); }
+    size_t size() const { return c.size(); }
+    const T& top() const { return c.front(); }
+    void push(const T& v) { c.push_back(v); push_heap(c.begin(), c.end(), comp); }
+    void push(T&& v) { c.push_back(std::move(v)); push_heap(c.begin(), c.end(), comp); }
+    template <class... A> void emplace(A&&... a) {
+        c.emplace_back(std::forward<A>(a)...);
+        push_heap(c.begin(), c.end(), comp);
+    }
+    void pop() { pop_heap(c.begin(), c.end(), comp); c.pop_back(); }
+    void swap(priority_queue& o) { std::swap(c, o.c); std::swap(comp, o.comp); }
+
+protected:
+    C c;
+    Cmp comp;
+};
+
+} // namespace std

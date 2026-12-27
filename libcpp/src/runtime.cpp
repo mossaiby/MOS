@@ -1,4 +1,4 @@
-// MOS libc++ runtime: exception classes, string conversions, iostreams.
+// MOS libc++ runtime: exception classes and string conversions (iostreams: iostream.cpp).
 #include <stdexcept>
 #include <string>
 #include <iostream>
@@ -80,51 +80,5 @@ unsigned long stoul(const string& s, size_t* idx, int base) {
 double stod(const string& s, size_t* idx) {
     return convert<double>(s, idx, [](const char* p, char** e) { return strtod(p, e); }, "stod");
 }
-
-// ---- iostreams
-ostream cout(stdout);
-ostream cerr(stderr);
-istream cin(stdin);
-
-bool istream::read_token(string& s) {
-    s.clear();
-    int c;
-    while ((c = fgetc(m_f)) != EOF && (c == ' ' || c == '\n' || c == '\t' || c == '\r')) {}
-    while (c != EOF && c != ' ' && c != '\n' && c != '\t' && c != '\r') {
-        s.push_back((char)c);
-        c = fgetc(m_f);
-    }
-    if (s.empty()) m_fail = true;
-    return !m_fail;
-}
-istream& istream::operator>>(string& s) { read_token(s); return *this; }
-istream& istream::operator>>(int& v) {
-    string t;
-    if (read_token(t)) { char* e; v = (int)strtol(t.c_str(), &e, 10); if (*e) m_fail = true; }
-    return *this;
-}
-istream& istream::operator>>(long& v) {
-    string t;
-    if (read_token(t)) { char* e; v = strtol(t.c_str(), &e, 10); if (*e) m_fail = true; }
-    return *this;
-}
-istream& istream::operator>>(double& v) {
-    string t;
-    if (read_token(t)) { char* e; v = strtod(t.c_str(), &e); if (*e) m_fail = true; }
-    return *this;
-}
-istream& getline(istream& in, string& s, char delim) {
-    s.clear();
-    int c;
-    bool any = false;
-    while ((c = fgetc(in.m_f)) != EOF) {
-        any = true;
-        if (c == delim) break;
-        s.push_back((char)c);
-    }
-    if (!any) in.m_fail = true;
-    return in;
-}
-istream& getline(istream& in, string& s) { return getline(in, s, '\n'); }
 
 } // namespace std

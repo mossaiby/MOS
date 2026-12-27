@@ -96,7 +96,7 @@ int main(int argc, char** argv) {
         char word[16];
         double d = 0;
         int n = sscanf("42 abc 2.5", "%d %15s %lf", &x, word, &d);
-        CHECK("printf_float", !strcmp(b, "3.142| -2.3|0.000000") || !strcmp(b, "3.142| -2.2|0.000000"));
+        CHECK("printf_float", !strcmp(b, "3.142| -2.2|0.000000e+00"));
         CHECK("sscanf", n == 3 && x == 42 && !strcmp(word, "abc") && d == 2.5);
         CHECK("strtol", strtol("-0x1f", 0, 0) == -31 && strtoul("777", 0, 8) == 511);
     }

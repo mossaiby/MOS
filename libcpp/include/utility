@@ -41,10 +41,52 @@ template <class A, class B> struct pair {
         return x.first < y.first || (!(y.first < x.first) && x.second < y.second);
     }
 };
+template <class A, class B> constexpr bool operator!=(const pair<A, B>& x, const pair<A, B>& y) { return !(x == y); }
+template <class A, class B> constexpr bool operator>(const pair<A, B>& x, const pair<A, B>& y) { return y < x; }
+template <class A, class B> constexpr bool operator<=(const pair<A, B>& x, const pair<A, B>& y) { return !(y < x); }
+template <class A, class B> constexpr bool operator>=(const pair<A, B>& x, const pair<A, B>& y) { return !(x < y); }
 template <class A, class B> pair(A, B) -> pair<A, B>;
 template <class A, class B> constexpr pair<decay_t<A>, decay_t<B>> make_pair(A&& a, B&& b) {
     return pair<decay_t<A>, decay_t<B>>(std::forward<A>(a), std::forward<B>(b));
 }
+
+// integer sequences
+template <class T, T... I> struct integer_sequence {
+    using value_type = T;
+    static constexpr size_t size() noexcept { return sizeof...(I); }
+};
+template <size_t... I> using index_sequence = integer_sequence<size_t, I...>;
+#if defined(__clang__)
+template <class T, T N> using make_integer_sequence = __make_integer_seq<integer_sequence, T, N>;
+#else
+template <class T, T N> using make_integer_sequence = integer_sequence<T, __integer_pack(N)...>;
+#endif
+template <size_t N> using make_index_sequence = make_integer_sequence<size_t, N>;
+template <class... T> using index_sequence_for = make_index_sequence<sizeof...(T)>;
+
+// the tuple protocol (also used by structured bindings)
+template <class T> struct tuple_size;
+template <class T> struct tuple_size<const T> : integral_constant<size_t, tuple_size<T>::value> {};
+template <class T> inline constexpr size_t tuple_size_v = tuple_size<T>::value;
+template <size_t I, class T> struct tuple_element;
+template <size_t I, class T> struct tuple_element<I, const T> { using type = const typename tuple_element<I, T>::type; };
+template <size_t I, class T> using tuple_element_t = typename tuple_element<I, T>::type;
+template <class A, class B> struct tuple_size<pair<A, B>> : integral_constant<size_t, 2> {};
+template <class A, class B> struct tuple_element<0, pair<A, B>> { using type = A; };
+template <class A, class B> struct tuple_element<1, pair<A, B>> { using type = B; };
+template <size_t I, class A, class B> constexpr tuple_element_t<I, pair<A, B>>& get(pair<A, B>& p) noexcept {
+    if constexpr (I == 0) return p.first; else return p.second;
+}
+template <size_t I, class A, class B> constexpr const tuple_element_t<I, pair<A, B>>& get(const pair<A, B>& p) noexcept {
+    if constexpr (I == 0) return p.first; else return p.second;
+}
+template <size_t I, class A, class B> constexpr tuple_element_t<I, pair<A, B>>&& get(pair<A, B>&& p) noexcept {
+    if constexpr (I == 0) return std::forward<A>(p.first); else return std::forward<B>(p.second);
+}
+template <class T, class B> constexpr T& get(pair<T, B>& p) noexcept { return p.first; }
+template <class T, class A> constexpr T& get(pair<A, T>& p) noexcept { return p.second; }
+template <class T, class B> constexpr const T& get(const pair<T, B>& p) noexcept { return p.first; }
+template <class T, class A> constexpr const T& get(const pair<A, T>& p) noexcept { return p.second; }
 
 template <class T> constexpr const T& as_const(T& t) noexcept { return t; }
 

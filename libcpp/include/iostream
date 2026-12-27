@@ -1,4 +1,6 @@
-// MOS libc++ <iostream>: small ostream/istream on top of stdio (not template-based).
+// MOS libc++ <iostream>: ostream/istream on top of stdio, with the ios_base format state
+// (width, precision, fill, base, float notation, adjustment, boolalpha...) and manipulators.
+// Streams are classes rather than basic_* templates: char only, no streambuf or locales.
 #pragma once
 #include <cstdio>
 #include <string>
@@ -6,57 +8,203 @@
 
 namespace std {
 
-class ostream {
+using streamsize = long;
+using streamoff = long;
+
+class ios_base {
+public:
+    using fmtflags = unsigned;
+    static constexpr fmtflags dec = 1, oct = 2, hex = 4, basefield = 7;
+    static constexpr fmtflags left = 8, right = 16, internal = 32, adjustfield = 56;
+    static constexpr fmtflags fixed = 64, scientific = 128, floatfield = 192;
+    static constexpr fmtflags boolalpha = 256, showbase = 512, showpoint = 1024, showpos = 2048;
+    static constexpr fmtflags uppercase = 4096, skipws = 8192, unitbuf = 16384;
+    using iostate = unsigned;
+    static constexpr iostate goodbit = 0, badbit = 1, eofbit = 2, failbit = 4;
+    using openmode = unsigned;
+    static constexpr openmode app = 1, ate = 2, binary = 4, in = 8, out = 16, trunc = 32;
+    using seekdir = int;
+    static constexpr seekdir beg = 0, cur = 1, end = 2;
+
+    fmtflags flags() const { return m_flags; }
+    fmtflags flags(fmtflags f) { fmtflags o = m_flags; m_flags = f; return o; }
+    fmtflags setf(fmtflags f) { fmtflags o = m_flags; m_flags |= f; return o; }
+    fmtflags setf(fmtflags f, fmtflags mask) {
+        fmtflags o = m_flags;
+        m_flags = (m_flags & ~mask) | (f & mask);
+        return o;
+    }
+    void unsetf(fmtflags f) { m_flags &= ~f; }
+    streamsize precision() const { return m_prec; }
+    streamsize precision(streamsize p) { streamsize o = m_prec; m_prec = p; return o; }
+    streamsize width() const { return m_width; }
+    streamsize width(streamsize w) { streamsize o = m_width; m_width = w; return o; }
+    char fill() const { return m_fill; }
+    char fill(char c) { char o = m_fill; m_fill = c; return o; }
+
+    iostate rdstate() const { return m_state; }
+    void clear(iostate s = goodbit) { m_state = s; }
+    void setstate(iostate s) { m_state |= s; }
+    bool good() const { return m_state == 0; }
+    bool eof() const { return (m_state & eofbit) != 0; }
+    bool fail() const { return (m_state & (failbit | badbit)) != 0; }
+    bool bad() const { return (m_state & badbit) != 0; }
+    explicit operator bool() const { return !fail(); }
+    bool operator!() const { return fail(); }
+
+    ios_base(const ios_base&) = delete;
+    ios_base& operator=(const ios_base&) = delete;
+    virtual ~ios_base() = default;
+
+protected:
+    ios_base() = default;
+    fmtflags m_flags = dec | skipws;
+    streamsize m_prec = 6;
+    streamsize m_width = 0;
+    char m_fill = ' ';
+    iostate m_state = goodbit;
+};
+using ios = ios_base;
+
+// ios_base manipulators
+inline ios_base& dec(ios_base& s) { s.setf(ios_base::dec, ios_base::basefield); return s; }
+inline ios_base& hex(ios_base& s) { s.setf(ios_base::hex, ios_base::basefield); return s; }
+inline ios_base& oct(ios_base& s) { s.setf(ios_base::oct, ios_base::basefield); return s; }
+inline ios_base& fixed(ios_base& s) { s.setf(ios_base::fixed, ios_base::floatfield); return s; }
+inline ios_base& scientific(ios_base& s) { s.setf(ios_base::scientific, ios_base::floatfield); return s; }
+inline ios_base& defaultfloat(ios_base& s) { s.unsetf(ios_base::floatfield); return s; }
+inline ios_base& left(ios_base& s) { s.setf(ios_base::left, ios_base::adjustfield); return s; }
+inline ios_base& right(ios_base& s) { s.setf(ios_base::right, ios_base::adjustfield); return s; }
+inline ios_base& internal(ios_base& s) { s.setf(ios_base::internal, ios_base::adjustfield); return s; }
+inline ios_base& boolalpha(ios_base& s) { s.setf(ios_base::boolalpha); return s; }
+inline ios_base& noboolalpha(ios_base& s) { s.unsetf(ios_base::boolalpha); return s; }
+inline ios_base& showbase(ios_base& s) { s.setf(ios_base::showbase); return s; }
+inline ios_base& noshowbase(ios_base& s) { s.unsetf(ios_base::showbase); return s; }
+inline ios_base& showpoint(ios_base& s) { s.setf(ios_base::showpoint); return s; }
+inline ios_base& noshowpoint(ios_base& s) { s.unsetf(ios_base::showpoint); return s; }
+inline ios_base& showpos(ios_base& s) { s.setf(ios_base::showpos); return s; }
+inline ios_base& noshowpos(ios_base& s) { s.unsetf(ios_base::showpos); return s; }
+inline ios_base& uppercase(ios_base& s) { s.setf(ios_base::uppercase); return s; }
+inline ios_base& nouppercase(ios_base& s) { s.unsetf(ios_base::uppercase); return s; }
+inline ios_base& skipws(ios_base& s) { s.setf(ios_base::skipws); return s; }
+inline ios_base& noskipws(ios_base& s) { s.unsetf(ios_base::skipws); return s; }
+inline ios_base& unitbuf(ios_base& s) { s.setf(ios_base::unitbuf); return s; }
+inline ios_base& nounitbuf(ios_base& s) { s.unsetf(ios_base::unitbuf); return s; }
+
+class ostream : virtual public ios_base {
 public:
     explicit ostream(FILE* f) : m_f(f) {}
-    ostream& operator<<(const char* s) { fputs(s ? s : "(null)", m_f); return *this; }
-    ostream& operator<<(const string& s) { fwrite(s.data(), 1, s.size(), m_f); return *this; }
-    ostream& operator<<(string_view s) { fwrite(s.data(), 1, s.size(), m_f); return *this; }
-    ostream& operator<<(char c) { fputc(c, m_f); return *this; }
-    ostream& operator<<(bool b) { fputs(b ? "true" : "false", m_f); return *this; }
-    ostream& operator<<(int v) { fprintf(m_f, "%d", v); return *this; }
-    ostream& operator<<(unsigned v) { fprintf(m_f, "%u", v); return *this; }
-    ostream& operator<<(long v) { fprintf(m_f, "%ld", v); return *this; }
-    ostream& operator<<(unsigned long v) { fprintf(m_f, "%lu", v); return *this; }
-    ostream& operator<<(long long v) { fprintf(m_f, "%lld", v); return *this; }
-    ostream& operator<<(unsigned long long v) { fprintf(m_f, "%llu", v); return *this; }
-    ostream& operator<<(double v) { fprintf(m_f, "%g", v); return *this; }
-    ostream& operator<<(const void* p) { fprintf(m_f, "%p", p); return *this; }
+    ostream& operator<<(const char* s) { const char* t = s ? s : "(null)"; return pad(t, __builtin_strlen(t), 0); }
+    ostream& operator<<(const string& s) { return pad(s.data(), s.size(), 0); }
+    ostream& operator<<(string_view s) { return pad(s.data(), s.size(), 0); }
+    ostream& operator<<(char c) { return pad(&c, 1, 0); }
+    ostream& operator<<(signed char c) { return *this << (char)c; }
+    ostream& operator<<(unsigned char c) { return *this << (char)c; }
+    ostream& operator<<(bool b);
+    ostream& operator<<(short v) { return put_int(v < 0 && (m_flags & basefield) == dec, v < 0 ? 0ull - (unsigned long long)v : (unsigned long long)v, (unsigned short)v); }
+    ostream& operator<<(unsigned short v) { return put_int(false, v, v); }
+    ostream& operator<<(int v) { return put_int(v < 0 && (m_flags & basefield) == dec, v < 0 ? 0ull - (unsigned long long)v : (unsigned long long)v, (unsigned)v); }
+    ostream& operator<<(unsigned v) { return put_int(false, v, v); }
+    ostream& operator<<(long v) { return put_int(v < 0 && (m_flags & basefield) == dec, v < 0 ? 0ull - (unsigned long long)v : (unsigned long long)v, (unsigned long)v); }
+    ostream& operator<<(unsigned long v) { return put_int(false, v, v); }
+    ostream& operator<<(long long v) { return put_int(v < 0 && (m_flags & basefield) == dec, v < 0 ? 0ull - (unsigned long long)v : (unsigned long long)v, (unsigned long long)v); }
+    ostream& operator<<(unsigned long long v) { return put_int(false, v, v); }
+    ostream& operator<<(double v) { return put_float(v); }
+    ostream& operator<<(float v) { return put_float(v); }
+    ostream& operator<<(long double v) { return put_float((double)v); }
+    ostream& operator<<(const void* p);
+    ostream& operator<<(decltype(nullptr)) { return pad("nullptr", 7, 0); }
     ostream& operator<<(ostream& (*manip)(ostream&)) { return manip(*this); }
-    ostream& write(const char* s, size_t n) { fwrite(s, 1, n, m_f); return *this; }
-    ostream& put(char c) { fputc(c, m_f); return *this; }
-    ostream& flush() { fflush(m_f); return *this; }
+    ostream& operator<<(ios_base& (*manip)(ios_base&)) { manip(*this); return *this; }
+    ostream& write(const char* s, streamsize n) { out(s, (size_t)n); return *this; }
+    ostream& put(char c) { out(&c, 1); return *this; }
+    ostream& flush() { if (m_f) fflush(m_f); return *this; }
+
+protected:
+    ostream() : m_f(nullptr) {}
+    virtual void out(const char* s, size_t n);
+    FILE* m_f;
 
 private:
-    FILE* m_f;
+    // neg: print a minus sign; mag: the magnitude in decimal; bits: the value as an unsigned
+    // number of the argument's width, printed in octal and hexadecimal.
+    ostream& put_int(bool neg, unsigned long long mag, unsigned long long bits);
+    ostream& put_float(double v);
+    // Writes s padded to width() with fill(); `prefix` characters (a sign, 0x) stay ahead of
+    // the padding under `internal`. Resets width() to 0.
+    ostream& pad(const char* s, size_t n, size_t prefix);
 };
 
 inline ostream& endl(ostream& o) { o.put('\n'); return o.flush(); }
+inline ostream& ends(ostream& o) { return o.put('\0'); }
 inline ostream& flush(ostream& o) { return o.flush(); }
 
-class istream {
+class istream : virtual public ios_base {
 public:
     explicit istream(FILE* f) : m_f(f) {}
     istream& operator>>(string& s);
+    istream& operator>>(char& c);
+    istream& operator>>(signed char& c) { char t; *this >> t; if (!fail()) c = (signed char)t; return *this; }
+    istream& operator>>(unsigned char& c) { char t; *this >> t; if (!fail()) c = (unsigned char)t; return *this; }
+    istream& operator>>(bool& v);
+    istream& operator>>(short& v);
+    istream& operator>>(unsigned short& v);
     istream& operator>>(int& v);
+    istream& operator>>(unsigned& v);
     istream& operator>>(long& v);
+    istream& operator>>(unsigned long& v);
+    istream& operator>>(long long& v);
+    istream& operator>>(unsigned long long& v);
+    istream& operator>>(float& v);
     istream& operator>>(double& v);
-    explicit operator bool() const { return !m_fail; }
-    bool eof() const { return feof(m_f); }
+    istream& operator>>(long double& v);
+    istream& operator>>(istream& (*manip)(istream&)) { return manip(*this); }
+    istream& operator>>(ios_base& (*manip)(ios_base&)) { manip(*this); return *this; }
+
+    int get();
+    istream& get(char& c);
+    istream& get(char* s, streamsize n, char delim = '\n');
+    int peek();
+    istream& unget();
+    istream& putback(char c) { clear(rdstate() & ~eofbit); in_unget((unsigned char)c); return *this; }
+    istream& ignore(streamsize n = 1, int delim = EOF);
+    istream& read(char* s, streamsize n);
+    istream& getline(char* s, streamsize n, char delim = '\n');
+    streamsize gcount() const { return m_gcount; }
     friend istream& getline(istream& in, string& s, char delim);
     friend istream& getline(istream& in, string& s);
+    friend istream& ws(istream& in);
+
+protected:
+    istream() : m_f(nullptr) {}
+    virtual int in_get();         // next character or EOF
+    virtual void in_unget(int c); // gives back the character in_get returned last
+    FILE* m_f;
 
 private:
-    bool read_token(string& s);
-    FILE* m_f;
-    bool m_fail = false;
+    bool skip_ws();               // false (and eofbit, failbit) at the end of input
+    bool read_number(string& t, bool flt);
+    template <class T> istream& get_signed(T& v, long long lo, long long hi);
+    template <class T> istream& get_unsigned(T& v, unsigned long long hi);
+    streamsize m_gcount = 0;
+    int m_last = EOF;             // the character get() returned last, for unget()
 };
 
 istream& getline(istream& in, string& s, char delim);
 istream& getline(istream& in, string& s);
+istream& ws(istream& in);
+
+class iostream : public istream, public ostream {
+public:
+    explicit iostream(FILE* f) : istream(f), ostream(f) {}
+
+protected:
+    iostream() = default;
+};
 
 extern ostream cout;
 extern ostream cerr;
+extern ostream clog;
 extern istream cin;
 
 } // namespace std

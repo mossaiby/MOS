@@ -1,0 +1,85 @@
+// MOS libc++ <fstream>: file streams over stdio FILEs.
+#pragma once
+#include <iostream>
+
+namespace std {
+
+namespace detail {
+inline const char* fmode(ios_base::openmode m) {
+    bool b = m & ios_base::binary; (void)b; // MOS does not translate line ends
+    if (m & ios_base::app) return (m & ios_base::in) ? "a+" : "a";
+    if ((m & ios_base::in) && (m & ios_base::out)) return (m & ios_base::trunc) ? "w+" : "r+";
+    if (m & ios_base::out) return "w";
+    return "r";
+}
+} // namespace detail
+
+class ofstream : public ostream {
+public:
+    ofstream() = default;
+    explicit ofstream(const char* name, ios_base::openmode m = ios_base::out) { open(name, m); }
+    explicit ofstream(const string& name, ios_base::openmode m = ios_base::out) { open(name.c_str(), m); }
+    ~ofstream() override { close(); }
+    void open(const char* name, ios_base::openmode m = ios_base::out) {
+        close();
+        m_f = fopen(name, detail::fmode(m | ios_base::out));
+        if (m_f && (m & ios_base::ate)) fseek(m_f, 0, SEEK_END);
+        clear(m_f ? goodbit : failbit);
+    }
+    void open(const string& name, ios_base::openmode m = ios_base::out) { open(name.c_str(), m); }
+    bool is_open() const { return m_f != nullptr; }
+    void close() { if (m_f) { if (fclose(m_f) != 0) setstate(failbit); m_f = nullptr; } }
+};
+
+class ifstream : public istream {
+public:
+    ifstream() = default;
+    explicit ifstream(const char* name, ios_base::openmode m = ios_base::in) { open(name, m); }
+    explicit ifstream(const string& name, ios_base::openmode m = ios_base::in) { open(name.c_str(), m); }
+    ~ifstream() override { close(); }
+    void open(const char* name, ios_base::openmode m = ios_base::in) {
+        close();
+        m_f = fopen(name, detail::fmode(m | ios_base::in));
+        clear(m_f ? goodbit : failbit);
+    }
+    void open(const string& name, ios_base::openmode m = ios_base::in) { open(name.c_str(), m); }
+    bool is_open() const { return m_f != nullptr; }
+    void close() { if (m_f) { fclose(m_f); m_f = nullptr; } }
+};
+
+// Reading and writing one file: both halves share the FILE, with a seek between a write and a
+// read as stdio requires.
+class fstream : public iostream {
+public:
+    fstream() = default;
+    explicit fstream(const char* name, ios_base::openmode m = ios_base::in | ios_base::out) { open(name, m); }
+    explicit fstream(const string& name, ios_base::openmode m = ios_base::in | ios_base::out) { open(name.c_str(), m); }
+    ~fstream() override { close(); }
+    void open(const char* name, ios_base::openmode m = ios_base::in | ios_base::out) {
+        close();
+        FILE* f = fopen(name, detail::fmode(m));
+        if (f && (m & ios_base::ate)) fseek(f, 0, SEEK_END);
+        istream::m_f = ostream::m_f = f;
+        clear(f ? goodbit : failbit);
+    }
+    void open(const string& name, ios_base::openmode m = ios_base::in | ios_base::out) { open(name.c_str(), m); }
+    bool is_open() const { return istream::m_f != nullptr; }
+    void close() { if (istream::m_f) { fclose(istream::m_f); istream::m_f = ostream::m_f = nullptr; } }
+
+protected:
+    void out(const char* s, size_t n) override {
+        if (m_last_read) { fseek(ostream::m_f, 0, SEEK_CUR); m_last_read = false; }
+        ostream::out(s, n);
+        m_wrote = true;
+    }
+    int in_get() override {
+        if (m_wrote) { fflush(istream::m_f); fseek(istream::m_f, 0, SEEK_CUR); m_wrote = false; }
+        m_last_read = true;
+        return istream::in_get();
+    }
+
+private:
+    bool m_wrote = false, m_last_read = false;
+};
+
+} // namespace std

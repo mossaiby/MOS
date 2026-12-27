@@ -1,0 +1,57 @@
+// MOS libc++ <sstream>: string streams. Output appends to the string; input reads from a
+// position that moves forward.
+#pragma once
+#include <iostream>
+
+namespace std {
+
+class ostringstream : public ostream {
+public:
+    ostringstream() = default;
+    explicit ostringstream(ios_base::openmode) {}
+    explicit ostringstream(const string& s, ios_base::openmode = ios_base::out) : m_str(s) {}
+    string str() const { return m_str; }
+    void str(const string& s) { m_str = s; }
+
+protected:
+    void out(const char* s, size_t n) override { m_str.append(s, n); }
+
+private:
+    string m_str;
+};
+
+class istringstream : public istream {
+public:
+    istringstream() = default;
+    explicit istringstream(const string& s, ios_base::openmode = ios_base::in) : m_str(s) {}
+    string str() const { return m_str; }
+    void str(const string& s) { m_str = s; m_pos = 0; clear(); }
+
+protected:
+    int in_get() override { return m_pos < m_str.size() ? (unsigned char)m_str[m_pos++] : EOF; }
+    void in_unget(int c) override { if (c != EOF && m_pos > 0) m_pos--; }
+
+private:
+    string m_str;
+    size_t m_pos = 0;
+};
+
+class stringstream : public iostream {
+public:
+    stringstream() = default;
+    explicit stringstream(ios_base::openmode) {}
+    explicit stringstream(const string& s, ios_base::openmode = ios_base::in | ios_base::out) : m_str(s) {}
+    string str() const { return m_str; }
+    void str(const string& s) { m_str = s; m_pos = 0; clear(); }
+
+protected:
+    void out(const char* s, size_t n) override { m_str.append(s, n); }
+    int in_get() override { return m_pos < m_str.size() ? (unsigned char)m_str[m_pos++] : EOF; }
+    void in_unget(int c) override { if (c != EOF && m_pos > 0) m_pos--; }
+
+private:
+    string m_str;
+    size_t m_pos = 0;
+};
+
+} // namespace std
