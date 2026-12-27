@@ -28,13 +28,13 @@ struct Trb {
 };
 
 enum : uint32_t {
-    TRB_NORMAL = 1, TRB_SETUP = 2, TRB_DATA = 3, TRB_STATUS = 4, TRB_LINK = 6,
+    TRB_NORMAL = 1, TRB_SETUP = 2, TRB_DATA = 3, TRB_STATUS = 4, TRB_ISOCH = 5, TRB_LINK = 6,
     TRB_ENABLE_SLOT = 9, TRB_ADDRESS_DEVICE = 11, TRB_CONFIGURE_EP = 12, TRB_EVALUATE_CTX = 13,
     TRB_DISABLE_SLOT = 10, TRB_RESET_EP = 14, TRB_STOP_EP = 15, TRB_SET_DEQUEUE = 16,
     TRB_TRANSFER_EVENT = 32, TRB_CMD_COMPLETION = 33, TRB_PORT_STATUS = 34,
 };
-enum : uint32_t { C_CYCLE = 1, C_TC = 2, C_ISP = 4, C_CH = 16, C_IOC = 32, C_IDT = 64 };
-enum : uint32_t { CC_SUCCESS = 1, CC_STALL = 6, CC_SHORT_PACKET = 13 };
+enum : uint32_t { C_CYCLE = 1, C_TC = 2, C_ISP = 4, C_CH = 16, C_IOC = 32, C_IDT = 64, C_SIA = 1u << 31 };
+enum : uint32_t { CC_SUCCESS = 1, CC_STALL = 6, CC_SHORT_PACKET = 13, CC_RING_UNDERRUN = 14, CC_RING_OVERRUN = 15 };
 constexpr int RING_TRBS = 256; // one page
 constexpr int BULK_PAGES = 16; // 64 KiB per bulk transfer
 constexpr int MAX_CONTROLLERS = 4;
@@ -63,7 +63,13 @@ struct Pipe {
     uint32_t trb_len[BULK_PAGES];
     int ntrb;
     volatile int hit;      // index of the TRB the completion event refers to
+    // isochronous pipes: packets queued and completed (any completion code: a late or missed
+    // packet is dropped, not retried); packet slots of ISO_SLOT bytes in page[]
+    bool iso;
+    uint32_t iso_queued;
+    volatile uint32_t iso_done;
 };
+constexpr uint32_t ISO_SLOT = 1024, ISO_SLOTS = BULK_PAGES * (4096 / ISO_SLOT);
 
 struct Slot {
     uint8_t id;
@@ -179,7 +185,13 @@ static void handle_event(Xhci* x, const Trb& e) {
         } else {
             for (int i = 0; i < x->npipes; i++) {
                 Pipe* p = x->pipes[i];
-                if (p->ntrb) {
+                if (p->iso) {
+                    // one event per packet (sent, or missed: Missed Service), except that an
+                    // empty ring reports an underrun of no packet of its own
+                    if (ptr >= p->ring.phys && ptr < p->ring.phys + RING_TRBS * sizeof(Trb) &&
+                        cc != CC_RING_UNDERRUN && cc != CC_RING_OVERRUN && p->iso_done != p->iso_queued)
+                        p->iso_done = p->iso_done + 1;
+                } else if (p->ntrb) {
                     for (int k = 0; k < p->ntrb; k++)
                         if (ptr == p->trb[k] && !p->done) {
                             p->hit = k;
@@ -355,7 +367,8 @@ static bool configure_endpoint(Xhci* x, Device* d, Pipe* p, uint32_t type, uint3
     volatile uint32_t* ec = in_ctx(x, s, 1 + p->dci);
     for (uint32_t i = 0; i < x->ctx / 4; i++) ec[i] = 0;
     ec[0] = interval << 16;
-    ec[1] = 3u << 1 | type << 3 | burst << 8 | (uint32_t)p->maxp << 16; // CErr 3
+    uint32_t cerr = (type == 1 || type == 5) ? 0 : 3; // isochronous endpoints never retry
+    ec[1] = cerr << 1 | type << 3 | burst << 8 | (uint32_t)p->maxp << 16;
     ec[2] = (uint32_t)p->ring.phys | 1;
     ec[3] = (uint32_t)(p->ring.phys >> 32);
     ec[4] = avg_len | esit << 16;
@@ -527,6 +540,50 @@ static int a_poll_bulk(Hcd* hc, Pipe* p, uint8_t* buf, int cap) {
     memcpy(buf, p->page[0], got);
     poll_arm(x, p);
     return (int)got;
+}
+
+// ---------------------------------------------------------------- isochronous endpoints
+// Isochronous OUT (audio): every packet is one Isoch TRB with "start ASAP", so the controller
+// sends one per service interval; completions only count, a packet is never resent.
+static Pipe* a_open_iso(Hcd* hc, Device* d, uint8_t ep_addr, uint16_t maxp, uint8_t interval) {
+    Xhci* x = X(hc);
+    sched::MutexGuard g(x->lock);
+    if ((maxp & 0x7FF) > ISO_SLOT || (ep_addr & 0x80) || x->npipes >= 32) return nullptr;
+    auto* p = (Pipe*)mm::kcalloc(1, sizeof(Pipe));
+    if (!p || !ring_init(p->ring)) return nullptr;
+    p->dev = d;
+    p->dci = (uint8_t)((ep_addr & 0x0F) * 2);
+    p->maxp = maxp & 0x7FF;
+    p->iso = true;
+    for (int i = 0; i < BULK_PAGES; i++)
+        if (!(p->page[i] = (uint8_t*)page(&p->page_phys[i]))) return nullptr;
+    // bInterval is 2^(b-1) frames (full speed) or microframes (high speed); xHCI counts 2^n x 125 us
+    uint32_t b = interval < 1 ? 1 : interval > 16 ? 16 : interval;
+    uint32_t iv = d->speed <= SPEED_FULL ? b - 1 + 3 : b - 1;
+    if (!configure_endpoint(x, d, p, 1, iv, 0, p->maxp, p->maxp)) return nullptr;
+    x->pipes[x->npipes++] = p;
+    return p;
+}
+
+static int a_iso_pending(Hcd* hc, Pipe* p) {
+    Xhci* x = X(hc);
+    sched::MutexGuard g(x->lock);
+    process_events(x);
+    return (int)(p->iso_queued - p->iso_done);
+}
+
+static int a_iso_queue(Hcd* hc, Pipe* p, const void* data, uint16_t len) {
+    Xhci* x = X(hc);
+    sched::MutexGuard g(x->lock);
+    process_events(x);
+    if (len > p->maxp || p->iso_queued - p->iso_done >= ISO_SLOTS) return -1;
+    uint32_t slot = p->iso_queued % ISO_SLOTS;
+    uint32_t pg = slot / (4096 / ISO_SLOT), off = slot % (4096 / ISO_SLOT) * ISO_SLOT;
+    memcpy(p->page[pg] + off, data, len);
+    ring_push(p->ring, p->page_phys[pg] + off, len, TRB_ISOCH << 10 | C_IOC | C_SIA);
+    p->iso_queued++;
+    arch::mmio_write32(&x->db[((Slot*)p->dev->hc_data)->id], p->dci);
+    return 0;
 }
 
 static uint8_t a_pipe_endpoint(Pipe* p) { return (uint8_t)((p->dci / 2) | (p->in ? 0x80 : 0)); }
@@ -722,6 +779,9 @@ static void controller_init(const dev::pci::Device* pd) {
     x->hcd.root_reset = a_root_reset;
     x->hcd.release = a_release;
     x->hcd.poll_bulk = a_poll_bulk;
+    x->hcd.open_iso = a_open_iso;
+    x->hcd.iso_queue = a_iso_queue;
+    x->hcd.iso_pending = a_iso_pending;
     g_xhci[g_nxhci++] = x;
     LOG("usb", "%s: xHCI %u.%x at %02x:%02x.%u (%lx): %d ports, %d slots, %u-byte contexts, %u scratchpad buffer(s)",
         x->name, rd32(x->cap, 0) >> 24, (rd32(x->cap, 0) >> 16) & 0xFF, pd->bus, pd->slot, pd->func, base,

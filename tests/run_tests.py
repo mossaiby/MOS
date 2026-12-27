@@ -17,6 +17,7 @@ import contextlib
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -209,6 +210,42 @@ def kaslr_ok(log, arch):
     return addr == 0xffffffff80000000 + slide and addr < 0xffffffffc0000000
 
 
+def wav_tone(path):
+    """The usb_audio_output test's tone in QEMU's WAV recording: (ok, detail). Expects about a
+    second of 1 kHz on the left channel with the right one at half its amplitude."""
+    try:
+        data = open(path, "rb").read()
+    except OSError:
+        return False, "no WAV file"
+    if data[:4] != b"RIFF" or data[8:12] != b"WAVE":
+        return False, "not a WAV file"
+    pos, fmt, pcm = 12, None, None
+    while pos + 8 <= len(data):
+        cid, size = data[pos:pos + 4], struct.unpack_from("<I", data, pos + 4)[0]
+        if cid == b"fmt ":
+            fmt = struct.unpack_from("<HHIIHH", data, pos + 8)
+        elif cid == b"data":
+            pcm = data[pos + 8:pos + 8 + size] if size else data[pos + 8:]   # 0: header not finalised
+            break
+        pos += 8 + size + (size & 1)
+    if not fmt or pcm is None or fmt[0] != 1 or fmt[1] != 2 or fmt[2] != 48000 or fmt[5] != 16:
+        return False, "unexpected WAV format %s" % (fmt,)
+    n = len(pcm) // 4
+    frames = struct.unpack_from("<%dh" % (2 * n), pcm)
+    left, right = frames[0::2], frames[1::2]
+    peak = max((abs(v) for v in left), default=0)
+    if peak < 1000:
+        return False, "silent (peak %d)" % peak
+    loud = [i for i in range(n) if abs(left[i]) > peak // 2]
+    first, last = loud[0], loud[-1]
+    span = (last - first + 1) / 48000.0
+    rises = sum(1 for i in range(first + 1, last + 1) if left[i - 1] < 0 <= left[i])
+    freq = rises / span if span else 0
+    ratio = sum(abs(right[i]) for i in range(first, last + 1)) / max(1, sum(abs(left[i]) for i in range(first, last + 1)))
+    ok = 0.9 <= span <= 1.2 and 970 <= freq <= 1030 and 0.45 <= ratio <= 0.55
+    return ok, "%.2f s of %.0f Hz, peak %d, right/left %.2f" % (span, freq, peak, ratio)
+
+
 def run_qemu(image, smp, mem, timeout, log_path, extra, results, label, variant=None, cpu="qemu64,+apic"):
     virtio = variant is not None
     if variant == "virtio":   # VirtIO disk, NIC and GPU instead of IDE, e1000 and std VGA (no USB controller)
@@ -264,7 +301,12 @@ def run_qemu(image, smp, mem, timeout, log_path, extra, results, label, variant=
                    "-device", "qemu-xhci,id=xhci", "-device", "usb-hub,bus=xhci.0,port=1",
                    "-device", "usb-kbd,bus=xhci.0,port=1.1,id=ukbd", "-device", "usb-tablet,bus=xhci.0,port=2,id=utab",
                    # a USB network adapter (CDC Ethernet) on a user network of its own: eth1
-                   "-netdev", "user,id=n1", "-device", "usb-net,bus=xhci.0,port=3,netdev=n1"]
+                   "-netdev", "user,id=n1", "-device", "usb-net,bus=xhci.0,port=3,netdev=n1",
+                   # a USB audio output (isochronous OUT) recorded to a WAV file: usb_audio_output
+                   "-audiodev", "wav,id=snd0,path=%s.audio.wav,out.frequency=48000,out.channels=2,out.format=s16"
+                   % log_path, "-device", "usb-audio,bus=xhci.0,port=4,audiodev=snd0"]
+        if os.path.exists(log_path + ".audio.wav"):
+            os.remove(log_path + ".audio.wav")
         # and an EHCI controller with a USB stick (high speed: bulk transfers through qTD chains)
         estick = log_path + ".ehci-stick.img"
         usb_stick(estick)
@@ -353,8 +395,10 @@ def run_qemu(image, smp, mem, timeout, log_path, extra, results, label, variant=
         ok = ok and "[smp] %d CPU(s) online" % BIG_CPUS in log
     if hotplug:
         ok = ok and "USB-HOTPLUG-OK" in log
+    audio = None
     if variant == "q35":
-        ok = ok and "ehci0: EHCI" in log and "USB-ECM-OK eth1" in log
+        audio = wav_tone(log_path + ".audio.wav")
+        ok = ok and "ehci0: EHCI" in log and "USB-ECM-OK eth1" in log and "USB-AUDIO-OK" in log and audio[0]
     if variant == "ramdisk":
         ok = ok and "root file system on rd0" in log
     if variant == "virtio":   # virtio-blk and virtio-net on MSI-X
@@ -372,6 +416,8 @@ def run_qemu(image, smp, mem, timeout, log_path, extra, results, label, variant=
         detail += ", kernel not randomized (no kaslr line)"
     if hotplug and "USB-HOTPLUG-OK" not in log:
         detail += ", USB hot-plug did not complete"
+    if audio:
+        detail += ", audio: " + audio[1]
     if code not in (1, None):
         detail += ", qemu exit %s" % code
         err = (errors or "").strip().splitlines()
@@ -729,6 +775,12 @@ def run_test_boot(plat, results, smp=4, mem="1024M", variant=None, img=None):
             usb_stick(estick)
             extra += ["-device", "usb-ehci,id=ehci", "-drive", "if=none,id=estick,format=raw,file=%s" % estick,
                       "-device", "usb-storage,bus=ehci.0,port=1,drive=estick"]
+            # a USB audio output on xHCI, recorded to a WAV file (usb_audio_output)
+            wav = log_path + ".audio.wav"
+            if os.path.exists(wav):
+                os.remove(wav)
+            extra += ["-audiodev", "wav,id=snd0,path=%s,out.frequency=48000,out.channels=2,out.format=s16" % wav,
+                      "-device", "usb-audio,bus=xhci.0,port=4,audiodev=snd0"]
     # the usb_hotplug test's stick: behind the hub on UHCI and DWC2, on a free xHCI root port
     hp_bus = {"pcie-ahci": ("xhci.0", "3"), "pcie-nvme": ("uhci.0", "1.2")}.get(variant)
     if plat.machine == "rpi3":
@@ -775,6 +827,13 @@ def run_test_boot(plat, results, smp=4, mem="1024M", variant=None, img=None):
         missing.append("USB-HOTPLUG-OK")
     if variant == "pcie-ahci" and "ehci0: EHCI" not in text:
         missing.append("ehci0: EHCI")
+    audio = None
+    if variant == "pcie-ahci":
+        if "USB-AUDIO-OK" not in text:
+            missing.append("USB-AUDIO-OK")
+        audio = wav_tone(log_path + ".audio.wav")
+        if not audio[0]:
+            missing.append("the test tone (%s)" % audio[1])
     ok = ok and not missing
     stages = ", ".join(re.findall(r"KTEST-STAGE (\S+ pass=\d+ fail=\d+)", text))
     detail = "%.1fs, exit %s; %s" % (time.time() - t0, code, stages)
@@ -782,6 +841,8 @@ def run_test_boot(plat, results, smp=4, mem="1024M", variant=None, img=None):
         detail += "; missing: " + ", ".join(missing)
     if not randomized:
         detail += "; kernel not randomized (no kaslr line)"
+    if audio and audio[0]:
+        detail += "; audio: " + audio[1]
     if panic:
         detail += ", panic: " + panic.group(1).strip()
     results.append(Result("boot-" + (variant or "test"), "boot", ok, detail))
@@ -1205,6 +1266,9 @@ def run_shell_session(plat, results):
         ("display -s 801x600", "not a mode of this display"),
         ("display -s 1024x768; dmesg | grep -c 'display: mode'", "display: 1024x768\n"),
         ("su user -c 'display -s 640x480'", "Operation not permitted"),
+        # play (user/bin/play.c): these machines have no USB audio device (q35 and the virt PCIe boot do)
+        ("play -t 440 100", "play: no USB audio device"),
+        ("play /etc/passwd", "play: /etc/passwd: not a WAV file"),
         # the console's window size (stty, TIOCSWINSZ), then back to unknown for the tests after it
         ("stty rows 30 cols 100; stty size; stty rows 0 cols 0; stty", "30 100\nrows 0; columns 0; cooked"),
         # edit (user/bin/edit.c): type two lines, save with ^S, quit with ^Q

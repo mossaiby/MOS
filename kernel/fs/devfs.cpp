@@ -1,7 +1,8 @@
-// /dev: console, null, zero.
+// /dev: console, null, zero, dsp (USB audio output: 48 kHz 16-bit stereo PCM, write only).
 #include "fs/vfs.h"
 #include "fs/file.h"
 #include "drivers/console.h"
+#include "drivers/usb.h"
 #include "mm/mm.h"
 #include "mos_common.h"
 
@@ -22,8 +23,17 @@ static int dev_stat(File*, mos_stat* st) {
 static const FileOps g_null = {null_read, null_write, nullptr, nullptr, dev_stat, nullptr, nullptr, nullptr};
 static const FileOps g_zero = {zero_read, null_write, nullptr, nullptr, dev_stat, nullptr, nullptr, nullptr};
 
-static const char* const k_names[] = {"console", "null", "zero"};
-static constexpr int N = 3;
+static int64_t dsp_write(File*, const void* b, size_t n) { return usb::audio_write(b, n & ~(size_t)3); }
+static int dsp_fsync(File*, bool) {
+    usb::audio_drain();
+    return 0;
+}
+static void dsp_close(File*) { usb::audio_close(); }
+static const FileOps g_dsp = {nullptr, dsp_write, nullptr, nullptr, dev_stat, nullptr, dsp_close, nullptr, dsp_fsync,
+                              nullptr};
+
+static const char* const k_names[] = {"console", "null", "zero", "dsp"};
+static constexpr int N = 4;
 
 static int dir_readdir(File* f, mos_dirent* out, int max) {
     int n = 0;
@@ -59,6 +69,12 @@ static int d_open(Mount*, const char* rel, uint32_t flags, uint32_t, File** out)
     case 0: *out = dev::console::open(); (*out)->flags = flags; break;
     case 1: *out = file_new(&g_null, nullptr, flags, MOS_FT_DEV); break;
     case 2: *out = file_new(&g_zero, nullptr, flags, MOS_FT_DEV); break;
+    case 3: {
+        int r = usb::audio_open();
+        if (r < 0) return r;
+        if (!(*out = file_new(&g_dsp, nullptr, flags, MOS_FT_DEV))) usb::audio_close();
+        break;
+    }
     default: return -MOS_ENOENT;
     }
     return *out ? 0 : -MOS_ENOMEM;

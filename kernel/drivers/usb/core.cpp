@@ -307,7 +307,7 @@ Device* attach(Hcd* hc, Device* parent, int port, Speed speed) {
     for (int o = 0; !is_hub && o + 1 < total && cfg[o]; o += cfg[o])
         if (cfg[o + 1] == 4 && cfg[o + 5] == 9) is_hub = true;
     if (is_hub) setup_hub(d, cfg, total);
-    else if (!msc_probe(d, cfg, total) && !ecm_probe(d, cfg, total)) setup_hid(d, cfg, total);
+    else if (!msc_probe(d, cfg, total) && !ecm_probe(d, cfg, total) && !uac_probe(d, cfg, total)) setup_hid(d, cfg, total);
     mm::kfree(cfg);
     return d;
 }
@@ -355,6 +355,7 @@ static void detach(Device* d) {
     }
     msc_detach(d);
     ecm_detach(d);
+    uac_detach(d);
     if (d->hc->release) d->hc->release(d->hc, d);
     LOG("usb", "%s: device %04x:%04x removed (port %d depth %d)", d->hc->name, d->vendor, d->product, d->port, d->depth);
     g_removed++;

@@ -77,6 +77,7 @@ table of `tests/run_tests.py`.
 | Keyboard, mouse | PS/2, USB HID (UHCI, xHCI), virtio-input | USB HID (UHCI, xHCI), virtio-input | USB HID (DWC2) |
 | Storage | IDE, AHCI, NVMe, virtio-blk, USB mass storage, RAM disk | AHCI, NVMe, PCI IDE (native mode), virtio-blk, USB mass storage, RAM disk | SD card (SDHCI), USB mass storage |
 | Network | e1000, e1000e, virtio-net, USB CDC Ethernet; loopback | e1000, e1000e, virtio-net, USB CDC Ethernet; loopback | USB CDC Ethernet; loopback |
+| Audio output | USB Audio Class 1 on xHCI (`/dev/dsp`, `play`) | USB Audio Class 1 on xHCI (`/dev/dsp`, `play`) | none (DWC2 has no isochronous transfers yet) |
 | Power off, reboot | ACPI S5, reset | PSCI | PM watchdog |
 | Power button | ACPI fixed event | GPIO key (PL061) | none (no button on the board) |
 | Kernel hardening | NX, SMEP, SMAP, KASLR | XN/PXN, PAN, KASLR | XN/PXN, PAN, KASLR |
@@ -195,6 +196,7 @@ accesses against DMA memory (`dmb osh*` on ARM, compiler barriers on x86) as Lin
   real board. The real Pi 3 is untested.
 - No driver for the board's own Ethernet (the SMSC LAN9514 speaks a vendor protocol, not CDC), Wi-Fi,
   Bluetooth, audio or GPU acceleration. A USB Ethernet adapter of the CDC Ethernet (ECM) class works.
+  USB audio devices are found but cannot play: the DWC2 driver has no isochronous transfers.
 - PCIe on `aarch64-virt` scans the root bus only: devices behind PCIe bridges or switches are not
   numbered (QEMU `virt` puts every `-device` on the root bus).
 - QEMU `raspi3b` has no NIC of its own (the real board's Ethernet sits behind USB); the tests give it a

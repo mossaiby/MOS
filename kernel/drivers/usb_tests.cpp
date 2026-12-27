@@ -4,6 +4,9 @@
 // usb_ehci_storage reads a stick on an EHCI controller (q35, aarch64-virt AHCI).
 #include "core/ktest.h"
 #include "drivers/usb/core.h"
+#include "drivers/usb.h"
+#include "core/time.h"
+#include <mos/syscall.h>
 #include "drivers/pci.h"
 #include "sched/sched.h"
 #include "drivers/block.h"
@@ -179,5 +182,46 @@ KTEST("late", usb_ecm_network) {
     KEXPECT(sent > 0);
     KEXPECT(answered);
     if (answered) kern::kprintf("USB-ECM-OK %s\n", nif->name);
+    return true;
+}
+
+// q35 has a QEMU usb-audio device on xHCI whose output goes to a WAV file: one second of a
+// 1 kHz tone (left at amplitude 8000, right at half of it) goes out as 1000 isochronous
+// packets, paced by the controller at one per millisecond. The runner checks the WAV file.
+KTEST("late", usb_audio_output) {
+    if (!usb::audio_present()) {
+        kern::kprintf("  no USB audio device: skipped\n");
+        return true;
+    }
+    static const int16_t quarter[13] = {0, 1044, 2071, 3061, 4000, 4870, 5657, 6344, 6928, 7391, 7727, 7934, 8000};
+    int16_t period[48];   // one period of 1 kHz at 48 kHz
+    for (int i = 0; i < 48; i++) {
+        int q = i % 24, v = q <= 12 ? quarter[q] : quarter[24 - q];
+        period[i] = (int16_t)(i < 24 ? v : -v);
+    }
+    KEXPECT(usb::audio_open() == 0);
+    KEXPECT(usb::audio_open() == -MOS_EBUSY);   // one writer at a time
+    usb::AudioStats a, b;
+    usb::audio_stats(&a);
+    static int16_t buf[4800 * 2];               // 100 ms
+    for (int i = 0; i < 4800; i++) buf[i * 2] = period[i % 48], buf[i * 2 + 1] = (int16_t)(period[i % 48] / 2);
+    uint64_t t0 = kern::uptime_ms();
+    bool ok = true;
+    for (int k = 0; k < 10 && ok; k++) ok = usb::audio_write(buf, sizeof buf) == (int64_t)sizeof buf;
+    usb::audio_close();
+    uint64_t ms = kern::uptime_ms() - t0;
+    usb::audio_stats(&b);
+    uint64_t packets = b.packets - a.packets, bytes = b.bytes - a.bytes;
+    kern::kprintf("  %u Hz, %u channel(s): %lu packet(s), %lu bytes in %lu ms, %lu underrun(s)\n", b.rate,
+                  b.channels, packets, bytes, ms, b.underruns - a.underruns);
+    KEXPECT(ok);
+    if (b.rate == 48000 && b.channels == 2) {
+        KEXPECT(bytes == 192000);
+        KEXPECT(packets >= 999 && packets <= 1001);
+    }
+    KEXPECT(ms >= 700);                         // paced by the bus, not sent as fast as possible
+    KEXPECT(usb::audio_open() == 0);            // closed again
+    usb::audio_close();
+    if (ok && ms >= 700) kern::kprintf("USB-AUDIO-OK\n");
     return true;
 }

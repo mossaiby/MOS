@@ -163,6 +163,10 @@ This list is kept up to date as features land; limitations and plans are in
 - USB host controllers UHCI, EHCI, xHCI (several per machine) and DWC2 on the Pi, external
   hubs up to 5 tiers; hot-plug (devices attach and detach while running, on root ports and
   hubs); HID keyboards, mice and tablets; virtio-input.
+- USB audio output: isochronous transfers on xHCI and a USB Audio Class 1 driver for
+  headsets, speakers and sound cards; `/dev/dsp` takes 48 kHz 16-bit stereo and converts it
+  to the device's rate and channels; `play` plays PCM WAV files (8/16-bit, mono/stereo, any
+  rate) and tones.
 - PS/2 keyboard and mouse with wheel on x86.
 
 **Desktop**

@@ -69,7 +69,14 @@ struct Hcd {
     // nothing arrived, -1 on error or -2 on a stall; a finished transfer is queued again.
     // Null on controllers without it.
     int (*poll_bulk)(Hcd* hc, Pipe* p, uint8_t* buf, int cap);
+    // Isochronous OUT endpoints (audio); null on controllers without them. iso_queue copies one
+    // packet of up to maxp bytes for the next free service interval: 0, or -1 when ISO_QUEUE_MAX
+    // packets are waiting. iso_pending: packets queued and not yet sent (or dropped as late).
+    Pipe* (*open_iso)(Hcd* hc, Device* dev, uint8_t ep_addr, uint16_t maxp, uint8_t interval);
+    int (*iso_queue)(Hcd* hc, Pipe* p, const void* data, uint16_t len);
+    int (*iso_pending)(Hcd* hc, Pipe* p);
 };
+constexpr int ISO_QUEUE_MAX = 64;
 constexpr int BULK_POLL_MAX = 2048;   // an Ethernet frame (1514 bytes) and its CDC framing
 
 // Called by controller drivers for each connected root port, and by the hub driver for
@@ -108,6 +115,8 @@ bool ecm_supported(const uint8_t* cfg, int len);   // the configuration has one
 bool ecm_probe(Device* d, const uint8_t* cfg, int len);
 void ecm_detach(Device* d);   // the adapter is gone: its interface goes down for good
 int ecm_count();
+bool uac_probe(Device* d, const uint8_t* cfg, int len);   // USB Audio Class 1 output (/dev/dsp)
+void uac_detach(Device* d);
 struct EcmStats { uint64_t rx_frames, tx_frames, rx_errors, notifications, arp_replies; bool link; };
 bool ecm_stats(int i, EcmStats* out, void** nif);
 

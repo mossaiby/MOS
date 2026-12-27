@@ -1,0 +1,47 @@
+NAME
+       play - play a WAV file or a tone on the USB audio device
+
+SYNOPSIS
+       play FILE.wav
+       play -t HZ [MS]
+
+DESCRIPTION
+       play sends sound to /dev/dsp, the output of a USB Audio Class
+       (UAC 1) device: a USB headset, speaker or sound card.
+
+       FILE.wav
+              A PCM WAV file with 8- or 16-bit samples, mono or stereo,
+              at any sample rate from 1 to 192 kHz. play prints its
+              format and length, converts it to 48 kHz 16-bit stereo
+              (linear interpolation; mono goes to both channels) and
+              waits until all of it has been played.
+
+       -t HZ [MS]
+              A sine tone of HZ hertz for MS milliseconds (1000 if
+              left out).
+
+       Only one program can have /dev/dsp open at a time.
+
+THE DEVICE
+       /dev/dsp takes 48 kHz 16-bit little-endian stereo frames (4
+       bytes each). The driver converts them to the device's own
+       sample rate and channel count, sends a packet every frame (1 ms
+       at full speed) with isochronous transfers, and plays silence
+       when nothing is written. A write blocks while its buffer (about
+       a third of a second) is full; fsync waits until the written
+       sound has been sent; close does too.
+
+       Isochronous transfers are implemented for xHCI controllers only:
+       a device on UHCI or EHCI, or on the Raspberry Pi's DWC2, is found
+       but cannot play.
+
+ERRORS
+       no USB audio device       /dev/dsp gave ENODEV
+       the audio device is in use  another program has it open (EBUSY)
+
+EXAMPLES
+       play -t 440 500
+       play /home/user/bell.wav
+
+SEE ALSO
+       dmesg(1), sysutils(1)
