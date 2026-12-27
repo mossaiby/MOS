@@ -5,10 +5,14 @@
  * This file replaces netdev.c. It keeps the Linux driver's probe, reset and
  * configure sequences for the 82574 path (e1000_probe, e1000_sw_init,
  * e1000e_reset, e1000_configure_tx, e1000_setup_rctl, e1000_configure_rx,
- * e1000_intr, e1000_clean_rx_irq, e1000_xmit_frame), translated from the Linux
+ * e1000_intr, e1000_clean_rx_irq, e1000_xmit_frame, e1000_tx_csum,
+ * e1000_change_mtu), translated from the Linux
  * net_device/NAPI/sk_buff model to MOS: fixed copy buffers instead of sk_buffs,
  * legacy INTx plus polling from the MOS net thread instead of NAPI/MSI-X, and a
- * link poll instead of the watchdog timer. The hardware layer (82571.c, mac.c,
+ * link poll instead of the watchdog timer. TCP/UDP checksums are offloaded in both
+ * directions (a context descriptor on transmit, RXCSUM.TUOFL on receive) and
+ * frames up to a 9000-byte MTU span several 2 KiB buffers (RCTL.LPE); there is
+ * no segmentation offload. The hardware layer (82571.c, mac.c,
  * phy.c, nvm.c, manage.c) is the unmodified upstream code in upstream/.
  */
 #include "e1000.h"
@@ -16,6 +20,8 @@
 #define MOS_RXD 64
 #define MOS_TXD 64
 #define MOS_BUFSZ 2048
+#define MOS_MAX_MTU 9000
+#define MOS_MAX_FRAME (MOS_MAX_MTU + VLAN_ETH_HLEN + ETH_FCS_LEN)
 
 /* netdev.c: char e1000e_driver_name[] = "e1000e"; */
 char e1000e_driver_name[] = "e1000e";
@@ -31,9 +37,21 @@ struct mos_e1000e {
     void* nif;
     volatile int lock;
     unsigned long interrupts;
+    /* the offload context last loaded into the hardware (e1000_tx_csum) */
+    int tx_ctx_valid;
+    unsigned int tx_css, tx_cso, tx_tcp;
+    /* a long frame being gathered from several receive buffers */
+    u32 rx_long_len;
+    /* MAC loopback for the kernel tests: frames to our own address are kept, not delivered */
+    int loopback;
+    u32 lb_len;
+    int lb_csum;
+    unsigned long tx_csum, rx_csum, tx_jumbo, rx_jumbo;
 };
 
 static struct mos_e1000e g_card;
+static u8 g_rx_long[16384];
+static u8 g_lb_frame[16384];
 
 /* ---- small MOS helpers ----------------------------------------------------- */
 
@@ -192,7 +210,7 @@ static void e1000_configure_tx(struct e1000_adapter* adapter) {
     hw->mac.ops.config_collision_dist(hw);
 }
 
-/* ---- netdev.c: e1000_setup_rctl (standard MTU, no packet split) ------------- */
+/* ---- netdev.c: e1000_setup_rctl (2 KiB buffers, no packet split) ------------ */
 
 static void e1000_setup_rctl(struct e1000_adapter* adapter) {
     struct e1000_hw* hw = &adapter->hw;
@@ -206,8 +224,11 @@ static void e1000_setup_rctl(struct e1000_adapter* adapter) {
     /* Do not Store bad packets */
     rctl &= ~E1000_RCTL_SBP;
 
-    /* Enable Long Packet receive: standard MTU only on MOS */
-    rctl &= ~E1000_RCTL_LPE;
+    /* Enable Long Packet receive */
+    if (adapter->netdev->mtu <= ETH_DATA_LEN)
+        rctl &= ~E1000_RCTL_LPE;
+    else
+        rctl |= E1000_RCTL_LPE;
 
     /* Some systems expect that the CRC is included in SMBUS traffic. The
      * hardware strips the CRC before sending to both SMBUS (BMC) and to
@@ -291,11 +312,9 @@ static void e1000_configure_rx(struct e1000_adapter* adapter) {
     writel(0, rx_ring->head);
     writel(0, rx_ring->tail);
 
-    /* Enable Receive Checksum Offload for TCP and UDP: MOS verifies checksums
-     * in software, so leave offload off
-     */
+    /* Enable Receive Checksum Offload for TCP and UDP */
     rxcsum = er32(RXCSUM);
-    rxcsum &= ~E1000_RXCSUM_TUOFL;
+    rxcsum |= E1000_RXCSUM_TUOFL;
     ew32(RXCSUM, rxcsum);
 
     /* Enable Receives */
@@ -346,24 +365,54 @@ static void e1000_clean_rx_irq(struct mos_e1000e* c) {
         const u8* data = c->rx_buf + (u64)i * MOS_BUFSZ;
 
         /* !EOP means multiple descriptors were used to store a single
-         * packet, if that's the case we need to toss it.
+         * packet (a long frame with RCTL.LPE): gather it, and toss one
+         * that would not fit
          */
-        if (unlikely(!(staterr & E1000_RXD_STAT_EOP)))
-            adapter->flags2 |= FLAG2_IS_DISCARDING;
-
         if (adapter->flags2 & FLAG2_IS_DISCARDING) {
             if (staterr & E1000_RXD_STAT_EOP)
                 adapter->flags2 &= ~FLAG2_IS_DISCARDING;
             mos_linux_netif_rx_dropped(c->nif);
+        } else if (c->rx_long_len + length > sizeof g_rx_long) {
+            c->rx_long_len = 0;
+            if (!(staterr & E1000_RXD_STAT_EOP))
+                adapter->flags2 |= FLAG2_IS_DISCARDING;
+            mos_linux_netif_rx_dropped(c->nif);
+        } else if (!(staterr & E1000_RXD_STAT_EOP)) {
+            memcpy(g_rx_long + c->rx_long_len, data, length);
+            c->rx_long_len += length;
         } else if (unlikely(staterr & E1000_RXDEXT_ERR_FRAME_ERR_MASK)) {
+            c->rx_long_len = 0;
             mos_linux_netif_rx_dropped(c->nif);
         } else {
+            if (c->rx_long_len) {
+                memcpy(g_rx_long + c->rx_long_len, data, length);
+                length += c->rx_long_len;
+                data = g_rx_long;
+                c->rx_long_len = 0;
+                c->rx_jumbo++;
+            }
             /* adjust length to remove Ethernet CRC */
             if (!(adapter->flags2 & FLAG2_CRC_STRIPPING))
                 length -= 4;
             adapter->total_rx_bytes += length;
             adapter->total_rx_packets++;
-            mos_linux_netif_receive(c->nif, data, length);
+            /* e1000_rx_checksum: the hardware checked a TCP or UDP checksum
+             * and found no error (IXSM: it did not look)
+             */
+            int csum_ok = !(staterr & E1000_RXD_STAT_IXSM) &&
+                          (staterr & (E1000_RXD_STAT_TCPCS | E1000_RXD_STAT_UDPCS)) &&
+                          !(staterr & ((E1000_RXD_ERR_TCPE | E1000_RXD_ERR_IPE) << 24));
+            if (csum_ok)
+                c->rx_csum++;
+            if (c->loopback) {
+                if (length <= sizeof g_lb_frame && !memcmp(data, c->netdev.dev_addr, ETH_ALEN)) {
+                    memcpy(g_lb_frame, data, length);
+                    c->lb_len = length;
+                    c->lb_csum = csum_ok;
+                }
+            } else {
+                mos_linux_netif_receive_csum(c->nif, data, length, csum_ok);
+            }
         }
 
         cleaned_count++;
@@ -471,47 +520,86 @@ static void mos_poll(void* data) {
     unlock_irqrestore(&c->lock, flags);
 }
 
-/* ---- netdev.c: e1000_xmit_frame / e1000_tx_queue (single buffer, no offloads) */
+/* ---- netdev.c: e1000_xmit_frame / e1000_tx_csum / e1000_tx_queue ------------ */
 
-static int e1000_xmit_frame(void* data, const void* frame, size_t len) {
-    struct mos_e1000e* c = data;
+/* Queue one frame. css and cso (offsets in the frame of the TCP/UDP header and
+ * of its checksum field, which holds the pseudo-header sum) ask the hardware to
+ * fill in the checksum; css 0 sends the frame as it is. A frame longer than a
+ * buffer takes several data descriptors, EOP on the last.
+ */
+static int mos_xmit(struct mos_e1000e* c, const void* frame, size_t len, unsigned int css, unsigned int cso) {
     struct e1000_adapter* adapter = &c->adapter;
     struct e1000_ring* tx_ring = adapter->tx_ring;
-    struct e1000_tx_desc* tx_desc;
-    unsigned int i;
+    unsigned int i, head, used, need, ndata, k;
+    unsigned int tcp = css && cso == css + 16;
+    u32 lower = E1000_TXD_CMD_IFCS, upper = 0;
 
-    if (len > MOS_BUFSZ)
+    if (!len || len > MOS_MAX_FRAME || (css && (css > 255 || cso > 255 || cso + 2 > len)))
         return -EINVAL;
+    ndata = len <= MOS_BUFSZ ? 1 : (unsigned int)((len + MOS_BUFSZ - 1) / MOS_BUFSZ);
 
     unsigned long flags = lock_irqsave(&c->lock);
-    i = tx_ring->next_to_use;
-    tx_desc = E1000_TX_DESC(*tx_ring, i);
-    /* ring full: this descriptor, or the one after it (TDT must not catch up
-     * with TDH), was queued and not yet written back
+    int load_ctx = css && (!c->tx_ctx_valid || c->tx_css != css || c->tx_cso != cso || c->tx_tcp != tcp);
+    need = ndata + (load_ctx ? 1 : 0);
+    /* descriptors between TDH and TDT are the hardware's; TDT must not
+     * catch up with TDH (context descriptors write back no DD bit)
      */
-    struct e1000_tx_desc* next_desc = E1000_TX_DESC(*tx_ring, (i + 1) % tx_ring->count);
-    if ((tx_desc->lower.data && !(tx_desc->upper.data & cpu_to_le32(E1000_TXD_STAT_DD))) ||
-        (next_desc->lower.data && !(next_desc->upper.data & cpu_to_le32(E1000_TXD_STAT_DD)))) {
+    i = tx_ring->next_to_use;
+    head = readl(tx_ring->head);
+    used = (i + tx_ring->count - head) % tx_ring->count;
+    if (used + need >= tx_ring->count) {
         unlock_irqrestore(&c->lock, flags);
         return -EAGAIN;
     }
 
-    u8* buf = c->tx_buf + (u64)i * MOS_BUFSZ;
-    memcpy(buf, frame, len);
-    /* The minimum packet size with TCTL.PSP set is 17 bytes so
-     * pad here to the Ethernet minimum like the upstream skb_put_padto
-     */
-    if (len < ETH_ZLEN) {
-        memset(buf + len, 0, ETH_ZLEN - len);
-        len = ETH_ZLEN;
+    if (load_ctx) {
+        /* e1000_tx_csum: the checksum runs from tucss to the end of the
+         * frame and lands at tucso; no IP header checksum
+         */
+        struct e1000_context_desc* context_desc = E1000_CONTEXT_DESC(*tx_ring, i);
+        context_desc->lower_setup.ip_config = 0;
+        context_desc->upper_setup.tcp_fields.tucss = (u8)css;
+        context_desc->upper_setup.tcp_fields.tucso = (u8)cso;
+        context_desc->upper_setup.tcp_fields.tucse = 0;
+        context_desc->tcp_seg_setup.data = 0;
+        context_desc->cmd_and_length = cpu_to_le32(E1000_TXD_CMD_DEXT | (tcp ? E1000_TXD_CMD_TCP : 0));
+        c->tx_ctx_valid = 1;
+        c->tx_css = css;
+        c->tx_cso = cso;
+        c->tx_tcp = tcp;
+        if (++i == tx_ring->count)
+            i = 0;
+    }
+    if (css) {
+        lower |= E1000_TXD_CMD_DEXT | E1000_TXD_DTYP_D;
+        upper |= E1000_TXD_POPTS_TXSM << 8;
+        c->tx_csum++;
     }
 
-    tx_desc->buffer_addr = cpu_to_le64(c->tx_buf_dma + (u64)i * MOS_BUFSZ);
-    tx_desc->upper.data = 0;
-    tx_desc->lower.data = cpu_to_le32(adapter->txd_cmd | (u32)len);
-
-    if (++i == tx_ring->count)
-        i = 0;
+    const u8* src = frame;
+    size_t left = len;
+    for (k = 0; k < ndata; k++) {
+        struct e1000_tx_desc* tx_desc = E1000_TX_DESC(*tx_ring, i);
+        size_t n = left < MOS_BUFSZ ? left : MOS_BUFSZ;
+        u8* buf = c->tx_buf + (u64)i * MOS_BUFSZ;
+        memcpy(buf, src, n);
+        /* The minimum packet size with TCTL.PSP set is 17 bytes so
+         * pad here to the Ethernet minimum like the upstream skb_put_padto
+         */
+        if (len < ETH_ZLEN) {
+            memset(buf + n, 0, ETH_ZLEN - n);
+            n = ETH_ZLEN;
+        }
+        tx_desc->buffer_addr = cpu_to_le64(c->tx_buf_dma + (u64)i * MOS_BUFSZ);
+        tx_desc->upper.data = cpu_to_le32(upper);
+        tx_desc->lower.data = cpu_to_le32((k == ndata - 1 ? lower | adapter->txd_cmd : lower) | (u32)n);
+        src += n;
+        left -= n < left ? n : left;
+        if (++i == tx_ring->count)
+            i = 0;
+    }
+    if (ndata > 1)
+        c->tx_jumbo++;
     tx_ring->next_to_use = i;
 
     /* Force memory writes to complete before letting h/w
@@ -521,6 +609,48 @@ static int e1000_xmit_frame(void* data, const void* frame, size_t len) {
     writel(i, tx_ring->tail);
     adapter->total_tx_bytes += len;
     adapter->total_tx_packets++;
+    unlock_irqrestore(&c->lock, flags);
+    return 0;
+}
+
+static int e1000_xmit_frame(void* data, const void* frame, size_t len) {
+    return mos_xmit(data, frame, len, 0, 0);
+}
+
+static int e1000_xmit_frame_csum(void* data, const void* frame, size_t len, unsigned int css, unsigned int cso) {
+    return mos_xmit(data, frame, len, css, cso);
+}
+
+/* ---- netdev.c: e1000_change_mtu --------------------------------------------- */
+
+/* Upstream resets the adapter; here the receive unit pauses while long packet
+ * receive and the flow control thresholds (e1000e_reset) follow the new size.
+ */
+static int e1000_change_mtu(void* data, unsigned int new_mtu) {
+    struct mos_e1000e* c = data;
+    struct e1000_adapter* adapter = &c->adapter;
+    struct e1000_hw* hw = &adapter->hw;
+    struct e1000_fc_info* fc = &hw->fc;
+    u32 rctl, max_frame = new_mtu + VLAN_ETH_HLEN + ETH_FCS_LEN, pba = adapter->pba;
+    u16 hwm;
+
+    if (new_mtu < 68 || new_mtu > MOS_MAX_MTU)
+        return -EINVAL;
+    unsigned long flags = lock_irqsave(&c->lock);
+    rctl = er32(RCTL);
+    ew32(RCTL, rctl & ~E1000_RCTL_EN);
+    e1e_flush();
+    c->netdev.mtu = new_mtu;
+    adapter->max_frame_size = max_frame;
+    if (new_mtu > ETH_DATA_LEN)
+        rctl |= E1000_RCTL_LPE;
+    else
+        rctl &= ~E1000_RCTL_LPE;
+    hwm = min(((pba << 10) * 9 / 10), ((pba << 10) - max_frame));
+    fc->high_water = hwm & E1000_FCRTH_RTH;
+    fc->low_water = fc->high_water - 8;
+    e1000e_set_fc_watermarks(hw);
+    ew32(RCTL, rctl);
     unlock_irqrestore(&c->lock, flags);
     return 0;
 }
@@ -758,6 +888,9 @@ void mos_e1000e_init(void) {
     clear_bit(__E1000_DOWN, &adapter->state);
 
     c->nif = mos_linux_netif_register("eth0", c->netdev.dev_addr, e1000_xmit_frame, mos_poll, c);
+    if (c->nif)
+        mos_linux_netif_set_offload(c->nif, e1000_xmit_frame_csum, e1000_change_mtu, MOS_MAX_MTU,
+                                    MOS_LINUX_NETIF_TX_CSUM | MOS_LINUX_NETIF_RX_CSUM);
     if (mos_linux_request_irq(c->pdev.mos, e1000_intr, c))
         pr_warn("e1000e: no INTx line, polling only\n");
     e1000_irq_enable(adapter);
@@ -780,3 +913,36 @@ int mos_e1000e_phy_id(unsigned int* id) {
     return g_card.adapter.hw.phy.type;
 }
 unsigned long mos_e1000e_interrupts(void) { return g_card.interrupts; }
+void mos_e1000e_offload_stats(unsigned long out[4]) {
+    out[0] = g_card.tx_csum;
+    out[1] = g_card.rx_csum;
+    out[2] = g_card.tx_jumbo;
+    out[3] = g_card.rx_jumbo;
+}
+/* MAC loopback (RCTL.LBM_MAC): transmitted frames come straight back; those to
+ * our own address are kept for mos_e1000e_captured and the rest are dropped.
+ */
+void mos_e1000e_loopback(int on) {
+    struct mos_e1000e* c = &g_card;
+    struct e1000_hw* hw = &c->adapter.hw;
+    unsigned long flags = lock_irqsave(&c->lock);
+    u32 rctl = er32(RCTL) & ~E1000_RCTL_LBM_TCVR; /* both loopback bits */
+    ew32(RCTL, on ? rctl | E1000_RCTL_LBM_MAC : rctl);
+    c->loopback = on;
+    c->lb_len = 0;
+    unlock_irqrestore(&c->lock, flags);
+}
+/* The frame captured in loopback (its length, 0 if none yet) and whether the
+ * hardware vouched for its checksum; taking it makes room for the next.
+ */
+unsigned int mos_e1000e_captured(void* buf, unsigned int max, int* csum_ok) {
+    struct mos_e1000e* c = &g_card;
+    unsigned long flags = lock_irqsave(&c->lock);
+    unsigned int n = c->lb_len;
+    if (n)
+        memcpy(buf, g_lb_frame, n < max ? n : max);
+    *csum_ok = c->lb_csum;
+    c->lb_len = 0;
+    unlock_irqrestore(&c->lock, flags);
+    return n;
+}

@@ -33,7 +33,7 @@ struct FsxVolume {
     bool dirty;      // written since the last sync
     bool down;       // unmounted at shutdown: every operation fails
     char prefix[32];
-    struct OpenIno { uint64_t ino; uint32_t count; };
+    struct OpenIno { uint64_t ino; uint32_t count; bool gone; }; // gone: lost a name while open
     OpenIno* open;
     int nopen, capopen;
 };
@@ -92,15 +92,23 @@ static bool open_ref(FsxVolume* v, uint64_t ino) {
         v->open = n;
         v->capopen = cap;
     }
-    v->open[v->nopen++] = {ino, 1};
+    v->open[v->nopen++] = {ino, 1, false};
     return true;
 }
 
 static bool open_unref(FsxVolume* v, uint64_t ino) {
     auto* o = open_find(v, ino);
     if (!o || --o->count) return false;
+    bool gone = o->gone;
     *o = v->open[--v->nopen];
+    if (gone) pcache_forget(v, ino); // the inode may be freed now and its number reused
     return true;
+}
+
+// ino lost a name: its page-cache pages must not outlive it (the number may be reused).
+static void forget_ino(FsxVolume* v, uint64_t ino) {
+    pcache_forget(v, ino);
+    if (auto* o = open_find(v, ino)) o->gone = true;
 }
 
 // ---- attributes
@@ -135,10 +143,27 @@ static void fill_stat(FsxVolume* v, const fsx_stat& in, mos_stat* st) {
     st->ctime = in.ctime;
 }
 
+static_assert(sizeof(fsx_acl_entry) == sizeof(mos_acl_entry) && FSX_ACL_MAX == MOS_ACL_MAX &&
+                  FSX_ACL_USER == MOS_ACL_USER && FSX_ACL_GROUP == MOS_ACL_GROUP && FSX_ACL_MASK == MOS_ACL_MASK &&
+                  FSX_ACL_USER_OBJ == MOS_ACL_USER_OBJ && FSX_ACL_GROUP_OBJ == MOS_ACL_GROUP_OBJ &&
+                  FSX_ACL_OTHER == MOS_ACL_OTHER,
+              "ext ACL entries are passed to the VFS as they are");
+
+static bool has_acls(FsxVolume* v) { return v->unix_perms && v->fv.ops->acl_get && v->fv.ops->acl_set; }
+
 static int may(FsxVolume* v, const fsx_stat& st, int want, bool real = false) {
     if ((want & MOS_W_OK) && v->fv.readonly) return -MOS_EROFS;
-    return proc::check_access(proc::current_cred(), perms(v, st), v->unix_perms ? st.uid : 0,
-                              v->unix_perms ? st.gid : 0, want, is_dir(st), real);
+    const proc::Cred* c = proc::current_cred();
+    if (has_acls(v)) { // ext: POSIX access ACL in the inode's extended attributes
+        fsx_acl_entry e[FSX_ACL_MAX];
+        int n = v->fv.ops->acl_get(v->fv.fs, st.ino, e, FSX_ACL_MAX);
+        if (n < 0) return n;
+        if (n > 0)
+            return proc::check_access_acl(c, st.mode & 07777, st.uid, st.gid, (const mos_acl_entry*)e, n, want,
+                                          is_dir(st), real);
+    }
+    return proc::check_access(c, perms(v, st), v->unix_perms ? st.uid : 0, v->unix_perms ? st.gid : 0, want,
+                              is_dir(st), real);
 }
 
 static int get(FsxVolume* v, const char* rel, uint64_t* ino, fsx_stat* st) {
@@ -149,7 +174,7 @@ static int get(FsxVolume* v, const char* rel, uint64_t* ino, fsx_stat* st) {
 // Search permission on every directory on the way to the last component of rel.
 static int search(FsxVolume* v, const char* rel, bool real = false) {
     const proc::Cred* c = proc::current_cred();
-    if ((real ? c->uid : c->euid) == 0) return 0;
+    if (proc::search_override(c, real)) return 0;
     char* prefix = (char*)mm::kmalloc(1024);
     if (!prefix) return -MOS_ENOMEM;
     size_t plen = 0;
@@ -197,7 +222,7 @@ static int parent_dir(FsxVolume* v, const char* rel, fsx_stat* parent) {
 
 static int sticky_ok(FsxVolume* v, const fsx_stat& dir, const fsx_stat& victim) {
     const proc::Cred* c = proc::current_cred();
-    if (!v->unix_perms || !(dir.mode & MOS_S_ISVTX) || c->euid == 0 || c->euid == victim.uid || c->euid == dir.uid)
+    if (!v->unix_perms || !(dir.mode & MOS_S_ISVTX) || proc::capable(c, MOS_CAP_FOWNER) || c->euid == victim.uid || c->euid == dir.uid)
         return 0;
     return -MOS_EPERM;
 }
@@ -452,8 +477,12 @@ static int x_remove(Mount* m, const char* rel, int is_dir_wanted) {
     sched::MutexGuard g(v->lock);
     if (v->down) return -MOS_EIO;
     int r = remove_check(v, rel);
+    uint64_t ino = 0;
+    fsx_stat st;
+    if (!r && get(v, rel, &ino, &st)) ino = 0;
     if (!r) r = fsx_remove(&v->fv, rel, is_dir_wanted);
     if (!r) v->dirty = true;
+    if (!r && ino) forget_ino(v, ino);
     return r;
 }
 
@@ -469,9 +498,11 @@ static int x_rename(Mount* m, const char* a, const char* b) {
     fsx_stat parent, existing;
     uint64_t ino;
     if ((r = search(v, b)) || (r = parent_dir(v, b, &parent))) return r;
-    if (get(v, b, &ino, &existing) == 0 && (r = sticky_ok(v, parent, existing))) return r;
+    bool replaces = get(v, b, &ino, &existing) == 0;
+    if (replaces && (r = sticky_ok(v, parent, existing))) return r;
     r = fsx_rename(&v->fv, a, b);
     if (!r) v->dirty = true;
+    if (!r && replaces) forget_ino(v, ino); // the file that had name b
     return r;
 }
 
@@ -505,9 +536,9 @@ static int x_chmod(Mount* m, const char* rel, uint32_t mode) {
     if (r) return r;
     if (v->fv.readonly) return -MOS_EROFS;
     uint32_t owner = v->unix_perms ? st.uid : 0;
-    if (c->euid != 0 && c->euid != owner) return -MOS_EPERM;
+    if (!proc::capable(c, MOS_CAP_FOWNER) && c->euid != owner) return -MOS_EPERM;
     mode &= 07777;
-    if (v->unix_perms && c->euid != 0 && !proc::in_group(c, st.gid)) mode &= ~(uint32_t)MOS_S_ISGID;
+    if (v->unix_perms && !proc::capable(c, MOS_CAP_FSETID) && !proc::in_group(c, st.gid)) mode &= ~(uint32_t)MOS_S_ISGID;
     fsx_stat ns{};
     ns.mode = (st.mode & FSX_IFMT) | mode; // FAT/NTFS: the owner write bit sets the read-only attribute
     r = v->fv.ops->setattr(v->fv.fs, ino, &ns, FSX_SET_MODE);
@@ -525,9 +556,9 @@ static int x_chown(Mount* m, const char* rel, uint32_t uid, uint32_t gid) {
     int r = search(v, rel);
     if (!r) r = get(v, rel, &ino, &st);
     if (r) return r;
-    if (!v->unix_perms) return c->euid == 0 ? 0 : -MOS_EPERM; // no owners on disk
+    if (!v->unix_perms) return proc::capable(c, MOS_CAP_CHOWN) ? 0 : -MOS_EPERM; // no owners on disk
     if (v->fv.readonly) return -MOS_EROFS;
-    if (c->euid != 0) {
+    if (!proc::capable(c, MOS_CAP_CHOWN)) {
         if (c->euid != st.uid || (uid != ~0u && uid != st.uid) || (gid != ~0u && !proc::in_group(c, gid)))
             return -MOS_EPERM;
     }
@@ -535,7 +566,7 @@ static int x_chown(Mount* m, const char* rel, uint32_t uid, uint32_t gid) {
     unsigned mask = 0;
     if (uid != ~0u) ns.uid = uid, mask |= FSX_SET_UID;
     if (gid != ~0u) ns.gid = gid, mask |= FSX_SET_GID;
-    if (c->euid != 0 && !is_dir(st) && (st.mode & (MOS_S_ISUID | MOS_S_ISGID))) {
+    if (!proc::capable(c, MOS_CAP_CHOWN) && !is_dir(st) && (st.mode & (MOS_S_ISUID | MOS_S_ISGID))) {
         ns.mode = st.mode & ~(uint32_t)(MOS_S_ISUID | MOS_S_ISGID);
         mask |= FSX_SET_MODE;
     }
@@ -565,8 +596,106 @@ static int x_sync(Mount* m) {
     return v->fv.ops->sync(v->fv.fs);
 }
 
+// ACLs (ext only). The list returned always has the owner, owning group and others; the mode's
+// group bits are the mask when there are named entries, as on MOSFS.
+static int x_acl_get(Mount* m, const char* rel, mos_acl_entry* out, int max) {
+    FsxVolume* v = vol(m);
+    sched::MutexGuard g(v->lock);
+    if (v->down) return -MOS_EIO;
+    if (!has_acls(v)) return -MOS_EOPNOTSUPP;
+    uint64_t ino;
+    fsx_stat st;
+    int r = search(v, rel);
+    if (!r) r = get(v, rel, &ino, &st);
+    if (r) return r;
+    fsx_acl_entry e[FSX_ACL_MAX];
+    int n = v->fv.ops->acl_get(v->fv.fs, ino, e, FSX_ACL_MAX);
+    if (n < 0) return n;
+    uint16_t mode = (uint16_t)st.mode;
+    if (!n) {
+        e[n++] = {FSX_ACL_USER_OBJ, 0, 0};
+        e[n++] = {FSX_ACL_GROUP_OBJ, 0, 0};
+        e[n++] = {FSX_ACL_OTHER, 0, 0};
+    }
+    bool masked = false;
+    for (int i = 0; i < n; i++) masked |= e[i].tag == FSX_ACL_MASK;
+    for (int i = 0; i < n; i++) {
+        switch (e[i].tag) {
+        case FSX_ACL_USER_OBJ: e[i].perm = (mode >> 6) & 7, e[i].id = st.uid; break;
+        case FSX_ACL_GROUP_OBJ:
+            e[i].id = st.gid;
+            if (!masked) e[i].perm = (mode >> 3) & 7;
+            break;
+        case FSX_ACL_MASK: e[i].perm = (mode >> 3) & 7, e[i].id = 0; break;
+        case FSX_ACL_OTHER: e[i].perm = mode & 7, e[i].id = 0; break;
+        }
+    }
+    if (n > max) return -MOS_ERANGE;
+    memcpy(out, e, (size_t)n * sizeof e[0]);
+    return n;
+}
+
+static int x_acl_set(Mount* m, const char* rel, const mos_acl_entry* e, int n) {
+    if (n < 3 || n > MOS_ACL_MAX) return -MOS_EINVAL;
+    int user_obj = -1, group_obj = -1, other = -1, mask = -1, named = 0;
+    for (int i = 0; i < n; i++) {
+        if (e[i].perm > 7) return -MOS_EINVAL;
+        switch (e[i].tag) {
+        case MOS_ACL_USER_OBJ: if (user_obj >= 0) return -MOS_EINVAL; user_obj = e[i].perm; break;
+        case MOS_ACL_GROUP_OBJ: if (group_obj >= 0) return -MOS_EINVAL; group_obj = e[i].perm; break;
+        case MOS_ACL_OTHER: if (other >= 0) return -MOS_EINVAL; other = e[i].perm; break;
+        case MOS_ACL_MASK: if (mask >= 0) return -MOS_EINVAL; mask = e[i].perm; break;
+        case MOS_ACL_USER:
+        case MOS_ACL_GROUP:
+            if (e[i].id > 0xFFFF) return -MOS_EINVAL; // inode owners are 16-bit
+            for (int j = 0; j < i; j++)
+                if (e[j].tag == e[i].tag && e[j].id == e[i].id) return -MOS_EINVAL;
+            named++;
+            break;
+        default: return -MOS_EINVAL;
+        }
+    }
+    if (user_obj < 0 || group_obj < 0 || other < 0 || (named && mask < 0)) return -MOS_EINVAL;
+    // stored as Linux does: sorted by tag, named entries by id; none at all without named entries
+    fsx_acl_entry s[FSX_ACL_MAX];
+    int k = 0;
+    if (named) {
+        s[k++] = {FSX_ACL_USER_OBJ, (uint16_t)user_obj, 0};
+        static const uint16_t tags[2] = {MOS_ACL_USER, MOS_ACL_GROUP};
+        for (uint16_t tag : tags) {
+            if (tag == MOS_ACL_GROUP) s[k++] = {FSX_ACL_GROUP_OBJ, (uint16_t)group_obj, 0};
+            int first = k;
+            for (int i = 0; i < n; i++) {
+                if (e[i].tag != tag) continue;
+                int j = k++;
+                while (j > first && s[j - 1].id > e[i].id) { s[j] = s[j - 1]; j--; }
+                s[j] = {e[i].tag, e[i].perm, e[i].id};
+            }
+        }
+        s[k++] = {FSX_ACL_MASK, (uint16_t)mask, 0};
+        s[k++] = {FSX_ACL_OTHER, (uint16_t)other, 0};
+    }
+    uint32_t group_bits = (uint32_t)(named ? mask : group_obj);
+    FsxVolume* v = vol(m);
+    sched::MutexGuard g(v->lock);
+    if (v->down) return -MOS_EIO;
+    if (!has_acls(v)) return -MOS_EOPNOTSUPP;
+    const proc::Cred* c = proc::current_cred();
+    uint64_t ino;
+    fsx_stat st;
+    int r = search(v, rel);
+    if (!r) r = get(v, rel, &ino, &st);
+    if (r) return r;
+    if (v->fv.readonly) return -MOS_EROFS;
+    if (!proc::capable(c, MOS_CAP_FOWNER) && c->euid != st.uid) return -MOS_EPERM;
+    uint32_t perm = (st.mode & 07000) | (uint32_t)user_obj << 6 | group_bits << 3 | (uint32_t)other;
+    r = v->fv.ops->acl_set(v->fv.fs, ino, perm, s, k);
+    if (!r) v->dirty = true;
+    return r;
+}
+
 static const FsOps g_ops = {x_open, x_stat, x_mkdir, x_unlink, x_rmdir, x_rename, x_truncate, x_sync,
-                            x_chmod, x_chown, x_access};
+                            x_chmod, x_chown, x_access, x_acl_get, x_acl_set};
 
 static void flush_thread(void*) {
     for (;;) {
@@ -702,6 +831,18 @@ bool fsx_volume_round(const char* pre, const char* type) {
     mos_stat st;
     KEXPECT(fs::stat(q, &st) == 0 && st.size == sizeof buf && st.type == MOS_FT_FILE);
     KEXPECT(fs::stat(p, &st) == -MOS_ENOENT);
+    mos_acl_entry acl[MOS_ACL_MAX];
+    if (!strncmp(type, "ext", 3)) {
+        const mos_acl_entry set[5] = {{MOS_ACL_OTHER, 4, 0}, {MOS_ACL_USER, 4, 1234}, {MOS_ACL_GROUP_OBJ, 4, 0},
+                                      {MOS_ACL_USER_OBJ, 6, 0}, {MOS_ACL_MASK, 4, 0}};
+        KEXPECT(fs::acl_set(q, set, 5) == 0);
+        KEXPECT(fs::acl_get(q, acl, MOS_ACL_MAX) == 5);
+        KEXPECT(acl[0].tag == MOS_ACL_USER_OBJ && acl[0].perm == 6 && acl[1].tag == MOS_ACL_USER &&
+                acl[1].id == 1234 && acl[1].perm == 4 && acl[3].tag == MOS_ACL_MASK && acl[4].perm == 4);
+        KEXPECT(fs::stat(q, &st) == 0 && st.mode == 0644);
+    } else {
+        KEXPECT(fs::acl_get(q, acl, MOS_ACL_MAX) == -MOS_EOPNOTSUPP);
+    }
     // a few dozen names (with a long one) created and removed again
     for (int i = 0; i < 40; i++) {
         kern::ksnprintf(p, sizeof p, "%s/mos/A rather long file name number %d.txt", pre, i);

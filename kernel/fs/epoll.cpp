@@ -2,9 +2,10 @@
 //
 // Readiness comes from each file's poll() method, rescanned whenever poll_notify() reports a
 // change (the same mechanism as poll(2)). Level-triggered by default; EPOLLONESHOT disables an
-// entry after it fires until EPOLL_CTL_MOD re-arms it; EPOLLET reports a condition only when
-// it was absent at the previous scan (an approximation: a new arrival while the descriptor
-// stays readable is not reported again, so read until EAGAIN as with any edge-triggered use).
+// entry after it fires until EPOLL_CTL_MOD re-arms it. EPOLLET reports an entry once per
+// wake-up of its object, as Linux does: pipes, terminals and sockets count their wake-ups
+// (FileOps::poll_seq), so new data is reported again even while the descriptor stays readable;
+// for other files a condition is reported when it was absent at the previous scan.
 // An entry is dropped when its descriptor no longer refers to the file it was added with
 // (the descriptor was closed or replaced). An epoll descriptor cannot be watched by an epoll.
 #include "fs/file.h"
@@ -30,7 +31,9 @@ struct EpEntry {
     File* file;       // holds a reference
     uint32_t events;  // requested, including EPOLLET / EPOLLONESHOT
     uint64_t data;
-    uint32_t last;    // ready bits at the previous scan (EPOLLET)
+    uint32_t last;    // ready bits at the previous scan (EPOLLET without poll_seq)
+    uint32_t seq;     // the object's wake-up count at the previous scan (EPOLLET)
+    bool fresh;       // not scanned since it was added or modified
     bool disarmed;    // a one-shot entry that fired
 };
 
@@ -43,6 +46,24 @@ struct Epoll {
 static const uint32_t ALWAYS = MOS_EPOLLERR | MOS_EPOLLHUP;
 
 static uint32_t file_ready(File* f) { return f->ops->poll ? f->ops->poll(f) : MOS_POLLIN | MOS_POLLOUT; }
+
+// What an entry reports now; `look` records the scan (an edge-triggered entry then stays quiet
+// until its object wakes again). The wake-up count is read first: a wake-up during the scan
+// is then reported once more rather than missed.
+static uint32_t entry_report(EpEntry& x, bool look) {
+    bool et = x.events & MOS_EPOLLET;
+    bool counted = et && x.file->ops->poll_seq;
+    uint32_t seq = counted ? x.file->ops->poll_seq(x.file) : 0;
+    uint32_t now = file_ready(x.file) & (x.events | ALWAYS);
+    uint32_t rep = now;
+    if (counted) {
+        if (!x.fresh && seq == x.seq) rep = 0;
+    } else if (et) {
+        rep &= ~x.last;
+    }
+    if (look) x.last = now, x.seq = seq, x.fresh = false;
+    return rep;
+}
 
 static void drop(Epoll* ep, int i) {
     file_unref(ep->e[i].file);
@@ -84,9 +105,7 @@ static uint32_t ep_poll(File* f) {
     for (int i = 0; i < ep->n; i++) {
         EpEntry& x = ep->e[i];
         if (x.disarmed) continue;
-        uint32_t r = file_ready(x.file) & (x.events | ALWAYS);
-        if (x.events & MOS_EPOLLET) r &= ~x.last;
-        if (r) return MOS_POLLIN;
+        if (entry_report(x, false)) return MOS_POLLIN;
     }
     return 0;
 }
@@ -156,7 +175,7 @@ static int64_t sys_epoll_ctl(uint64_t epfd, uint64_t op, uint64_t fd, uint64_t u
             r.ep->e = ne;
             r.ep->cap = nc;
         }
-        r.ep->e[r.ep->n++] = EpEntry{(int)fd, target, ev.events, ev.data, 0, false};
+        r.ep->e[r.ep->n++] = EpEntry{(int)fd, target, ev.events, ev.data, 0, 0, true, false};
         target = nullptr; // the entry keeps the reference
         poll_notify();    // a waiter on this epoll should rescan
         break;
@@ -165,6 +184,7 @@ static int64_t sys_epoll_ctl(uint64_t epfd, uint64_t op, uint64_t fd, uint64_t u
         r.ep->e[at].events = ev.events;
         r.ep->e[at].data = ev.data;
         r.ep->e[at].last = 0;
+        r.ep->e[at].fresh = true;
         r.ep->e[at].disarmed = false;
         poll_notify();
         break;
@@ -199,12 +219,7 @@ static int64_t sys_epoll_wait(uint64_t epfd, uint64_t uev, uint64_t max, uint64_
             for (int i = 0; i < r.ep->n; i++) {
                 EpEntry& x = r.ep->e[i];
                 if (x.disarmed) continue;
-                uint32_t now = file_ready(x.file) & (x.events | ALWAYS);
-                uint32_t rep = now;
-                if (x.events & MOS_EPOLLET) {
-                    rep &= ~x.last;
-                    if ((uint64_t)got < max) x.last = now; // remember only what was looked at
-                }
+                uint32_t rep = entry_report(x, (uint64_t)got < max); // remember only what was looked at
                 if (!rep || (uint64_t)got >= max) continue;
                 out[got].events = rep;
                 out[got].data = x.data;

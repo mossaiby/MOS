@@ -60,6 +60,26 @@ owner, mask and other permissions stay in the mode bits (the group bits are the
 mask while named entries exist), so `chmod` changes the mask as on POSIX systems.
 The block is freed with the inode, and `mosfs_check` validates it.
 
+On ext2/3/4 the list is the `system.posix_acl_access` extended attribute in the
+Linux on-disk format (version 1; 4-byte entries for the owner, owning group, mask
+and others, 8-byte ones with an id for named users and groups). It is kept in the
+inode's extra space when it fits and otherwise in an attribute block (with the
+entry and block hashes and, with `metadata_csum`, the block checksum); a block
+shared by several inodes is copied first, and other attributes are kept. A list
+with no named entries is removed, as Linux does, and `chmod` updates the owner,
+mask and other entries.
+
+**Quotas**: the superblock's `quota_block` (0: none) names one block with magic
+`QOT1`, a count and up to 255 entries {uid, block limit, inode limit}, written
+with the journal. Usage is not stored: the kernel counts each limited user's
+inodes and blocks from the inode table at mount and then follows every
+allocation and free through the core's quota hook (`mosfs.quota`), which may
+refuse a data block, an index block before a write or a new inode with
+`EDQUOT`. Blocks needed to finish a change already under way (extent node
+splits) are charged without asking, so a tree is never left half split. Host
+tools set no hook, so they are never limited. `mosfs_check` marks the block in
+use and validates it.
+
 **Consistency**: `mosfs_check` verifies the layout and the journal header,
 recomputes the block and inode bitmaps from all reachable inodes (detecting
 doubly used blocks, out-of-range pointers, wrong block counts, directory
@@ -116,9 +136,15 @@ it asks the device layer, through the optional `readahead(block, count)` hook,
 to fetch the blocks up to 32 file blocks ahead, in disk runs coalesced from the
 extent tree, at most 64 blocks per request; the window is renewed when the
 reader gets within half a window of its end. Scattered reads get no read-ahead.
-The kernel's hook reads missing blocks straight into the cache in device reads
-of up to 32 blocks (128 KiB), skipping blocks already cached (which may be newer
-than the disk) and using at most half the cache.
+The kernel's hook is asynchronous: it queues the missing blocks in requests of
+up to 32 blocks (128 KiB), four per volume, skipping blocks already cached (which
+may be newer than the disk) or already requested and using at most half the
+cache, and the `mosfs-ra` thread reads them while the reader goes on with cached
+blocks. A reader that needs a block of a request the thread has not started
+reads it itself; one the thread is reading, it waits for. Finished requests
+enter the cache under the volume lock, taken by the thread when it is free and
+otherwise by the next caller; blocks written while their request was pending
+are skipped, so an older disk read never replaces them.
 
 ## Host tool
 
@@ -137,13 +163,15 @@ plus all programs and checks it. Opening an image replays its journal, so
 
 - Disk queues: up to 8 requests in flight on virtio-blk and AHCI (NCQ); IDE runs one
   command per channel. DMA goes straight to cache/caller buffers; bounce buffers are only a fallback.
-- `fsync`/`fdatasync` on a MOSFS file commit the journal and write back the whole volume
-  (a checkpoint, like `sync` limited to one mount); on FAT, ext2/3/4 and NTFS they flush the file's
-  volume. `fdatasync` does no less than `fsync`. Pipes and sockets give `EINVAL`, devices succeed.
+- `fsync`/`fdatasync` on a MOSFS file write the cache in stamp order up to the file's last
+  change (its data, the journal commits of its metadata and every block written before them)
+  without a checkpoint; changes made later to other files stay cached. On a directory they
+  write the whole cache. On FAT, ext2/3/4 and NTFS they flush the file's volume. `fdatasync`
+  does no less than `fsync`, and dirty pages of `MAP_SHARED` mappings need `msync` first. Pipes and sockets give `EINVAL`, devices succeed.
   `O_SYNC` does not exist: otherwise durability is the 5 s flush interval.
 - File data is not journaled (ordered mode): an interrupted overwrite of existing
   file contents can leave a mix of old and new data in that file.
 - A file that is unlinked while open loses its blocks immediately.
-- Permissions are Unix mode bits plus ACLs on MOSFS (not on FAT/ext/NTFS; only `cp -p`
-  copies them); inode uid/gid are 16-bit.
+- Permissions are Unix mode bits plus ACLs on MOSFS and ext2/3/4 (not on FAT/NTFS; only
+  `cp -p` copies them; no default ACLs, so new files do not inherit a directory's list); inode uid/gid are 16-bit.
 - No hard-link creation call; `rename` across mounts returns `EXDEV`.

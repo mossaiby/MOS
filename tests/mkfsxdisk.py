@@ -118,6 +118,16 @@ def check(disk, fsxtool):
                 r = subprocess.run(["e2fsck", "-fn", img], capture_output=True, text=True)
                 clean = r.returncode == 0
                 content = subprocess.run(["debugfs", "-R", "cat /mos/renamed.txt", img], capture_output=True).stdout
+                # the ACL the kernel test set, as Linux reads it (user format: version 2, 8-byte entries)
+                acl = os.path.join(tmp, "acl")
+                subprocess.run(["debugfs", "-R", "ea_get -f %s /mos/renamed.txt system.posix_acl_access" % acl, img],
+                               capture_output=True)
+                want = struct.pack("<I", 2) + b"".join(struct.pack("<HHI", t, p, i) for t, p, i in
+                                                       ((1, 6, 0), (2, 4, 1234), (4, 4, 0), (0x10, 4, 0), (0x20, 4, 0)))
+                got = open(acl, "rb").read() if os.path.exists(acl) else b""
+                if got != want:
+                    clean = False
+                    r.stdout += "ACL on /mos/renamed.txt: %s, expected %s\n" % (got.hex(), want.hex())
             else:
                 r = subprocess.run(["ntfsfix", "-n", img], capture_output=True, text=True)
                 clean = r.returncode == 0 and "processed successfully" in r.stdout

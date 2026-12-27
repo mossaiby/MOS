@@ -21,6 +21,7 @@ int* __errno_location(void);
 #define EACCES MOS_EACCES
 #define EFAULT MOS_EFAULT
 #define EBUSY MOS_EBUSY
+#define ETXTBSY MOS_ETXTBSY
 #define EEXIST MOS_EEXIST
 #define EXDEV MOS_EXDEV
 #define ENODEV MOS_ENODEV
@@ -59,13 +60,13 @@ int* __errno_location(void);
 #define EHOSTUNREACH MOS_EHOSTUNREACH
 #define EALREADY MOS_EALREADY
 #define EINPROGRESS MOS_EINPROGRESS
+#define EDQUOT MOS_EDQUOT
 #define EOVERFLOW 75
 #define EILSEQ 84
 #define EDEADLOCK EDEADLK
 /* not produced by the kernel: for programs and libraries that name them (Linux numbers) */
 #define ENXIO 6
 #define ENOTBLK 15
-#define ETXTBSY 26
 #define EMLINK 31
 #define EDEADLK 35
 #define ENOLCK 37

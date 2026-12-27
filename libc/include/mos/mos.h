@@ -49,6 +49,8 @@ int mos_display_cursor(int op, long a, long b, long c);
 /* Access control lists (MOS_ACL_* in mos/syscall.h): entries, or -1 with errno (ENOTSUP off MOSFS). */
 int mos_acl_get(const char* path, mos_acl_entry* out, int max);
 int mos_acl_set(const char* path, const mos_acl_entry* e, int n);
+/* Disk quotas (MOS_QUOTA_*, see mos/syscall.h) */
+int mos_quotactl(int op, const char* path, mos_quota* q, int n);
 int mos_input_attach(int port);
 int mos_proc_watch(int port);
 /* CPU affinity of a thread of this process (tid 0 = caller); bit n = CPU n */
@@ -66,6 +68,14 @@ int mos_poweroff(int code);
 int mos_reboot(void);
 /* Swap space: op is MOS_SWAP_*; see <mos/syscall.h>. */
 long mos_swapctl(int op, const void* arg, void* out);
+/* capabilities (SYS_CAPCTL, MOS_CAP_*) */
+int mos_capctl(int op, int pid, void* arg);
+int mos_cap_get(int pid, mos_caps* out);     /* pid 0: the caller */
+int mos_cap_set(const mos_caps* in);
+int mos_cap_bound_drop(uint64_t mask);
+int mos_cap_keep(int on);
+const char* mos_cap_name(int cap);           /* "chown", ...; NULL for unused numbers */
+int mos_cap_from_name(const char* name);     /* with or without "cap_", any case; -1 if unknown */
 /* Kernel log ring from absolute position from; *next receives the position after the bytes. */
 long mos_klog(unsigned long from, char* buf, unsigned long len, unsigned long* next);
 int mos_set_tls(void* tp);

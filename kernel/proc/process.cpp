@@ -16,12 +16,9 @@ namespace proc {
 
 bool g_aslr = true;
 
-// setuid/setgid images: effective (and saved) ids become the file's owner/group.
-static void apply_setid(Process* p, const mos_stat* st) {
-    if (!st || st->type != MOS_FT_FILE) return;
-    if (st->mode & MOS_S_ISUID) p->cred.euid = p->cred.suid = st->uid;
-    if (st->mode & MOS_S_ISGID) p->cred.egid = p->cred.sgid = st->gid;
-}
+// setuid/setgid images: effective (and saved) ids become the file's owner/group; then the
+// capability sets follow the new ids (proc/cred.cpp).
+static void apply_setid(Process* p, const mos_stat* st) { cred_exec(&p->cred, st); }
 
 // Randomised layout for a new image.
 struct Layout {
@@ -118,32 +115,42 @@ static bool wait_gone(int vpid) { // up to 3 s for the process to release its me
     return false;
 }
 
-bool oom_recover(Process* me) {
+bool oom_recover(Process* me, uint64_t want) {
     if (me && me->killed) return false; // on its way out: needs no memory
     static sched::Mutex lock; // one killer at a time: concurrent faults wait for its result
     sched::MutexGuard g(lock);
+    int waits = 0, stuck = 0; // a dying process that did not go away in time is not waited for again
     for (int round = 0; round < 4; round++) {
-        if (mm::free_page_count() > mm::user_reserve_pages() + 16) return true; // freed meanwhile
+        if (mm::free_page_count() > mm::user_reserve_pages() + want) return true; // freed meanwhile
         // a process killed earlier (perhaps the last victim, which then left this function at
         // once) is still releasing its memory: wait for it rather than choose another victim
         int dying = 0;
         uint64_t df = sched::lock();
         list_for_each(n, g_procs) {
             Process* p = container_of(n, Process, all_link);
-            if (p != me && p->pid > 1 && p->killed && !p->zombie && p->as != mm::kernel_space()) {
+            if (p != me && p->pid > 1 && p->pid != stuck && p->killed && !p->zombie &&
+                p->as != mm::kernel_space()) {
                 dying = p->pid;
                 break;
             }
         }
         sched::unlock(df);
-        if (dying) {
-            wait_gone(dying);
+        if (dying && waits < 16) {
+            waits++;
+            if (wait_gone(dying)) round--; // its memory came back: waiting used up no round
+            else stuck = dying;
             continue;
         }
-        // write pages to swap space first
-        uint64_t target = mm::user_reserve_pages() + 80, fr = mm::free_page_count();
-        if (fr < target && swap_reclaim(target - fr) && mm::free_page_count() > mm::user_reserve_pages() + 16)
-            return true;
+        // drop unmapped page-cache pages, then write pages to swap space
+        uint64_t enough = mm::user_reserve_pages() + want, target = enough + 64, fr = mm::free_page_count();
+        uint64_t got = fr < target ? fs::pcache_shrink(target - fr) : 0;
+        if (got && mm::free_page_count() > enough) return true;
+        fr = mm::free_page_count();
+        uint64_t out = fr < target ? swap_reclaim(target - fr) : 0;
+        if (out && mm::free_page_count() > enough) return true;
+        // Reclaim made progress but other allocations (another CPU, a process filling memory)
+        // took it: try again before killing anything. Kill only after a round that freed nothing.
+        if ((got || out) && round < 3) continue;
         Process* victim = nullptr;
         uint64_t most = 0;
         uint64_t f = sched::lock();
@@ -167,8 +174,12 @@ bool oom_recover(Process* me) {
         kill_locked(victim, 128 + MOS_SIGKILL);
         sched::unlock(f);
         g_oom_kills++;
-        kern::kprintf("[oom] out of memory: killed pid %d (%s), %lu KiB (free %lu KiB, round %d)\n", vpid, name,
-                      most * 4, mm::free_page_count() * 4, round);
+        uint64_t st = 0, su = 0;
+        swap_stats(&st, &su);
+        kern::kprintf("[oom] out of memory: killed pid %d (%s), %lu KiB (free %lu KiB, round %d; pid %d wanted %lu KiB;"
+                      " reclaimed %lu cache + %lu swap pages, swap %lu of %lu used)\n",
+                      vpid, name, most * 4, mm::free_page_count() * 4, round, me ? me->pid : 0, want * 4, got, out,
+                      su, st);
         if (victim == me) return false;
         wait_gone(vpid); // its memory is freed when its last thread has left (it becomes a zombie)
     }
@@ -197,7 +208,13 @@ bool resolve_cow(Process* p, uint64_t addr) {
 bool handle_user_page_fault(uint64_t addr, uint64_t err) {
     Process* p = current();
     if (!p) return false;
-    if (err & arch::PF_PRESENT) return (err & arch::PF_WRITE) && resolve_cow(p, addr); // write to a present page
+    if (err & arch::PF_PRESENT) { // write to a present page (or an access-flag fault on ARM)
+        if ((err & arch::PF_WRITE) && resolve_cow(p, addr)) return true;
+        // The entry may have changed since the fault: another CPU wrote the page to swap space
+        // (after aging cleared its access flag, say). A page no longer present is handled as a
+        // not-present fault below; one still present was refused for good.
+        if (mm::translate(p->as, addr)) return false;
+    }
     // written to swap space: read it back (a write then retried may take the copy-on-write fault)
     if (int r = swap_in(p, addr)) return r > 0;
     if (addr >= USER_MMAP_BASE && addr < USER_THREAD_STACKS) {
@@ -292,7 +309,7 @@ int spawn_image(const char* name, const uint8_t* elf, size_t len, const SpawnArg
     Process* parent = args.ppid ? find(args.ppid) : nullptr;
     strlcpy(p->cwd, parent ? parent->cwd : "/", sizeof p->cwd);
     if (parent) p->cred = parent->cred;      // spawned processes inherit the credentials
-    else p->cred.umask = 022;                // kernel-started processes run as root
+    else cred_init_root(&p->cred);           // kernel-started processes run as root
     apply_setid(p, args.image);
     for (int i = 0; i < 3; i++) {
         fs::File* f = args.stdio[i];
@@ -602,7 +619,7 @@ int exec(const char* path, const char* const* argv, const char* const* envp, arc
     p->image_end = info.image_end;
     p->image_bias = info.bias;
     apply_layout(p, layout);
-    if (!traced_by_unprivileged(p)) apply_setid(p, &st); // a debugger must not gain privileges
+    apply_setid(p, traced_by_unprivileged(p) ? nullptr : &st); // a debugger must not gain privileges
     f = sched::lock();
     for (int s = 1; s < MOS_NSIG; s++) // caught signals revert to the default, ignored stay ignored
         if (p->sigact[s].handler > MOS_SIG_IGN) memset(&p->sigact[s], 0, sizeof(mos_sigaction));

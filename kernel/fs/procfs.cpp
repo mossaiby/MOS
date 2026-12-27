@@ -1,12 +1,13 @@
 // /proc: system and process information as text files, generated when a file is opened
 // (a reader sees one consistent snapshot however it splits its reads).
 //
-//   /proc/meminfo  cpuinfo  uptime  version  mounts  stat
+//   /proc/meminfo  cpuinfo  uptime  version  mounts  stat  swaps
 //   /proc/<pid>/status  maps          /proc/self = the caller's directory
 #include "fs/vfs.h"
 #include "fs/file.h"
 #include "fs/pcache.h"
 #include "proc/process.h"
+#include "syscall/syscall.h"
 #include "mm/mm.h"
 #include "core/log.h"
 #include "core/time.h"
@@ -18,10 +19,10 @@ namespace fs {
 
 namespace {
 
-enum Node { N_ROOT, N_MEMINFO, N_CPUINFO, N_UPTIME, N_VERSION, N_MOUNTS, N_STAT, N_PIDDIR, N_STATUS, N_MAPS, N_BAD };
+enum Node { N_ROOT, N_MEMINFO, N_CPUINFO, N_UPTIME, N_VERSION, N_MOUNTS, N_STAT, N_SWAPS, N_PIDDIR, N_STATUS, N_MAPS, N_BAD };
 
-const char* const k_top[] = {"meminfo", "cpuinfo", "uptime", "version", "mounts", "stat"};
-constexpr int N_TOP = 6;
+const char* const k_top[] = {"meminfo", "cpuinfo", "uptime", "version", "mounts", "stat", "swaps"};
+constexpr int N_TOP = 7;
 const char* const k_pid[] = {"status", "maps"};
 constexpr int N_PIDFILES = 2;
 
@@ -110,6 +111,7 @@ int generate(Node n, int pid, Text** out) {
         pcache_stats pc;
         pcache_info(&pc);
         o.printf("FileShared:   %10lu kB\n", pc.pages * 4); // page cache of MAP_SHARED file mappings
+        o.printf("FileCached:   %10lu kB\n", pc.unmapped * 4); // of it, pages kept after munmap
         uint64_t st, su;
         proc::swap_stats(&st, &su);
         o.printf("SwapTotal:    %10lu kB\n", st * 4);
@@ -117,6 +119,11 @@ int generate(Node n, int pid, Text** out) {
         proc::BackgroundStats bs;
         proc::background_stats(&bs);
         o.printf("WrittenBack:  %10lu kB\n", bs.written * 4); // MAP_SHARED pages kpaged wrote
+        o.printf("Dirty:        %10lu kB\n", bs.dirty * 4);
+        o.printf("DirtyLimit:   %10lu kB\n", bs.dirty_limit * 4);
+        o.printf("DirtyLimitHits: %8lu\n", bs.limit_passes); // passes that wrote everything at once
+        o.printf("OomKills:     %10lu\n", proc::g_oom_kills);
+        o.printf("SyscallRetries: %8lu\n", sys::g_enomem_retries); // ENOMEM calls run again after reclaim
         break;
     }
     case N_CPUINFO: {
@@ -138,6 +145,14 @@ int generate(Node n, int pid, Text** out) {
             o.printf("%s %s %s %s 0 0\n", m->type, m->prefix, m->type, m->readonly ? "ro" : "rw");
         }
         break;
+    case N_SWAPS: {
+        o.printf("%-40s %-10s %10s %10s %8s\n", "Filename", "Type", "Size", "Used", "Priority");
+        mos_swaparea a;
+        for (int i = 0; proc::swap_area(i, &a); i++)
+            o.printf("%-40s %-10s %10lu %10lu %8d\n", a.name, a.type == MOS_SWAP_FILE ? "file" : "partition",
+                     a.total_pages * 4, a.used_pages * 4, a.prio);
+        break;
+    }
     case N_STAT: {
         o.printf("cpus %d\nprocesses %d\nuptime_ms %lu\n", arch::g_cpu_count, proc::count(), kern::uptime_ms());
         break;
@@ -150,6 +165,8 @@ int generate(Node n, int pid, Text** out) {
                  states[s.info.state < 3 ? s.info.state : 0], s.info.pid, s.info.ppid, s.pgid, s.sid);
         o.printf("Uid:\t%u\t%u\t%u\nGid:\t%u\t%u\t%u\n", s.cred.uid, s.cred.euid, s.cred.suid, s.cred.gid,
                  s.cred.egid, s.cred.sgid);
+        o.printf("CapInh:\t%016lx\nCapPrm:\t%016lx\nCapEff:\t%016lx\nCapBnd:\t%016lx\n", s.cred.cap_inh,
+                 s.cred.cap_perm, s.cred.cap_eff, s.cred.cap_bnd);
         o.printf("Groups:\t");
         for (uint32_t i = 0; i < s.cred.ngroups && i < MOS_NGROUPS; i++) o.printf("%u ", s.cred.groups[i]);
         o.printf("\nThreads:\t%u\nVmRSS:\t%lu kB\nCpuTicks:\t%lu\nFDs:\t%d\nCwd:\t%s\n", s.info.threads,

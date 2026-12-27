@@ -3,9 +3,13 @@
 // read() and write() on the file stay coherent with it: a write copies its bytes into the
 // cached pages, a read takes cached pages over what the file system returned (they may hold
 // stores not yet written back). The cache holds one reference to each frame and every mapping
-// one more; a page that no mapping holds any more is dropped by pcache_prune (after munmap,
-// exit and exec), so a page only lives while it is mapped and an inode number cannot be
-// reused under it (an open file keeps its inode).
+// one more. A page no mapping holds any more is clean (munmap and exit write it back first)
+// and stays cached, so mapping the file again finds it, until
+//   - memory runs short (pcache_shrink, from kpaged and the OOM path: a clock sweep drops
+//     pages not used since the hand last passed them),
+//   - more than an eighth of memory is cached unmapped (pcache_prune trims the excess), or
+//   - its file loses a name or its last open goes (pcache_forget), since the inode number
+//     may then be reused for another file.
 #include "fs/pcache.h"
 #include "fs/file.h"
 #include "mm/mm.h"
@@ -20,6 +24,8 @@ struct Page {
     void* dev;
     uint64_t ino, idx;
     uint64_t frame;
+    uint64_t dirty_since; // uptime (ms) a mapping was first seen to have changed it; 0: clean
+    bool used;            // mapped since the clock hand last passed
     Page* next;
 };
 
@@ -31,6 +37,9 @@ Page* g_hash[BUCKETS];
 uint32_t g_key_pages[KEYS]; // cached pages per file hash: reads of other files skip the lock
 uint32_t g_key_gen[KEYS];   // bumped by every write or truncate of a file with this hash
 pcache_stats g_stats;
+int g_hand; // clock hand: the next bucket pcache_shrink looks at
+
+inline bool mapped(Page* p) { return mm::page_owners(p->frame) > 1; }
 
 inline uint32_t key_hash(void* dev, uint64_t ino) {
     uint64_t h = ((uint64_t)(uintptr_t)dev >> 4) * 0x9E3779B97F4A7C15ull ^ ino * 0xC2B2AE3D27D4EB4Full;
@@ -69,6 +78,7 @@ int pcache_get(File* f, uint64_t idx, uint64_t* frame) {
             kern::IrqLockGuard g(g_lock);
             if (Page* p = find_locked(dev, ino, idx)) {
                 if (!mm::page_ref(p->frame)) return -MOS_ENOMEM;
+                p->used = true;
                 g_stats.hits++;
                 *frame = p->frame;
                 return 0;
@@ -94,7 +104,7 @@ int pcache_get(File* f, uint64_t idx, uint64_t* frame) {
             if (g_key_gen[k] != gen || find_locked(dev, ino, idx)) {
                 raced = true;
             } else if (mm::page_ref(fr)) { // the cache's reference and the caller's
-                *np = {dev, ino, idx, fr, nullptr};
+                *np = {dev, ino, idx, fr, 0, true, nullptr};
                 uint32_t h = page_hash(dev, ino, idx);
                 np->next = g_hash[h];
                 g_hash[h] = np;
@@ -147,36 +157,117 @@ void pcache_truncate(void* dev, uint64_t ino, uint64_t size) {
         }
 }
 
+namespace {
+
+// Unlink the pages pick() chooses (unmapped ones only) from bucket b onto *dead; at most max.
+template <class Pick> uint64_t take_locked(int b, Page** dead, uint64_t max, Pick pick) {
+    uint64_t n = 0;
+    for (Page** pp = &g_hash[b]; *pp && n < max;) {
+        Page* p = *pp;
+        if (mapped(p) || !pick(p)) {
+            pp = &p->next;
+            continue;
+        }
+        *pp = p->next;
+        g_key_pages[key_hash(p->dev, p->ino)]--;
+        g_stats.pages--;
+        p->next = *dead;
+        *dead = p;
+        n++;
+    }
+    return n;
+}
+
+uint64_t free_list(Page* dead) {
+    uint64_t n = 0;
+    while (dead) {
+        Page* nx = dead->next;
+        mm::free_page(dead->frame);
+        mm::kfree(dead);
+        dead = nx;
+        n++;
+    }
+    return n;
+}
+
+// Clock sweep: a page used since the hand passed gets another round, others go.
+uint64_t shrink_locked(uint64_t want, Page** dead) {
+    uint64_t got = 0;
+    for (int steps = 0; steps < 2 * BUCKETS && got < want; steps++) {
+        int b = g_hand;
+        g_hand = (g_hand + 1) % BUCKETS;
+        got += take_locked(b, dead, want - got, [](Page* p) {
+            if (p->used) {
+                p->used = false;
+                return false;
+            }
+            return true;
+        });
+    }
+    return got;
+}
+
+uint64_t unmapped_locked() {
+    uint64_t n = 0;
+    for (int b = 0; b < BUCKETS; b++)
+        for (Page* p = g_hash[b]; p; p = p->next)
+            if (!mapped(p)) n++;
+    return n;
+}
+
+} // namespace
+
 void pcache_prune() {
     Page* dead = nullptr;
     {
         kern::IrqLockGuard g(g_lock);
         if (!g_stats.pages) return;
+        uint64_t cap = mm::total_pages() / 8, un = unmapped_locked();
+        if (un > cap) shrink_locked(un - cap, &dead);
+    }
+    __atomic_fetch_add(&g_stats.dropped, free_list(dead), __ATOMIC_RELAXED);
+}
+
+uint64_t pcache_shrink(uint64_t want) {
+    Page* dead = nullptr;
+    {
+        kern::IrqLockGuard g(g_lock);
+        if (!g_stats.pages) return 0;
+        shrink_locked(want, &dead);
+    }
+    uint64_t n = free_list(dead);
+    __atomic_fetch_add(&g_stats.dropped, n, __ATOMIC_RELAXED);
+    return n;
+}
+
+void pcache_forget(void* dev, uint64_t ino) {
+    Page* dead = nullptr;
+    {
+        kern::IrqLockGuard g(g_lock);
+        if (!g_key_pages[key_hash(dev, ino)]) return;
         for (int b = 0; b < BUCKETS; b++)
-            for (Page** pp = &g_hash[b]; *pp;) {
-                Page* p = *pp;
-                if (mm::page_owners(p->frame) > 1) { // still mapped somewhere
-                    pp = &p->next;
-                    continue;
-                }
-                *pp = p->next;
-                g_key_pages[key_hash(p->dev, p->ino)]--;
-                g_stats.pages--;
-                p->next = dead;
-                dead = p;
-            }
+            take_locked(b, &dead, ~0ull, [&](Page* p) { return p->dev == dev && p->ino == ino; });
     }
-    while (dead) {
-        Page* n = dead->next;
-        mm::free_page(dead->frame);
-        mm::kfree(dead);
-        dead = n;
-    }
+    __atomic_fetch_add(&g_stats.dropped, free_list(dead), __ATOMIC_RELAXED);
+}
+
+uint64_t pcache_dirty_since(void* dev, uint64_t ino, uint64_t idx, uint64_t now) {
+    kern::IrqLockGuard g(g_lock);
+    Page* p = find_locked(dev, ino, idx);
+    if (!p) return now;
+    if (!p->dirty_since) p->dirty_since = now ? now : 1;
+    return p->dirty_since;
+}
+
+void pcache_cleaned(void* dev, uint64_t ino, uint64_t idx) {
+    kern::IrqLockGuard g(g_lock);
+    if (Page* p = find_locked(dev, ino, idx)) p->dirty_since = 0;
 }
 
 void pcache_info(pcache_stats* out) {
     kern::IrqLockGuard g(g_lock);
     *out = g_stats;
+    out->unmapped = unmapped_locked();
 }
 
 } // namespace fs

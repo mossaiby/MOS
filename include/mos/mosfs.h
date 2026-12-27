@@ -115,7 +115,8 @@ typedef struct __attribute__((packed)) {
     uint32_t features;       /* MOSFS_FEATURE_* */
     uint32_t journal_start;  /* first journal block (the header) */
     uint32_t journal_blocks; /* journal size, 0 without MOSFS_FEATURE_JOURNAL */
-    uint8_t reserved[4096 - 132];
+    uint32_t quota_block;    /* block of the per-user limits (mosfs_quota), 0: none */
+    uint8_t reserved[4096 - 136];
 } mosfs_super;
 
 typedef struct { /* naturally aligned, no packing needed */
@@ -170,6 +171,23 @@ typedef struct {
     mosfs_acl_entry e[MOSFS_ACL_MAX];
 } mosfs_acl;
 
+/* Quota block: per-user limits on blocks and inodes (0: no limit). Usage is not stored: it
+ * is counted from the inode table at mount. */
+#define MOSFS_QUOTA_MAGIC 0x31544F51u /* "QOT1" */
+#define MOSFS_QUOTA_MAX 255
+typedef struct {
+    uint32_t uid;
+    uint32_t block_limit;
+    uint32_t inode_limit;
+    uint32_t reserved;
+} mosfs_quota_entry;
+typedef struct {
+    uint32_t magic;
+    uint32_t count;
+    mosfs_quota_entry e[MOSFS_QUOTA_MAX];
+    uint8_t pad[8];
+} mosfs_quota;
+
 typedef struct __attribute__((packed)) {
     uint32_t inode;
     uint8_t type;           /* 1 file, 2 dir (MOS_FT_*) */
@@ -180,6 +198,7 @@ typedef struct __attribute__((packed)) {
 #ifdef __cplusplus
 static_assert(sizeof(mosfs_super) == 4096, "superblock size");
 static_assert(sizeof(mosfs_inode) == MOSFS_INODE_SIZE, "inode size");
+static_assert(sizeof(mosfs_quota) == 4096, "quota block size");
 static_assert(sizeof(mosfs_dirent) == MOSFS_DIRENT_SIZE, "dirent size");
 static_assert(sizeof(mosfs_jheader) == 4096 && sizeof(mosfs_jdesc) <= 4096 && sizeof(mosfs_jcommit) == 4096,
               "journal block sizes");

@@ -71,7 +71,18 @@ struct NetIf {
     void (*poll)(NetIf* nif);   // optional: drain completed RX work (interrupt fallback)
     void* priv;
     uint64_t rx_packets, tx_packets, rx_bytes, tx_bytes, rx_dropped;
+    uint32_t mtu = MTU;       // link MTU: the largest IP packet
+    uint32_t max_mtu = MTU;   // the most set_link_mtu accepts
+    uint32_t features = 0;    // NETIF_*
+    // Optional (NETIF_TX_CSUM): send a frame whose TCP/UDP checksum the hardware fills in;
+    // css is the frame offset of the TCP/UDP header, cso that of its checksum field, which
+    // holds the folded pseudo-header sum.
+    int (*transmit_csum)(NetIf* nif, const void* frame, size_t len, unsigned css, unsigned cso) = nullptr;
+    int (*set_mtu)(NetIf* nif, unsigned mtu) = nullptr;   // optional: the driver's part of an MTU change
 };
+constexpr uint32_t NETIF_TX_CSUM = 1;   // transmit_csum works
+constexpr uint32_t NETIF_RX_CSUM = 2;   // receive() may vouch for TCP/UDP checksums
+constexpr size_t JUMBO_FRAME_MAX = 9216;   // the longest frame receive() takes (a 9000-byte MTU fits)
 
 extern sched::Mutex g_lock;
 
@@ -79,7 +90,24 @@ extern sched::Mutex g_lock;
 void init();                                   // start the stack (after NIC drivers registered)
 void register_netif(NetIf* nif);
 NetIf* default_if();
-void receive(NetIf* nif, const void* frame, size_t len); // from drivers, any context
+// From drivers, any context. csum_ok: the hardware checked the TCP or UDP checksum and found
+// it right. Frames longer than 1536 bytes are taken once an MTU above 1500 was set.
+void receive(NetIf* nif, const void* frame, size_t len, bool csum_ok = false);
+// Change an interface's MTU (g_lock held): 1280 up to nif->max_mtu.
+int set_link_mtu(NetIf* nif, uint32_t mtu);
+// Checksum offload (g_lock held). A TCP or UDP sender asks tx_csum_offload whether its packet
+// to dst can leave with the checksum unfinished (the egress interface has NETIF_TX_CSUM and
+// the packet goes unfragmented); if so it stores the folded pseudo-header sum in the field
+// and sets g_tx_csum_proto around ip_send_any. eth_send then hands the frame to
+// transmit_csum, and every path that cannot (a queued or fragmented packet) finishes the
+// checksum in software. g_rx_csum_ok is set while a frame the hardware vouched for is
+// handled (cleared for reassembled packets); TCP and UDP then skip their check.
+bool tx_csum_offload(const Addr& dst, size_t len);
+extern uint8_t g_tx_csum_proto;
+extern bool g_rx_csum_ok;
+extern uint64_t g_tx_csum_offloaded;
+void tx_csum_finish_packet(uint8_t* ip, size_t len);         // an IP packet, if it needs it
+uint8_t* tx_csum_finished_copy(const void* l4, size_t len);  // kmalloc'd, finished (for fragmenting)
 uint16_t checksum(const void* data, size_t len, uint32_t initial = 0);
 uint32_t checksum_partial(const void* data, size_t len, uint32_t sum);
 uint16_t checksum_finish(uint32_t sum);
@@ -94,6 +122,11 @@ bool source_address(const Addr& dst, Addr* src);
 size_t ip_payload_max(const Addr& dst);
 // Payload room in one unfragmented packet to dst (the path MTU less the IP header).
 size_t ip_mtu_payload(const Addr& dst);
+// The same for the link MTU alone, whatever the path MTU cache holds.
+size_t ip_link_payload(const Addr& dst);
+// Set around a send that must not be fragmented (a TCP path MTU probe): the packet goes whole
+// up to the link MTU even above a cached path MTU, and a larger one fails with EMSGSIZE.
+extern bool g_ip_dontfrag;
 // Fragment reassembly (frag.cpp, g_lock held). Adds one fragment's data at byte `off` of
 // the packet keyed by src, dst, id and proto; returns the whole payload (kmalloc'd; the
 // caller frees it) with its length in *out_len once every fragment is in, else null.
@@ -119,7 +152,22 @@ int ip6_send(const uint8_t* dst, uint8_t next, const void* payload, size_t len, 
 const uint8_t* ip6_source(const uint8_t* dst);  // source for dst, or null
 bool ip6_is_local(const uint8_t* a);           // ::1 or an address of this machine
 size_t ip6_mtu_payload(const uint8_t* dst);    // path MTU less the IPv6 header
+size_t ip6_link_payload(const uint8_t* dst);   // link MTU less the IPv6 header
 void icmp6_too_big(const uint8_t* msg, size_t len);   // an ICMPv6 Packet Too Big message
+// The extension headers of a received packet (RFC 8200 4): `pkt` starts with the IPv6 header
+// and holds `len` bytes; `mcast`: its destination is a multicast address. IP6_DELIVER and
+// IP6_FRAGMENT give the upper-layer protocol or Fragment header in next, at offset off;
+// IP6_PARAM asks for an ICMPv6 Parameter Problem with code and pointer.
+enum { IP6_DELIVER, IP6_FRAGMENT, IP6_DROP, IP6_PARAM };
+struct Ip6Walk {
+    uint8_t next;
+    size_t off;
+    uint8_t code;
+    uint32_t ptr;
+};
+int ip6_walk(const uint8_t* pkt, size_t len, bool mcast, Ip6Walk* w);
+extern uint32_t g_icmp6_param_sent;            // Parameter Problem messages sent
+void ipv6_set_link_mtu(uint32_t mtu);         // the interface's MTU changed
 void ipv6_timer(uint64_t now_ms);              // also starts IPv6 once the link is up
 int ping6(const uint8_t dst[16], uint16_t seq, uint32_t timeout_ms, uint32_t* rtt_ms);
 void ipv6_info(mos_netinfo6* out);
@@ -141,9 +189,11 @@ void tcp_timer(uint64_t now_ms);
 // matches a connection and a sequence number in flight; else the connection's MSS shrinks.
 bool tcp_path_mtu(const Addr& dst, const uint8_t* hdr, uint32_t room);
 // Path MTU cache (RFC 1191 / RFC 8201): the MTU learned for dst, 0 if none (entries age out
-// after 10 minutes); pmtu_set records one.
+// after 10 minutes); pmtu_set records one (only ever lowering it); pmtu_raise records that
+// a packet of `mtu` bytes got through (a TCP probe was acknowledged).
 uint32_t pmtu_get(const Addr& dst);
 void pmtu_set(const Addr& dst, uint32_t mtu);
+void pmtu_raise(const Addr& dst, uint32_t mtu);
 // Handle an ICMP destination-unreachable "fragmentation needed" message (type 3 code 4).
 void icmp_frag_needed(const uint8_t* icmp, size_t len);
 // Unix domain sockets: collect in-flight descriptor cycles when asked (net thread, no locks)

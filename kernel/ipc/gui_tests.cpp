@@ -117,6 +117,29 @@ KTEST("late", gui_user_compositor) {
         proc::wait(pid, &status, 0);
         KEXPECT(wait_pixel(310, 330, bg, true, 3000));
     }
+    // background blur: stripes stay sharp beside the MOS_WIN_BLUR window and turn grey under it
+    {
+        pid = spawn("/bin/gtest", "gtest", "blur");
+        KEXPECT(pid > 0);
+        KEXPECT(wait_pixel(426, 400, 0xFFFFFF, true, 5000));   // a white stripe left of the glass
+        auto grey = [](uint32_t p) {
+            uint32_t r = (p >> 16) & 0xFF, g = (p >> 8) & 0xFF, b = p & 0xFF;
+            return r == g && g == b && r > 0x40 && r < 0xC0;
+        };
+        bool blurred = false;
+        for (int t = 0; t < 3000 && !blurred; t += 10) {
+            blurred = grey(ipc::screen_pixel(468, 410)) && grey(ipc::screen_pixel(471, 410));
+            if (!blurred) sched::sleep_ms(10);
+        }
+        kern::kprintf("  under the glass %06x %06x, beside it %06x %06x\n", ipc::screen_pixel(468, 410),
+                      ipc::screen_pixel(471, 410), ipc::screen_pixel(422, 400), ipc::screen_pixel(426, 400));
+        KEXPECT(blurred);
+        KEXPECT(ipc::screen_pixel(422, 400) == 0 && ipc::screen_pixel(426, 400) == 0xFFFFFF);
+        KEXPECT(ipc::screen_pixel(530, 430) == ((530 - 420) / 4 & 1 ? 0xFFFFFFu : 0u));   // far side, sharp
+        proc::kill(pid);
+        proc::wait(pid, &status, 0);
+        KEXPECT(wait_pixel(426, 400, 0x1E2A3A, true, 3000));
+    }
     // compositor exit returns the display (and keyboard) to the kernel console, which shows
     // what was logged while the window system had the screen (the reason it went away)
     kern::kprintf("  gui test marker before the compositor exits\n");

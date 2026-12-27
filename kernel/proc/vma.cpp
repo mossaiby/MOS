@@ -9,6 +9,7 @@
 #include "fs/file.h"
 #include "fs/pcache.h"
 #include "arch/arch.h"
+#include "sched/sched.h"
 #include "mm/mm.h"
 #include "mos_common.h"
 
@@ -20,8 +21,12 @@ struct Vma {
     fs::File* file;      // null: anonymous (zero-filled)
     uint64_t off;        // file offset of va
     bool shared, maywrite;
+    uint8_t advice;      // MOS_MADV_NORMAL, RANDOM or SEQUENTIAL
     Vma* next;           // address order
 };
+
+// MADV_SEQUENTIAL: a fault on a file page also fills this many pages after it.
+static constexpr int SEQ_AHEAD = 31;
 
 static Vma* vma_find_locked(Process* p, uint64_t va) {
     for (Vma* v = p->vmas; v && v->va <= va; v = v->next)
@@ -44,7 +49,7 @@ static void merge_locked(Process* p, uint64_t s, uint64_t e, Vma** freed) {
     for (Vma* v = p->vmas; v && v->va <= e; ) {
         Vma* n = v->next;
         if (n && v->va + v->len >= s && v->va + v->len == n->va && v->flags == n->flags &&
-            v->file == n->file && v->shared == n->shared && v->maywrite == n->maywrite &&
+            v->file == n->file && v->shared == n->shared && v->maywrite == n->maywrite && v->advice == n->advice &&
             (!v->file || v->off + v->len == n->off)) {
             v->len += n->len;
             v->next = n->next;
@@ -180,9 +185,37 @@ int vma_copy(Process* c, Process* p) {
     }
 }
 
+// Fill one page. ahead: a page after a MADV_SEQUENTIAL fault, filled only from spare memory
+// (no OOM killer) and without reading further ahead itself.
+static int fault_page(Process* p, uint64_t pg, bool write, bool ahead);
+
+static void fault_ahead(Process* p, uint64_t pg, uint64_t end) {
+    for (int i = 1; i <= SEQ_AHEAD; i++) {
+        uint64_t a = pg + (uint64_t)i * mm::PAGE_SIZE;
+        if (a >= end || mm::free_page_count() < mm::user_reserve_pages() + 1024) break;
+        if (mm::user_entry(p->as, a)) continue; // present, or in swap space
+        if (fault_page(p, a, false, true) <= 0) break;
+    }
+}
+
 int vma_fault(Process* p, uint64_t addr, bool write) {
-    uint64_t pg = mm::align_down(addr, mm::PAGE_SIZE);
-    if (int s = swap_in(p, pg)) return s; // written to swap space: read it back
+    return fault_page(p, mm::align_down(addr, mm::PAGE_SIZE), write, false);
+}
+
+// Reads for a MADV_RANDOM region ask the file system for no read-ahead.
+struct NoReadahead {
+    sched::Thread* t;
+    bool old;
+    explicit NoReadahead(bool on) : t(sched::current()), old(t ? t->no_readahead : false) {
+        if (t && on) t->no_readahead = true;
+    }
+    ~NoReadahead() {
+        if (t) t->no_readahead = old;
+    }
+};
+
+static int fault_page(Process* p, uint64_t pg, bool write, bool ahead) {
+    if (int s = ahead ? 0 : swap_in(p, pg)) return s; // written to swap space: read it back
     for (;;) {
         Vma v;
         uint64_t gen;
@@ -203,11 +236,16 @@ int vma_fault(Process* p, uint64_t addr, bool write) {
         uint64_t frame = 0;
         uint64_t extra = 0;
         if (v.shared) extra = mm::PTE_PCACHE; // one frame for every process that shares the mapping
+        bool seq = v.file && v.advice == MOS_MADV_SEQUENTIAL && !ahead;
         if (v.file && v.shared && v.file->cache_dev) {
-            int r = fs::pcache_get(v.file, (v.off + (pg - v.va)) / mm::PAGE_SIZE, &frame);
+            int r;
+            {
+                NoReadahead nr(v.advice == MOS_MADV_RANDOM);
+                r = fs::pcache_get(v.file, (v.off + (pg - v.va)) / mm::PAGE_SIZE, &frame);
+            }
             fs::file_unref(v.file);
             if (r == -MOS_ENOMEM) {
-                if (!oom_recover(p)) return -1;
+                if (ahead || !oom_recover(p)) return -1;
                 continue;
             }
             if (r < 0) return -1;
@@ -219,12 +257,16 @@ int vma_fault(Process* p, uint64_t addr, bool write) {
         if (!frame) frame = mm::alloc_user_page(); // zeroed
         if (!frame) {
             fs::file_unref(v.file);
-            if (!oom_recover(p)) return -1;
+            if (ahead || !oom_recover(p)) return -1;
             continue;
         }
         if (v.file) {
             uint8_t* k = mm::phys_to_virt<uint8_t>(frame);
-            int64_t r = fs::file_pread(v.file, k, mm::PAGE_SIZE, v.off + (pg - v.va)); // past the end: zeros
+            int64_t r;
+            {
+                NoReadahead nr(v.advice == MOS_MADV_RANDOM);
+                r = fs::file_pread(v.file, k, mm::PAGE_SIZE, v.off + (pg - v.va)); // past the end: zeros
+            }
             fs::file_unref(v.file);
             if (r < 0) {
                 mm::free_page(frame);
@@ -239,11 +281,14 @@ int vma_fault(Process* p, uint64_t addr, bool write) {
             kern::IrqLockGuard g(p->vma_lock);
             if (gen == p->vma_gen) m = mm::map_user_page_new(p->as, pg, frame, fl);
         }
-        if (m == 1) return 1;
+        if (m == 1) {
+            if (seq) fault_ahead(p, pg, v.va + v.len);
+            return 1;
+        }
         mm::free_page(frame);
         if (extra) fs::pcache_prune();             // the page may have no mapping left
         if (m == 0) return 1;                      // another thread filled it first
-        if (m == -1 && !oom_recover(p)) return -1; // no memory for a page table
+        if (m == -1 && (ahead || !oom_recover(p))) return -1; // no memory for a page table
     }
 }
 
@@ -264,7 +309,9 @@ bool vma_covers(Process* p, uint64_t va, uint64_t len) {
     return at >= e;
 }
 
-int vma_protect(Process* p, uint64_t va, uint64_t len, uint64_t flags) {
+// Set the protection (advice < 0) or the advice of [va, va + len), splitting regions at the
+// ends and joining neighbours that become alike.
+static int vma_change(Process* p, uint64_t va, uint64_t len, uint64_t flags, int advice) {
     flags &= mm::PTE_USER | mm::PTE_WRITE | mm::PTE_NX;
     uint64_t s = va, e = va + len;
     Vma* spare[2] = {(Vma*)mm::kcalloc(1, sizeof(Vma)), (Vma*)mm::kcalloc(1, sizeof(Vma))};
@@ -276,7 +323,7 @@ int vma_protect(Process* p, uint64_t va, uint64_t len, uint64_t flags) {
         for (Vma* v = p->vmas; v && at < e; v = v->next) {
             if (v->va + v->len <= at) continue;
             if (v->va > at) break;
-            if ((flags & mm::PTE_WRITE) && !v->maywrite) err = -MOS_EACCES;
+            if (advice < 0 && (flags & mm::PTE_WRITE) && !v->maywrite) err = -MOS_EACCES;
             at = v->va + v->len;
         }
         if (!err && at < e) err = -MOS_ENOMEM; // not all mapped
@@ -289,7 +336,8 @@ int vma_protect(Process* p, uint64_t va, uint64_t len, uint64_t flags) {
                 continue;
             }
             if (v->va + v->len > e) split_locked(v, e, spare[used++]);
-            v->flags = flags;
+            if (advice < 0) v->flags = flags;
+            else v->advice = (uint8_t)advice;
         }
         if (!err) {
             for (int i = 0; i < used; i++) spare[i] = nullptr;
@@ -302,6 +350,9 @@ int vma_protect(Process* p, uint64_t va, uint64_t len, uint64_t flags) {
     mm::kfree(spare[1]);
     return err;
 }
+
+int vma_protect(Process* p, uint64_t va, uint64_t len, uint64_t flags) { return vma_change(p, va, len, flags, -1); }
+int vma_advise(Process* p, uint64_t va, uint64_t len, int advice) { return vma_change(p, va, len, 0, advice); }
 
 bool vma_swappable_locked(Process* p, uint64_t va) {
     Vma* v = vma_find_locked(p, va);

@@ -24,6 +24,7 @@ struct FsOps {
     int (*access)(Mount* m, const char* rel, int want, bool real);         // MOS_R_OK|W_OK|X_OK
     int (*acl_get)(Mount* m, const char* rel, mos_acl_entry* out, int max); // entries or -errno
     int (*acl_set)(Mount* m, const char* rel, const mos_acl_entry* e, int n);
+    int (*quota)(Mount* m, int op, mos_quota* q, int n); // MOS_QUOTA_*; NULL: no quotas
 };
 
 // Kernel-internal open flag: check execute instead of read permission (program loading).
@@ -56,6 +57,7 @@ int chown(const char* path, uint32_t uid, uint32_t gid);
 int access(const char* path, int want, bool real); // permission check for the caller
 int acl_get(const char* path, mos_acl_entry* out, int max); // -EOPNOTSUPP without ACL support
 int acl_set(const char* path, const mos_acl_entry* e, int n);
+int quotactl(const char* path, int op, mos_quota* q, int n); // -EOPNOTSUPP without quotas
 void sync_all();
 // Read an executable for loading: requires execute permission; returns its stat.
 int read_exec_file(const char* path, uint8_t** data, size_t* len, mos_stat* st);
@@ -73,6 +75,9 @@ struct mosfs_cache_stats {
     uint64_t hits, misses, flushes, block_writes, device_writes;
     uint64_t commits, checkpoints, replayed;
     uint64_t readaheads, readahead_blocks; // read-ahead device reads and the blocks they fetched
+    uint64_t ra_waits, ra_taken, ra_background; // read-ahead requests a reader waited for, read
+                                                // itself, or found done without waiting
+    uint64_t fsyncs, fsync_kept;           // fsync calls; dirty blocks of other changes they left
 };
 int mosfs_cache_info(int volume, mosfs_cache_stats* out); // volume 0 = root
 int pipe_create(File** read_end, File** write_end);

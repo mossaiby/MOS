@@ -115,6 +115,61 @@ if [ "$WHICH" = ext ] || [ "$WHICH" = all ]; then
     done
 fi
 
+if [ "$WHICH" = ext ] || [ "$WHICH" = all ]; then
+# POSIX access ACLs in extended attributes (in the inode, or in the attribute block)
+# expected Linux user-format value for entries TAG:ID:PERM (ids of unnamed entries are 0)
+ufmt() { python3 -c "
+import struct,sys
+o=struct.pack('<I',2)
+for a in sys.argv[1:]:
+    t,i,p=map(int,a.split(':')); o+=struct.pack('<HHI',t,p,i if t in (2,8) else 0)
+sys.stdout.buffer.write(o)" "$@"; }
+named() { for i in $(seq 1 $1); do printf '2:%d:6 ' $((1000+i)); done; }
+for v in acl-ext4 acl-ext4-nocsum acl-ext2-128; do
+    img=$D/$v.img; rm -f $img; truncate -s 32M $img
+    case $v in acl-ext4) mkfs.ext4 -q $img;; acl-ext4-nocsum) mkfs.ext4 -q -O ^metadata_csum $img;;
+               acl-ext2-128) mkfs.ext2 -q -I 128 -b 1024 $img > /dev/null 2>&1;; esac
+    chk() { e2fsck -fn $img > $D/fsck 2>&1 || { bad $v-$1 "$(tail -6 $D/fsck)"; return 1; }; }
+    $T $img write /f hello && $T $img mkdir /d || { bad $v-setup x; continue; }
+    free0=$(debugfs -R stats $img 2>/dev/null | awk '/^Free blocks:/{print $3}')
+    # 1. small ACL, written by MOS, read by e2fsprogs
+    E="1:0:6 2:1000:4 4:0:4 8:100:2 16:0:6 32:0:4"
+    $T $img setfacl /f 0664 $E && debugfs -R "ea_get -f $D/got /f system.posix_acl_access" $img >/dev/null 2>&1 &&
+        ufmt $E > $D/want && cmp -s $D/got $D/want && chk small && ok $v-small || bad $v-small "$(xxd $D/got | head -3)"
+    [ "$($T $img getfacl /f | tr '\n' ' ')" = "$E " ] && ok $v-readback || bad $v-readback "$($T $img getfacl /f)"
+    $T $img stat /f | grep -q "mode=100664" && ok $v-mode || bad $v-mode "$($T $img stat /f)"
+    # 2. chmod: owner, mask and other follow the mode
+    $T $img chmod /f 0750 && E2="1:0:7 2:1000:4 4:0:4 8:100:2 16:0:5 32:0:0" &&
+        debugfs -R "ea_get -f $D/got /f system.posix_acl_access" $img >/dev/null 2>&1 && ufmt $E2 > $D/want &&
+        cmp -s $D/got $D/want && chk chmod && ok $v-chmod || bad $v-chmod "$($T $img getfacl /f | tr '\n' ' ')"
+    # 3. an ACL set by e2fsprogs, read by MOS; another attribute kept when MOS changes the ACL
+    E3="1:0:7 2:5:5 2:7:1 4:0:5 8:9:3 16:0:7 32:0:5"
+    ufmt $E3 > $D/val && debugfs -w -R "ea_set -f $D/val /d system.posix_acl_access" $img >/dev/null 2>&1 &&
+        printf 'kept-value' > $D/uv && debugfs -w -R "ea_set -f $D/uv /d user.mos" $img >/dev/null 2>&1 &&
+        [ "$($T $img getfacl /d | tr '\n' ' ')" = "$E3 " ] && ok $v-from-linux || bad $v-from-linux "$($T $img getfacl /d)"
+    E4="1:0:7 2:5:7 4:0:5 16:0:7 32:0:5"
+    $T $img setfacl /d 0775 $E4 && debugfs -R "ea_get -f $D/got /d user.mos" $img >/dev/null 2>&1 &&
+        [ "$(cat $D/got)" = kept-value ] && debugfs -R "ea_get -f $D/got /d system.posix_acl_access" $img >/dev/null 2>&1 &&
+        ufmt $E4 > $D/want && cmp -s $D/got $D/want && chk keep && ok $v-keep-other || bad $v-keep-other "$(cat $D/got | xxd | head -2)"
+    # 4. a big ACL (31 named entries) goes to the attribute block
+    E5="1:0:6 $(named 31)4:0:4 16:0:6 32:0:4"
+    $T $img setfacl /f 0664 $E5 && debugfs -R "ea_get -f $D/got /f system.posix_acl_access" $img >/dev/null 2>&1 &&
+        ufmt $E5 > $D/want && cmp -s $D/got $D/want && chk big &&
+        debugfs -R "stat /f" $img 2>/dev/null | grep -q "File ACL: [1-9]" && ok $v-block ||
+        bad $v-block "$(debugfs -R 'stat /f' $img 2>/dev/null | grep -i 'acl\|count')"
+    [ "$($T $img getfacl /f | wc -l)" = 35 ] && ok $v-block-readback || bad $v-block-readback "$($T $img getfacl /f | wc -l)"
+    # 5. back to small (block freed), then removed altogether
+    $T $img setfacl /f 0640 1:0:6 2:1000:4 4:0:4 16:0:4 32:0:0 && chk shrink &&
+        { [ $v = acl-ext2-128 ] || debugfs -R "stat /f" $img 2>/dev/null | grep -q "File ACL: 0"; } && ok $v-shrink || bad $v-shrink "$(debugfs -R 'stat /f' $img 2>/dev/null | grep ACL)"
+    $T $img setfacl /f 0640 && [ -z "$($T $img getfacl /f)" ] && chk remove &&
+        ! debugfs -R "ea_list /f" $img 2>/dev/null | grep -q posix_acl && ok $v-remove || bad $v-remove "$($T $img getfacl /f)"
+    # 6. a file with a block ACL removed: block freed
+    $T $img write /g x && $T $img setfacl /g 0600 $E5 && $T $img rm /g && $T $img setfacl /d 0755 && chk rm &&
+        $T $img rm /f && free1=$(debugfs -R stats $img 2>/dev/null | awk '/^Free blocks:/{print $3}') &&
+        [ "$free1" -ge "$free0" ] && ok $v-rm || bad $v-rm "free $free0 -> $free1"
+done
+fi
+
 if [ "$WHICH" = ntfs ] || [ "$WHICH" = all ]; then
     PATH=$PATH:/usr/sbin
     for c in 4096 512 65536; do

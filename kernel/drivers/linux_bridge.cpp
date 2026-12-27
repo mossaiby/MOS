@@ -18,6 +18,8 @@ struct LinuxNetif {
     net::NetIf nif;
     mos_linux_xmit_fn xmit;
     mos_linux_poll_fn poll;
+    mos_linux_xmit_csum_fn xmit_csum;
+    mos_linux_mtu_fn set_mtu;
     void* ctx;
 };
 constexpr int MAX_NETIFS = 4;
@@ -27,6 +29,14 @@ int g_nnetifs;
 int nif_transmit(net::NetIf* nif, const void* frame, size_t len) {
     auto* l = reinterpret_cast<LinuxNetif*>(nif);
     return l->xmit(l->ctx, frame, len);
+}
+int nif_transmit_csum(net::NetIf* nif, const void* frame, size_t len, unsigned css, unsigned cso) {
+    auto* l = reinterpret_cast<LinuxNetif*>(nif);
+    return l->xmit_csum(l->ctx, frame, len, css, cso);
+}
+int nif_set_mtu(net::NetIf* nif, unsigned mtu) {
+    auto* l = reinterpret_cast<LinuxNetif*>(nif);
+    return l->set_mtu(l->ctx, mtu);
 }
 void nif_poll(net::NetIf* nif) {
     auto* l = reinterpret_cast<LinuxNetif*>(nif);
@@ -97,6 +107,19 @@ void* mos_linux_netif_register(const char* name, const uint8_t mac[6], mos_linux
 }
 void mos_linux_netif_receive(void* nif, const void* frame, size_t len) {
     net::receive(static_cast<net::NetIf*>(nif), frame, len);
+}
+void mos_linux_netif_receive_csum(void* nif, const void* frame, size_t len, int csum_ok) {
+    net::receive(static_cast<net::NetIf*>(nif), frame, len, csum_ok != 0);
+}
+void mos_linux_netif_set_offload(void* nif, mos_linux_xmit_csum_fn xmit_csum, mos_linux_mtu_fn set_mtu,
+                                 unsigned max_mtu, unsigned features) {
+    auto* l = reinterpret_cast<LinuxNetif*>(nif);
+    static_assert(MOS_LINUX_NETIF_TX_CSUM == net::NETIF_TX_CSUM && MOS_LINUX_NETIF_RX_CSUM == net::NETIF_RX_CSUM);
+    l->xmit_csum = xmit_csum;
+    l->set_mtu = set_mtu;
+    if (xmit_csum) l->nif.transmit_csum = nif_transmit_csum;
+    if (set_mtu) l->nif.set_mtu = nif_set_mtu, l->nif.max_mtu = max_mtu;
+    l->nif.features = features & (xmit_csum ? ~0u : ~(unsigned)MOS_LINUX_NETIF_TX_CSUM);
 }
 void mos_linux_netif_set_link(void* nif, int up) { static_cast<net::NetIf*>(nif)->up = up; }
 void mos_linux_netif_rx_dropped(void* nif) { static_cast<net::NetIf*>(nif)->rx_dropped++; }

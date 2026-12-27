@@ -1,5 +1,6 @@
 // Network integration tests (QEMU user networking: DHCP server and gateway at 10.0.2.2).
 #include "core/ktest.h"
+#include "core/time.h"
 #include "net/net.h"
 #include "sched/sched.h"
 
@@ -49,6 +50,62 @@ KTEST("late", net_fragment_reassembly) {
     KEXPECT(whole && n == 16 && memcmp(whole, data, 16) == 0);
     mm::kfree(whole);
     net::reasm_timer(~0ull >> 1);   // drop the leftovers
+    return true;
+}
+
+// ---------------------------------------------------------------- IPv6 extension headers
+// A packet from ::1 to ::1: next header, extension headers, then 8 bytes of upper layer.
+static size_t pkt6(uint8_t* p, uint8_t next, const uint8_t* ext, size_t elen) {
+    memset(p, 0, 40 + elen + 8);
+    size_t plen = elen + 8;
+    p[0] = 0x60, p[4] = (uint8_t)(plen >> 8), p[5] = (uint8_t)plen, p[6] = next, p[7] = 64;
+    p[23] = 1, p[39] = 1;
+    if (elen) memcpy(p + 40, ext, elen);
+    return 40 + plen;
+}
+
+KTEST("late", net_ip6_extension_headers) {
+    uint8_t p[128];
+    net::Ip6Walk w;
+    auto walk = [&](uint8_t next, const uint8_t* ext, size_t elen, bool mcast = false) {
+        size_t n = pkt6(p, next, ext, elen);
+        memset(&w, 0, sizeof w);
+        return net::ip6_walk(p, n, mcast, &w);
+    };
+    auto param = [&](int r, uint8_t code, uint32_t ptr) { return r == net::IP6_PARAM && w.code == code && w.ptr == ptr; };
+    bool plain = walk(net::PROTO_UDP, nullptr, 0) == net::IP6_DELIVER && w.next == net::PROTO_UDP && w.off == 40;
+    // Hop-by-Hop (router alert, PadN), then Destination Options (Pad1s), then UDP
+    const uint8_t chain[] = {60, 0, 5, 2, 0, 0, 1, 0, net::PROTO_UDP, 0, 0, 0, 0, 0, 0, 0};
+    bool skipped = walk(0, chain, sizeof chain) == net::IP6_DELIVER && w.next == net::PROTO_UDP && w.off == 56;
+    // a Routing header: ignored with no segments left, otherwise refused (we forward nothing)
+    const uint8_t rt0[] = {net::PROTO_TCP, 0, 4, 0, 0, 0, 0, 0}, rt1[] = {net::PROTO_TCP, 0, 0, 1, 0, 0, 0, 0};
+    bool routing = walk(43, rt0, 8) == net::IP6_DELIVER && w.next == net::PROTO_TCP && w.off == 48 &&
+                   param(walk(43, rt1, 8), 0, 42);
+    // unknown options: the top two bits of their type say what to do
+    uint8_t opt[] = {net::PROTO_UDP, 0, 0, 1, 0, 1, 1, 0};
+    auto with = [&](uint8_t type, bool mcast) { opt[2] = type; return walk(60, opt, 8, mcast); };
+    bool options = with(0x3E, false) == net::IP6_DELIVER && with(0x7E, false) == net::IP6_DROP &&
+                   param(with(0xBE, false), 2, 42) && param(with(0xBE, true), 2, 42) &&
+                   param(with(0xFE, false), 2, 42) && with(0xFE, true) == net::IP6_DROP;
+    // Hop-by-Hop anywhere but first, unknown next headers (AH among them), No Next Header
+    const uint8_t hop2[] = {0, 0, 1, 4, 0, 0, 0, 0}, unk[] = {253, 0, 1, 4, 0, 0, 0, 0};
+    bool next = param(walk(60, hop2, 8), 1, 40) && param(walk(60, unk, 8), 1, 40) && param(walk(51, nullptr, 0), 1, 6) &&
+                walk(59, nullptr, 0) == net::IP6_DROP && walk(253, nullptr, 0, true) == net::IP6_DROP;
+    // malformed: a header longer than the packet, an option past its header
+    const uint8_t longer[] = {net::PROTO_UDP, 5, 1, 4, 0, 0, 0, 0}, over[] = {net::PROTO_UDP, 0, 1, 9, 0, 0, 0, 0};
+    bool malformed = walk(60, longer, 8) == net::IP6_DROP && walk(60, over, 8) == net::IP6_DROP;
+    // a Fragment header behind Destination Options
+    const uint8_t frag[] = {44, 0, 1, 4, 0, 0, 0, 0};
+    bool fragment = walk(60, frag, 8) == net::IP6_FRAGMENT && w.next == 44 && w.off == 48;
+    // through the network layer: an unknown next header from ::1 is answered
+    sched::MutexGuard g(net::g_lock);
+    uint32_t before = net::g_icmp6_param_sent;
+    size_t n = pkt6(p, 253, nullptr, 0);
+    net::ipv6_input(net::loopback_if(), p, n);
+    bool answered = net::g_icmp6_param_sent == before + 1;
+    kern::kprintf("  plain %d skipped %d routing %d options %d next %d malformed %d fragment %d answered %d\n", plain,
+                  skipped, routing, options, next, malformed, fragment, answered);
+    KEXPECT(plain && skipped && routing && options && next && malformed && fragment && answered);
     return true;
 }
 
@@ -385,5 +442,199 @@ KTEST("late", net_tcp_path_mtu) {
     kern::kprintf("  sent %d forged %d shrunk %d v6 %d (mss %u)\n", sent, forged, shrunk, v6, t6->mss);
     net::g_tcp_tx_hook = nullptr;
     KEXPECT(sent && forged && shrunk && v6);
+    return true;
+}
+
+// Packetization-layer path MTU discovery: probes raise a lowered MSS again; lost probes narrow
+// the search without a congestion response; two timeouts in a row halve the MSS.
+KTEST("late", net_tcp_plpmtud) {
+    sched::MutexGuard g(net::g_lock);
+    g_ncap = 0;
+    net::g_tcp_tx_hook = capture;
+    net::Addr lip = net::Addr::v4(net::make_ip(192, 0, 2, 2));
+    auto prober = [&](uint8_t host, uint16_t lport) {
+        net::Tcb* t = sender(lip, net::Addr::v4(net::make_ip(192, 0, 2, host)), lport, (uint16_t)(lport + 1));
+        if (t) t->mss = 1240, t->mss_max = 1460, t->probe_at = 1;   // lowered earlier; a search is due
+        return t;
+    };
+    auto ack = [&](net::Tcb* t, uint32_t n) {
+        segment(t->rip, lip, t->rport, t->lport, 1000, n, 16, 65535, nullptr, 0, nullptr, 0);
+    };
+    auto done = [](net::Tcb* t) { t->state = net::TcpState::Closed, t->rtx_deadline = 0, t->user_closed = true; };
+    static uint8_t data[8000];
+    // 1. the first probe is as large as the link allows; its ACK raises the MSS and clears the
+    //    path MTU cache entry that had lowered it
+    net::Tcb* t = prober(19, 40061);
+    KEXPECT(t);
+    net::pmtu_set(t->rip, 1280);
+    KEXPECT(net::tcp_send(t, data, 4000, true) == 4000);
+    bool probed = g_ncap == 4 && g_cap[0].len == 1460 && g_cap[1].len == 1240 && g_cap[3].len == 60 &&
+                  t->probe_len == 1460 && t->probe_seq == 5001;
+    ack(t, 5001 + 1460);
+    bool raised = t->mss == 1460 && t->probe_raises == 1 && net::pmtu_get(t->rip) == 0 && !t->probe_at;
+    ack(t, 9001);
+    done(t);
+    // 2. three duplicate ACKs at the probe: it is resent in normal segments, cwnd is kept, and
+    //    the next probe is halfway between what works and what failed
+    g_ncap = 0;
+    net::Tcb* t2 = prober(29, 40063);
+    KEXPECT(t2);
+    KEXPECT(net::tcp_send(t2, data, 4000, true) == 4000);
+    for (int i = 0; i < 3; i++) ack(t2, 5001);
+    bool lost = t2->probe_len == 0 && t2->probe_hi == 1459 && t2->mss == 1240 && t2->cwnd == 10000 &&
+                last_cap().seq == 5001 && last_cap().len == 1240;
+    ack(t2, 9001);
+    g_ncap = 0;
+    KEXPECT(net::tcp_send(t2, data, 2000, true) == 2000);
+    bool halfway = !t2->in_recovery && t2->cwnd == 10000 && g_ncap == 2 && g_cap[0].len == 1350 &&
+                   t2->probe_len == 1350;
+    ack(t2, 9001 + 1350);
+    bool search = t2->mss == 1350 && t2->probe_lo == 1350 && t2->probe_hi == 1459 && t2->probe_raises == 1;
+    ack(t2, 11001);
+    done(t2);
+    // 3. an ICMP "too big" for the probe: the upper bound comes from the router's MTU
+    g_ncap = 0;
+    net::Tcb* t3 = prober(39, 40065);
+    KEXPECT(t3);
+    KEXPECT(net::tcp_send(t3, data, 3000, true) == 3000);
+    uint8_t m[8 + 20 + 8] = {3, 4, 0, 0, 0, 0, 1400 >> 8, 1400 & 0xFF};
+    m[8] = 0x45, m[10] = 1500 >> 8, m[11] = 1500 & 0xFF, m[17] = net::PROTO_TCP;
+    put32(m + 20, lip.to_v4()), put32(m + 24, t3->rip.to_v4());
+    m[28] = 40065 >> 8, m[29] = 40065 & 0xFF, m[30] = 40066 >> 8, m[31] = 40066 & 0xFF;
+    put32(m + 32, 5001);
+    net::icmp_frag_needed(m, sizeof m);
+    bool icmp = t3->probe_len == 0 && t3->probe_hi == 1360 && t3->mss == 1240 && net::pmtu_get(t3->rip) == 1400 &&
+                g_ncap == 6 && g_cap[3].seq == 5001 && g_cap[3].len == 1240 && g_cap[5].len == 520;
+    done(t3);
+    // 4. a black hole: the second timeout in a row halves the MSS
+    g_ncap = 0;
+    net::Tcb* t4 = sender(lip, net::Addr::v4(net::make_ip(192, 0, 2, 49)), 40067, 40068);
+    KEXPECT(t4);
+    t4->mss_max = 1460;
+    KEXPECT(net::tcp_send(t4, data, 3000, true) == 3000);
+    t4->rtx_deadline = 1;
+    net::tcp_timer(kern::uptime_ms());
+    bool first = t4->mss == 1460 && last_cap().seq == 5001 && last_cap().len == 1460 && !t4->blackholes;
+    t4->rtx_deadline = 1;
+    net::tcp_timer(kern::uptime_ms());
+    bool hole = t4->mss == 730 && t4->blackholes == 1 && last_cap().seq == 5001 && last_cap().len == 730 &&
+                t4->probe_at > kern::uptime_ms();
+    done(t4);
+    kern::kprintf("  probed %d raised %d lost %d halfway %d search %d icmp %d first %d hole %d\n", probed, raised,
+                  lost, halfway, search, icmp, first, hole);
+    net::g_tcp_tx_hook = nullptr;
+    KEXPECT(probed && raised && lost && halfway && search && icmp && first && hole);
+    return true;
+}
+
+// Checksum offload in the stack, with fake interfaces: one that takes frames with the
+// TCP/UDP checksum left for it (NETIF_TX_CSUM) and one that does not.
+static uint8_t g_off_frame[2048];
+static size_t g_off_len;
+static unsigned g_off_css, g_off_cso;
+static bool g_off_used;
+static int off_transmit(net::NetIf*, const void* f, size_t len) {
+    memcpy(g_off_frame, f, len < sizeof g_off_frame ? len : sizeof g_off_frame);
+    g_off_len = len, g_off_used = false;
+    return 0;
+}
+static int off_transmit_csum(net::NetIf*, const void* f, size_t len, unsigned css, unsigned cso) {
+    memcpy(g_off_frame, f, len < sizeof g_off_frame ? len : sizeof g_off_frame);
+    g_off_len = len, g_off_css = css, g_off_cso = cso, g_off_used = true;
+    return 0;
+}
+
+// An IPv4 packet of protocol proto with an L4 segment of len bytes whose checksum field holds
+// the folded pseudo-header sum, as a sender asking for offload leaves it.
+static size_t offload_packet(uint8_t* p, uint8_t proto, size_t len, net::ip4 src, net::ip4 dst) {
+    memset(p, 0, 20 + len);
+    p[0] = 0x45, p[2] = (uint8_t)((20 + len) >> 8), p[3] = (uint8_t)(20 + len), p[8] = 64, p[9] = proto;
+    put32(p + 12, src), put32(p + 16, dst);
+    uint16_t c = net::checksum(p, 20);
+    memcpy(p + 10, &c, 2);
+    uint8_t* l4 = p + 20;
+    for (size_t i = 0; i < len; i++) l4[i] = (uint8_t)(i * 7 + 3);
+    l4[0] = 0x12, l4[1] = 0x34, l4[2] = 0x56, l4[3] = 0x78;
+    size_t at = proto == net::PROTO_TCP ? 16 : 6;
+    if (proto == net::PROTO_UDP) l4[4] = (uint8_t)(len >> 8), l4[5] = (uint8_t)len;
+    else l4[12] = 0x50;
+    uint32_t ps = net::pseudo_sum(net::Addr::v4(src), net::Addr::v4(dst), proto, (uint32_t)len);
+    uint16_t f = (uint16_t)~net::checksum_finish(ps);
+    memcpy(l4 + at, &f, 2);
+    return 20 + len;
+}
+
+static bool l4_valid(const uint8_t* ip, size_t len) {
+    uint8_t proto = ip[9];
+    net::ip4 src = (net::ip4)ip[12] << 24 | ip[13] << 16 | ip[14] << 8 | ip[15];
+    net::ip4 dst = (net::ip4)ip[16] << 24 | ip[17] << 16 | ip[18] << 8 | ip[19];
+    uint32_t ps = net::pseudo_sum(net::Addr::v4(src), net::Addr::v4(dst), proto, (uint32_t)(len - 20));
+    return net::checksum(ip + 20, len - 20, ps) == 0;
+}
+
+KTEST("late", net_tx_checksum_offload) {
+    sched::MutexGuard g(net::g_lock);
+    static const uint8_t mac[6] = {2, 0, 0, 0, 0, 0x49};
+    net::NetIf soft = {};
+    net::NetIf hard = {};
+    soft.transmit = hard.transmit = off_transmit;
+    hard.transmit_csum = off_transmit_csum;
+    hard.features = net::NETIF_TX_CSUM;
+    static uint8_t pkt[20 + 1000];
+    net::ip4 a = net::make_ip(192, 0, 2, 2), b = net::make_ip(192, 0, 2, 9);
+    static const uint8_t protos[] = {net::PROTO_UDP, net::PROTO_TCP};
+    for (uint8_t proto : protos) {
+        size_t at = 14 + 20 + (proto == net::PROTO_TCP ? 16 : 6);
+        // the hardware path: the frame goes out unfinished, with the offsets
+        size_t n = offload_packet(pkt, proto, 1000, a, b);
+        net::g_tx_csum_proto = proto;
+        KEXPECT(net::eth_send(&hard, mac, 0x0800, pkt, n) == 0);
+        KEXPECT(g_off_used && g_off_len == 14 + n);
+        KEXPECT(g_off_css == 14 + 20 && g_off_cso == at);
+        KEXPECT(!memcmp(g_off_frame + 14, pkt, n));   // left for the hardware
+        // the software path: the same request on an interface without the feature
+        KEXPECT(net::eth_send(&soft, mac, 0x0800, pkt, n) == 0);
+        KEXPECT(!g_off_used && g_off_len == 14 + n);
+        KEXPECT(l4_valid(g_off_frame + 14, n));
+        // queued packets (ARP pending) are finished before they wait
+        memcpy(g_off_frame, pkt, n);
+        net::tx_csum_finish_packet(g_off_frame, n);
+        KEXPECT(l4_valid(g_off_frame, n));
+        // no request: nothing touched
+        net::g_tx_csum_proto = 0;
+        KEXPECT(net::eth_send(&soft, mac, 0x0800, pkt, n) == 0);
+        KEXPECT(!memcmp(g_off_frame + 14, pkt, n));
+    }
+    // a fragment (offset or MF set) is never handed over: its checksum covers the whole packet
+    size_t n = offload_packet(pkt, net::PROTO_UDP, 600, a, b);
+    pkt[6] = 0x20;   // MF
+    net::g_tx_csum_proto = net::PROTO_UDP;
+    KEXPECT(net::eth_send(&hard, mac, 0x0800, pkt, n) == 0);
+    KEXPECT(!g_off_used);
+    net::g_tx_csum_proto = 0;
+    // a UDP checksum that comes out 0 is sent as 0xFFFF: add the checksum to a payload word
+    // (ones' complement), which makes the sum 0xFFFF and the checksum 0
+    n = offload_packet(pkt, net::PROTO_UDP, 64, a, b);
+    net::g_tx_csum_proto = net::PROTO_UDP;
+    uint8_t* c = net::tx_csum_finished_copy(pkt + 20, 64);
+    KEXPECT(c != nullptr);
+    if (c) {
+        uint32_t w = (uint32_t)(pkt[28] << 8 | pkt[29]) + (uint32_t)(c[6] << 8 | c[7]);
+        w = (w & 0xFFFF) + (w >> 16);
+        pkt[28] = (uint8_t)(w >> 8), pkt[29] = (uint8_t)w;
+        mm::kfree(c);
+        c = net::tx_csum_finished_copy(pkt + 20, 64);
+        KEXPECT(c && c[6] == 0xFF && c[7] == 0xFF);
+        mm::kfree(c);
+    }
+    net::g_tx_csum_proto = 0;
+    // the loopback interface offloads: no checksum is computed for local traffic
+    KEXPECT(net::loopback_if()->features & net::NETIF_TX_CSUM);
+    KEXPECT(net::tx_csum_offload(net::Addr::v4(net::make_ip(127, 0, 0, 1)), 1000));
+    // the MTU range
+    KEXPECT(net::set_link_mtu(&soft, 1279) == -MOS_EINVAL);
+    KEXPECT(net::set_link_mtu(&soft, 1501) == -MOS_EINVAL);   // max_mtu 1500
+    KEXPECT(net::set_link_mtu(&soft, 1400) == 0 && soft.mtu == 1400);
+    kern::kprintf("  offload: frames handed to the fake card with css %u cso %u\n", g_off_css, g_off_cso);
     return true;
 }

@@ -550,6 +550,16 @@ bool test_and_clear_dirty(AddressSpace* as, uint64_t va, uint64_t* pa) {
     return true;
 }
 
+bool is_dirty(AddressSpace* as, uint64_t va, uint64_t* pa) {
+    kern::IrqLockGuard g(as->lock);
+    uint64_t* pte = walk(as->pml4_phys, va, false);
+    if (!pte) return false;
+    uint64_t d = __atomic_load_n(pte, __ATOMIC_RELAXED);
+    if (!(d & D_VALID)) return false;
+    if (pa) *pa = d & D_ADDR;
+    return (d & D_SW_DIRTY) != 0;
+}
+
 // Write permission fault at a user address in the current TTBR0 space: if the page is
 // logically writable but still clean, make it writable and dirty. Lock-free (CAS), so it
 // can run from any exception context.

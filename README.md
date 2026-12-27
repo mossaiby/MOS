@@ -94,23 +94,34 @@ This list is kept up to date as features land; limitations and plans are in
 - Memory: physical bitmap allocator using all RAM, 4-level paging, per-process address
   spaces, copy-on-write `fork`, demand paging (stacks and `mmap` memory, file pages read
   on first touch), file-backed `mmap` with `msync`, coherent `MAP_SHARED` (one page cache frame per file
-  page, shared by every mapping and kept in step with `read`/`write`; dirty pages written
-  back every 3 s), shared anonymous memory across `fork`, `mprotect`, `madvise`, swap
-  space on a disk partition (pages written out ahead of need by a background thread
+  page, shared by every mapping and kept in step with `read`/`write`, and kept after
+  `munmap` until memory runs short; dirty pages written back once 5 s old, or at once past
+  a dirty-page limit), shared anonymous memory across `fork`, `mprotect`, `madvise` (with sequential
+  read-ahead and random-access advice for file mappings), swap
+  space on up to 8 disk partitions and MOSFS swap files with priorities (equal ones used
+  in turns; `/proc/swaps`; pages written out ahead of need by a background thread
   below a low watermark, and under memory pressure before the out-of-memory killer
-  acts; read back on touch; `swapon`, `swapoff`, `mkswap`), an out-of-memory killer.
+  acts; read back on touch; `swapon`, `swapoff`, `mkswap`), an out-of-memory killer
+  (for page faults and for system calls such as `fork`, `execve` and `mmap`, which run
+  again once memory is freed instead of failing with `ENOMEM`).
 - Hardening: SMEP/SMAP on x86, PAN on AArch64, ASLR for stacks, mappings and the program
   image (programs are static position-independent executables, relocated by the kernel's
   loader), KASLR (the kernel moves to a random address at every boot), validated user
   pointers.
 - POSIX processes: `fork`, `execve` (also from threaded processes), `waitpid`, signals with
   `sigaction` and `sigaltstack`, queued real-time signals (`sigqueue`, `sigtimedwait`), process groups and job control, `alarm` and interval timers,
-  `poll`, `epoll`, pipes, PTYs, `/proc`.
+  `poll`, `epoll` (level- and edge-triggered), pipes, PTYs, `/proc`.
 - `ptrace` with breakpoints and single-stepping on both architectures.
 - Users and groups: `/etc/passwd`, `/etc/group`, `/etc/shadow` (PBKDF2-HMAC-SHA256), Unix
   permissions with setuid/setgid and the sticky bit; `useradd`, `userdel`, `groupadd`,
   `groupdel`, `passwd`, `su`.
-- Access control lists on MOSFS (named users and groups, a mask; `getfacl`, `setfacl`,
+- Capabilities: root's privileges split into 15 capabilities (effective, permitted,
+  inheritable and bounding sets, keepcaps, ports below 1024 need `net_bind_service`); the
+  `caps` tool shows them and runs a command as another user with chosen capabilities.
+- Disk quotas on MOSFS: per-user limits on space and files (`EDQUOT`, root exempt, `chown`
+  moves usage), stored in a journaled block and counted at mount; `quota`, `setquota`.
+- Access control lists on MOSFS and ext2/3/4 (named users and groups, a mask; on ext stored
+  in the `system.posix_acl_access` extended attribute that Linux reads; `getfacl`, `setfacl`,
   `+` in `ls -l`, kept by `cp -p`) and lock-out after repeated failed logins (`/etc/faillock.conf`,
   `faillock`) for the console, graphical login, `su` and `passwd`.
 - ACPI power-off, reboot and power button on x86.
@@ -119,24 +130,28 @@ This list is kept up to date as features land; limitations and plans are in
 - Disk drivers: IDE (with bus-master DMA), AHCI (NCQ), NVMe, virtio-blk, USB mass storage,
   SD cards (SDHCI) on the Pi, RAM disk. Zero-copy DMA and several requests in flight.
 - MOSFS, MOS's own file system: metadata journal with ordered data, write-back cache,
-  crash-tested replay, extent trees with contiguous allocation, sequential read-ahead;
-  a host tool (`mosfs`) to build and check images.
+  crash-tested replay, extent trees with contiguous allocation, asynchronous sequential
+  read-ahead; a host tool (`mosfs`) to build and check images.
 - Read and write support for FAT12/16/32, ext2/3/4 (extents, htree directories, checksums)
   and NTFS (including reading compressed and sparse files), mounted automatically at
   `/mnt/<device>`. All written from the on-disk formats.
-- `fsync`, `fdatasync` and `sync`.
+- `fsync`, `fdatasync` (per file on MOSFS: the cache up to the file's last change, without
+  a checkpoint) and `sync`.
 
 **Networking**
 - NIC drivers: Intel e1000, e1000e (a Linux driver adapted through a small compatibility
-  layer, GPL-2.0) and virtio-net; a loopback interface on every machine.
-- IPv4 and IPv6 (SLAAC, neighbour discovery, RDNSS), ARP, ICMP and ICMPv6, fragmentation and
-  reassembly, path MTU discovery, UDP, TCP (retransmission, flow and congestion control,
+  layer, GPL-2.0; TCP/UDP checksum offload both ways and jumbo frames up to a 9000-byte MTU)
+  and virtio-net; a loopback interface on every machine. Per-interface MTU (`ifconfig mtu N`).
+- IPv4 and IPv6 (SLAAC, neighbour discovery, RDNSS, extension headers with Parameter Problem
+  replies), ARP, ICMP and ICMPv6, fragmentation and
+  reassembly, path MTU discovery (from ICMP, and by TCP probing that also finds black holes and
+  raises a lowered MSS again), UDP, TCP (retransmission, flow and congestion control,
   out-of-order reception, window scaling, selective acknowledgements with loss recovery,
   timestamps with PAWS, non-blocking `connect`), DHCP, DNS (A and AAAA).
 - BSD sockets for IPv4, IPv6 (dual stack) and Unix domain sockets, `sendmsg`/`recvmsg`
   with descriptor passing (`SCM_RIGHTS`) and sender credentials (`SCM_CREDENTIALS`,
   `SO_PASSCRED`), socket options including `SO_PEERCRED`.
-- Utilities: `ifconfig`, `ping`, `ping6`, `nslookup`, `nc`, `udpsend`.
+- Utilities: `ifconfig` (also MTU and offloads), `ping`, `ping6`, `nslookup`, `nc`, `udpsend`.
 
 **Input and USB**
 - USB host controllers UHCI, EHCI, xHCI (several per machine) and DWC2 on the Pi, external
@@ -147,17 +162,18 @@ This list is kept up to date as features land; limitations and plans are in
 **Desktop**
 - A graphical login, then a user-space compositor and window manager with shared-memory
   window surfaces, double-buffered drawing (no flicker) and occlusion culling; alpha
-  blending (per-pixel alpha surfaces, window opacity), soft drop shadows and a translucent
-  task bar.
+  blending (per-pixel alpha surfaces, window opacity), background blur behind translucent
+  windows (frosted task bar and menu) and soft drop shadows.
 - Decorated windows that can be moved, resized, minimised and maximised; a task bar with a
   menu and clock; desktop icons and wallpapers (PNG, JPEG, BMP, PPM), configured in
   `/etc/desktop.conf` and each user's `~/.desktop.conf`.
-- TrueType text with anti-aliasing (DejaVu Sans), and image decoders for PNG, JPEG, BMP and
-  Netpbm, all written for MOS.
+- TrueType text with anti-aliasing, kerning (GPOS and `kern` tables) and light vertical
+  hinting (alignment zones snapped to the pixel grid) in DejaVu Sans, and image decoders for
+  PNG, JPEG, BMP and Netpbm, all written for MOS.
 - Applications: terminal (its window size reaches the programs in it), file manager, text editor, image viewer (can set the wallpaper),
   system information, graphics demo.
 - Display drivers with mode setting: QEMU std VGA and bochs-display (Bochs "dispi"),
-  virtio-gpu (flushed updates, hardware cursor), and the firmware framebuffers (UEFI GOP,
+  virtio-gpu (flushed updates, hardware cursor, two monitors as one desktop), and the firmware framebuffers (UEFI GOP,
   VBE, QEMU ramfb and the Raspberry Pi firmware, resizable on AArch64). `display` lists
   and changes the resolution; the desktop follows. `video=WxH` picks the starting mode.
 - A shared clipboard: copy and paste text between the terminal (mouse selection), the

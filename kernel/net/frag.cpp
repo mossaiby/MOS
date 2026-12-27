@@ -89,6 +89,7 @@ uint8_t* reasm_add(const Addr& src, const Addr& dst, uint32_t id, uint8_t proto,
     if (!r->total || r->blocks_got != (r->total + 7) / 8) return nullptr;
     uint8_t* done = r->buf;
     *out_len = r->total;
+    g_rx_csum_ok = false;   // the checksum covers the whole packet: check it in software
     r->buf = nullptr;
     r->used = false;
     return done;

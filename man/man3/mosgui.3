@@ -9,7 +9,8 @@ NAME
        mgui_fill_circle, mgui_gradient, mgui_blit, mgui_scroll, mgui_text,
        mgui_text_bg, mgui_char, mgui_font_open, mgui_font_ui,
        mgui_font_ui_bold, mgui_font_height, mgui_font_ascent,
-       mgui_text_width, mgui_draw_text, mgui_draw_text_alpha, mgui_icon,
+       mgui_text_width, mgui_font_kerning, mgui_draw_text,
+       mgui_draw_text_alpha, mgui_icon,
        mgui_icon_letter, mgui_icon_by_name, mgui_icon_for_file,
        mgui_image_load, mgui_image_decode, mgui_image_scale,
        mgui_image_error, mgui_set_wallpaper, mgui_button, mgui_bevel
@@ -34,7 +35,8 @@ DESCRIPTION
               MOS_WIN_RESIZABLE, MOS_WIN_HIDDEN (start minimised),
               MOS_WIN_DESKTOP and MOS_WIN_PANEL (for the desktop and
               task bar), MOS_WIN_ALPHA (the pixels carry alpha, see
-              below). NULL if no compositor is running.
+              below), MOS_WIN_BLUR (what shows through a translucent
+              window is blurred). NULL if no compositor is running.
        void mgui_destroy(mgui_window* win);
        int mgui_resize(mgui_window* win, int w, int h);
        int mgui_move(mgui_window* win, int x, int y);
@@ -115,12 +117,17 @@ DESCRIPTION
        mgui_font* mgui_font_ui(void);  mgui_font* mgui_font_ui_bold(void);
        int mgui_font_height(f);  int mgui_font_ascent(f);
        int mgui_text_width(f, const char* utf8);
+       float mgui_font_kerning(f, uint32_t left, uint32_t right);
        int mgui_draw_text(c, f, x, y, const char* utf8, color);
        int mgui_draw_text_alpha(c, f, x, y, utf8, color, opacity);
               Anti-aliased TrueType text: MGUI_FONT_SANS,
               MGUI_FONT_SANS_BOLD, MGUI_FONT_MONO (DejaVu, in
               /usr/share/fonts). y is the top of the line; the result is
-              the advance. A NULL font uses the bitmap font.
+              the advance. A NULL font uses the bitmap font. Text is
+              kerned (the font's GPOS or kern table) and hinted
+              vertically up to 48 px. mgui_font_kerning gives the
+              adjustment between two code points in pixels (negative:
+              closer).
 
    Icons and images
        void mgui_icon(c, x, y, size, int icon);   /* MGUI_ICON_* */

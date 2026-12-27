@@ -9,6 +9,11 @@ namespace fs {
 
 struct File;
 
+// A run of a swap file: file pages [page, page + count) are at device sector `sector` on.
+struct SwapExtent {
+    uint64_t page, sector, count;
+};
+
 struct FileOps {
     int64_t (*read)(File* f, void* buf, size_t n);          // kernel buffer
     int64_t (*write)(File* f, const void* buf, size_t n);
@@ -20,6 +25,15 @@ struct FileOps {
     uint32_t (*poll)(File* f);                               // ready MOS_POLL* bits; null: always ready
     int (*fsync)(File* f, bool datasync);                    // make written data durable; null: nothing cached
     void (*unref)(File* f);                                  // a reference dropped, others remain
+    // Swap files (proc/swap.cpp); null: not supported. on: map pages 0 .. npages - 1 to runs of
+    // sectors of the block device *bd (every page must be allocated), write cached data out
+    // and lock the file against opening, writing, truncation, renaming and removal; returns
+    // the run count or -errno. off: unlock (the other arguments are unused).
+    int (*swap_file)(File* f, bool on, uint64_t npages, void** bd, SwapExtent* out, int max);
+    // A counter of the object's wake-ups: it changes whenever data, a connection, room to write
+    // or a hang-up arrives, even while the descriptor stays ready (exact EPOLLET); null: only
+    // changes of the poll() bits count.
+    uint32_t (*poll_seq)(File* f);
 };
 
 struct File {

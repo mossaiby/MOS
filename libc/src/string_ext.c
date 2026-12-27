@@ -101,6 +101,7 @@ char* strerror(int e) {
     case EACCES: return "Permission denied";
     case EFAULT: return "Bad address";
     case EBUSY: return "Device or resource busy";
+    case ETXTBSY: return "Text file busy";
     case EEXIST: return "File exists";
     case EXDEV: return "Cross-device link";
     case ENODEV: return "No such device";
@@ -138,7 +139,6 @@ char* strerror(int e) {
     case EINPROGRESS: return "Operation in progress";
     case ENXIO: return "No such device or address";
     case ENOTBLK: return "Block device required";
-    case ETXTBSY: return "Text file busy";
     case EMLINK: return "Too many links";
     case EDEADLK: return "Resource deadlock avoided";
     case ENOLCK: return "No locks available";
@@ -165,6 +165,7 @@ char* strerror(int e) {
     case EOVERFLOW: return "Value too large";
     case EILSEQ: return "Invalid or incomplete multibyte character";
     case ENFILE: return "Too many open files in system";
+    case EDQUOT: return "Disk quota exceeded";
     }
     return "Unknown error";
 }

@@ -58,6 +58,7 @@ struct Thread {
     uint64_t altstack_base = 0;   // sigaltstack: alternate signal stack, size 0 = none
     uint64_t altstack_size = 0;
     arch::InterruptFrame* uframe = nullptr; // user frame of the system call in progress
+    bool no_readahead = false;    // reading for a MADV_RANDOM mapping: no file read-ahead
     int64_t restart_nr = -1;      // system call that returned EINTR and may be restarted
     bool trace_step = false;      // ptrace: resumed for one instruction (proc/ptrace.cpp)
     bool trace_exec = false;      // ptrace: execve succeeded, stop with SIGTRAP

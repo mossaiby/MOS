@@ -1,5 +1,5 @@
 /* Multi-call network utilities (argv[0] selects):
- *   ifconfig [dhcp | IP NETMASK GATEWAY [DNS]]   show or configure eth0
+ *   ifconfig [dhcp | mtu N | IP NETMASK GATEWAY [DNS]]   show or configure eth0
  *   ping [-c N] HOST                             ICMP echo
  *   ping6 [-c N] IPV6-ADDRESS                    ICMPv6 echo
  *   nslookup NAME [SERVER[:PORT]]                DNS lookup
@@ -44,6 +44,9 @@ static int ifconfig(int argc, char** argv) {
         memset(&c, 0, sizeof c);
         if (!strcmp(argv[1], "dhcp")) {
             c.action = MOS_NETCFG_DHCP;
+        } else if (!strcmp(argv[1], "mtu") && argc == 3) {
+            c.action = MOS_NETCFG_MTU;
+            c.mtu = (uint32_t)strtoul(argv[2], NULL, 10);
         } else if (argc >= 4) {
             c.action = MOS_NETCFG_STATIC;
             c.ip = inet_addr(argv[1]);
@@ -51,14 +54,18 @@ static int ifconfig(int argc, char** argv) {
             c.gateway = inet_addr(argv[3]);
             c.dns = argc > 4 ? inet_addr(argv[4]) : 0;
         } else {
-            fputs("usage: ifconfig [dhcp | IP NETMASK GATEWAY [DNS]]\n", stderr);
+            fputs("usage: ifconfig [dhcp | mtu N | IP NETMASK GATEWAY [DNS]]\n", stderr);
             return 2;
         }
         if (mos_net_config(&c) < 0) { perror("ifconfig"); return 1; }
     }
     mos_netinfo i;
     if (mos_net_info(&i) < 0) { perror("ifconfig"); return 1; }
-    printf("%s: %s  mtu %u  %s\n", i.name, i.up ? "UP" : "DOWN", i.mtu, i.dhcp ? "(dhcp)" : "(static)");
+    printf("%s: %s  mtu %u (max %u)  %s\n", i.name, i.up ? "UP" : "DOWN", i.mtu, i.max_mtu,
+           i.dhcp ? "(dhcp)" : "(static)");
+    if (i.offloads)
+        printf("    offload%s%s\n", (i.offloads & MOS_NETIF_TX_CSUM) ? " tx-csum" : "",
+               (i.offloads & MOS_NETIF_RX_CSUM) ? " rx-csum" : "");
     printf("    ether %02x:%02x:%02x:%02x:%02x:%02x\n", i.mac[0], i.mac[1], i.mac[2], i.mac[3], i.mac[4], i.mac[5]);
     printf("    inet %s  netmask %s  gateway %s  dns %s\n", ip_str(i.ip), ip_str(i.netmask), ip_str(i.gateway), ip_str(i.dns));
     printf("    RX packets %lu bytes %lu dropped %lu\n", (unsigned long)i.rx_packets, (unsigned long)i.rx_bytes,

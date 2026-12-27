@@ -30,6 +30,7 @@
 #include <pthread.h>
 #include <sys/ptrace.h>
 #include <mos/mos.h>
+#include <pwd.h>
 
 static int g_fail;
 #define CHECK(name, cond)                                     \
@@ -1069,6 +1070,276 @@ static int copy_file(const char* from, const char* to) {
     if (in >= 0) close(in);
     if (out >= 0) close(out);
     return ok ? 0 : -1;
+}
+
+/* ---- capabilities: each case runs in a child that changes its own sets */
+#define CAPB(c) MOS_CAP_BIT(MOS_CAP_##c)
+
+static int cap_eff(uint64_t eff) {
+    mos_caps c;
+    if (mos_cap_get(0, &c) < 0) return -1;
+    c.effective = eff;
+    return mos_cap_set(&c);
+}
+
+/* bind a TCP (v4) or UDP (v6) socket to port; 0 or errno */
+static int try_bind(int v6, int port) {
+    int s = socket(v6 ? AF_INET6 : AF_INET, v6 ? SOCK_DGRAM : SOCK_STREAM, 0);
+    if (s < 0) return errno;
+    int r;
+    if (v6) {
+        struct sockaddr_in6 a;
+        memset(&a, 0, sizeof a);
+        a.sin6_family = AF_INET6;
+        a.sin6_port = htons(port);
+        r = bind(s, (struct sockaddr*)&a, sizeof a);
+    } else {
+        struct sockaddr_in a;
+        memset(&a, 0, sizeof a);
+        a.sin_family = AF_INET;
+        a.sin_port = htons(port);
+        r = bind(s, (struct sockaddr*)&a, sizeof a);
+    }
+    int e = r ? errno : 0;
+    close(s);
+    return e;
+}
+
+/* run argv with stdout into out; the exit status */
+static int run_capture(char* const* argv, char* out, int cap, int (*before)(void)) {
+    int fds[2];
+    if (pipe(fds)) return -1;
+    pid_t pid = fork();
+    if (pid == 0) {
+        close(fds[0]);
+        dup2(fds[1], 1);
+        if (before && before()) _exit(8);
+        execv(argv[0], argv);
+        _exit(9);
+    }
+    close(fds[1]);
+    int n, total = 0;
+    while (total < cap - 1 && (n = read(fds[0], out + total, cap - 1 - total)) > 0) total += n;
+    out[total] = 0;
+    close(fds[0]);
+    return wait_status(pid);
+}
+
+static int drop_chown_bound(void) { return mos_cap_bound_drop(CAPB(CHOWN)); }
+
+static int inherit_then_user(void) {
+    mos_caps c;
+    if (mos_cap_get(0, &c) < 0) return 1;
+    c.inheritable = CAPB(KILL) | CAPB(NET_BIND_SERVICE);
+    if (mos_cap_set(&c) || mos_cap_keep(1)) return 2;
+    gid_t none[1] = {0};
+    if (setgroups(0, none) || setgid(100) || setuid(1000)) return 3;
+    return 0;
+}
+
+static int cap_child(int which) {
+    mos_caps c;
+    switch (which) {
+    case 0: /* without CAP_CHOWN, root may not give files away; raising it again from permitted */
+        if (cap_eff(MOS_CAP_ALL & ~CAPB(CHOWN))) return 1;
+        if (!(chown("/tmp/pt-cap", 1000, (gid_t)-1) == -1 && errno == EPERM)) return 2;
+        if (cap_eff(MOS_CAP_ALL) || chown("/tmp/pt-cap", 1000, (gid_t)-1)) return 3;
+        return 0;
+    case 1: /* DAC: no override reads nothing; READ_SEARCH reads but does not write */
+        if (cap_eff(MOS_CAP_ALL & ~(CAPB(DAC_OVERRIDE) | CAPB(DAC_READ_SEARCH)))) return 1;
+        if (try_open("/tmp/pt-cap", O_RDONLY) != EACCES) return 2;
+        if (try_open("/root/.profile", O_RDONLY) != EACCES && try_open("/root/.profile", O_RDONLY) != ENOENT)
+            return 3;
+        if (cap_eff(CAPB(DAC_READ_SEARCH))) return 4;
+        if (try_open("/tmp/pt-cap", O_RDONLY) != 0 || try_open("/tmp/pt-cap", O_WRONLY) != EACCES) return 5;
+        return 0;
+    case 2: { /* setuid away from root clears everything */
+        gid_t none[1] = {0};
+        if (setgroups(0, none) || setgid(100) || setuid(1000)) return 1;
+        if (mos_cap_get(0, &c) || c.effective || c.permitted) return 2;
+        if (try_bind(0, 999) != EACCES || try_bind(1, 998) != EACCES) return 3;
+        if (cap_eff(CAPB(KILL)) != -1 || errno != EPERM) return 4; /* nothing permitted to raise */
+        return 0;
+    }
+    case 3: { /* keepcaps: the permitted set stays, effective is raised by choice */
+        gid_t none[1] = {0};
+        if (mos_cap_keep(1) || setgroups(0, none) || setgid(100) || setuid(1000)) return 1;
+        if (mos_cap_get(0, &c) || c.effective || c.permitted != MOS_CAP_ALL) return 2;
+        if (try_bind(0, 999) != EACCES) return 3;
+        if (kill(getppid(), 0) != -1 || errno != EPERM) return 4;
+        if (cap_eff(CAPB(NET_BIND_SERVICE) | CAPB(KILL))) return 5;
+        if (try_bind(0, 999) || try_bind(1, 998)) return 6;
+        if (kill(getppid(), 0)) return 7;
+        if (try_open("/etc/shadow", O_RDONLY) != EACCES) return 8; /* DAC not raised */
+        return 0;
+    }
+    case 4: /* permitted only shrinks; dropping from the bounding set needs SETPCAP */
+        if (mos_cap_get(0, &c)) return 1;
+        c.permitted &= ~CAPB(KILL), c.effective &= ~CAPB(KILL);
+        if (mos_cap_set(&c)) return 2;
+        c.permitted |= CAPB(KILL);
+        if (mos_cap_set(&c) != -1 || errno != EPERM) return 3;
+        c.permitted &= ~CAPB(KILL), c.effective = CAPB(KILL);
+        if (mos_cap_set(&c) != -1 || errno != EPERM) return 4;  /* effective beyond permitted */
+        if (cap_eff(MOS_CAP_ALL & ~CAPB(KILL) & ~CAPB(SETPCAP))) return 5;
+        if (mos_cap_bound_drop(CAPB(CHOWN)) != -1 || errno != EPERM) return 6;
+        return 0;
+    }
+    return 99;
+}
+
+static void test_capabilities(void) {
+    if (geteuid() != 0) return;
+    mos_caps c;
+    CHECK("caps_root_full", mos_cap_get(0, &c) == 0 && c.effective == MOS_CAP_ALL && c.permitted == MOS_CAP_ALL &&
+                                c.bounding == MOS_CAP_ALL && c.inheritable == 0 && !c.keepcaps);
+    int fd = open("/proc/self/status", O_RDONLY);
+    char buf[2048] = {0};
+    if (fd >= 0) {
+        int n = read(fd, buf, sizeof buf - 1);
+        if (n > 0) buf[n] = 0;
+        close(fd);
+    }
+    CHECK("caps_proc_status", strstr(buf, "CapEff:\t00000000016815ff") && strstr(buf, "CapInh:\t0000000000000000"));
+    fd = open("/tmp/pt-cap", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    write(fd, "x", 1);
+    close(fd);
+    chown("/tmp/pt-cap", 1000, 100);
+    static const char* const names[] = {"caps_chown", "caps_dac", "caps_setuid_clears", "caps_keepcaps_bind",
+                                        "caps_no_raise"};
+    for (int i = 0; i < 5; i++) {
+        pid_t pid = fork();
+        if (pid == 0) _exit(cap_child(i));
+        int st = wait_status(pid);
+        if (!(WIFEXITED(st) && WEXITSTATUS(st) == 0)) printf("  %s: step %d\n", names[i], WEXITSTATUS(st));
+        CHECK(names[i], WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    }
+    unlink("/tmp/pt-cap");
+    CHECK("caps_root_unchanged", mos_cap_get(0, &c) == 0 && c.effective == MOS_CAP_ALL && try_bind(0, 997) == 0);
+    /* execve: the bounding set limits what a root program gets back */
+    char out[512];
+    char* show[] = {"/bin/caps", 0};
+    int st = run_capture(show, out, sizeof out, drop_chown_bound);
+    CHECK("caps_bounding_exec", st == 0 && !strstr(out, "chown") && strstr(out, "permitted   dac_override,"));
+    /* a non-root program keeps permitted & inheritable */
+    st = run_capture(show, out, sizeof out, inherit_then_user);
+    CHECK("caps_inheritable_exec", st == 0 && strstr(out, "effective   kill,net_bind_service\n") &&
+                                       strstr(out, "permitted   kill,net_bind_service\n"));
+    st = run_capture(show, out, sizeof out, 0);
+    CHECK("caps_tool_root", st == 0 && strstr(out, "effective   all\n") && strstr(out, "inheritable none\n"));
+    if (getpwnam("user")) {
+        char* as_user[] = {"/bin/caps", "-u", "user", "-k", "net_bind_service", "/bin/caps", 0};
+        st = run_capture(as_user, out, sizeof out, 0);
+        CHECK("caps_tool_user", st == 0 && strstr(out, "effective   net_bind_service\n") &&
+                                    strstr(out, "bounding    all\n"));
+        char* dropped[] = {"/bin/caps", "-d", "chown,kill", "/bin/caps", 0};
+        st = run_capture(dropped, out, sizeof out, 0);
+        CHECK("caps_tool_drop", st == 0 && strstr(out, "effective   dac_override,") && !strstr(out, "chown") &&
+                                    !strstr(out, ",kill"));
+    }
+}
+
+/* Disk quotas: run as uid 1000 (no capabilities) against limits a little above its usage. */
+static int quota_get(uint32_t uid, mos_quota* q) {
+    memset(q, 0, sizeof *q);
+    q->uid = uid;
+    return mos_quotactl(MOS_QUOTA_GET, "/tmp", q, 0);
+}
+
+static int quota_set(uint32_t uid, uint64_t kib, uint64_t files) {
+    mos_quota q = {0};
+    q.uid = uid;
+    q.space_limit = kib;
+    q.inode_limit = files;
+    return mos_quotactl(MOS_QUOTA_SET, "/tmp", &q, 0);
+}
+
+static int quota_child(void) {
+    gid_t none[1];
+    if (setgroups(0, none) || setgid(100) || setuid(1000)) return 1;
+    static char blk[4096];
+    memset(blk, 'q', sizeof blk);
+    int r = 0, fd = open("/tmp/pt-q/a", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    for (int k = 0; k < 4 && fd >= 0; k++)
+        if (write(fd, blk, sizeof blk) != (ssize_t)sizeof blk) r |= 2;
+    if (fd < 0) r |= 2;
+    else close(fd);
+    /* more than the space left: stops with EDQUOT */
+    fd = open("/tmp/pt-q/b", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    long total = 0;
+    int err = 0;
+    for (int k = 0; k < 32 && fd >= 0; k++) {
+        ssize_t w = write(fd, blk, sizeof blk);
+        if (w < 0) { err = errno; break; }
+        total += w;
+        if (w < (ssize_t)sizeof blk) { err = write(fd, blk, sizeof blk) < 0 ? errno : 0; break; }
+    }
+    if (fd < 0 || err != EDQUOT || total >= 32 * 4096) r |= 4;
+    if (fd >= 0) close(fd);
+    /* inodes: two more files fit, the third does not */
+    int c = open("/tmp/pt-q/c", O_WRONLY | O_CREAT, 0644), d = open("/tmp/pt-q/d", O_WRONLY | O_CREAT, 0644);
+    if (c < 0 || d < 0) r |= 8;
+    if (c >= 0) close(c);
+    if (d >= 0) close(d);
+    errno = 0;
+    if (open("/tmp/pt-q/e", O_WRONLY | O_CREAT, 0644) >= 0 || errno != EDQUOT) r |= 8;
+    errno = 0;
+    if (mkdir("/tmp/pt-q/f", 0755) == 0 || errno != EDQUOT) r |= 8;
+    /* its own usage may be read, others' not; no limits may be set */
+    mos_quota q;
+    if (quota_get(1000, &q) || !q.space_limit || q.space > q.space_limit) r |= 16;
+    if (quota_get(0, &q) == 0 || errno != EPERM || quota_set(1000, 0, 0) == 0 || errno != EPERM) r |= 16;
+    return r;
+}
+
+static void test_quotas(void) {
+    if (geteuid() != 0) return;
+    mos_quota base, q;
+    system("rm -rf /tmp/pt-q");
+    int ok = mkdir("/tmp/pt-q", 0755) == 0 && chown("/tmp/pt-q", 1000, 100) == 0;
+    ok = ok && quota_get(1000, &base) == 0;
+    CHECK("quota_get", ok && base.space_limit == 0 && base.inode_limit == 0 && base.inodes > 0);
+    /* 10 blocks and 4 inodes above the current usage */
+    ok = ok && quota_set(1000, base.space + 40, base.inodes + 4) == 0 && quota_get(1000, &q) == 0;
+    CHECK("quota_set", ok && q.space_limit == base.space + 40 && q.inode_limit == base.inodes + 4);
+    static mos_quota list[MOS_QUOTA_MAX];
+    int n = mos_quotactl(MOS_QUOTA_LIST, "/tmp", list, MOS_QUOTA_MAX), found = 0;
+    for (int k = 0; k < n; k++) found |= list[k].uid == 1000;
+    CHECK("quota_list", n >= 1 && found);
+    pid_t pid = fork();
+    if (pid == 0) _exit(quota_child());
+    int st = 0;
+    waitpid(pid, &st, 0);
+    int code = WIFEXITED(st) ? WEXITSTATUS(st) : 255;
+    if (code) printf("  quota child: %d\n", code);
+    CHECK("quota_space_edquot", !(code & (1 | 2 | 4)));
+    CHECK("quota_inode_edquot", !(code & (1 | 8)));
+    CHECK("quota_permissions", !(code & (1 | 16)));
+    /* root is not limited: a file given to the user goes over its limit */
+    int fd = open("/tmp/pt-q/root", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    static char blk[4096];
+    ok = fd >= 0;
+    for (int k = 0; k < 16 && ok; k++) ok = write(fd, blk, sizeof blk) == (ssize_t)sizeof blk;
+    if (fd >= 0) close(fd);
+    mos_quota before;
+    ok = ok && quota_get(1000, &before) == 0 && chown("/tmp/pt-q/root", 1000, 100) == 0 && quota_get(1000, &q) == 0;
+    CHECK("quota_chown_moves", ok && q.space >= before.space + 64 && q.space <= before.space + 68 &&
+                                   q.inodes == before.inodes + 1);
+    CHECK("quota_root_exempt", ok && q.space > q.space_limit);
+    /* removing the files gives the space and inodes back */
+    system("rm -rf /tmp/pt-q/*");
+    ok = quota_get(1000, &q) == 0;
+    CHECK("quota_freed", ok && q.space <= base.space + 4 && q.inodes == base.inodes); /* the directory keeps its block */
+    char out[512] = {0};
+    char* qa[] = {"/bin/quota", "-u", "user", "/tmp", 0};
+    run_capture(qa, out, sizeof out, 0);
+    CHECK("quota_tool", strstr(out, "user ") && strstr(out, "files"));
+    ok = quota_set(1000, 0, 0) == 0 && quota_get(1000, &q) == 0;
+    CHECK("quota_remove", ok && q.space_limit == 0 && q.inode_limit == 0);
+    errno = 0;
+    CHECK("quota_not_mosfs", quota_get(0, &q) == 0 && mos_quotactl(MOS_QUOTA_GET, "/proc", &q, 0) < 0 &&
+                                 errno == EOPNOTSUPP);
+    system("rm -rf /tmp/pt-q");
 }
 
 static void test_permissions(void) {
@@ -2280,7 +2551,30 @@ static void test_epoll(void) {
     write(pf[1], "d", 1);
     ok = ok && epoll_wait(ep, out, 8, 0) == 1;
     CHECK("epoll_edge_triggered", ok);
-    read(pf[0], &c, 1);
+    /* exact edges: each new arrival is reported once, though the pipe never stopped being readable */
+    write(pf[1], "e", 1);
+    ok = epoll_wait(ep, out, 8, 0) == 1 && out[0].events == EPOLLIN && epoll_wait(ep, out, 8, 0) == 0;
+    write(pf[1], "f", 1);
+    ok = ok && epoll_wait(ep, out, 8, 0) == 1 && epoll_wait(ep, out, 8, 0) == 0;
+    CHECK("epoll_edge_new_data", ok && read(pf[0], two, 2) == 2 && read(pf[0], &c, 1) == 1);
+    /* the same on a Unix stream socket, and room to write as an edge on the writing end */
+    ev.events = EPOLLIN | EPOLLET;
+    ev.data.fd = sv[1];
+    epoll_ctl(ep, EPOLL_CTL_MOD, sv[1], &ev);
+    write(sv[0], "x", 1);
+    ok = epoll_wait(ep, out, 8, 0) == 1 && epoll_wait(ep, out, 8, 0) == 0;
+    write(sv[0], "y", 1);
+    ok = ok && epoll_wait(ep, out, 8, 0) == 1 && out[0].data.fd == sv[1] && epoll_wait(ep, out, 8, 0) == 0;
+    ev.events = EPOLLOUT | EPOLLET;
+    ev.data.fd = sv[0];
+    ok = ok && epoll_ctl(ep, EPOLL_CTL_ADD, sv[0], &ev) == 0 && epoll_wait(ep, out, 8, 0) == 1 &&
+         epoll_wait(ep, out, 8, 0) == 0;
+    ok = ok && read(sv[1], two, 2) == 2; /* the reader made room: the writer hears of it */
+    ok = ok && epoll_wait(ep, out, 8, 0) == 1 && out[0].data.fd == sv[0] && out[0].events == EPOLLOUT;
+    CHECK("epoll_edge_socket", ok && epoll_wait(ep, out, 8, 0) == 0);
+    epoll_ctl(ep, EPOLL_CTL_DEL, sv[0], 0);
+    ev.events = EPOLLIN;
+    epoll_ctl(ep, EPOLL_CTL_MOD, sv[1], &ev);
     /* hang-up and removal */
     close(sv[0]);
     n = epoll_wait(ep, out, 8, 0);
@@ -2404,6 +2698,8 @@ static int at_equals(int fd, off_t off, const char* want) {
     return lseek(fd, off, SEEK_SET) == off && read(fd, got, n) == (ssize_t)n && !memcmp(got, want, n);
 }
 
+static unsigned long meminfo_kb(const char* key);
+
 static void test_mmap_coherent(void) {
     const char* path = "/tmp/ptest-coherent.dat";
     unlink(path);
@@ -2473,13 +2769,20 @@ static void test_mmap_coherent(void) {
     ok = truncate(path, 4096) == 0 && truncate(path, 8192) == 0;
     CHECK("coherent_truncate", ok && p[4096 + 10] == 0 && !memcmp(p + 10, "CHILD", 5));
     munmap(p, 8192);
-    char mi[1024];
-    read_text("/proc/meminfo", mi, sizeof mi);
-    char* sh = strstr(mi, "FileShared:");
-    CHECK("coherent_cache_freed", sh && strtol(sh + 11, 0, 10) == 0);
+    /* the pages stay cached after munmap (clean: written back first) */
+    unsigned long shared = meminfo_kb("FileShared:");
+    CHECK("coherent_cache_kept", meminfo_kb("FileCached:") >= 8 && shared >= 8);
     CHECK("coherent_after_unmap", at_equals(fd, 100, "STORE") && at_equals(fd, 10, "CHILD"));
+    /* a write() while unmapped updates the kept page; mapping again finds it */
+    ok = lseek(fd, 400, SEEK_SET) == 400 && write(fd, "LATER", 5) == 5;
+    p = ok ? mmap(0, 8192, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
+    ok = p != MAP_FAILED && !memcmp(p + 10, "CHILD", 5) && !memcmp(p + 400, "LATER", 5) &&
+         meminfo_kb("FileShared:") == shared;
+    CHECK("coherent_cache_remap", ok);
+    if (p != MAP_FAILED) munmap(p, 8192);
     close(fd);
-    unlink(path);
+    unlink(path); /* the inode may be reused: its pages go */
+    CHECK("coherent_cache_forgotten", meminfo_kb("FileShared:") + 8 <= shared);
     /* MAP_SHARED | MAP_ANONYMOUS memory is shared with children */
     volatile int* a = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     ok = a != MAP_FAILED;
@@ -2663,6 +2966,46 @@ static void test_memory2(void) {
                                   present_pages(f + 12288) == 1);
     CHECK("madvise_bad", madvise(f, 4096, 99) == -1 && errno == EINVAL && madvise(f + 4 * 4096 + 4096, 4096,
                              MADV_DONTNEED) == -1 && errno == ENOMEM && posix_madvise(f, 4096, POSIX_MADV_NORMAL) == 0);
+    /* read-ahead advice on a file mapping: one fault fills 32 pages with SEQUENTIAL */
+    {
+        const char* path = "/tmp/ptest-advice.dat";
+        int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
+        static char blk[4096];
+        int okw = fd >= 0;
+        for (int i = 0; okw && i < 64; i++) {
+            memset(blk, 'a' + i % 26, sizeof blk);
+            okw = write(fd, blk, sizeof blk) == (ssize_t)sizeof blk;
+        }
+        char* m = okw ? mmap(0, 64 * 4096, PROT_READ, MAP_PRIVATE, fd, 0) : MAP_FAILED;
+        long normal = -1, seq = -1, seq2 = -1, rnd = -1;
+        int data = 0;
+        if (m != MAP_FAILED) {
+            volatile char c = m[0];
+            normal = present_pages(m);
+            madvise(m, 64 * 4096, MADV_DONTNEED);
+            int a = madvise(m, 64 * 4096, MADV_SEQUENTIAL);
+            c = m[0];
+            seq = a == 0 ? present_pages(m) : -2;
+            c = m[32 * 4096]; /* the next window */
+            seq2 = present_pages(m);
+            data = m[31 * 4096] == 'a' + 31 % 26 && m[63 * 4096] == 'a' + 63 % 26;
+            madvise(m, 64 * 4096, MADV_DONTNEED);
+            a = madvise(m, 64 * 4096, MADV_RANDOM);
+            c = m[4096];
+            rnd = a == 0 ? present_pages(m) : -2;
+            (void)c;
+        }
+        printf("  madvise: present after one fault: normal %ld, sequential %ld then %ld, random %ld\n", normal,
+               seq, seq2, rnd);
+        CHECK("madvise_sequential", seq == 32 && seq2 == 64 && data);
+        CHECK("madvise_normal_random", normal == 1 && rnd == 1);
+        /* advice on part of a region splits it */
+        int part = m != MAP_FAILED && madvise(m + 4096, 4096, MADV_SEQUENTIAL) == 0 && present_pages(m + 4096) >= 0;
+        CHECK("madvise_advice_split", part);
+        if (m != MAP_FAILED) munmap(m, 64 * 4096);
+        if (fd >= 0) close(fd);
+        unlink(path);
+    }
     /* munmap in the middle of an untouched region */
     munmap(f + 4096, 2 * 4096);
     CHECK("munmap_lazy_hole", touch_faults(f + 4096, 0) && touch_faults(f + 8192, 0) && !touch_faults(f + 12288, 0) &&
@@ -2799,6 +3142,132 @@ static void test_swap(void) {
     CHECK("swap_munmap_releases", after >= 0 && after <= used - PAGES);
 }
 
+/* Make a swap file of n pages without holes; header: write the swap signature. */
+static int make_swapfile(const char* path, int pages, int header) {
+    static char page[4096];
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) return -1;
+    int ok = 1;
+    for (int i = 0; i < pages && ok; i++) {
+        memset(page, 0, sizeof page);
+        if (!i && header) memcpy(page, MOS_SWAP_MAGIC, 8);
+        ok = write(fd, page, sizeof page) == (ssize_t)sizeof page;
+    }
+    return close(fd) == 0 && ok ? 0 : -1;
+}
+
+/* The area named path (MOS_SWAP_LIST), or -1. */
+static int swap_find(const char* path, mos_swaparea* out) {
+    for (long i = 0; mos_swapctl(MOS_SWAP_LIST, (void*)i, out) == 0; i++)
+        if (!strcmp(out->name, path)) return (int)i;
+    return -1;
+}
+
+static unsigned long swap_area_used(const char* path) {
+    mos_swaparea a;
+    return swap_find(path, &a) >= 0 ? (unsigned long)a.used_pages : 0;
+}
+
+/* Swap files on MOSFS: locked while on; pages go to the area of highest priority first, in
+ * turns to areas of equal priority, and come back intact. */
+static void test_swapfile(void) {
+    if (geteuid() != 0) {
+        printf("  swapfile: skipped (not root)\n");
+        return;
+    }
+    const char* a = "/tmp/ptest-swap.a";
+    const char* b = "/tmp/ptest-swap.b";
+    const char* c = "/tmp/ptest-swap.c";
+    enum { FPAGES = 129, PAGES = 64 };
+    int made = make_swapfile(a, FPAGES, 1) == 0 && make_swapfile(b, FPAGES, 1) == 0 && make_swapfile(c, FPAGES, 1) == 0;
+    CHECK("swapfile_make", made);
+    if (!made) goto out;
+
+    /* no header, holes */
+    make_swapfile("/tmp/ptest-swap.nohdr", 8, 0);
+    errno = 0;
+    CHECK("swapfile_no_header", mos_swapctl(MOS_SWAP_ON, "/tmp/ptest-swap.nohdr", 0) < 0 && errno == EINVAL);
+    unlink("/tmp/ptest-swap.nohdr");
+    int hfd = open("/tmp/ptest-swap.holes", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (hfd >= 0) {
+        char hdr[4096] = {0};
+        memcpy(hdr, MOS_SWAP_MAGIC, 8);
+        write(hfd, hdr, sizeof hdr);
+        close(hfd);
+    }
+    truncate("/tmp/ptest-swap.holes", 64 * 4096);
+    errno = 0;
+    CHECK("swapfile_holes", mos_swapctl(MOS_SWAP_ON, "/tmp/ptest-swap.holes", 0) < 0 && errno == EINVAL);
+    unlink("/tmp/ptest-swap.holes");
+
+    /* two files at priority 20000, one at 100 */
+    long ra = mos_swapctl(MOS_SWAP_ON, a, (void*)(long)(MOS_SWAP_PREFER | 20000));
+    long rb = mos_swapctl(MOS_SWAP_ON, b, (void*)(long)(MOS_SWAP_PREFER | 20000));
+    long rc = mos_swapctl(MOS_SWAP_ON, c, (void*)(long)(MOS_SWAP_PREFER | 100));
+    mos_swaparea ar;
+    int found = swap_find(a, &ar) >= 0 && ar.type == MOS_SWAP_FILE && ar.prio == 20000 &&
+                ar.total_pages == FPAGES - 1;
+    printf("  swapfile: on %ld %ld %ld, %s type %u prio %d, %lu pages, %u extents\n", ra, rb, rc, a,
+           (unsigned)ar.type, (int)ar.prio, (unsigned long)ar.total_pages, (unsigned)ar.extents);
+    CHECK("swapfile_on", ra == 0 && rb == 0 && rc == 0 && found);
+    errno = 0;
+    CHECK("swapfile_twice", mos_swapctl(MOS_SWAP_ON, a, 0) < 0 && errno == EBUSY);
+
+    /* locked while on */
+    errno = 0;
+    int ofd = open(a, O_RDONLY);
+    int busy_open = ofd < 0 && errno == ETXTBSY;
+    if (ofd >= 0) close(ofd);
+    errno = 0;
+    int busy_unlink = unlink(a) < 0 && errno == ETXTBSY;
+    errno = 0;
+    int busy_trunc = truncate(a, 4096) < 0 && errno == ETXTBSY;
+    errno = 0;
+    int busy_rename = rename(a, "/tmp/ptest-swap.x") < 0 && errno == ETXTBSY;
+    make_swapfile("/tmp/ptest-swap.y", 1, 0);
+    errno = 0;
+    int busy_replace = rename("/tmp/ptest-swap.y", a) < 0 && errno == ETXTBSY;
+    unlink("/tmp/ptest-swap.y");
+    CHECK("swapfile_locked", busy_open && busy_unlink && busy_trunc && busy_rename && busy_replace);
+
+    /* pages go to a and b in turns, not to c */
+    unsigned char* m = mmap(0, PAGES * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (m == MAP_FAILED) {
+        CHECK("swapfile_mmap", 0);
+        goto off;
+    }
+    for (int i = 0; i < PAGES; i++)
+        for (int o = 0; o < 4096; o += 512) m[i * 4096 + o] = (unsigned char)(i * 13 + o / 512 + 7);
+    unsigned long ua = swap_area_used(a), ub = swap_area_used(b), uc = swap_area_used(c);
+    long n = mos_swapctl(MOS_SWAP_PAGEOUT, 0, (void*)(long)PAGES);
+    unsigned long da = swap_area_used(a) - ua, db = swap_area_used(b) - ub, dc = swap_area_used(c) - uc;
+    printf("  swapfile: %ld pages out: %lu to a, %lu to b, %lu to c\n", n, da, db, dc);
+    CHECK("swapfile_equal_priority", n >= PAGES / 2 && da >= 8 && db >= 8 && dc == 0);
+    CHECK("swapfile_data_back", swap_check(m, PAGES, 7));
+
+    /* a and b go off (their pages come back); c then takes the pages */
+    for (int i = 0; i < PAGES; i++) m[i * 4096] ^= 0; /* touch */
+    mos_swapctl(MOS_SWAP_PAGEOUT, 0, (void*)(long)PAGES);
+    long oa = mos_swapctl(MOS_SWAP_OFF, a, 0);
+    CHECK("swapfile_off_reads_back", oa == 0 && swap_find(a, &ar) < 0 && swap_check(m, PAGES, 7));
+    mos_swapctl(MOS_SWAP_OFF, b, 0);
+    uc = swap_area_used(c);
+    n = mos_swapctl(MOS_SWAP_PAGEOUT, 0, (void*)(long)PAGES);
+    dc = swap_area_used(c) - uc;
+    printf("  swapfile: after swapoff of a and b, %ld pages out, %lu to c\n", n, dc);
+    CHECK("swapfile_lower_priority", dc >= 8 && swap_check(m, PAGES, 7));
+    munmap(m, PAGES * 4096);
+off:
+    mos_swapctl(MOS_SWAP_OFF, a, 0);
+    mos_swapctl(MOS_SWAP_OFF, b, 0);
+    errno = 0;
+    CHECK("swapfile_off", mos_swapctl(MOS_SWAP_OFF, c, 0) == 0 && unlink(a) == 0 && unlink(b) == 0);
+out:
+    unlink(a);
+    unlink(b);
+    unlink(c);
+}
+
 static unsigned long meminfo_kb(const char* key) {
     char buf[1024];
     int fd = open("/proc/meminfo", O_RDONLY);
@@ -2819,18 +3288,21 @@ static void test_swap_pressure(void) {
         printf("  swap_pressure: skipped\n");
         return;
     }
-    unsigned long out0 = (unsigned long)sw.pageouts;
+    unsigned long out0 = (unsigned long)sw.pageouts, used0 = (unsigned long)sw.used_pages;
     pid_t c = fork();
     if (c == 0) {
         enum { CHUNK = 1 << 20, MAXC = 1024 };
         static unsigned char* chunks[MAXC];
         unsigned long reserve = meminfo_kb("UserReserve:");
         int n = 0, extra = -1;
-        /* fill memory to just above the reserve, then 6 MiB more than is free */
+        /* fill memory to just above the reserve (or until kpaged, which keeps free memory up,
+           has started writing pages out), then 12 MiB more */
         while (n < MAXC) {
             mos_sysinfo now;
+            mos_swapinfo sn;
             mos_get_sysinfo(&now);
-            if (extra < 0 && (now.free_mem >> 10) < reserve + 6 * 1024) extra = n + 12;
+            int paging = mos_swapctl(MOS_SWAP_INFO, 0, &sn) == 0 && sn.pageouts >= out0 + 256;
+            if (extra < 0 && ((now.free_mem >> 10) < reserve + 6 * 1024 || paging)) extra = n + 12;
             if (extra >= 0 && n >= extra) break;
             unsigned char* m = mmap(0, CHUNK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
             if (m == MAP_FAILED) _exit(10);
@@ -2845,8 +3317,9 @@ static void test_swap_pressure(void) {
     }
     int st = wait_status(c);
     mos_swapctl(MOS_SWAP_INFO, 0, &sw);
-    printf("  swap_pressure: child status %x, %lu pages written out\n", st,
-           (unsigned long)sw.pageouts - out0);
+    printf("  swap_pressure: child status %x, %lu pages written out (swap %lu of %lu used before, %lu after)\n",
+           st, (unsigned long)sw.pageouts - out0, used0, (unsigned long)sw.total_pages,
+           (unsigned long)sw.used_pages);
     CHECK("swap_pressure_no_kill", WIFEXITED(st) && WEXITSTATUS(st) == 0);
     CHECK("swap_pressure_paged", sw.pageouts - out0 >= 1024);
 }
@@ -2859,10 +3332,15 @@ static void test_writeback(void) {
     int ok = fd >= 0 && write(fd, zero, sizeof zero) == (ssize_t)sizeof zero;
     char* m = ok ? mmap(0, 3 * 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
     ok = m != MAP_FAILED;
-    unsigned long before = meminfo_kb("WrittenBack:"), now = before;
+    unsigned long before = meminfo_kb("WrittenBack:"), now = before, young = 0;
     if (ok) {
         for (int i = 0; i < 3; i++) memcpy(m + i * 4096, "BACKGROUND", 10);
-        for (int t = 0; t < 40 && now < before + 12; t++) { /* up to 8 s */
+        usleep(2500000); /* pages are written once they have been dirty for 5 s */
+        young = meminfo_kb("WrittenBack:") - before;
+        unsigned long dirty = meminfo_kb("Dirty:");
+        printf("  writeback: after 2.5 s %lu kB written, %lu kB dirty\n", young, dirty);
+        CHECK("writeback_waits", young == 0 && dirty >= 12);
+        for (int t = 0; t < 50 && now < before + 12; t++) { /* up to 12.5 s in all */
             usleep(200000);
             now = meminfo_kb("WrittenBack:");
         }
@@ -2873,6 +3351,45 @@ static void test_writeback(void) {
     ok = ok && lseek(fd, 8192, SEEK_SET) == 8192 && read(fd, rd, 10) == 10;
     CHECK("writeback_contents", ok && !memcmp(rd, "BACKGROUND", 10));
     if (m != MAP_FAILED) munmap(m, 3 * 4096);
+    if (fd >= 0) close(fd);
+    unlink(path);
+    /* more dirty pages than the limit: written at once, before they are old enough */
+    unsigned long limit = meminfo_kb("DirtyLimit:"), len = (limit + 1024) * 1024;
+    if (limit > 16384) { /* the file would not fit on the test disk */
+        printf("  writeback_limit: skipped (%lu kB limit)\n", limit);
+        return;
+    }
+    fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    ok = fd >= 0 && limit > 0;
+    for (unsigned long o = 0; ok && o < len; o += sizeof zero) ok = write(fd, zero, sizeof zero) == (ssize_t)sizeof zero;
+    m = ok ? mmap(0, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
+    ok = m != MAP_FAILED;
+    CHECK("writeback_limit_setup", ok);
+    before = now = meminfo_kb("WrittenBack:");
+    unsigned long hits0 = meminfo_kb("DirtyLimitHits:"), hits = hits0;
+    if (ok) {
+        volatile unsigned char sum = 0;
+        for (unsigned long o = 0; o < len; o += 4096) sum += m[o]; /* map them first (clean) */
+        (void)sum;
+        struct timespec t0, t1;
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+        for (unsigned long o = 0; o < len; o += 4096) m[o] = 1; /* then dirty them quickly */
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        printf("  writeback: %lu pages dirtied in %ld ms\n", len / 4096,
+               (long)((t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000));
+        for (int t = 0; t < 20 && hits == hits0; t++) { /* up to 4 s: before they age */
+            usleep(200000);
+            hits = meminfo_kb("DirtyLimitHits:");
+        }
+        for (int t = 0; t < 300 && now < before + limit; t++) { /* the pass may take a while */
+            usleep(200000);
+            now = meminfo_kb("WrittenBack:");
+        }
+    }
+    printf("  writeback: %lu kB dirty over a %lu kB limit, %lu limit passes, %lu kB written\n", len / 1024,
+           limit, hits - hits0, now - before);
+    CHECK("writeback_limit", ok && hits > hits0 && now >= before + limit);
+    if (m != MAP_FAILED) munmap(m, len);
     if (fd >= 0) close(fd);
     unlink(path);
 }
@@ -2925,6 +3442,64 @@ static void test_swap_background(void) {
     CHECK("swap_background", WIFEXITED(st) && WEXITSTATUS(st) == 0);
 }
 
+/* Memory runs out inside a system call: spawn reclaims (cached pages, then the OOM killer)
+   and runs again instead of failing with ENOMEM. Swap is off meanwhile, so the shortage is
+   real. */
+static void test_syscall_oom(void) {
+    mos_sysinfo si;
+    mos_get_sysinfo(&si);
+    if (si.total_mem > (1ull << 30)) {
+        printf("  syscall_oom: skipped (%lu MiB)\n", (unsigned long)(si.total_mem >> 20));
+        return;
+    }
+    static mos_swaparea saved[MOS_SWAP_AREAS];
+    int ns = 0;
+    while (ns < MOS_SWAP_AREAS && mos_swapctl(MOS_SWAP_LIST, (void*)(long)ns, &saved[ns]) == 0) ns++;
+    if (ns) mos_swapctl(MOS_SWAP_OFF, "", 0);
+    unsigned long kills0 = meminfo_kb("OomKills:"), retries0 = meminfo_kb("SyscallRetries:");
+    int pfd[2];
+    if (pipe(pfd)) pfd[0] = pfd[1] = -1;
+    pid_t hog = pfd[0] >= 0 ? fork() : -1;
+    if (hog == 0) {
+        close(pfd[0]);
+        unsigned long reserve = meminfo_kb("UserReserve:") / 4; /* pages */
+        /* fill memory to 32 pages above the reserve: big steps first, then small ones */
+        for (;;) {
+            mos_sysinfo now;
+            mos_get_sysinfo(&now);
+            unsigned long fr = (unsigned long)(now.free_mem >> 12);
+            if (fr <= reserve + 32) break;
+            size_t step = fr > reserve + 4096 ? (1 << 20) : fr > reserve + 256 ? (64 << 10) : (16 << 10);
+            char* m = mmap(0, step, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (m == MAP_FAILED) _exit(10);
+            for (size_t o = 0; o < step; o += 4096) m[o] = 1;
+        }
+        char x = 'x';
+        write(pfd[1], &x, 1);
+        for (;;) mos_sleep_ms(1000);
+    }
+    if (pfd[1] >= 0) close(pfd[1]);
+    char x = 0;
+    int ready = hog > 0 && read(pfd[0], &x, 1) == 1;
+    if (pfd[0] >= 0) close(pfd[0]);
+    char* av[] = {"ptest", "--exit", 0};
+    pid_t c = ready ? mos_spawn("/bin/ptest", av, 0, 0, 0) : -1;
+    int err = errno;
+    int st = c > 0 ? wait_status(c) : -1;
+    if (hog > 0) kill(hog, SIGKILL);
+    int hs = hog > 0 ? wait_status(hog) : -1;
+    for (int i = 0; i < ns; i++) /* chosen priorities kept; default (negative) ones are given anew */
+        mos_swapctl(MOS_SWAP_ON, saved[i].name, (void*)(long)(saved[i].prio >= 0 ? MOS_SWAP_PREFER | saved[i].prio : 0));
+    unsigned long kills = meminfo_kb("OomKills:") - kills0, retries = meminfo_kb("SyscallRetries:") - retries0;
+    printf("  syscall_oom: spawn %d (errno %d), status %x, hog status %x, %lu retries, %lu kills\n", (int)c,
+           c > 0 ? 0 : err, st, hs, retries, kills);
+    CHECK("syscall_oom_spawn", c > 0 && WIFEXITED(st) && WEXITSTATUS(st) == 7);
+    CHECK("syscall_oom_retried", retries >= 1);
+    CHECK("syscall_oom_hog_gone", WIFSIGNALED(hs) && WTERMSIG(hs) == SIGKILL);
+    mos_swapinfo sw;
+    CHECK("syscall_oom_swap_back", !ns || (mos_swapctl(MOS_SWAP_INFO, 0, &sw) == 0 && sw.total_pages > 0));
+}
+
 static void test_oom(void) {
     mos_sysinfo si;
     mos_get_sysinfo(&si);
@@ -2972,6 +3547,7 @@ static void test_oom(void) {
 
 int main(int argc, char** argv) {
     if (argc > 1 && !strcmp(argv[1], "--addr")) return print_addresses();
+    if (argc > 1 && !strcmp(argv[1], "--exit")) return 7;
     if (argc > 1 && !strcmp(argv[1], "--fds")) return check_fds(argc, argv);
     setvbuf(stdout, 0, _IONBF, 0); // forked children must not re-flush buffered output
     test_fork_basic();
@@ -2996,6 +3572,8 @@ int main(int argc, char** argv) {
     test_affinity();
     test_ipc();
     test_permissions();
+    test_capabilities();
+    test_quotas();
     test_procfs();
     test_mmap_file();
     test_mmap_coherent();
@@ -3014,9 +3592,11 @@ int main(int argc, char** argv) {
     test_ptrace();
     test_memory2();
     test_swap();
+    test_swapfile();
     test_swap_pressure();
     test_swap_background();
     test_writeback();
+    test_syscall_oom();
     test_oom();
     printf("PTEST-DONE fail=%d\n", g_fail);
     return g_fail;

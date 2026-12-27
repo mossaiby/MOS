@@ -151,7 +151,7 @@ static bool attach() {
     g_w = m.width;
     g_h = m.height;
     g_pitch = m.pitch / 4;
-    g_cols = g_w / 8;
+    g_cols = (m.nscreens > 1 ? m.screens[0].w : g_w) / 8;   // two monitors: text on the first
     g_rows = g_h / 16;
     if (g_cols * g_rows > MAX_CELLS) g_rows = MAX_CELLS / g_cols; // larger than 4K: use the top part
     if (g_cy >= g_rows) g_cy = g_rows - 1;

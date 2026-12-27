@@ -58,7 +58,7 @@ per partial ACK (NewReno).
 (`POLLOUT`, `EPOLLOUT`) when the handshake completes, or reports `POLLERR`/`POLLHUP` when
 it fails, and `SO_ERROR` then gives the error (`ECONNREFUSED`, `ETIMEDOUT`). Calling
 `connect` again meanwhile gives `EALREADY`, afterwards 0 or the error.
-Not implemented: timestamps, Nagle, urgent data, SACK-based pipe accounting (new data waits
+Not implemented: Nagle, urgent data, SACK-based pipe accounting (new data waits
 for the congestion window during recovery).
 
 ## Fragmentation (`kernel/net/frag.cpp`)
@@ -79,6 +79,19 @@ of 8-byte blocks. A fragment that overlaps one already held drops the whole data
 are busy the oldest gives way. The whole datagram then goes through IPv4 or IPv6 input
 again as if it had arrived in one piece. TCP never fragments: its MSS comes from the
 unfragmented room (`ip_mtu_payload`).
+
+**Path MTU.** Segments go with "don't fragment"; an ICMP "fragmentation needed" or ICMPv6
+"packet too big" that names a sequence number in flight lowers the MSS, records the MTU in
+a 16-entry cache (10 minutes) and resends at once. Without ICMP, packetization-layer
+discovery (RFC 4821) takes over: a second retransmission timeout in a row halves the MSS
+(not below 536 bytes, or 1220 over IPv6), as a path that drops large packets silently would
+need. While the MSS is below what the peer's MSS option and the link allow, TCP searches
+for a larger one, 10 minutes after it was lowered: one segment at a time is sent larger, as
+a probe that is never fragmented, first at the largest size, then halfway between the
+largest size that got through and the smallest that did not. An acknowledged probe raises
+the MSS and the cache entry (or removes it); a lost probe (a timeout, three duplicate ACKs
+at its start or an ICMP "too big" for it) is resent in normal segments without reducing
+the congestion window. The search ends when the two sizes are less than 32 bytes apart.
 
 ## UDP, ICMP, DHCP, DNS
 
@@ -111,6 +124,19 @@ router, DNS server and DAD state; `ifconfig` prints them. libc's `inet_pton` and
 On QEMU's user network the router advertises `fec0::/64`; its host answers echo at
 `fec0::2`.
 
+**Extension headers** (RFC 8200 section 4). A received packet's chain is walked before the
+Fragment header or the upper layer: Hop-by-Hop Options (only right after the IPv6 header),
+Destination Options and Routing headers, in any order and number (up to 16). Pad1, PadN
+and options whose type starts with the bits 00 are skipped; 01 drops the packet, 10 drops
+it with an ICMPv6 Parameter Problem (code 2, pointing at the option), 11 the same unless
+the destination is multicast. A Routing header with segments left gets code 0 (this host
+forwards nothing; with none left it is ignored), an unknown next header (AH and ESP
+included) code 1, and No Next Header ends the packet quietly. After reassembly the
+fragmentable part is walked again. ICMPv6 errors carry as much of the packet as fits in
+1280 bytes, are rate-limited (10 at once, one more per 100 ms) and never sent about a
+multicast or unspecified source. A Packet Too Big quoting a packet with extension headers
+still finds its TCP segment. Only the Fragment header is ever sent.
+
 **Sockets.** UDP and TCP run over both protocols: the transport code keeps addresses
 in one 16-byte form (`net::Addr`, IPv4 stored IPv4-mapped) and computes the pseudo-header
 checksum of either family; `ip_send_any` picks IPv4 or IPv6 for the destination. `AF_INET6`
@@ -121,7 +147,7 @@ of the path MTU minus 60 (IPv6) or 40 (IPv4). A UDP datagram over IPv6 must carr
 checksum (zero: dropped). An `AF_INET6` socket is dual-stack unless `IPV6_V6ONLY` is set:
 it sends to and accepts IPv4 peers, which it reports as `::ffff:a.b.c.d`; a TCP listener
 on `::` accepts both families, an `AF_INET` one only IPv4. Not implemented:
-extension headers other than Fragment (such packets are dropped), MLD (the NICs receive all
+AH and ESP, MLD (the NICs receive all
 multicast instead of joining groups), DHCPv6, privacy addresses, neighbour
 unreachability detection and address lifetimes (an address stays until a router
 withdraws its prefix).
@@ -214,9 +240,38 @@ options, `SO_PEERCRED`, numeric IPv6 `getaddrinfo` and the collector freeing soc
 both loopbacks with `EMSGSIZE` one byte beyond, and non-blocking `connect` (`EINPROGRESS`,
 `poll` and `epoll`, `SO_ERROR`, refused). Kernel tests feed the reassembler fragments out of
 order, overlapping and malformed, and feed a TCP connection segments out of order with an
-early FIN.
+early FIN. `net_tx_checksum_offload` sends through fake interfaces with and without
+`NETIF_TX_CSUM`: offsets passed to the hardware path, checksums finished on every other path,
+fragments never offloaded, and 0xFFFF for a zero UDP checksum. On the 82574L,
+`e1000e_offload_and_jumbo_frames` sets a 9000-byte MTU, sends 9014-byte UDP and TCP frames
+to its own address in MAC loopback with the checksum left to the card, and checks that the card
+filled in a checksum that it also accepts on receive.
+
+## Link MTU and checksum offload
+
+Every `NetIf` has an MTU (1500 by default) and the largest it takes (`max_mtu`).
+`ifconfig mtu N` (`SYS_NET_CONFIG`, `MOS_NETCFG_MTU`, needs `CAP_NET_ADMIN`) sets it from
+1280 up to that limit. The driver applies its part first (the e1000e enables long-packet
+reception and sets new flow-control thresholds). IPv4 and IPv6 size their packets and the
+TCP MSS from the outgoing interface's MTU. Frames above 1536 bytes go to a pool of 32
+receive buffers, allocated by the first MTU above 1500.
+
+A driver with `NETIF_TX_CSUM` provides `transmit_csum(frame, css, cso)`. TCP and UDP ask
+`tx_csum_offload` whether the packet leaves unfragmented through such an interface. If it
+does, they put only the folded pseudo-header sum in the checksum field and set
+`g_tx_csum_proto` around the send. `eth_send` gives the frame to `transmit_csum`, with the
+offsets of the TCP/UDP header and its checksum field. Any other path (a packet queued
+behind ARP or neighbour discovery, a fragment, or an interface without the feature)
+finishes the checksum in software, so the request is only a hint. The e1000e loads a TCP/IP
+context descriptor (cached while the offsets stay the same). The hardware writes 0xFFFF in
+place of a zero UDP checksum.
+
+A driver with `NETIF_RX_CSUM` passes `csum_ok` to `receive()` when the hardware checked a
+TCP or UDP checksum and found it right (the 82574L's TCPCS/UDPCS bits with no TCPE/IPE
+error, and IXSM clear). TCP and UDP then skip their own check. Reassembled packets are always
+checked in software. The loopback interface does both: local traffic is never checksummed.
+There is no segmentation offload (TSO).
 
 ## Limitations / plans
 
-IPv6 extension headers other than Fragment, path MTU discovery (ICMP "too big" is
-ignored), multiple interfaces/routes.
+IPsec (AH, ESP), multiple interfaces/routes.

@@ -15,6 +15,10 @@ struct Mode {
     uint32_t width, height, pitch;
     uint64_t cache_bits;    // PTE cache bits for mappings of it
     uint32_t* kernel;       // kernel mapping
+    // The outputs that show it (two monitors on virtio-gpu): each one's part of the
+    // framebuffer. Drivers with one output leave nscreens 0; it then becomes the whole mode.
+    uint32_t nscreens;
+    struct { uint32_t x, y, w, h; } screens[MOS_MAX_SCREENS];
 };
 
 struct Driver {

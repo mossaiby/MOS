@@ -99,7 +99,9 @@ void filemap_remove(Process* p, uint64_t va, uint64_t len); // write back, then 
 void filemap_release_all(Process* p);                       // exit / exec
 int filemap_copy(Process* child, Process* parent);          // fork (shared pages stay shared)
 void filemap_discard(Process* p);                           // forget without writing back
-uint64_t filemap_writeback(Process* p); // kpaged: all of p's dirty pages; p's threads may run
+// kpaged: p's dirty pages changed at least expire_ms before now (0: all), the others counted in
+// *young; p's threads may run.
+uint64_t filemap_writeback(Process* p, uint64_t now, uint64_t expire_ms, uint64_t* young);
 extern uint64_t g_bg_written;           // pages filemap_writeback wrote
 
 // mmap regions (vma.cpp). Their pages are filled on first touch (demand paging): zeroed, or
@@ -120,8 +122,13 @@ struct VmaInfo {
     uint64_t va, len, flags;
     bool file, shared;
 };
-int vma_list(Process* p, VmaInfo* out, int max);            // a snapshot, in address order
-bool oom_recover(Process* me);                              // process.cpp
+int vma_list(Process* p, VmaInfo* out, int max);
+int vma_advise(Process* p, uint64_t va, uint64_t len, int advice); // MOS_MADV_NORMAL/RANDOM/SEQUENTIAL            // a snapshot, in address order
+// Free memory until more than `want` pages above the user reserve are free: drop cached
+// pages, write pages to swap space, then kill the largest process. False: still short, or
+// me was the one killed.
+bool oom_recover(Process* me, uint64_t want = 16);
+extern uint64_t g_oom_kills; // processes the OOM killer chose (/proc/meminfo: OomKills)                            // process.cpp
 bool vma_swappable_locked(Process* p, uint64_t va);         // vma_lock held: not a shared file page
 int list_pids_locked(int* out, int max);                    // ascending (scheduler lock held)
 // Swap space (swap.cpp)
@@ -129,6 +136,8 @@ int swap_in(Process* p, uint64_t va);   // 1 read back, 0 not swapped out, -1 fa
 uint64_t swap_reclaim(uint64_t want);   // pages written out and freed
 void swap_barrier();                    // exit/exec: after unhooking p->as, before freeing it
 void swap_stats(uint64_t* total, uint64_t* used);
+// The i-th swap area in use (MOS_SWAP_LIST, /proc/swaps); false past them.
+bool swap_area(int i, mos_swaparea* out);
 uint64_t swapped_pages(mm::AddressSpace* as);             // swap entries of as
 // kpaged, a kernel thread: pages out while free memory is under the low watermark (to the
 // high one), and writes dirty MAP_SHARED pages back every few seconds
@@ -138,6 +147,9 @@ struct BackgroundStats {
     uint64_t low, high;    // watermarks (pages)
     uint64_t pageouts;     // pages kpaged wrote to swap space
     uint64_t written;      // pages kpaged wrote back to files
+    uint64_t dirty;        // dirty MAP_SHARED pages not yet old enough (last pass)
+    uint64_t dirty_limit;  // beyond this many, kpaged writes them all at once
+    uint64_t limit_passes; // passes that did
 };
 void background_stats(BackgroundStats* out);
 int64_t swapctl(uint64_t op, uint64_t arg, uint64_t out); // SYS_SWAPCTL

@@ -53,11 +53,22 @@ size_t ip_payload_max(const Addr& dst) {
     return dst.is_v4() ? 65535 - 20 : 65535;   // IPv6: a payload length up to 65535
 }
 
+// The MTU of the interface an IPv4 packet to dst leaves by.
+static uint32_t link_mtu4(ip4 dst) {
+    NetIf* nif = is_local(dst) ? loopback_if() : default_if();
+    return nif ? nif->mtu : MTU;
+}
+
 size_t ip_mtu_payload(const Addr& dst) {
     if (!dst.is_v4()) return ip6_mtu_payload(dst.b);
+    uint32_t link = link_mtu4(dst.to_v4());
     uint32_t p = is_local(dst.to_v4()) ? 0 : pmtu_get(dst);
-    return (p && p < MTU ? p : MTU) - 20;
+    return (p && p < link ? p : link) - 20;
 }
+
+size_t ip_link_payload(const Addr& dst) { return dst.is_v4() ? link_mtu4(dst.to_v4()) - 20 : ip6_link_payload(dst.b); }
+
+bool g_ip_dontfrag;
 
 // ---------------------------------------------------------------- path MTU cache
 struct PmtuEntry {
@@ -89,6 +100,15 @@ void pmtu_set(const Addr& dst, uint32_t mtu) {
     slot->dst = dst;
     slot->mtu = mtu;
     slot->expires = now + PMTU_AGE_MS;
+}
+
+void pmtu_raise(const Addr& dst, uint32_t mtu) {
+    uint64_t now = kern::uptime_ms();
+    for (auto& e : g_pmtu) {
+        if (!e.expires || !(e.dst == dst) || mtu <= e.mtu) continue;
+        if (mtu >= ip_link_payload(dst) + (dst.is_v4() ? 20 : 40)) e.expires = 0; // the whole link MTU works
+        else e.mtu = mtu, e.expires = now + PMTU_AGE_MS;
+    }
 }
 
 bool source_address(const Addr& dst, Addr* src) {
@@ -160,19 +180,81 @@ ip4 local_source(ip4 dst) {
 int netif_count() { return g_nifs; }
 NetIf* netif_get(int i) { return i >= 0 && i < g_nifs ? g_ifs[i] : nullptr; }
 
+// ---------------------------------------------------------------- checksum offload
+uint8_t g_tx_csum_proto;
+bool g_rx_csum_ok;
+uint64_t g_tx_csum_offloaded;
+
+static size_t csum_field(uint8_t proto) { return proto == PROTO_TCP ? 16 : 6; }
+
+bool tx_csum_offload(const Addr& dst, size_t len) {
+    bool local = dst.is_v4() ? is_local(dst.to_v4()) : ip6_is_local(dst.b);
+    NetIf* nif = local ? loopback_if() : default_if();
+    if (!nif || !nif->transmit_csum || !(nif->features & NETIF_TX_CSUM)) return false;
+    return len <= (g_ip_dontfrag ? ip_link_payload(dst) : ip_mtu_payload(dst));
+}
+
+// Finish a checksum left for the hardware: the field holds the pseudo-header sum, so the sum
+// over the segment as it stands is the answer.
+static void l4_csum_finish(uint8_t* l4, size_t len, uint8_t proto) {
+    size_t at = csum_field(proto);
+    if (len < at + 2) return;
+    uint16_t c = checksum(l4, len);
+    if (proto == PROTO_UDP && !c) c = 0xFFFF;   // 0 means "no checksum" in UDP
+    memcpy(l4 + at, &c, 2);
+}
+
+// Where the TCP/UDP header of an unfragmented IP packet of protocol proto starts, or 0.
+static size_t l4_offset(const uint8_t* ip, size_t len, uint8_t proto) {
+    if (len >= 20 && (ip[0] >> 4) == 4) {
+        size_t ihl = (size_t)(ip[0] & 0xF) * 4;
+        if (ip[9] != proto || ((ip[6] << 8 | ip[7]) & 0x3FFF) || ihl < 20 || len < ihl + csum_field(proto) + 2) return 0;
+        return ihl;
+    }
+    if (len >= 40 + csum_field(proto) + 2 && (ip[0] >> 4) == 6 && ip[6] == proto) return 40;
+    return 0;
+}
+
+void tx_csum_finish_packet(uint8_t* ip, size_t len) {
+    if (!g_tx_csum_proto) return;
+    size_t off = l4_offset(ip, len, g_tx_csum_proto);
+    if (off) l4_csum_finish(ip + off, len - off, g_tx_csum_proto);
+}
+
+uint8_t* tx_csum_finished_copy(const void* l4, size_t len) {
+    uint8_t* c = (uint8_t*)mm::kmalloc(len ? len : 1);
+    if (!c) return nullptr;
+    memcpy(c, l4, len);
+    l4_csum_finish(c, len, g_tx_csum_proto);
+    return c;
+}
+
 int eth_send(NetIf* nif, const uint8_t dst[6], uint16_t type, const void* payload, size_t len) {
-    uint8_t frame[MTU + sizeof(EthHdr)];
-    if (len > MTU) return -MOS_EINVAL;
+    uint8_t small[MTU + sizeof(EthHdr)];
+    if (len > nif->mtu && len > MTU) return -MOS_EINVAL;
+    uint8_t* frame = len <= MTU ? small : (uint8_t*)mm::kmalloc(sizeof(EthHdr) + len);
+    if (!frame) return -MOS_ENOMEM;
     EthHdr* e = (EthHdr*)frame;
     memcpy(e->dst, dst, 6);
     memcpy(e->src, nif->mac, 6);
     e->type = htons(type);
     memcpy(frame + sizeof(EthHdr), payload, len);
-    int r = nif->transmit(nif, frame, sizeof(EthHdr) + len);
+    uint8_t proto = g_tx_csum_proto;
+    size_t l4 = proto && (type == ETH_IP || type == 0x86DD) ? l4_offset(frame + sizeof(EthHdr), len, proto) : 0;
+    int r;
+    if (l4 && nif->transmit_csum && (nif->features & NETIF_TX_CSUM)) {
+        unsigned css = (unsigned)(sizeof(EthHdr) + l4);
+        r = nif->transmit_csum(nif, frame, sizeof(EthHdr) + len, css, css + (unsigned)csum_field(proto));
+        if (r == 0) g_tx_csum_offloaded++;
+    } else {
+        if (l4) l4_csum_finish(frame + sizeof(EthHdr) + l4, len - l4, proto);
+        r = nif->transmit(nif, frame, sizeof(EthHdr) + len);
+    }
     if (r == 0) {
         nif->tx_packets++;
         nif->tx_bytes += sizeof(EthHdr) + len;
     }
+    if (frame != small) mm::kfree(frame);
     return r;
 }
 
@@ -306,6 +388,7 @@ static int ip_deliver(NetIf* nif, bool local, ip4 dst, uint8_t* pkt, size_t tota
         return r;
     }
     if (e->npending < ARP_PENDING) {
+        tx_csum_finish_packet(pkt, total);   // sent later, outside the offload request
         e->pending[e->npending++] = {pkt, total};
     } else {
         mm::kfree(pkt);
@@ -326,8 +409,15 @@ int ip_send(ip4 dst, uint8_t proto, const void* payload, size_t len, ip4 src) {
     if (!nif || !nif->up) return -MOS_ENETUNREACH;
     if (!src) src = local_source(dst);
     if (len + sizeof(IpHdr) > 65535) return -MOS_EMSGSIZE;
-    size_t room = local ? MTU - sizeof(IpHdr) : ip_mtu_payload(Addr::v4(dst));
+    size_t room = local || g_ip_dontfrag ? nif->mtu - sizeof(IpHdr) : ip_mtu_payload(Addr::v4(dst));
+    if (g_ip_dontfrag && len > room) return -MOS_EMSGSIZE;
     bool fragment = len > room;
+    uint8_t* finished = nullptr;   // fragments cannot have their checksum offloaded
+    if (fragment && g_tx_csum_proto) {
+        finished = tx_csum_finished_copy(payload, len);
+        if (!finished) return -MOS_ENOMEM;
+        payload = finished;
+    }
     size_t chunk = fragment ? room & ~(size_t)7 : len;
     uint16_t id = g_ip_id++;
     int result = 0;
@@ -335,7 +425,10 @@ int ip_send(ip4 dst, uint8_t proto, const void* payload, size_t len, ip4 src) {
         size_t n = len - off < chunk ? len - off : chunk;
         bool more = off + n < len;
         uint8_t* pkt = (uint8_t*)mm::kmalloc(sizeof(IpHdr) + n);
-        if (!pkt) return -MOS_ENOMEM;
+        if (!pkt) {
+            mm::kfree(finished);
+            return -MOS_ENOMEM;
+        }
         IpHdr* h = (IpHdr*)pkt;
         h->ver_ihl = 0x45;
         h->tos = 0;
@@ -354,6 +447,7 @@ int ip_send(ip4 dst, uint8_t proto, const void* payload, size_t len, ip4 src) {
         if (r && !result) result = r;
         if (!more) break;
     }
+    mm::kfree(finished);
     return result;
 }
 
@@ -411,7 +505,7 @@ void icmp_frag_needed(const uint8_t* icmp, size_t len) {
         for (uint32_t p : plateaus) if (p < sent) { mtu = p; break; }
     }
     if (mtu < 576) mtu = 576;
-    if (mtu >= MTU) return;
+    if (mtu >= link_mtu4(ntohl(in->dst))) return;
     Addr dst = Addr::v4(ntohl(in->dst));
     const uint8_t* l4 = icmp + sizeof(IcmpHdr) + ihl;
     if (in->proto == PROTO_TCP && !tcp_path_mtu(dst, l4, mtu - (uint32_t)sizeof(IpHdr))) return;
@@ -517,16 +611,27 @@ static int lo_transmit(NetIf* nif, const void* frame, size_t len) {
     receive(nif, frame, len);
     return 0;
 }
+// Loopback "offload": the checksum is never computed, and the receiver is told not to look.
+static int lo_transmit_csum(NetIf* nif, const void* frame, size_t len, unsigned, unsigned) {
+    receive(nif, frame, len, true);
+    return 0;
+}
 
 struct RxFrame {
     NetIf* nif;
     uint16_t len;
+    bool csum_ok;
+    int8_t jumbo;   // the jumbo pool slot holding the frame, or -1
     uint8_t data[1536];
 };
 static RxFrame* g_rxq;
 static int g_rx_head, g_rx_count;
 static constexpr int RXQ = 256;   // a full 256 KiB TCP window of 1460-byte segments on loopback fits
 static kern::IrqSpinlock g_rx_lock;
+// Frames above 1536 bytes (an MTU over 1500): a pool allocated by the first such MTU change.
+static constexpr int JUMBO_SLOTS = 32;
+static uint8_t* g_jumbo_pool;
+static uint32_t g_jumbo_free;   // bit i: slot i is free
 static sched::Semaphore g_net_wake(0);
 static volatile bool g_wake_pending;
 
@@ -534,20 +639,47 @@ void wake_net_thread() {
     if (!__atomic_exchange_n(&g_wake_pending, true, __ATOMIC_ACQ_REL)) g_net_wake.up();
 }
 
-void receive(NetIf* nif, const void* frame, size_t len) {
-    if (!frame || !len || !g_rxq || len > sizeof(RxFrame::data)) return;
+void receive(NetIf* nif, const void* frame, size_t len, bool csum_ok) {
+    if (!frame || !len || !g_rxq || len > JUMBO_FRAME_MAX) return;
     {
         kern::IrqLockGuard g(g_rx_lock);
-        if (g_rx_count == RXQ) {
+        bool big = len > sizeof(RxFrame::data);
+        if (g_rx_count == RXQ || (big && !g_jumbo_free)) {
             nif->rx_dropped++;
             return;
         }
         RxFrame& f = g_rxq[(g_rx_head + g_rx_count++) % RXQ];
         f.nif = nif;
         f.len = (uint16_t)len;
-        memcpy(f.data, frame, len);
+        f.csum_ok = csum_ok;
+        f.jumbo = -1;
+        if (big) {
+            f.jumbo = (int8_t)__builtin_ctz(g_jumbo_free);
+            g_jumbo_free &= ~(1u << f.jumbo);
+            memcpy(g_jumbo_pool + (size_t)f.jumbo * JUMBO_FRAME_MAX, frame, len);
+        } else {
+            memcpy(f.data, frame, len);
+        }
     }
     wake_net_thread();
+}
+
+int set_link_mtu(NetIf* nif, uint32_t mtu) {
+    if (mtu < 1280 || mtu > nif->max_mtu) return -MOS_EINVAL;
+    if (mtu > MTU && !g_jumbo_pool) {
+        uint8_t* pool = (uint8_t*)mm::kmalloc((size_t)JUMBO_SLOTS * JUMBO_FRAME_MAX);
+        if (!pool) return -MOS_ENOMEM;
+        kern::IrqLockGuard g(g_rx_lock);
+        g_jumbo_pool = pool;
+        g_jumbo_free = 0xFFFFFFFFu;
+    }
+    if (nif->set_mtu) {
+        int r = nif->set_mtu(nif, mtu);
+        if (r) return r > 0 ? -r : r;
+    }
+    nif->mtu = mtu;
+    if (nif == default_if()) ipv6_set_link_mtu(mtu);
+    return 0;
 }
 
 static void net_thread(void*) {
@@ -567,7 +699,14 @@ static void net_thread(void*) {
                 g_rx_count--;
             }
             sched::MutexGuard g(g_lock);
-            eth_input(frame.nif, frame.data, frame.len);
+            const uint8_t* data = frame.jumbo < 0 ? frame.data : g_jumbo_pool + (size_t)frame.jumbo * JUMBO_FRAME_MAX;
+            g_rx_csum_ok = frame.csum_ok;
+            eth_input(frame.nif, data, frame.len);
+            g_rx_csum_ok = false;
+            if (frame.jumbo >= 0) {
+                kern::IrqLockGuard rg(g_rx_lock);
+                g_jumbo_free |= 1u << frame.jumbo;
+            }
         }
         uint64_t now = kern::uptime_ms();
         if (now - last_timer >= 50) {
@@ -597,6 +736,8 @@ static void configure_thread(void*) {
 }
 
 void init() {
+    g_lo.features = NETIF_TX_CSUM | NETIF_RX_CSUM;
+    g_lo.transmit_csum = lo_transmit_csum;
     dev::probe_network();
     g_rxq = (RxFrame*)mm::kcalloc(RXQ, sizeof(RxFrame));
     sched::start(sched::create_kernel_thread("net", net_thread, nullptr, sched::PRIO_HIGH));

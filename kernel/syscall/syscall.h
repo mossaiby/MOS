@@ -8,6 +8,8 @@ namespace arch { struct InterruptFrame; }
 
 namespace sys {
 
+extern uint64_t g_enomem_retries; // ENOMEM calls run again after reclaim
+
 using SyscallFn = int64_t (*)(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5);
 void register_syscall(int num, SyscallFn fn);
 void init();                 // per CPU: SYSCALL MSRs; first call also installs handlers

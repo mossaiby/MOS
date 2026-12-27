@@ -70,6 +70,7 @@ void udp_deliver(const Addr& src, uint16_t sport, uint16_t dport, const uint8_t*
         memcpy(d->data, data, len);
         u->queue.push_back(&d->link);
         u->qlen++;
+        u->seq++;
         u->cv.broadcast();
         fs::poll_notify();
         return;
@@ -155,7 +156,15 @@ static uint32_t s_poll(fs::File* f) {
     return MOS_POLLOUT | (s->udp && !s->udp->queue.empty() ? MOS_POLLIN : 0);
 }
 
-static const fs::FileOps g_sock_ops = {s_read, s_write, nullptr, nullptr, s_stat, nullptr, s_close, s_poll};
+static uint32_t s_seq(fs::File* f) {
+    Socket* s = sock_of(f);
+    sched::MutexGuard g(g_lock);
+    if (s->type == MOS_SOCK_STREAM) return s->tcb ? s->tcb->seq : 0;
+    return s->udp ? s->udp->seq : 0;
+}
+
+static const fs::FileOps g_sock_ops = {s_read,  s_write, nullptr, nullptr, s_stat, nullptr, s_close, s_poll,
+                                       nullptr, nullptr, nullptr, s_seq};
 
 static Socket* get_socket(int fd, fs::File** fout) {
     fs::File* f = proc::fd_get(proc::current(), fd);
@@ -284,6 +293,7 @@ static int64_t sys_bind(uint64_t fd, uint64_t uaddr, uint64_t alen, uint64_t, ui
     uint16_t port;
     int e = read_addr(r.s, uaddr, &ip, &port);
     if (e) return e;
+    if (port && port < 1024 && !proc::capable(MOS_CAP_NET_BIND_SERVICE)) return -MOS_EACCES; // privileged port
     sched::MutexGuard g(g_lock);
     if (r.s->type == MOS_SOCK_DGRAM) {
         if (port && udp_port_in_use(port)) return -MOS_EADDRINUSE;
@@ -469,12 +479,12 @@ static constexpr size_t CTL_MAX = 4096;
 static size_t cmsg_align(size_t n) { return (n + 7) & ~(size_t)7; }
 
 // SCM_CREDENTIALS from the sender: its own pid, and one of its real, effective or saved user
-// and group ids; root may name any.
+// and group ids; CAP_SYS_ADMIN may name any pid, CAP_SETUID any uid and CAP_SETGID any gid.
 static bool cred_allowed(const mos_ucred& c) {
     const proc::Cred* me = proc::current_cred();
-    if (proc::is_root(me)) return true;
-    return c.pid == proc::current()->pid && (c.uid == me->uid || c.uid == me->euid || c.uid == me->suid) &&
-           (c.gid == me->gid || c.gid == me->egid || c.gid == me->sgid);
+    return (c.pid == proc::current()->pid || proc::capable(me, MOS_CAP_SYS_ADMIN)) &&
+           (c.uid == me->uid || c.uid == me->euid || c.uid == me->suid || proc::capable(me, MOS_CAP_SETUID)) &&
+           (c.gid == me->gid || c.gid == me->egid || c.gid == me->sgid || proc::capable(me, MOS_CAP_SETGID));
 }
 
 // Read the iovec array of m; *total is the byte count (capped at cap).
@@ -794,20 +804,23 @@ static int64_t sys_net_info(uint64_t uinfo, uint64_t, uint64_t, uint64_t, uint64
         i.rx_bytes = nif->rx_bytes;
         i.tx_bytes = nif->tx_bytes;
         i.rx_dropped = nif->rx_dropped;
-        i.mtu = MTU;
+        i.mtu = nif->mtu;
+        i.max_mtu = nif->max_mtu;
+        i.offloads = nif->features;
         i.tcp_connections = (uint32_t)tcp_connection_count();
     }
     return copy_to_user((void*)uinfo, &i, sizeof i);
 }
 
 static int64_t sys_net_config(uint64_t ucfg, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
-    if (!proc::is_root(proc::current_cred())) return -MOS_EPERM; // network configuration
+    if (!proc::capable(MOS_CAP_NET_ADMIN)) return -MOS_EPERM; // network configuration
     NetIf* nif = default_if();
     if (!nif) return -MOS_ENODEV;
     mos_netcfg c;
     if (copy_from_user(&c, (void*)ucfg, sizeof c) < 0) return -MOS_EFAULT;
     if (c.action == MOS_NETCFG_DHCP) return dhcp_configure(nif, 4000);
     sched::MutexGuard g(g_lock);
+    if (c.action == MOS_NETCFG_MTU) return set_link_mtu(nif, c.mtu);
     nif->ip = ntohl(c.ip);
     nif->mask = ntohl(c.netmask);
     nif->gw = ntohl(c.gateway);

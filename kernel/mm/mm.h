@@ -133,6 +133,8 @@ void walk_user_pages(AddressSpace* as, void (*fn)(void* ctx, uint64_t va, uint64
 // Clear the dirty bit of the page at va; returns whether it was set (*pa = its frame).
 // The caller flushes other CPUs' TLBs when the space may be live there.
 bool test_and_clear_dirty(AddressSpace* as, uint64_t va, uint64_t* pa);
+// Whether the page at va is present and dirty, leaving the bit as it is.
+bool is_dirty(AddressSpace* as, uint64_t va, uint64_t* pa);
 // Map frame pa at user va unless a page is there already (demand paging: two threads may
 // fault on the same page). 1: mapped; 0: a page was present (pa is the caller's); -1: no
 // memory for a page table.

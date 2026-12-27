@@ -115,6 +115,14 @@ int acl_set(const char* path, const mos_acl_entry* e, int n) {
     if (m->readonly) return -MOS_EROFS;
     return m->ops->acl_set(m, rel, e, n);
 }
+int quotactl(const char* path, int op, mos_quota* q, int n) {
+    const char* rel;
+    Mount* m = resolve(path, &rel);
+    if (!m) return -MOS_ENOENT;
+    if (!m->ops->quota) return -MOS_EOPNOTSUPP;
+    if (op == MOS_QUOTA_SET && m->readonly) return -MOS_EROFS;
+    return m->ops->quota(m, op, q, n);
+}
 int access(const char* path, int want, bool real) {
     const char* rel;
     Mount* m = resolve(path, &rel);

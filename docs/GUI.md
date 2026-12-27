@@ -46,6 +46,13 @@ kernel lost ~1000 lines of GUI code, and the IPC primitives are reusable.
   never count as covering, so whatever is under them is composed first. A
   translucent decoration is drawn opaque and then mixed with a saved copy of
   the pixels below it (a second full-screen buffer).
+- **Background blur.** A translucent window created with `MOS_WIN_BLUR` (the
+  task bar and the start menu use it) shows what is below it blurred: three
+  box-blur passes of radius 3, close to a Gaussian. Before such a window is
+  drawn, the layers below are composed again over its part of the damage
+  widened by the blur's reach (9 pixels), blurred, and only the part inside
+  the window kept, so the blur never reads the window's own earlier pixels.
+  Damage within the reach of a blurring window is widened into it.
 - **Shadows.** Decorated, non-maximised windows darken a band down and to the
   right of their frame (`SHADOW` pixels, fading quadratically). Damage for a
   whole window covers this extent, while hit testing still uses the frame.
@@ -95,6 +102,15 @@ focused/unfocused colours, drag to move, bottom-right grip to resize (outline,
 then `MOS_EV_RESIZE` to the app, which attaches a new surface), click to raise
 and focus, Alt+Tab, Alt+F4, z-order bands (desktop windows at the bottom,
 panels on top).
+
+**Two monitors.** A virtio-gpu device with several outputs (QEMU
+`max_outputs=2`) gets one framebuffer as wide as all of them; each output shows
+an equal part side by side (`SET_SCANOUT` with a rectangle of the resource), and
+the hardware pointer moves to the output it is over. The display driver reports
+the parts (`mos_display_info.screens`, passed on in `mos_screen_info`): the
+compositor opens new windows on the first monitor and maximises a window onto
+the one it is on; the desktop keeps the task bar, icons and menu on the first
+and draws the wallpaper on each; the text console uses the first.
 
 ## Login (`/bin/greeter`) and sessions
 
@@ -160,9 +176,20 @@ buttons; fills use 64-bit stores, blits and scrolls copy whole rows), 8×16 bitm
 - `libgui/ttf.c`: parser for `head`, `hhea`, `maxp`, `hmtx`, `loca`, `glyf`
   (simple and composite glyphs with scale/2×2 transforms) and `cmap` formats 4
   and 12; UTF-8 decoding.
+- Kerning: pair adjustments of the GPOS `kern` feature (PairPos formats 1 and
+  2, also behind extension lookups), else the `kern` table (format 0); applied
+  by `mgui_text_width` and `mgui_draw_text`, and read with
+  `mgui_font_kerning`. Printable ASCII pairs are cached per font file.
+- Hinting, vertical only (like a light auto-hinter, for sizes up to 48 px):
+  alignment zones measured from the font's letters (baseline and `o`,
+  x-height from `x` and `o`, cap height from `H` and `O`, ascender `d`,
+  descender `p` and `g`) are rounded to whole pixels, overshoots under half a
+  pixel are flattened onto their zone, and other points are interpolated
+  between them, so flat tops and bottoms fall on pixel edges. The font's own
+  bytecode instructions are not run; horizontal positions are not hinted.
 - Rasteriser: quadratic outlines flattened to lines, signed-area coverage
   accumulation (as in font-rs) → 8-bit anti-aliased glyph bitmaps, cached per
-  font size; alpha-blended onto canvases. No hinting or kerning.
+  font size; alpha-blended onto canvases.
 - Fonts: DejaVu Sans and Sans Bold in `/usr/share/fonts` (Bitstream Vera
   license, `LICENSE-DejaVu.txt`). Without them, text falls back to the bitmap font.
 
@@ -200,5 +227,5 @@ corrupted copies, and it has been run under AddressSanitizer and UBSan.
 
 UEFI GOP framebuffer provider, alpha-blended windows and shadows, hardware
 cursor, vsync (no display here reports vertical blank, so a frame can still
-tear across a rectangle while it is copied), EHCI, USB hot-plug, multi-threaded clients (libmosgui is single-threaded), font hinting
-and kerning.
+tear across a rectangle while it is copied), EHCI, USB hot-plug, multi-threaded clients (libmosgui is single-threaded), the
+fonts' own TrueType hinting instructions and horizontal hinting.

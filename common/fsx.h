@@ -62,6 +62,19 @@ typedef struct fsx_statfs {
 /* mount flags */
 #define FSX_RDONLY 1
 
+/* POSIX access control lists (ext): tags and permissions as MOS_ACL_* and MOS_R_OK.. (and Linux) */
+typedef struct fsx_acl_entry {
+    uint16_t tag, perm;
+    uint32_t id; /* named USER and GROUP entries */
+} fsx_acl_entry;
+#define FSX_ACL_USER_OBJ  0x01
+#define FSX_ACL_USER      0x02
+#define FSX_ACL_GROUP_OBJ 0x04
+#define FSX_ACL_GROUP     0x08
+#define FSX_ACL_MASK      0x10
+#define FSX_ACL_OTHER     0x20
+#define FSX_ACL_MAX       35
+
 typedef struct fsx_ops {
     const char* name;
     int (*probe)(fsx_dev* d);                    /* 1: this driver recognises the volume */
@@ -83,6 +96,11 @@ typedef struct fsx_ops {
     int (*readlink)(void* fs, uint64_t ino, char* buf, size_t n); /* may be null; returns length */
     int (*statfs)(void* fs, fsx_statfs* out);
     int (*release)(void* fs, uint64_t ino); /* last close: frees a file that has no name left */
+    /* may be null. The file's whole access ACL in canonical order (USER_OBJ, USER.., GROUP_OBJ,
+     * GROUP.., MASK, OTHER), 0 when it has none, or -errno. */
+    int (*acl_get)(void* fs, uint64_t ino, fsx_acl_entry* out, int max);
+    /* replaces the ACL (canonical order; n = 0 removes it) and sets the permission bits mode & 07777 */
+    int (*acl_set)(void* fs, uint64_t ino, uint32_t mode, const fsx_acl_entry* e, int n);
 } fsx_ops;
 
 extern const fsx_ops fsx_fat_ops;

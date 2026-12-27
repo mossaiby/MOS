@@ -13,7 +13,16 @@
  *
  * Window management: focus follows clicks, Alt+Tab cycles, Alt+F4 closes; title bars
  * drag, minimise/maximise/close buttons, resize grip; desktop windows stay at the bottom,
- * panels on top. A dead client's windows disappear (process-exit notifications). */
+ * panels on top. A dead client's windows disappear (process-exit notifications).
+ *
+ * Two monitors (virtio-gpu with two outputs) are one wide screen, each monitor showing its
+ * own part (the display driver says which); new windows open on the first one and a window
+ * is maximised onto the monitor it is on.
+ *
+ * Background blur (MOS_WIN_BLUR): before a translucent window with the flag is drawn, what
+ * lies below it is blurred (three box-blur passes, close to a Gaussian). The layers below
+ * are composed again over the rectangle widened by the blur's reach, so the blur never reads
+ * the window's own earlier pixels, and damage near such a window is widened into it. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,7 +52,7 @@ static rect runite(rect a, rect b) {
 }
 static int rcontains(rect r, int x, int y) { return x >= r.x0 && x < r.x1 && y >= r.y0 && y < r.y1; }
 
-typedef struct {
+typedef struct window_s {
     int wid, pid;
     unsigned flags;
     int x, y, w, h;          /* client area */
@@ -66,6 +75,8 @@ static uint32_t* g_fb;
 static int g_fb_pitch;             /* pixels */
 static uint32_t* g_back;
 static int g_w, g_h;
+static rect g_scr[MOS_MAX_SCREENS];   /* each monitor's part of the screen */
+static int g_nscr = 1;
 static mgui_font* g_title_font;
 static int g_hwcursor;             /* the display draws the pointer */
 static int g_cursor_moved;
@@ -83,7 +94,25 @@ static window* g_capture;
 static uint32_t g_mods;
 
 /* ---------------------------------------------------------------- helpers */
+#define BLUR_R 3                   /* box radius; three passes reach 3 * BLUR_R pixels */
+#define BLUR_REACH (3 * BLUR_R)
+static rect rgrow(rect r, int d) { rect g = {r.x0 - d, r.y0 - d, r.x1 + d, r.y1 + d}; return g; }
+static int blurs(const struct window_s* w);
+static rect outer_of(const struct window_s* w);
+static void add_damage(rect r);
+
+/* Changes near a blurring window show through it blurred: widen the damage into it. */
 static void damage(rect r) {
+    add_damage(r);
+    for (int i = 0; i < g_nwin; i++) {
+        const struct window_s* w = (const struct window_s*)g_z[i];
+        if (!blurs(w)) continue;
+        rect o = outer_of(w);
+        if (!rempty(rinter(r, rgrow(o, BLUR_REACH)))) add_damage(rinter(rgrow(r, BLUR_REACH), o));
+    }
+}
+
+static void add_damage(rect r) {
     rect screen = {0, 0, g_w, g_h};
     r = rinter(r, screen);
     if (rempty(r)) return;
@@ -121,6 +150,42 @@ static rect extent(const window* w) {
 }
 /* Whether the window hides what is below it completely (no blending needed). */
 static int opaque(const window* w) { return w->opacity == 255 && !(w->flags & MOS_WIN_ALPHA); }
+/* The monitors, from the display driver (one covering the whole screen if it says nothing). */
+static void load_screens(void) {
+    mos_display_info di;
+    g_nscr = 0;
+    if (mos_display_get_info(&di) == 0 && (int)di.width == g_w && (int)di.height == g_h)
+        for (uint32_t i = 0; i < di.nscreens && i < MOS_MAX_SCREENS; i++) {
+            rect s = {di.screens[i].x, di.screens[i].y, di.screens[i].x + (int)di.screens[i].w,
+                      di.screens[i].y + (int)di.screens[i].h};
+            g_scr[g_nscr++] = s;
+        }
+    if (!g_nscr) {
+        rect s = {0, 0, g_w, g_h};
+        g_scr[0] = s;
+        g_nscr = 1;
+    }
+}
+
+static int screen_of(int x, int y) {
+    for (int i = 0; i < g_nscr; i++)
+        if (x >= g_scr[i].x0 && x < g_scr[i].x1 && y >= g_scr[i].y0 && y < g_scr[i].y1) return i;
+    return 0;
+}
+
+/* The part of monitor s that a maximised window fills: without a task bar along its bottom. */
+static rect work_area(int s) {
+    rect a = g_scr[s];
+    for (int i = 0; i < g_nwin; i++) {
+        const window* p = g_z[i];
+        if (!(p->flags & MOS_WIN_PANEL) || p->x >= a.x1 || p->x + p->w <= a.x0) continue;
+        if (p->y > (a.y0 + a.y1) / 2 && p->y + p->h >= a.y1 && p->y < a.y1) a.y1 = p->y;
+    }
+    return a;
+}
+
+static int blurs(const window* w) { return (w->flags & MOS_WIN_BLUR) && !opaque(w) && !w->minimized; }
+static rect outer_of(const window* w) { return outer(w); }
 
 static window* find_window(int wid) {
     for (int i = 0; i < g_nwin; i++) if (g_z[i]->wid == wid) return g_z[i];
@@ -414,18 +479,85 @@ static int rcovers(rect outer_r, rect inner) {
     return inner.x0 >= outer_r.x0 && inner.y0 >= outer_r.y0 && inner.x1 <= outer_r.x1 && inner.y1 <= outer_r.y1;
 }
 
+/* One box-blur pass over n pixels `step` apart, edges repeated; line is scratch for n pixels. */
+static void box_line(uint32_t* p, int n, long step, uint32_t* line) {
+    for (int i = 0; i < n; i++) line[i] = p[i * step];
+    const int r = BLUR_R, k = 2 * r + 1;
+    uint32_t sr = 0, sg = 0, sb = 0;
+    for (int j = -r; j <= r; j++) {
+        uint32_t v = line[j < 0 ? 0 : j >= n ? n - 1 : j];
+        sr += (v >> 16) & 0xFF; sg += (v >> 8) & 0xFF; sb += v & 0xFF;
+    }
+    for (int i = 0; i < n; i++) {
+        p[i * step] = (sr / k) << 16 | (sg / k) << 8 | sb / k;
+        uint32_t out = line[i - r < 0 ? 0 : i - r], in = line[i + r + 1 >= n ? n - 1 : i + r + 1];
+        sr += ((in >> 16) & 0xFF) - ((out >> 16) & 0xFF);
+        sg += ((in >> 8) & 0xFF) - ((out >> 8) & 0xFF);
+        sb += (in & 0xFF) - (out & 0xFF);
+    }
+}
+
+static void compose_layers(rect r, int top);
+
+/* Blur what layers 0..top-1 show in b (part of the damage being composed, below window
+ * `top`). The rectangle widened by the blur's reach is composed again from the bottom, so
+ * its margin holds what is below too, blurred into b, and then put back as it was. */
+static void blur_below(rect b, int top) {
+    rect screen = {0, 0, g_w, g_h};
+    rect bx = rinter(rgrow(b, BLUR_REACH), screen);
+    int bw = bx.x1 - bx.x0, bh = bx.y1 - bx.y0;
+    uint32_t* save = (uint32_t*)malloc((size_t)bw * bh * 4);
+    uint32_t* line = (uint32_t*)malloc((size_t)(bw > bh ? bw : bh) * 4);
+    if (!save || !line) { free(save); free(line); return; }
+    for (int y = 0; y < bh; y++) memcpy(save + (long)y * bw, g_back + (long)(bx.y0 + y) * g_w + bx.x0, (size_t)bw * 4);
+    compose_layers(bx, top);
+    uint32_t* base = g_back + (long)bx.y0 * g_w + bx.x0;
+    for (int pass = 0; pass < 3; pass++) {
+        for (int y = 0; y < bh; y++) box_line(base + (long)y * g_w, bw, 1, line);
+        for (int x = 0; x < bw; x++) box_line(base + x, bh, g_w, line);
+    }
+    /* the margin outside b back to what it was */
+    for (int y = 0; y < bh; y++) {
+        int sy = bx.y0 + y;
+        uint32_t* d = g_back + (long)sy * g_w + bx.x0;
+        const uint32_t* s = save + (long)y * bw;
+        if (sy < b.y0 || sy >= b.y1) { memcpy(d, s, (size_t)bw * 4); continue; }
+        memcpy(d, s, (size_t)(b.x0 - bx.x0) * 4);
+        memcpy(d + (b.x1 - bx.x0), s + (b.x1 - bx.x0), (size_t)(bx.x1 - b.x1) * 4);
+    }
+    free(save);
+    free(line);
+}
+
 /* Compose one rectangle into the back buffer, bottom to top. Drawing starts at the topmost
  * opaque window whose client area covers the whole rectangle; translucent windows, shadows
  * and per-pixel alpha blend with what is below them. */
 static void compose(rect r) {
+    compose_layers(r, g_nwin);
+    if (g_drag == DRAG_RESIZE && g_drag_win) {
+        window* w = g_drag_win;
+        rect o = {w->x, w->y, w->x + g_resize_w, w->y + g_resize_h};
+        rect a = {o.x0, o.y0, o.x1, o.y0 + 1}, b = {o.x0, o.y1 - 1, o.x1, o.y1};
+        rect c = {o.x0, o.y0, o.x0 + 1, o.y1}, d = {o.x1 - 1, o.y0, o.x1, o.y1};
+        fill(r, a, 0xFFFFFF); fill(r, b, 0xFFFFFF); fill(r, c, 0xFFFFFF); fill(r, d, 0xFFFFFF);
+    }
+    draw_cursor(r);
+}
+
+/* Windows 0..top-1 over r. */
+static void compose_layers(rect r, int top) {
     int first = 0, covered = 0;
-    for (int i = g_nwin - 1; i >= 0; i--)
+    for (int i = top - 1; i >= 0; i--)
         if (!g_z[i]->minimized && opaque(g_z[i]) && rcovers(client_rect(g_z[i]), r)) { first = i; covered = 1; break; }
     if (!covered) fill(r, r, 0x1E2A3A);
-    for (int i = first; i < g_nwin; i++) {
+    for (int i = first; i < top; i++) {
         window* w = g_z[i];
         if (w->minimized || rempty(rinter(extent(w), r))) continue;
         int base = covered && i == first;
+        if (blurs(w) && !base) {
+            rect b = rinter(r, outer(w));
+            if (!rempty(b)) blur_below(b, i);
+        }
         if (has_shadow(w) && !base) draw_shadow(r, w);
         if ((w->flags & MOS_WIN_DECORATED) && !base) {
             rect d = rinter(r, outer(w));
@@ -439,14 +571,6 @@ static void compose(rect r) {
         }
         draw_client(r, w);
     }
-    if (g_drag == DRAG_RESIZE && g_drag_win) {
-        window* w = g_drag_win;
-        rect o = {w->x, w->y, w->x + g_resize_w, w->y + g_resize_h};
-        rect a = {o.x0, o.y0, o.x1, o.y0 + 1}, b = {o.x0, o.y1 - 1, o.x1, o.y1};
-        rect c = {o.x0, o.y0, o.x0 + 1, o.y1}, d = {o.x1 - 1, o.y0, o.x1, o.y1};
-        fill(r, a, 0xFFFFFF); fill(r, b, 0xFFFFFF); fill(r, c, 0xFFFFFF); fill(r, d, 0xFFFFFF);
-    }
-    draw_cursor(r);
 }
 
 static void present(rect r) {
@@ -497,13 +621,11 @@ static void toggle_maximize(window* w) {
     damage(extent(w));
     if (!w->maximized) {
         w->rx = w->x; w->ry = w->y; w->rw = w->w; w->rh = w->h;
-        int panel_h = 0;
-        for (int i = 0; i < g_nwin; i++)
-            if ((g_z[i]->flags & MOS_WIN_PANEL) && g_z[i]->y > g_h / 2) panel_h = g_h - g_z[i]->y;
-        w->x = BORDER;
-        w->y = TITLE + BORDER;
+        rect a = work_area(screen_of(w->x + w->w / 2, w->y + w->h / 2));
+        w->x = a.x0 + BORDER;
+        w->y = a.y0 + TITLE + BORDER;
         w->maximized = 1;
-        send_resize(w, g_w - 2 * BORDER, g_h - panel_h - TITLE - 2 * BORDER);
+        send_resize(w, a.x1 - a.x0 - 2 * BORDER, a.y1 - a.y0 - TITLE - 2 * BORDER);
     } else {
         w->x = w->rx;
         w->y = w->ry;
@@ -709,8 +831,9 @@ static void req_create(int pid, const mos_cmsg* m) {
         win->x = 150 + (cascade % 8) * 32;
         win->y = 60 + (cascade % 8) * 28;
         cascade++;
-        if (win->x + w > g_w) win->x = g_w > w ? (g_w - w) / 2 : 0;
-        if (win->y + h > g_h) win->y = g_h > h ? (g_h - h) / 2 : TITLE + BORDER;
+        int sw = g_scr[0].x1, sh = g_scr[0].y1;   /* on the first monitor */
+        if (win->x + w > sw) win->x = sw > w ? (sw - w) / 2 : 0;
+        if (win->y + h > sh) win->y = sh > h ? (sh - h) / 2 : TITLE + BORDER;
     } else {
         win->x = m->params.x;
         win->y = m->params.y;
@@ -872,6 +995,13 @@ static void handle_client(int pid, const mos_cmsg* m) {
         r.screen.height = (uint32_t)g_h;
         r.screen.bpp = 32;
         r.screen.windows = (uint32_t)g_nwin;
+        r.screen.nscreens = (uint32_t)g_nscr;
+        for (int i = 0; i < g_nscr && i < 4; i++) {
+            r.screen.screens[i].x = g_scr[i].x0;
+            r.screen.screens[i].y = g_scr[i].y0;
+            r.screen.screens[i].w = (uint32_t)(g_scr[i].x1 - g_scr[i].x0);
+            r.screen.screens[i].h = (uint32_t)(g_scr[i].y1 - g_scr[i].y0);
+        }
         reply(pid, &r);
         break;
     }
@@ -966,27 +1096,31 @@ static void change_mode(uint32_t nw, uint32_t nh) {
     free(g_under);
     g_back = back;
     g_under = under;
-    int ow = g_w, oh = g_h;
+    int ow = g_w, oh = g_h, old_s0w = g_scr[0].x1 - g_scr[0].x0;
     g_w = (int)fb.width;
     g_h = (int)fb.height;
+    load_screens();
     for (int i = 0; i < g_nwin; i++) {
         window* w = g_z[i];
         if (w->flags & MOS_WIN_DESKTOP) {
             w->x = w->y = 0;
             send_resize(w, g_w, g_h);
-        } else if (w->flags & MOS_WIN_PANEL) {
-            if (w->y > oh / 2) w->y = g_h - w->h;
-            send_resize(w, g_w, w->h);
+        } else if ((w->flags & MOS_WIN_PANEL) && w->w >= old_s0w) {   /* the task bar: first monitor */
+            w->x = g_scr[0].x0;
+            if (w->y > oh / 2) w->y = g_scr[0].y1 - w->h;
+            send_resize(w, g_scr[0].x1 - g_scr[0].x0, w->h);
         }
     }
-    int panel_h = 0;
-    for (int i = 0; i < g_nwin; i++)
-        if ((g_z[i]->flags & MOS_WIN_PANEL) && g_z[i]->y > g_h / 2) panel_h = g_h - g_z[i]->y;
+    int panel_h = g_h - work_area(0).y1;
     for (int i = 0; i < g_nwin; i++) {
         window* w = g_z[i];
         if (w->flags & (MOS_WIN_DESKTOP | MOS_WIN_PANEL)) continue;
         if (w->maximized) {
-            send_resize(w, g_w - 2 * BORDER, g_h - panel_h - TITLE - 2 * BORDER);
+            int s = screen_of(w->x * g_w / ow, w->y * g_h / oh);
+            rect a = work_area(s);
+            w->x = a.x0 + BORDER;
+            w->y = a.y0 + TITLE + BORDER;
+            send_resize(w, a.x1 - a.x0 - 2 * BORDER, a.y1 - a.y0 - TITLE - 2 * BORDER);
             continue;
         }
         if (w->x + 40 > g_w) w->x = g_w - 40 > BORDER ? g_w - 40 : BORDER;
@@ -1055,10 +1189,13 @@ int main(void) {
         g_needs_flush = (di.flags & MOS_DISPLAY_FLUSH) != 0;
         if (di.flags & MOS_DISPLAY_HW_CURSOR) hwcursor_init();
     }
+    load_screens();
     rect all = {0, 0, g_w, g_h};
     damage(all);
-    printf("compositor: %dx%d, port %d, %s titles%s\n", g_w, g_h, port, g_title_font ? "TrueType" : "bitmap",
+    printf("compositor: %dx%d, port %d, %s titles%s", g_w, g_h, port, g_title_font ? "TrueType" : "bitmap",
            g_hwcursor ? ", hardware cursor" : "");
+    if (g_nscr > 1) printf(", %d screens", g_nscr);
+    printf("\n");
     static uint8_t buf[MOS_PORT_MSG_MAX];
     for (;;) {
         for (int i = 0; i < g_ndamage; i++) compose(g_damage[i]);

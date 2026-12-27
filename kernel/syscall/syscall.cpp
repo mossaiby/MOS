@@ -51,6 +51,19 @@ uint64_t restart_deadline(uint64_t timeout_ms) {
     return t->restart_deadline;
 }
 
+// Calls that undo everything when they fail with ENOMEM, so they may simply run again.
+static bool retries_on_enomem(uint64_t nr) {
+    switch (nr) {
+    case SYS_FORK: case SYS_EXECVE: case SYS_SPAWN: case SYS_THREAD_CREATE: case SYS_MMAP: case SYS_PIPE:
+    case SYS_PIPE2: case SYS_SHM_CREATE: case SYS_SOCKET: case SYS_SOCKETPAIR: case SYS_EPOLL_CREATE:
+        return true;
+    default:
+        return false;
+    }
+}
+
+uint64_t g_enomem_retries; // calls run again after reclaim (/proc/meminfo: SyscallReclaims)
+
 extern "C" void syscall_dispatch(arch::InterruptFrame* f) {
     uint64_t n = arch::frame_syscall_nr(f);
     int64_t r = -MOS_ENOSYS;
@@ -59,9 +72,19 @@ extern "C" void syscall_dispatch(arch::InterruptFrame* f) {
     uint64_t a[6];
     arch::frame_syscall_args(f, a);
     if (n < SYS_COUNT && g_table[n]) r = g_table[n](a[0], a[1], a[2], a[3], a[4], a[5]);
+    proc::Process* p = proc::current();
+    // Short of memory: free some as a page fault would (cached pages, swap space, then the
+    // OOM killer), asking for more each time, and try again. Only while memory is in fact
+    // that short, so an ENOMEM for other reasons (no address range) frees nothing.
+    for (int i = 0; i < 4 && r == -MOS_ENOMEM && p && retries_on_enomem(n) && arch::irqs_enabled(); i++) {
+        uint64_t want = 256ull << i; // 1 MiB, then 2, 4 and 8
+        if (mm::free_page_count() > mm::user_reserve_pages() + want) break;
+        if (!proc::oom_recover(p, want)) break;
+        __atomic_fetch_add(&g_enomem_retries, 1, __ATOMIC_RELAXED);
+        r = g_table[n](a[0], a[1], a[2], a[3], a[4], a[5]);
+    }
     arch::frame_set_ret(f, (uint64_t)r);
     t->uframe = nullptr;
-    proc::Process* p = proc::current();
     if (p && proc::must_exit(t)) sched::exit_current(-1);
     if (!p) return;
     if (t->trace_step || t->trace_exec) proc::trace_syscall_exit(f); // ptrace: step over it, exec stop
@@ -446,7 +469,9 @@ static int64_t sys_madvise(uint64_t addr, uint64_t len, uint64_t advice, uint64_
     if (len == 0) return 0;
     proc::Process* p = proc::current();
     if (!mmap_range_ok(addr, len) || !proc::vma_covers(p, addr, len)) return -MOS_ENOMEM;
-    if (advice == MOS_MADV_WILLNEED) {
+    if (advice <= MOS_MADV_SEQUENTIAL) {
+        return proc::vma_advise(p, addr, len, (int)advice); // read-ahead of file pages on faults
+    } else if (advice == MOS_MADV_WILLNEED) {
         populate(p, addr, len, false); // advice: what cannot be filled stays for later
     } else if (advice == MOS_MADV_DONTNEED) {
         proc::filemap_sync(p, addr, len); // a shared file mapping keeps its changes in the file
@@ -639,6 +664,10 @@ static int64_t sys_setgroups(uint64_t n, uint64_t ulist, uint64_t, uint64_t, uin
     if (n && copy_from_user(list, (const void*)ulist, n * sizeof(uint32_t)) < 0) return -MOS_EFAULT;
     return proc::sys_setgroups((uint32_t)n, list);
 }
+static int64_t sys_capctl(uint64_t op, uint64_t pid, uint64_t arg, uint64_t, uint64_t, uint64_t) {
+    return proc::sys_capctl((int)op, (int)pid, arg);
+}
+
 static int64_t sys_umask(uint64_t mask, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
     return proc::sys_umask((uint32_t)mask);
 }
@@ -662,10 +691,10 @@ void power_button_pressed() {
     system_halt(false, 0);
 }
 
-// root, or a member of group "wheel" (gid 10): the desktop user may shut down
+// CAP_SYS_BOOT, or a member of group "wheel" (gid 10): the desktop user may shut down
 static bool may_halt() {
     const proc::Cred* c = proc::current_cred();
-    return proc::is_root(c) || proc::in_group(c, 10);
+    return proc::capable(c, MOS_CAP_SYS_BOOT) || proc::in_group(c, 10);
 }
 
 static int64_t sys_poweroff(uint64_t code, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
@@ -722,6 +751,7 @@ void register_process_syscalls() {
     register_syscall(SYS_SETGID, sys_setgid);
     register_syscall(SYS_SETGROUPS, sys_setgroups);
     register_syscall(SYS_UMASK, sys_umask);
+    register_syscall(SYS_CAPCTL, sys_capctl);
     register_syscall(SYS_SET_AFFINITY, sys_set_affinity);
     register_syscall(SYS_GET_AFFINITY, sys_get_affinity);
     register_syscall(SYS_GETCPU, sys_getcpu);

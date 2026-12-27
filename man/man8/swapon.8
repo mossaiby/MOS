@@ -2,20 +2,22 @@ NAME
        swapon, swapoff, mkswap - swap space
 
 SYNOPSIS
-       swapon [-a | DEVICE]
-       swapoff [DEVICE]
-       mkswap DEVICE
+       swapon [-p PRIO] [-a | DEVICE | FILE]
+       swapoff [-a | DEVICE | FILE]
+       mkswap DEVICE | FILE
 
 DESCRIPTION
-       Swap space is a disk partition that holds pages of process memory
-       while memory is short. When a page fault cannot get a frame, the
-       kernel first writes pages of the processes (anonymous memory, the
-       stack and private file pages; not shared file mappings, not
-       traced processes) to the swap partition, pages not touched
-       recently first, and only then kills a process (the OOM killer).
-       A page written out is read back on its next touch, also by a
-       system call that reads or writes it. fork shares swapped pages
-       with the child.
+       Swap space is a disk partition or a file that holds pages of
+       process memory while memory is short. When a page fault or a
+       system call (fork, execve, spawn, mmap, pipe and others that
+       undo their work on failure) cannot get memory, the kernel first
+       drops cached file pages, then writes pages of the processes
+       (anonymous memory, the stack and private file pages; not shared
+       file mappings, not traced processes) to swap space, pages
+       not touched recently first, and only then kills a process (the
+       OOM killer). A page written out is read back on its next touch,
+       also by a system call that reads or writes it. fork shares
+       swapped pages with the child.
 
        The kernel thread kpaged also writes pages out ahead of need:
        while free memory is under a low watermark (the user reserve
@@ -23,24 +25,34 @@ DESCRIPTION
        until free memory reaches a high one (the same step higher), so
        most allocations do not wait for the disk.
 
-       A swap partition has MBR type 0x82 and the MOSSWAP1 signature in
-       its first 4 KiB; each further 4 KiB holds one page. One device can
-       be active.
+       A swap area has the MOSSWAP1 signature in its first 4 KiB; each
+       further 4 KiB holds one page. A swap partition has MBR type 0x82
+       (or the GPT Linux swap type). A swap file must be on a MOSFS
+       volume and have no holes: make it with dd, for example
+       dd if=/dev/zero of=/swapfile bs=4096 count=4096, then mkswap it.
+       While it is on, the kernel writes its blocks directly, and the
+       file cannot be opened, truncated, renamed or removed (ETXTBSY).
 
-       swapon Without an argument, print the active device with its size,
-              the pages in use, the number of pages written out and read
-              back in, and of those written out the ones kpaged wrote
-              ahead of need (Ahead). -a turns on the first partition of
-              type 0x82 (init runs it at boot; it is quiet if there is
-              none).
-              DEVICE (hd0p3 or /dev/hd0p3) turns on that partition.
+       Up to 8 areas can be on at once. Each has a priority: pages go to
+       the area of highest priority that has room, and in turns to areas
+       of equal priority. Without -p, areas get -1, -2 and so on in the
+       order they come on. /proc/swaps lists them.
+
+       swapon Without an argument, list the areas with their type,
+              priority, size, the pages in use and the pages written out
+              and read back in, and the pages kpaged wrote ahead of need.
+              -a turns on every partition of type 0x82 that is not on yet
+              (init runs it at boot; it is quiet if there is none).
+              DEVICE (hd0p3 or /dev/hd0p3) turns on that partition, FILE
+              that file. -p PRIO (0 to 32767) sets the priority.
 
        swapoff
-              Read every swapped page back into memory and turn swap off.
-              Fails with ENOMEM if memory cannot hold them.
+              Read every page of the area back into memory and stop using
+              it; -a (or no argument) does so for all areas. Fails with
+              ENOMEM if memory cannot hold them.
 
        mkswap Write the signature to DEVICE, which must have type 0x82
-              and not be active.
+              and not be on, or to the first page of FILE.
 
        All of them need root, except swapon without arguments. free and
        /proc/meminfo show the swap space too (SwapTotal, SwapFree).

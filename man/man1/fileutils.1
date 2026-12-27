@@ -89,8 +89,8 @@ DESCRIPTION
               shows its "#effective:" permissions.
 
        setfacl
-              Change access control lists (MOSFS only; other file systems
-              report "Operation not supported"). -m adds or changes
+              Change access control lists (MOSFS and ext2/3/4; other file
+              systems report "Operation not supported"). -m adds or changes
               entries: u:USER:PERM, g:GROUP:PERM, u::PERM (owner), g::PERM
               (owning group), m::PERM (mask) or o::PERM (others), where
               PERM is up to three of r, w and x (or -). -x removes named

@@ -246,6 +246,35 @@ int main(int argc, char** argv) {
         free(b);
     } else if ((!strcmp(cmd, "write") || !strcmp(cmd, "append")) && ai + 1 < argc) {
         put_buf(argv[ai], argv[ai + 1], strlen(argv[ai + 1]), cmd[0] == 'a');
+    } else if (!strcmp(cmd, "getfacl") && ai < argc) { /* one "TAG:ID:PERM" line per entry (numbers) */
+        uint64_t ino;
+        fsx_acl_entry e[FSX_ACL_MAX];
+        if ((r = fsx_lookup(&V, argv[ai], &ino))) die(argv[ai], r);
+        if (!V.ops->acl_get) die("getfacl", -MOS_EOPNOTSUPP);
+        int n = V.ops->acl_get(V.fs, ino, e, FSX_ACL_MAX);
+        if (n < 0) die("getfacl", n);
+        for (int i = 0; i < n; i++) printf("%u:%u:%u\n", e[i].tag, e[i].id, e[i].perm);
+    } else if (!strcmp(cmd, "setfacl") && ai + 1 < argc) { /* setfacl PATH MODE [TAG:ID:PERM..]; none: remove */
+        uint64_t ino;
+        fsx_acl_entry e[FSX_ACL_MAX];
+        int n = 0;
+        if ((r = fsx_lookup(&V, argv[ai], &ino))) die(argv[ai], r);
+        if (!V.ops->acl_set) die("setfacl", -MOS_EOPNOTSUPP);
+        uint32_t mode = (uint32_t)strtoul(argv[ai + 1], 0, 8);
+        for (int i = ai + 2; i < argc && n < FSX_ACL_MAX; i++, n++) {
+            unsigned t, id, p;
+            if (sscanf(argv[i], "%u:%u:%u", &t, &id, &p) != 3) die("setfacl entry", -MOS_EINVAL);
+            e[n].tag = (uint16_t)t;
+            e[n].id = id;
+            e[n].perm = (uint16_t)p;
+        }
+        if ((r = V.ops->acl_set(V.fs, ino, mode, e, n))) die("setfacl", r);
+    } else if (!strcmp(cmd, "chmod") && ai + 1 < argc) {
+        uint64_t ino;
+        fsx_stat st;
+        if ((r = fsx_lookup(&V, argv[ai], &ino)) || (r = V.ops->getattr(V.fs, ino, &st))) die(argv[ai], r);
+        st.mode = (st.mode & FSX_IFMT) | (uint32_t)strtoul(argv[ai + 1], 0, 8);
+        if ((r = V.ops->setattr(V.fs, ino, &st, FSX_SET_MODE))) die("chmod", r);
     } else if (!strcmp(cmd, "mkdir") && ai < argc) {
         uint64_t ino;
         if ((r = fsx_create(&V, argv[ai], FSX_IFDIR | 0755, &ino))) die("mkdir", r);

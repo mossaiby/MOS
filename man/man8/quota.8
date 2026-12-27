@@ -1,0 +1,39 @@
+NAME
+       quota, setquota - per-user disk quotas on MOSFS
+
+SYNOPSIS
+       quota [-a] [-u USER] [PATH]
+       setquota USER KIB FILES [PATH]
+
+DESCRIPTION
+       A MOSFS volume may limit how much space and how many files and
+       directories each user owns. Space counts every block of a user's
+       files (data, index and ACL blocks) in KiB; a limit of 0 means none.
+       A user at a limit gets EDQUOT ("Disk quota exceeded") when a write
+       would need another block or a new file or directory would be made.
+       Processes with the sys_resource capability (root) are not limited,
+       and chown moves a file's usage to its new owner (refused with
+       EDQUOT if that would put the new owner over a limit, unless the
+       caller has sys_resource).
+
+       The limits live in one block of the volume, written with the
+       journal; usage is counted from the inode table when the volume is
+       mounted, so it is always right after a crash.
+
+       quota shows a user's usage and limits on the volume holding PATH
+       (default /): the caller's own, or with -u another user's (needs
+       sys_admin). -a lists every user with a limit (needs sys_admin).
+
+       setquota sets USER's space limit in KiB (rounded up to whole 4 KiB
+       blocks) and file limit on the volume holding PATH (default /).
+       Both 0 remove the user's quota. It needs sys_admin.
+
+       Quotas exist only on MOSFS; other file systems report EOPNOTSUPP.
+
+EXAMPLES
+       setquota user 10240 1000 /home
+       quota -u user /home
+       quota -a /home
+
+SEE ALSO
+       mos(3), syscalls(2), caps(8), sysutils(1)

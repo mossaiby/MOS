@@ -6,8 +6,12 @@
 #include <string.h>
 #include <signal.h>
 #include <unistd.h>
+#include <fcntl.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <mos/mos.h>
+#include <pwd.h>
+#include <grp.h>
 
 static int ps(int jobs) {
     mos_procinfo p[128];
@@ -75,37 +79,89 @@ static int free_cmd(int verbose) {
     return 0;
 }
 
-/* swapon [-a | DEVICE]: no argument shows the swap space in use; -a takes the first partition
- * of swap type. swapoff [DEVICE]. mkswap DEVICE: write the swap header. */
+/* A swap file's name for the kernel: an absolute path. Device names (hd0p3, /dev/hd0p3)
+ * stay as they are. */
+static const char* swap_name(const char* arg, char* buf, size_t n) {
+    struct stat st;
+    if (arg[0] == '/' || strncmp(arg, "dev/", 4) == 0 || stat(arg, &st) || !S_ISREG(st.st_mode)) return arg;
+    if (!getcwd(buf, n)) return arg;
+    size_t l = strlen(buf);
+    snprintf(buf + l, n - l, "%s%s", l && buf[l - 1] == '/' ? "" : "/", arg);
+    return buf;
+}
+
+/* mkswap on a regular file: write the header page (the file keeps its size; it must have
+ * no holes, so make it with dd, not truncate). */
+static long mkswap_file(const char* path) {
+    char page[4096];
+    memset(page, 0, sizeof page);
+    memcpy(page, MOS_SWAP_MAGIC, 8);
+    int fd = open(path, O_WRONLY);
+    if (fd < 0) return -1;
+    struct stat st;
+    long r = fstat(fd, &st) == 0 && st.st_size >= 2 * 4096 ? 0 : (errno = EINVAL, -1);
+    if (!r && write(fd, page, sizeof page) != (ssize_t)sizeof page) r = -1;
+    if (close(fd) && !r) r = -1;
+    return r;
+}
+
+/* swapon [-p PRIO] [-a | DEVICE | FILE]: no argument lists the swap areas; -a turns on every
+ * partition of swap type. swapoff [-a | DEVICE | FILE]. mkswap DEVICE | FILE. */
 static int swap_cmd(const char* n, int argc, char** argv) {
-    const char* dev = argc > 1 ? argv[1] : "";
-    int all = !strcmp(dev, "-a");
-    if (all) dev = "";
-    long r;
-    if (!strcmp(n, "mkswap")) {
-        if (argc != 2) {
-            fprintf(stderr, "usage: mkswap DEVICE\n");
+    long prio = -1;
+    int i = 1;
+    if (!strcmp(n, "swapon") && i + 1 < argc && !strcmp(argv[i], "-p")) {
+        char* end;
+        prio = strtol(argv[i + 1], &end, 10);
+        if (*end || prio < 0 || prio > 32767) {
+            fprintf(stderr, "swapon: bad priority %s\n", argv[i + 1]);
             return 2;
         }
-        r = mos_swapctl(MOS_SWAP_MKSWAP, dev, 0);
+        i += 2;
+    }
+    char buf[256];
+    const char* dev = i < argc ? argv[i] : "";
+    int all = !strcmp(dev, "-a");
+    if (all) dev = "";
+    else if (*dev) dev = swap_name(dev, buf, sizeof buf);
+    long r;
+    if (!strcmp(n, "mkswap")) {
+        struct stat st;
+        if (argc != 2) {
+            fprintf(stderr, "usage: mkswap DEVICE | FILE\n");
+            return 2;
+        }
+        r = stat(dev, &st) == 0 && S_ISREG(st.st_mode) ? mkswap_file(dev) : mos_swapctl(MOS_SWAP_MKSWAP, dev, 0);
     } else if (!strcmp(n, "swapoff")) {
         r = mos_swapctl(MOS_SWAP_OFF, dev, 0);
-    } else if (argc < 2) {
-        mos_swapinfo sw;
-        if (mos_swapctl(MOS_SWAP_INFO, 0, &sw)) {
+    } else if (i >= argc) {
+        mos_swaparea a;
+        if (mos_swapctl(MOS_SWAP_LIST, 0, &a)) {
             printf("no swap space\n");
             return 0;
         }
-        printf("Device      Size(KiB)  Used(KiB)   Out    In Ahead\n");
-        printf("%-10s %10lu %10lu %5lu %5lu %5lu\n", sw.device, (unsigned long)sw.total_pages * 4,
-               (unsigned long)sw.used_pages * 4, (unsigned long)sw.pageouts, (unsigned long)sw.pageins,
-               (unsigned long)sw.bg_pageouts);
+        mos_swapinfo sw;
+        printf("Name                 Type  Prio  Size(KiB)  Used(KiB)    Out     In\n");
+        for (long k = 0; mos_swapctl(MOS_SWAP_LIST, (void*)k, &a) == 0; k++)
+            printf("%-20s %-5s %4d %10lu %10lu %6lu %6lu%s\n", a.name, a.type == MOS_SWAP_FILE ? "file" : "part",
+                   (int)a.prio, (unsigned long)a.total_pages * 4, (unsigned long)a.used_pages * 4,
+                   (unsigned long)a.pageouts, (unsigned long)a.pageins, a.draining ? " (going off)" : "");
+        if (mos_swapctl(MOS_SWAP_INFO, 0, &sw) == 0)
+            printf("written ahead of need by kpaged: %lu\n", (unsigned long)sw.bg_pageouts);
         return 0;
     } else {
-        r = mos_swapctl(MOS_SWAP_ON, dev, 0);
+        void* flags = prio >= 0 ? (void*)(long)(MOS_SWAP_PREFER | prio) : 0;
+        if (all) {
+            while (mos_swapctl(MOS_SWAP_ON, "", flags) == 0) {
+            }
+            if (errno == ENODEV) return 0; /* every partition of swap type is on (or none) */
+            r = -1;
+        } else {
+            r = mos_swapctl(MOS_SWAP_ON, dev, flags);
+        }
     }
     if (r < 0) {
-        if (all && (errno == ENODEV || errno == EBUSY)) return 0; /* none, or already on */
+        if (all && errno == EINVAL && !strcmp(n, "swapoff")) return 0; /* nothing was on */
         fprintf(stderr, "%s: %s: %s\n", n, *dev ? dev : "swap", strerror(errno));
         return 1;
     }
@@ -192,6 +248,161 @@ static int stty(int argc, char** argv) {
     return 0;
 }
 
+// A list of capability names ("chown,kill", "all" or "none") as a mask; ~0 on error.
+static uint64_t cap_list(const char* s) {
+    if (!strcmp(s, "all")) return MOS_CAP_ALL;
+    if (!strcmp(s, "none")) return 0;
+    uint64_t m = 0;
+    char buf[256];
+    strncpy(buf, s, sizeof buf - 1);
+    buf[sizeof buf - 1] = 0;
+    for (char* t = strtok(buf, ","); t; t = strtok(0, ",")) {
+        int c = mos_cap_from_name(t);
+        if (c < 0) {
+            fprintf(stderr, "caps: unknown capability '%s'\n", t);
+            return ~0ull;
+        }
+        m |= MOS_CAP_BIT(c);
+    }
+    return m;
+}
+
+static void cap_print(const char* label, uint64_t m) {
+    printf("%-12s", label);
+    if (m == MOS_CAP_ALL) {
+        printf("all\n");
+        return;
+    }
+    if (!m) printf("none");
+    for (int c = 0, first = 1; c <= MOS_CAP_LAST; c++)
+        if ((m >> c) & 1) printf("%s%s", first ? "" : ",", mos_cap_name(c)), first = 0;
+    printf("\n");
+}
+
+// caps [-p PID] | caps [-d CAPS] [-u USER [-k CAPS]] COMMAND [ARG...]
+static int caps_cmd(int argc, char** argv) {
+    int pid = 0, i = 1;
+    uint64_t drop = 0, keep = 0;
+    const char* user = 0;
+    for (; i < argc && argv[i][0] == '-'; i++) {
+        const char* o = argv[i];
+        if (i + 1 >= argc) goto usage;
+        if (!strcmp(o, "-p")) pid = atoi(argv[++i]);
+        else if (!strcmp(o, "-d")) { if ((drop = cap_list(argv[++i])) == ~0ull) return 2; }
+        else if (!strcmp(o, "-k")) { if ((keep = cap_list(argv[++i])) == ~0ull) return 2; }
+        else if (!strcmp(o, "-u")) user = argv[++i];
+        else goto usage;
+    }
+    mos_caps c;
+    if (i == argc) {
+        if (drop || user || keep) goto usage;
+        if (mos_cap_get(pid, &c) < 0) { perror("caps"); return 1; }
+        cap_print("effective", c.effective);
+        cap_print("permitted", c.permitted);
+        cap_print("inheritable", c.inheritable);
+        cap_print("bounding", c.bounding);
+        return 0;
+    }
+    if (pid) goto usage;
+    if (mos_cap_get(0, &c) < 0) { perror("caps"); return 1; }
+    if (drop) {
+        if (mos_cap_bound_drop(drop) < 0) { perror("caps: bounding set"); return 1; }
+        c.effective &= ~drop, c.permitted &= ~drop, c.inheritable &= ~drop;
+        if (mos_cap_set(&c) < 0) { perror("caps"); return 1; }
+    }
+    if (user) {
+        struct passwd* pw = getpwnam(user);
+        if (!pw) { fprintf(stderr, "caps: no user '%s'\n", user); return 1; }
+        keep &= c.permitted & ~drop;
+        c.inheritable = keep;
+        if (mos_cap_set(&c) < 0 || mos_cap_keep(1) < 0) { perror("caps"); return 1; }
+        if (initgroups(pw->pw_name, pw->pw_gid) < 0 || setgid(pw->pw_gid) < 0 || setuid(pw->pw_uid) < 0) {
+            perror("caps: switching user");
+            return 1;
+        }
+    }
+    execvp(argv[i], argv + i);
+    fprintf(stderr, "caps: %s: %s\n", argv[i], strerror(errno));
+    return 127;
+usage:
+    fprintf(stderr, "usage: caps [-p PID] | caps [-d CAPS] [-u USER [-k CAPS]] COMMAND [ARG...]\n");
+    return 2;
+}
+
+static const char* user_name(uint32_t uid, char* buf) {
+    struct passwd* pw = getpwuid(uid);
+    if (pw) return pw->pw_name;
+    sprintf(buf, "%u", uid);
+    return buf;
+}
+
+static int user_id(const char* s, uint32_t* uid) {
+    struct passwd* pw = getpwnam(s);
+    if (pw) {
+        *uid = pw->pw_uid;
+        return 0;
+    }
+    char* end;
+    unsigned long v = strtoul(s, &end, 10);
+    if (!*s || *end) {
+        fprintf(stderr, "no user '%s'\n", s);
+        return -1;
+    }
+    *uid = (uint32_t)v;
+    return 0;
+}
+
+static void quota_row(const mos_quota* q) {
+    char name[16], sl[24], il[24];
+    sprintf(sl, "%llu", (unsigned long long)q->space_limit);
+    sprintf(il, "%llu", (unsigned long long)q->inode_limit);
+    printf("%-10s %10llu %10s %8llu %8s\n", user_name(q->uid, name), (unsigned long long)q->space,
+           q->space_limit ? sl : "none", (unsigned long long)q->inodes, q->inode_limit ? il : "none");
+}
+
+// quota [-a] [-u USER] [PATH]
+static int quota_cmd(int argc, char** argv) {
+    int all = 0, i = 1;
+    uint32_t uid = geteuid();
+    for (; i < argc && argv[i][0] == '-'; i++) {
+        if (!strcmp(argv[i], "-a")) all = 1;
+        else if (!strcmp(argv[i], "-u") && i + 1 < argc) { if (user_id(argv[++i], &uid)) return 1; }
+        else goto usage;
+    }
+    if (i + 1 < argc) goto usage;
+    const char* path = i < argc ? argv[i] : "/";
+    printf("%-10s %10s %10s %8s %8s\n", "user", "KiB", "limit", "files", "limit");
+    if (all) {
+        static mos_quota list[MOS_QUOTA_MAX];
+        int n = mos_quotactl(MOS_QUOTA_LIST, path, list, MOS_QUOTA_MAX);
+        if (n < 0) { perror("quota"); return 1; }
+        for (int k = 0; k < n; k++) quota_row(&list[k]);
+        return 0;
+    }
+    mos_quota q = {0};
+    q.uid = uid;
+    if (mos_quotactl(MOS_QUOTA_GET, path, &q, 0) < 0) { perror("quota"); return 1; }
+    quota_row(&q);
+    return 0;
+usage:
+    fprintf(stderr, "usage: quota [-a] [-u USER] [PATH]\n");
+    return 2;
+}
+
+// setquota USER KIB FILES [PATH]
+static int setquota_cmd(int argc, char** argv) {
+    if (argc < 4 || argc > 5) {
+        fprintf(stderr, "usage: setquota USER KIB FILES [PATH]\n");
+        return 2;
+    }
+    mos_quota q = {0};
+    if (user_id(argv[1], &q.uid)) return 1;
+    q.space_limit = strtoull(argv[2], 0, 10);
+    q.inode_limit = strtoull(argv[3], 0, 10);
+    if (mos_quotactl(MOS_QUOTA_SET, argc == 5 ? argv[4] : "/", &q, 0) < 0) { perror("setquota"); return 1; }
+    return 0;
+}
+
 int main(int argc, char** argv) {
     const char* n = strrchr(argv[0], '/');
     n = n ? n + 1 : argv[0];
@@ -203,6 +414,9 @@ int main(int argc, char** argv) {
     if (!strcmp(n, "cpuinfo")) return cpuinfo();
     if (!strcmp(n, "swapon") || !strcmp(n, "swapoff") || !strcmp(n, "mkswap")) return swap_cmd(n, argc, argv);
     if (!strcmp(n, "uname")) return uname_cmd(argc, argv);
+    if (!strcmp(n, "caps")) return caps_cmd(argc, argv);
+    if (!strcmp(n, "quota")) return quota_cmd(argc, argv);
+    if (!strcmp(n, "setquota")) return setquota_cmd(argc, argv);
     if (!strcmp(n, "dmesg")) return dmesg();
     if (!strcmp(n, "stty")) return stty(argc, argv);
     if (!strcmp(n, "env")) { for (char** e = environ; *e; e++) puts(*e); return 0; }

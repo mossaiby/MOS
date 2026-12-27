@@ -155,7 +155,7 @@ void trace_exit_locked(Process* p) {
 bool traced_by_unprivileged(Process* p) {
     uint64_t f = sched::lock();
     Process* tr = p->tracer ? find_locked(p->tracer) : nullptr;
-    bool r = tr && tr->cred.euid != 0;
+    bool r = tr && !capable(&tr->cred, MOS_CAP_SYS_PTRACE);
     sched::unlock(f);
     return r;
 }
@@ -211,7 +211,8 @@ static int access_memory(Process* t, mm::AddressSpace* as, uint64_t addr, void* 
 static bool may_attach(const Process* me, const Process* p) {
     const Cred& s = me->cred;
     const Cred& t = p->cred;
-    if (s.euid == 0) return true;
+    if (capable(&s, MOS_CAP_SYS_PTRACE)) return true;
+    if (t.cap_perm & ~s.cap_perm) return false; // the target holds capabilities the tracer lacks
     return t.uid == s.euid && t.euid == s.euid && t.suid == s.euid && t.gid == s.egid && t.egid == s.egid &&
            t.sgid == s.egid;
 }

@@ -3,7 +3,7 @@ NAME
        utilities
 
 SYNOPSIS
-       ifconfig [dhcp | IP NETMASK GATEWAY [DNS]]
+       ifconfig [dhcp | mtu N | IP NETMASK GATEWAY [DNS]]
        ping [-c N] HOST
        ping6 [-c N] IPV6-ADDRESS
        nslookup NAME [SERVER[:PORT]]
@@ -17,10 +17,13 @@ DESCRIPTION
 
        ifconfig
               Without arguments, show the network interface: link state,
-              MTU, MAC address, IPv4 address, netmask, gateway, DNS server,
+              MTU and the largest MTU it takes, checksum offloads,
+              MAC address, IPv4 address, netmask, gateway, DNS server,
               packet counters and IPv6 addresses (link-local and the
               autoconfigured global one). "dhcp" asks for an address over
-              DHCP; four addresses set a static configuration.
+              DHCP; four addresses set a static configuration. "mtu N"
+              sets the MTU, from 1280 up to that largest one (9000 on
+              the Intel 82574L for jumbo frames, 1500 elsewhere).
 
        ping   Send N ICMP echo requests (default 4) and show the replies
               and round-trip times. Exit status 0 if any reply came.

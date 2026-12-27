@@ -438,6 +438,14 @@ bool test_and_clear_dirty(AddressSpace* as, uint64_t va, uint64_t* pa) {
     return true;
 }
 
+bool is_dirty(AddressSpace* as, uint64_t va, uint64_t* pa) {
+    kern::IrqLockGuard g(as->lock);
+    uint64_t* pte = walk(as->pml4_phys, va, false, false);
+    if (!pte || !(*pte & PTE_PRESENT)) return false;
+    if (pa) *pa = *pte & PTE_ADDR_MASK;
+    return (*pte & PTE_DIRTY) != 0;
+}
+
 int map_user_page_new(AddressSpace* as, uint64_t va, uint64_t pa, uint64_t flags) {
     kern::IrqLockGuard g(as->lock);
     if (occupied(as, va)) return 0;

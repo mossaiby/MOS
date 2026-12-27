@@ -146,6 +146,8 @@
 #define SYS_SIGQUEUE      132  /* (pid, sig, value): queue a signal with a value (SI_QUEUE) */
 #define SYS_SIGTIMEDWAIT  133  /* (const uint64_t* set, mos_siginfo* out, timeout_ms; -1 forever)
                                   -> signal taken from the pending set; EAGAIN on timeout */
+#define SYS_CAPCTL        134  /* (MOS_CAP_*, pid, arg): capabilities, see mos_caps */
+#define SYS_QUOTACTL      135  /* (MOS_QUOTA_*, path, mos_quota*, n): disk quotas, see mos_quota */
 #define SYS_COUNT         136
 
 /* error codes (returned negated) */
@@ -172,6 +174,7 @@
 #define MOS_ENFILE   23
 #define MOS_EMFILE   24
 #define MOS_ENOTTY   25
+#define MOS_ETXTBSY  26
 #define MOS_EFBIG    27
 #define MOS_ENOSPC   28
 #define MOS_ESPIPE   29
@@ -199,6 +202,7 @@
 #define MOS_EHOSTUNREACH 113
 #define MOS_EALREADY 114
 #define MOS_EINPROGRESS 115
+#define MOS_EDQUOT 122
 
 /* open flags */
 #define MOS_O_RDONLY  0x0
@@ -528,6 +532,76 @@ typedef struct {
     uint32_t groups[MOS_NGROUPS];
 } mos_cred;
 
+/* Capabilities: the privileges of root, split up (bit numbers as on Linux). Each process has
+ * an effective set (what is checked), a permitted set (the most the effective set may hold),
+ * an inheritable set and a bounding set. A program run as root (real or effective uid 0, or
+ * setuid root) starts with the bounding set permitted and, with effective uid 0, effective;
+ * any other program keeps only what is in its inheritable, permitted and bounding sets.
+ * Changing the uids so that none is 0 any more clears the permitted and effective sets
+ * (unless keepcaps is on); the effective uid going from 0 to non-zero clears the effective
+ * set, and back to 0 sets it to the permitted set. */
+#define MOS_CAP_CHOWN            0   /* change a file's owner and group */
+#define MOS_CAP_DAC_OVERRIDE     1   /* pass read, write and execute checks on files */
+#define MOS_CAP_DAC_READ_SEARCH  2   /* pass read checks and directory searches */
+#define MOS_CAP_FOWNER           3   /* act as a file's owner (chmod, ACLs, sticky directories) */
+#define MOS_CAP_FSETID           4   /* keep the set-group-id bit on chmod */
+#define MOS_CAP_KILL             5   /* signal any process */
+#define MOS_CAP_SETGID           6   /* set any group id, setgroups, SCM_CREDENTIALS gid */
+#define MOS_CAP_SETUID           7   /* set any user id, SCM_CREDENTIALS uid */
+#define MOS_CAP_SETPCAP          8   /* drop capabilities from the bounding set, any inheritable */
+#define MOS_CAP_NET_BIND_SERVICE 10  /* bind TCP and UDP ports below 1024 */
+#define MOS_CAP_NET_ADMIN        12  /* configure the network */
+#define MOS_CAP_SYS_PTRACE       19  /* trace any process */
+#define MOS_CAP_SYS_ADMIN        21  /* swap, the display and input, SCM_CREDENTIALS pid */
+#define MOS_CAP_SYS_BOOT         22  /* power off and reboot (members of group wheel also may) */
+#define MOS_CAP_SYS_RESOURCE     24  /* go over disk quotas */
+#define MOS_CAP_LAST             24
+#define MOS_CAP_ALL  0x16815FFull    /* the capabilities above */
+#define MOS_CAP_BIT(c) (1ull << (c))
+
+/* SYS_CAPCTL operations
+ *   MOS_CAP_GET        (pid or 0, mos_caps* out)
+ *   MOS_CAP_SET        (0, const mos_caps* in): new effective, permitted and inheritable sets;
+ *                      permitted only shrinks, effective within the new permitted set,
+ *                      inheritable within the old inheritable and permitted sets (any, with
+ *                      MOS_CAP_SETPCAP) and the bounding set; bounding and keepcaps ignored
+ *   MOS_CAP_BOUND_DROP (0, uint64_t mask): remove capabilities from the bounding set for good
+ *                      (needs MOS_CAP_SETPCAP)
+ *   MOS_CAP_KEEPCAPS   (0, 0 or 1): keep the permitted set when the uids stop being 0;
+ *                      cleared by execve */
+#define MOS_CAP_GET        1
+#define MOS_CAP_SET        2
+#define MOS_CAP_BOUND_DROP 3
+#define MOS_CAP_KEEPCAPS   4
+
+/* Disk quotas (SYS_QUOTACTL) on the MOSFS volume holding path: per-user limits on space and
+ * inodes; 0 means no limit. A user over a limit gets EDQUOT when a file or directory would
+ * grow or be made (unless it has MOS_CAP_SYS_RESOURCE). Space is in KiB, counted in whole
+ * blocks (data, index and ACL blocks). EOPNOTSUPP on other file systems.
+ *   MOS_QUOTA_GET  (path, mos_quota* q, 0): q->uid in; usage and limits out (own uid, or
+ *                  MOS_CAP_SYS_ADMIN)
+ *   MOS_QUOTA_SET  (path, const mos_quota* q, 0): set q->uid's limits (MOS_CAP_SYS_ADMIN);
+ *                  both 0 removes the user's quota
+ *   MOS_QUOTA_LIST (path, mos_quota* out, max): every user with a limit (MOS_CAP_SYS_ADMIN);
+ *                  the count, -ERANGE if more than max */
+#define MOS_QUOTA_GET  1
+#define MOS_QUOTA_SET  2
+#define MOS_QUOTA_LIST 3
+#define MOS_QUOTA_MAX  255
+typedef struct {
+    uint32_t uid;
+    uint32_t reserved;
+    uint64_t space;       /* KiB in use */
+    uint64_t space_limit; /* KiB, 0: none */
+    uint64_t inodes;      /* files and directories owned */
+    uint64_t inode_limit; /* 0: none */
+} mos_quota;
+typedef struct {
+    uint64_t effective, permitted, inheritable, bounding;
+    uint32_t keepcaps;
+    uint32_t reserved;
+} mos_caps;
+
 #define MOS_NAME_MAX 255  /* bytes of UTF-8 in one path component */
 typedef struct {
     uint32_t inode;
@@ -546,23 +620,37 @@ typedef struct {
     char cpu_brand[48];
 } mos_sysinfo;
 
-/* SYS_SWAPCTL operations. ON, OFF, MKSWAP and PAGEOUT need root.
- *   MOS_SWAP_ON      (const char* device): page to a block device with a MOS swap header; ""
- *                    picks the first such partition of MBR/GPT swap type
- *   MOS_SWAP_OFF     (const char* device or ""): read every swapped page back, then stop
- *   MOS_SWAP_INFO    (0, mos_swapinfo* out): -ENODEV without swap
+/* SYS_SWAPCTL operations. ON, OFF, MKSWAP and PAGEOUT need root. Up to MOS_SWAP_AREAS swap
+ * areas are on at once; pages go to the area of highest priority with room, round robin among
+ * areas of equal priority.
+ *   MOS_SWAP_ON      (const char* device or file, flags): page to a block device, or to a
+ *                    file on a MOSFS volume (an absolute path outside /dev, every page
+ *                    allocated), with a MOS swap header in its first page; "" picks the first
+ *                    partition of MBR/GPT swap type not yet on. flags: MOS_SWAP_PREFER | prio
+ *                    (0 .. 32767); without it areas get -1, -2, ... in the order they come on.
+ *                    A swap file cannot be opened, written, truncated, renamed or removed
+ *                    (-ETXTBSY) while it is on, and must not be open elsewhere (-EBUSY).
+ *   MOS_SWAP_OFF     (const char* device, file or "" for all): read every page of the area
+ *                    back, then stop using it
+ *   MOS_SWAP_INFO    (0, mos_swapinfo* out): all areas together; -ENODEV without swap
  *   MOS_SWAP_MKSWAP  (const char* device): write the swap header (the device's data is lost)
  *   MOS_SWAP_PAGEOUT (pid or 0 for the caller, max pages): write that process's pages out now
- *                    (tests); returns the count */
+ *                    (tests); returns the count
+ *   MOS_SWAP_LIST    (index, mos_swaparea* out): the index-th area in use; -ENOENT past them */
 #define MOS_SWAP_ON      1
 #define MOS_SWAP_OFF     2
 #define MOS_SWAP_INFO    3
 #define MOS_SWAP_MKSWAP  4
 #define MOS_SWAP_PAGEOUT 5
+#define MOS_SWAP_LIST    6
+#define MOS_SWAP_PREFER  0x8000      /* MOS_SWAP_ON flags: the low 15 bits are the priority */
+#define MOS_SWAP_AREAS   8
+#define MOS_SWAP_PARTITION 0         /* mos_swaparea.type */
+#define MOS_SWAP_FILE      1
 #define MOS_SWAP_MAGIC   "MOSSWAP1"  /* the first 8 bytes of the device; page 0 is not used */
 
 typedef struct {
-    char device[16];
+    char device[16];        /* the area of highest priority */
     uint64_t total_pages;   /* slots (page 0, the header, not counted) */
     uint64_t used_pages;
     uint64_t pageouts;      /* pages written out since swapon */
@@ -571,6 +659,18 @@ typedef struct {
     uint64_t low_pages;     /* kpaged pages out while free memory is below this ... */
     uint64_t high_pages;    /* ... until it reaches this */
 } mos_swapinfo;
+
+typedef struct {
+    char name[64];          /* device name, or the file's path */
+    uint32_t type;          /* MOS_SWAP_PARTITION or MOS_SWAP_FILE */
+    int32_t prio;
+    uint64_t total_pages;
+    uint64_t used_pages;
+    uint64_t pageouts;
+    uint64_t pageins;
+    uint32_t extents;       /* runs of device sectors (a file; 1 for a partition) */
+    uint32_t draining;      /* swapoff in progress */
+} mos_swaparea;
 
 typedef struct {
     int32_t pid;

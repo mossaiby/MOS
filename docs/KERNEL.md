@@ -240,8 +240,9 @@ a stopped child (WUNTRACED) and 0xffff for a continued one (WCONTINUED).
   exec wait for an access in progress (`trace_access`).
 - `waitpid` reports tracees as well as children (without `WUNTRACED`); a tracee that is not the
   tracer's child is reported once when it exits (`report_trace_exit`) and reaped by its parent.
-  When a tracer exits its tracees are detached and resumed. Attaching needs the same uid and gid,
-  or root; a process traced by a user other than root ignores setuid and setgid bits at exec.
+  When a tracer exits its tracees are detached and resumed. Attaching needs the same uid and gid
+  and no permitted capability the tracer lacks, or `CAP_SYS_PTRACE`; a process traced by a tracer
+  without `CAP_SYS_PTRACE` ignores setuid and setgid bits at exec.
 
 ### Job control and timers (`kernel/proc/jobs.cpp`, `kernel/drivers/console.cpp`)
 
@@ -271,8 +272,11 @@ counter is read before the scan, so no change is lost. `select` is built on `pol
 `epoll_create1`, `epoll_ctl` and `epoll_wait` keep an interest list (up to 1024
 descriptors) and wait on the same generation counter as `poll`. Level-triggered by
 default; `EPOLLONESHOT` disarms an entry after one report until `EPOLL_CTL_MOD`;
-`EPOLLET` is approximate (an entry is reported when it shows a ready bit it did not
-show at the previous report). An epoll descriptor is itself pollable, but adding one
+`EPOLLET` reports an entry once per wake-up of its object, as on Linux: pipes, terminals
+and TCP, UDP and Unix sockets count their wake-ups (`FileOps::poll_seq`: new data, a
+connection, room to write, a hang-up), so a second arrival is reported although the
+descriptor never stopped being readable; other files report a ready bit they did not show
+at the previous report. An epoll descriptor is itself pollable, but adding one
 epoll set to another is refused (`EINVAL`). An entry is dropped when its descriptor is
 closed or now refers to another file.
 
@@ -300,9 +304,16 @@ MOSFS and the FAT/ext/NTFS layer call `pcache_write` after a write (the cached p
 take the new bytes), `pcache_read` after a read (cached pages, which may hold stores not
 yet written back, replace what the disk returned) and `pcache_truncate` (bytes past the
 new end become zeros). A fill reads the page with no lock held and is retried if the file
-was written or truncated meanwhile (a per-file generation count). Pages live only while
-mapped: `pcache_prune` drops pages no mapping holds after `munmap`, `madvise(DONTNEED)`,
-`exec` and exit; `/proc/meminfo` shows the cache as `FileShared`. `MAP_SHARED |
+was written or truncated meanwhile (a per-file generation count). A page no mapping
+holds any more is clean (`munmap`, `exec` and exit write it back first) and stays
+cached, so mapping the file again finds it. It goes when memory runs short
+(`pcache_shrink`, called by `kpaged` below its low watermark and by the OOM path before
+it writes anything to swap: a clock sweep over the hash buckets, a page used since the
+hand last passed getting another round), when more than an eighth of memory is cached
+unmapped (`pcache_prune`, after each unmap), and when its file loses a name or its last
+open goes after that (`pcache_forget`, from unlink and rename in MOSFS and the
+FAT/ext/NTFS layer), since the inode number may then be reused. `/proc/meminfo` shows
+the cache as `FileShared` and the unmapped part of it as `FileCached`. `MAP_SHARED |
 MAP_ANONYMOUS` memory is marked the same way, so it is shared with `fork` children.
 
 ### Demand paging, mprotect and madvise (`kernel/proc/vma.cpp`)
@@ -313,7 +324,11 @@ frame, reads the file page into it with no lock held, and maps it only if the re
 list did not change meanwhile (`vma_gen`), so two threads touching one page get one
 frame and a racing `munmap` wins. `MAP_POPULATE` and `madvise(MADV_WILLNEED)` fault the
 range in at once; `MADV_DONTNEED` writes back shared pages and unmaps the range, so
-it is filled again on the next touch. `fork` copies the list (and the present pages
+it is filled again on the next touch. The advice `MADV_SEQUENTIAL` and `MADV_RANDOM` is
+kept per region (`Vma::advice`, split and joined like the protection): a fault on a file
+page of a sequential region also fills the next 31 pages (`fault_ahead`, only while more
+than 4 MiB above the user reserve is free, never calling the OOM killer), and a random
+region's reads set `Thread::no_readahead`, which the MOSFS read-ahead hook obeys. `fork` copies the list (and the present pages
 copy-on-write); `exec` and exit free it.
 
 `mprotect` splits regions at the range ends, sets their protection and joins neighbours
@@ -334,14 +349,29 @@ user page allocations may not take. When a page fault (demand paging, copy-on-wr
 cannot get a frame, the OOM killer kills the process with the most user pages (never
 init), waits for its memory to come back and retries the fault; if the faulting
 process is the largest, it is the one killed. The kill is logged (`[oom]` in the kernel
-log). Allocations made inside system calls fail with `ENOMEM` instead. A process that
+log). System calls that undo everything they did when they fail (`fork`, `execve`, `spawn`,
+`thread_create`, `mmap`, `pipe`, `pipe2`, `shm_create`, `socket`, `socketpair`,
+`epoll_create`) and fail with `ENOMEM` while memory is in fact short are run again by
+`syscall_dispatch` after `oom_recover(p, want)` has freed `want` pages above the reserve
+(1, 2, 4 and 8 MiB in four tries): cached pages, swap, then the OOM killer, as for a fault.
+`/proc/meminfo` counts the reruns (`SyscallRetries`) and the kills (`OomKills`). A process that
 was killed but has not yet released its memory is waited for instead of choosing a
 second victim.
 
 ### Swap (`kernel/proc/swap.cpp`)
 
-With a swap partition active (MBR type 0x82, `MOSSWAP1` in its first page, slot *s* at
-sector 8*s*), the OOM path first asks `swap_reclaim` for pages: it walks the processes
+Up to 8 swap areas can be on (`Area`): a partition (MBR type 0x82, `MOSSWAP1` in its
+first page, slot *s* at sector 8*s*) or a swap file on MOSFS. For a file, `swapon` calls
+the `swap_file` file operation, which maps every page of the file to the volume's device
+(`mosfs_bmap`; a hole fails with `EINVAL`), merges the runs into extents, flushes and
+forgets the file's cached blocks and marks the inode: from then on `open`, `unlink`,
+`rename` and `truncate` of it fail with `ETXTBSY`, and `slot_io` reads and writes the
+device directly (a binary search over the extents). A global slot is the area index
+shifted by 20 plus the slot in the area. `slot_alloc` takes a free slot of the area of
+highest priority that has room and is not being turned off, round robin among areas of
+equal priority; `swapon` without `-p` gives -1, -2 and so on. `swapoff` of one area marks
+it draining and reads back only the entries of that area. With swap on, the OOM path
+first asks `swap_reclaim` for pages: it walks the processes
 round-robin (not zombies, not traced ones) and writes out user pages in batches of 32,
 skipping shared file mappings (`vma_swappable_locked`). The first pass clears accessed
 bits and takes only pages not used since; the second takes any. A page out replaces
@@ -352,15 +382,21 @@ path) reads the slot into a new frame and maps it back. `fork` copies swap entri
 counts the slot twice (16-bit counts under `g_slot_lock`); unmapping or exit drops the
 count. `g_reclaim` serialises reclaim and `swapoff`; exit and `exec` call
 `swap_barrier` before the address space is destroyed. The OOM victim's score adds its
-swapped pages. `SYS_SWAPCTL` turns swap on and off, formats a partition, reports usage
-(`/proc/meminfo`: `SwapTotal`, `SwapFree`) and writes out a process on request (for
-the tests).
+swapped pages. `SYS_SWAPCTL` turns areas on and off, formats a partition, reports usage
+(`MOS_SWAP_INFO` in all, `MOS_SWAP_LIST` per area, `/proc/swaps`, `/proc/meminfo`:
+`SwapTotal`, `SwapFree`) and writes out a process on request (for the tests).
 
-`kpaged`, a kernel thread started before `/bin/init`, wakes every 100 ms. With swap on
-and free memory under the low watermark (the user reserve plus 1/128 of memory, at
-least 256 pages) it calls `swap_reclaim` for enough pages to reach the high watermark
-(one more step); when nothing could be written out it waits a second. Every 3 s it also
-writes back every process's dirty `MAP_SHARED` pages (`filemap_writeback`): under
+`kpaged`, a kernel thread started before `/bin/init`, wakes every 100 ms. With free
+memory under the low watermark (the user reserve plus 1/128 of memory, at least 256
+pages) it first drops unmapped page-cache pages (`pcache_shrink`) and then, with swap
+on, calls `swap_reclaim` for enough pages to reach the high watermark (one more step);
+when nothing could be written out it waits a second. Once a second it also writes back
+dirty `MAP_SHARED` pages (`filemap_writeback`). A page's age starts when a pass first
+sees its dirty bit (kept in the page cache, `pcache_dirty_since`); pages dirty for 5 s
+are written, and when more pages than the dirty limit (1/64 of memory, at least 4 MiB)
+are still waiting, all of them are written in the same pass (`Dirty`, `DirtyLimit` and `DirtyLimitHits`
+in `/proc/meminfo`). Mappings of files without a page cache have no age and are
+written in every pass. The write-back runs under
 `g_reclaim`, so a process it found cannot finish exiting, and with a TLB shootdown
 after clearing the dirty bits, since the process may be running on another CPU.
 `background_stop` (at shutdown, under `g_reclaim`) ends both before the file systems
@@ -389,24 +425,40 @@ copied with explicit limits.
 ### Users and permissions (`kernel/proc/cred.cpp`, `kernel/fs/mosfs_vfs.cpp`)
 
 - Every process has real, effective and saved user and group ids, up to 16
-  supplementary groups and a umask (`proc::Cred`). Processes inherit them on
-  spawn and fork; kernel threads and kernel-started processes are root.
-- `setuid`/`setgid`: root sets all three ids; others may switch the effective
-  id between the real and saved ids. `setgroups` is root-only. Executing a file
+  supplementary groups, a umask and capability sets (`proc::Cred`). Processes
+  inherit them on spawn and fork; kernel threads and kernel-started processes
+  are root with every capability.
+- Capabilities (`MOS_CAP_*`, Linux numbering; `SYS_CAPCTL`, caps(8)): every
+  privilege check asks `proc::capable(cred, cap)` of the effective set, never
+  `euid == 0`. execve: with real or effective uid 0 (or a setuid-root image)
+  permitted = bounding and, with effective uid 0, effective = permitted; other
+  programs keep permitted & inheritable & bounding. A uid change that leaves
+  no id 0 clears permitted and effective unless keepcaps (cleared by execve);
+  effective uid 0 -> non-zero clears effective, back to 0 restores it from
+  permitted. `access()` counts DAC capabilities only for real uid 0 (from the
+  permitted set). Binding a TCP or UDP port below 1024 needs
+  `CAP_NET_BIND_SERVICE` (`EACCES`). `/proc/PID/status` shows `CapInh`,
+  `CapPrm`, `CapEff`, `CapBnd`.
+- `setuid`/`setgid`: with `CAP_SETUID` (`CAP_SETGID`) all three ids change;
+  others may switch the effective id between the real and saved ids.
+  `setgroups` needs `CAP_SETGID`. Executing a file
   with the setuid (setgid) bit sets the effective and saved user (group) id to
   the file's owner (group).
 - File access (MOSFS): owner/group/other `rwx` bits against the effective ids;
-  root passes read/write checks and may execute files with any `x` bit. Every
+  `CAP_DAC_OVERRIDE` passes read/write checks and may execute files with any
+  `x` bit, `CAP_DAC_READ_SEARCH` passes reads and directory searches. Every
   directory on a path needs search (`x`) permission; creating, deleting or
   renaming needs write + search on the parent; the sticky bit (`/tmp` is 1777)
-  lets only the entry's owner, the directory's owner or root delete or rename;
+  lets only the entry's owner, the directory's owner or `CAP_FOWNER` delete or rename;
   new files get the effective ids and `mode & ~umask`. Program loading needs
-  execute (not read) permission. `chmod`: owner or root; `chown`: root (the
-  owner may only change the group to one of its own; this clears setuid/setgid).
+  execute (not read) permission. `chmod`: owner or `CAP_FOWNER`; `chown`:
+  `CAP_CHOWN` (the owner may only change the group to one of its own; this
+  clears setuid/setgid).
   `access()` uses the real ids. Devices in `/dev` are open to everybody.
-- Privileged operations: framebuffer/input/process-watch hand-over, network
-  configuration and `setgroups` need root; `poweroff` needs root or group
-  `wheel` (gid 10); signals need a matching real/effective vs real/saved uid.
+- Privileged operations: framebuffer/input/process-watch hand-over, display
+  modes and swap need `CAP_SYS_ADMIN`, network configuration `CAP_NET_ADMIN`;
+  `poweroff` needs `CAP_SYS_BOOT` or group `wheel` (gid 10); signals need
+  `CAP_KILL` or a matching real/effective vs real/saved uid.
 
 ## Devices and drivers
 

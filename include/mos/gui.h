@@ -16,6 +16,8 @@
 #define MOS_WIN_HIDDEN     0x10  /* create minimised */
 #define MOS_WIN_ALPHA      0x20  /* the surface has per-pixel alpha: premultiplied ARGB (0xAARRGGBB,
                                     each colour already multiplied by alpha); else alpha is ignored */
+#define MOS_WIN_BLUR       0x40  /* blur what shows through the window (with MOS_WIN_ALPHA or an
+                                    opacity below 255): frosted glass */
 
 /* geometry of the decoration (for apps that want to compute outer sizes) */
 #define MOS_WIN_TITLE_H 24
@@ -39,6 +41,8 @@ typedef struct {
     uint32_t width, height;
     uint32_t bpp;
     uint32_t windows;
+    uint32_t nscreens;           /* monitors the desktop spans; 0 (old servers) means one */
+    struct { int32_t x, y; uint32_t w, h; } screens[4];   /* each monitor's part of the desktop */
 } mos_screen_info;
 
 /* events */

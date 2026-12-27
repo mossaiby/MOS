@@ -2,6 +2,7 @@
 // pages the process changed (the CPU's dirty bit) back to it.
 #include "proc/process.h"
 #include "fs/file.h"
+#include "fs/pcache.h"
 #include "arch/arch.h"
 #include "mm/mm.h"
 #include "mos_common.h"
@@ -37,22 +38,43 @@ int filemap_add(Process* p, uint64_t va, uint64_t len, fs::File* f, uint64_t off
 
 uint64_t g_bg_written; // pages kpaged wrote back (swap.cpp reports it)
 
+// How kpaged writes back (filemap_writeback): pages changed at least expire_ms ago; young
+// counts the dirty pages left for later.
+struct Aging {
+    uint64_t now, expire_ms;
+    uint64_t* young;
+};
+
 // Write back the dirty pages of m inside [s, e). Pages past the end of the file are not
 // written (the file does not grow). Returns 0 or the first error. foreign: p's threads may be
-// running elsewhere (kpaged), so every CPU drops the dirty entries before the copy.
+// running elsewhere (kpaged), so every CPU drops the dirty entries before the copy. With
+// aging, pages of a cached file changed less than expire_ms ago stay dirty (a file without
+// a page cache has no age: it is written at once).
 static int sync_one(Process* p, FileMap* m, uint64_t s, uint64_t e, bool foreign = false,
-                    uint64_t* written = nullptr) {
+                    uint64_t* written = nullptr, const Aging* age = nullptr) {
     if (s < m->va) s = m->va;
     if (e > m->va + m->len) e = m->va + m->len;
     if (s >= e) return 0;
     uint64_t size = file_size(m->file);
+    void* cdev = m->file->cache_dev;
+    uint64_t cino = m->file->cache_ino;
     int err = 0;
     constexpr int BATCH = 32;
     uint64_t vas[BATCH];
     for (uint64_t va = s; va < e;) {
         int n = 0;
-        for (; va < e && n < BATCH; va += mm::PAGE_SIZE)
+        for (; va < e && n < BATCH; va += mm::PAGE_SIZE) {
+            if (age && cdev) {
+                if (!mm::is_dirty(p->as, va, nullptr)) continue;
+                uint64_t idx = (m->off + (va - m->va)) / mm::PAGE_SIZE;
+                uint64_t since = fs::pcache_dirty_since(cdev, cino, idx, age->now);
+                if (age->now - since < age->expire_ms) {
+                    ++*age->young;
+                    continue;
+                }
+            }
             if (mm::test_and_clear_dirty(p->as, va, nullptr)) vas[n++] = va;
+        }
         if (!n) continue;
         // other threads' CPUs must see the clean bit before the copy, so a write that races
         // with it marks the page dirty again
@@ -66,6 +88,7 @@ static int sync_one(Process* p, FileMap* m, uint64_t s, uint64_t e, bool foreign
             int64_t w = fs::file_pwrite(m->file, mm::phys_to_virt<uint8_t>(pa & mm::PTE_ADDR_MASK), k, fo);
             if (w < 0 && !err) err = (int)w;
             if (w >= 0 && written) ++*written;
+            if (w >= 0 && cdev) fs::pcache_cleaned(cdev, cino, fo / mm::PAGE_SIZE);
         }
     }
     return err;
@@ -81,10 +104,12 @@ int filemap_sync(Process* p, uint64_t va, uint64_t len) {
     return err;
 }
 
-uint64_t filemap_writeback(Process* p) {
+uint64_t filemap_writeback(Process* p, uint64_t now, uint64_t expire_ms, uint64_t* young) {
     sched::MutexGuard g(p->filemap_lock);
     uint64_t n = 0;
-    for (FileMap* m = p->filemaps; m; m = m->next) sync_one(p, m, m->va, m->va + m->len, true, &n);
+    Aging a = {now, expire_ms, young};
+    for (FileMap* m = p->filemaps; m; m = m->next)
+        sync_one(p, m, m->va, m->va + m->len, true, &n, expire_ms ? &a : nullptr);
     g_bg_written += n;
     return n;
 }

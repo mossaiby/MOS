@@ -21,7 +21,7 @@ DESCRIPTION
 
        System calls return the code negated, see syscalls(2). The values
        are the Linux ones. The kernel does not produce ENXIO, ENOTBLK,
-       ETXTBSY, EMLINK, EDEADLK, ENOLCK, ELOOP, ENOMSG, EIDRM, ENOSTR to
+       EMLINK, EDEADLK, ENOLCK, ELOOP, ENOMSG, EIDRM, ENOSTR to
        ENOLINK, EPROTO, EBADMSG, EDESTADDRREQ, EPROTONOSUPPORT, ENETDOWN,
        ENETRESET, ECONNABORTED, ENOBUFS, ECANCELED, EOWNERDEAD or
        ENOTRECOVERABLE; they exist for programs and libraries that name
@@ -102,6 +102,7 @@ CODES
        113 EHOSTUNREACH   no route to host
        114 EALREADY       connection already in progress
        115 EINPROGRESS    connection in progress (non-blocking connect)
+       122 EDQUOT         disk quota exceeded
        125 ECANCELED      operation canceled
        130 EOWNERDEAD     owner died
        131 ENOTRECOVERABLE state not recoverable

@@ -76,9 +76,13 @@ DESCRIPTION
        mmap with MAP_ANONYMOUS (fd -1) gives zeroed memory. With a file
        it maps the file: MAP_PRIVATE sees a copy-on-write image,
        MAP_SHARED writes back to the file (at msync with MS_SYNC or
-       MS_ASYNC, munmap or exit, and every 3 seconds from the kernel
-       thread kpaged; WrittenBack in /proc/meminfo counts the pages it
-       wrote). prot is PROT_READ, PROT_WRITE,
+       MS_ASYNC, munmap or exit, and from the kernel thread kpaged once
+       a page has been dirty for 5 seconds, or at once when more pages
+       than the dirty limit wait; WrittenBack, Dirty, DirtyLimit and
+       DirtyLimitHits in /proc/meminfo show it). After munmap the pages
+       stay cached (FileCached) until memory runs short or the file is
+       removed.
+       prot is PROT_READ, PROT_WRITE,
        PROT_EXEC or PROT_NONE. MAP_FIXED places the mapping at addr.
        mmap returns MAP_FAILED on failure.
 
@@ -94,7 +98,9 @@ DESCRIPTION
        not mapped, EACCES for write access to a MAP_SHARED mapping of a
        file opened read-only). Access that breaks it raises SIGSEGV, and
        system calls given such memory fail with EFAULT. madvise takes
-       MADV_NORMAL, MADV_RANDOM or MADV_SEQUENTIAL (no effect),
+       MADV_NORMAL (the default), MADV_SEQUENTIAL (a fault on a file
+       page also fills the next 31 pages while memory is plentiful),
+       MADV_RANDOM (no read-ahead of the file on faults; MOSFS),
        MADV_WILLNEED (fill the pages now) or MADV_DONTNEED (drop them:
        anonymous pages read as zeros again, file pages are read from the
        file again, MAP_SHARED pages are written back first).

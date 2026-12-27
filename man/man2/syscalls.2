@@ -90,7 +90,16 @@ SYSTEM CALLS
        89  GETCRED      (mos_cred*): user, group and supplementary ids
        90  SETUID       (uid)
        91  SETGID       (gid)
-       92  SETGROUPS    (n, const uint32_t* gids): root only
+       92  SETGROUPS    (n, const uint32_t* gids): needs setgid
+      134  CAPCTL       (MOS_CAP_*, pid, arg): GET (pid or 0,
+                        mos_caps*), SET (0, const mos_caps*),
+                        BOUND_DROP (0, mask), KEEPCAPS (0, 0 or 1);
+                        see caps(8). "root" below means the
+                        capability named there
+      135  QUOTACTL     (MOS_QUOTA_*, path, mos_quota*, n): GET (own
+                        uid, or sys_admin), SET (sys_admin), LIST
+                        (sys_admin; n entries at most) on a MOSFS
+                        volume; see quota(8)
        98  SETPGID      (pid or 0, pgid or 0)
        99  GETPGID      (pid or 0) -> pgid
       100  SETSID       () -> new session id
@@ -120,7 +129,8 @@ SYSTEM CALLS
       123  MPROTECT     (address, length, prot): change the access of
                         mmap pages
       124  MADVISE      (address, length, MOS_MADV_*): WILLNEED fills
-                        pages now, DONTNEED drops them
+                        pages now, DONTNEED drops them, SEQUENTIAL
+                        and RANDOM set read-ahead on faults
       131  SWAPCTL      (MOS_SWAP_*, arg, out): ON/OFF (device name),
                         INFO (mos_swapinfo* out), MKSWAP (name),
                         PAGEOUT (pid or 0, max pages: values)
