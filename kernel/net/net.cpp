@@ -59,6 +59,10 @@ size_t ip_mtu_payload(const Addr& dst) {
     return (p && p < MTU ? p : MTU) - 20;
 }
 
+size_t ip_link_payload(const Addr& dst) { return dst.is_v4() ? MTU - 20 : ip6_link_payload(dst.b); }
+
+bool g_ip_dontfrag;
+
 // ---------------------------------------------------------------- path MTU cache
 struct PmtuEntry {
     Addr dst;
@@ -89,6 +93,15 @@ void pmtu_set(const Addr& dst, uint32_t mtu) {
     slot->dst = dst;
     slot->mtu = mtu;
     slot->expires = now + PMTU_AGE_MS;
+}
+
+void pmtu_raise(const Addr& dst, uint32_t mtu) {
+    uint64_t now = kern::uptime_ms();
+    for (auto& e : g_pmtu) {
+        if (!e.expires || !(e.dst == dst) || mtu <= e.mtu) continue;
+        if (mtu >= ip_link_payload(dst) + (dst.is_v4() ? 20 : 40)) e.expires = 0; // the whole link MTU works
+        else e.mtu = mtu, e.expires = now + PMTU_AGE_MS;
+    }
 }
 
 bool source_address(const Addr& dst, Addr* src) {
@@ -326,7 +339,8 @@ int ip_send(ip4 dst, uint8_t proto, const void* payload, size_t len, ip4 src) {
     if (!nif || !nif->up) return -MOS_ENETUNREACH;
     if (!src) src = local_source(dst);
     if (len + sizeof(IpHdr) > 65535) return -MOS_EMSGSIZE;
-    size_t room = local ? MTU - sizeof(IpHdr) : ip_mtu_payload(Addr::v4(dst));
+    size_t room = local || g_ip_dontfrag ? MTU - sizeof(IpHdr) : ip_mtu_payload(Addr::v4(dst));
+    if (g_ip_dontfrag && len > room) return -MOS_EMSGSIZE;
     bool fragment = len > room;
     size_t chunk = fragment ? room & ~(size_t)7 : len;
     uint16_t id = g_ip_id++;

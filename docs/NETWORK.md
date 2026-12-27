@@ -58,7 +58,7 @@ per partial ACK (NewReno).
 (`POLLOUT`, `EPOLLOUT`) when the handshake completes, or reports `POLLERR`/`POLLHUP` when
 it fails, and `SO_ERROR` then gives the error (`ECONNREFUSED`, `ETIMEDOUT`). Calling
 `connect` again meanwhile gives `EALREADY`, afterwards 0 or the error.
-Not implemented: timestamps, Nagle, urgent data, SACK-based pipe accounting (new data waits
+Not implemented: Nagle, urgent data, SACK-based pipe accounting (new data waits
 for the congestion window during recovery).
 
 ## Fragmentation (`kernel/net/frag.cpp`)
@@ -79,6 +79,19 @@ of 8-byte blocks. A fragment that overlaps one already held drops the whole data
 are busy the oldest gives way. The whole datagram then goes through IPv4 or IPv6 input
 again as if it had arrived in one piece. TCP never fragments: its MSS comes from the
 unfragmented room (`ip_mtu_payload`).
+
+**Path MTU.** Segments go with "don't fragment"; an ICMP "fragmentation needed" or ICMPv6
+"packet too big" that names a sequence number in flight lowers the MSS, records the MTU in
+a 16-entry cache (10 minutes) and resends at once. Without ICMP, packetization-layer
+discovery (RFC 4821) takes over: a second retransmission timeout in a row halves the MSS
+(not below 536 bytes, or 1220 over IPv6), as a path that drops large packets silently would
+need. While the MSS is below what the peer's MSS option and the link allow, TCP searches
+for a larger one, 10 minutes after it was lowered: one segment at a time is sent larger, as
+a probe that is never fragmented, first at the largest size, then halfway between the
+largest size that got through and the smallest that did not. An acknowledged probe raises
+the MSS and the cache entry (or removes it); a lost probe (a timeout, three duplicate ACKs
+at its start or an ICMP "too big" for it) is resent in normal segments without reducing
+the congestion window. The search ends when the two sizes are less than 32 bytes apart.
 
 ## UDP, ICMP, DHCP, DNS
 
@@ -218,5 +231,4 @@ early FIN.
 
 ## Limitations / plans
 
-IPv6 extension headers other than Fragment, path MTU discovery (ICMP "too big" is
-ignored), multiple interfaces/routes.
+IPv6 extension headers other than Fragment, multiple interfaces/routes.

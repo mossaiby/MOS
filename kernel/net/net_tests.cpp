@@ -1,5 +1,6 @@
 // Network integration tests (QEMU user networking: DHCP server and gateway at 10.0.2.2).
 #include "core/ktest.h"
+#include "core/time.h"
 #include "net/net.h"
 #include "sched/sched.h"
 
@@ -385,5 +386,87 @@ KTEST("late", net_tcp_path_mtu) {
     kern::kprintf("  sent %d forged %d shrunk %d v6 %d (mss %u)\n", sent, forged, shrunk, v6, t6->mss);
     net::g_tcp_tx_hook = nullptr;
     KEXPECT(sent && forged && shrunk && v6);
+    return true;
+}
+
+// Packetization-layer path MTU discovery: probes raise a lowered MSS again; lost probes narrow
+// the search without a congestion response; two timeouts in a row halve the MSS.
+KTEST("late", net_tcp_plpmtud) {
+    sched::MutexGuard g(net::g_lock);
+    g_ncap = 0;
+    net::g_tcp_tx_hook = capture;
+    net::Addr lip = net::Addr::v4(net::make_ip(192, 0, 2, 2));
+    auto prober = [&](uint8_t host, uint16_t lport) {
+        net::Tcb* t = sender(lip, net::Addr::v4(net::make_ip(192, 0, 2, host)), lport, (uint16_t)(lport + 1));
+        if (t) t->mss = 1240, t->mss_max = 1460, t->probe_at = 1;   // lowered earlier; a search is due
+        return t;
+    };
+    auto ack = [&](net::Tcb* t, uint32_t n) {
+        segment(t->rip, lip, t->rport, t->lport, 1000, n, 16, 65535, nullptr, 0, nullptr, 0);
+    };
+    auto done = [](net::Tcb* t) { t->state = net::TcpState::Closed, t->rtx_deadline = 0, t->user_closed = true; };
+    static uint8_t data[8000];
+    // 1. the first probe is as large as the link allows; its ACK raises the MSS and clears the
+    //    path MTU cache entry that had lowered it
+    net::Tcb* t = prober(19, 40061);
+    KEXPECT(t);
+    net::pmtu_set(t->rip, 1280);
+    KEXPECT(net::tcp_send(t, data, 4000, true) == 4000);
+    bool probed = g_ncap == 4 && g_cap[0].len == 1460 && g_cap[1].len == 1240 && g_cap[3].len == 60 &&
+                  t->probe_len == 1460 && t->probe_seq == 5001;
+    ack(t, 5001 + 1460);
+    bool raised = t->mss == 1460 && t->probe_raises == 1 && net::pmtu_get(t->rip) == 0 && !t->probe_at;
+    ack(t, 9001);
+    done(t);
+    // 2. three duplicate ACKs at the probe: it is resent in normal segments, cwnd is kept, and
+    //    the next probe is halfway between what works and what failed
+    g_ncap = 0;
+    net::Tcb* t2 = prober(29, 40063);
+    KEXPECT(t2);
+    KEXPECT(net::tcp_send(t2, data, 4000, true) == 4000);
+    for (int i = 0; i < 3; i++) ack(t2, 5001);
+    bool lost = t2->probe_len == 0 && t2->probe_hi == 1459 && t2->mss == 1240 && t2->cwnd == 10000 &&
+                last_cap().seq == 5001 && last_cap().len == 1240;
+    ack(t2, 9001);
+    g_ncap = 0;
+    KEXPECT(net::tcp_send(t2, data, 2000, true) == 2000);
+    bool halfway = !t2->in_recovery && t2->cwnd == 10000 && g_ncap == 2 && g_cap[0].len == 1350 &&
+                   t2->probe_len == 1350;
+    ack(t2, 9001 + 1350);
+    bool search = t2->mss == 1350 && t2->probe_lo == 1350 && t2->probe_hi == 1459 && t2->probe_raises == 1;
+    ack(t2, 11001);
+    done(t2);
+    // 3. an ICMP "too big" for the probe: the upper bound comes from the router's MTU
+    g_ncap = 0;
+    net::Tcb* t3 = prober(39, 40065);
+    KEXPECT(t3);
+    KEXPECT(net::tcp_send(t3, data, 3000, true) == 3000);
+    uint8_t m[8 + 20 + 8] = {3, 4, 0, 0, 0, 0, 1400 >> 8, 1400 & 0xFF};
+    m[8] = 0x45, m[10] = 1500 >> 8, m[11] = 1500 & 0xFF, m[17] = net::PROTO_TCP;
+    put32(m + 20, lip.to_v4()), put32(m + 24, t3->rip.to_v4());
+    m[28] = 40065 >> 8, m[29] = 40065 & 0xFF, m[30] = 40066 >> 8, m[31] = 40066 & 0xFF;
+    put32(m + 32, 5001);
+    net::icmp_frag_needed(m, sizeof m);
+    bool icmp = t3->probe_len == 0 && t3->probe_hi == 1360 && t3->mss == 1240 && net::pmtu_get(t3->rip) == 1400 &&
+                g_ncap == 6 && g_cap[3].seq == 5001 && g_cap[3].len == 1240 && g_cap[5].len == 520;
+    done(t3);
+    // 4. a black hole: the second timeout in a row halves the MSS
+    g_ncap = 0;
+    net::Tcb* t4 = sender(lip, net::Addr::v4(net::make_ip(192, 0, 2, 49)), 40067, 40068);
+    KEXPECT(t4);
+    t4->mss_max = 1460;
+    KEXPECT(net::tcp_send(t4, data, 3000, true) == 3000);
+    t4->rtx_deadline = 1;
+    net::tcp_timer(kern::uptime_ms());
+    bool first = t4->mss == 1460 && last_cap().seq == 5001 && last_cap().len == 1460 && !t4->blackholes;
+    t4->rtx_deadline = 1;
+    net::tcp_timer(kern::uptime_ms());
+    bool hole = t4->mss == 730 && t4->blackholes == 1 && last_cap().seq == 5001 && last_cap().len == 730 &&
+                t4->probe_at > kern::uptime_ms();
+    done(t4);
+    kern::kprintf("  probed %d raised %d lost %d halfway %d search %d icmp %d first %d hole %d\n", probed, raised,
+                  lost, halfway, search, icmp, first, hole);
+    net::g_tcp_tx_hook = nullptr;
+    KEXPECT(probed && raised && lost && halfway && search && icmp && first && hole);
     return true;
 }

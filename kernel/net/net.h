@@ -94,6 +94,11 @@ bool source_address(const Addr& dst, Addr* src);
 size_t ip_payload_max(const Addr& dst);
 // Payload room in one unfragmented packet to dst (the path MTU less the IP header).
 size_t ip_mtu_payload(const Addr& dst);
+// The same for the link MTU alone, whatever the path MTU cache holds.
+size_t ip_link_payload(const Addr& dst);
+// Set around a send that must not be fragmented (a TCP path MTU probe): the packet goes whole
+// up to the link MTU even above a cached path MTU, and a larger one fails with EMSGSIZE.
+extern bool g_ip_dontfrag;
 // Fragment reassembly (frag.cpp, g_lock held). Adds one fragment's data at byte `off` of
 // the packet keyed by src, dst, id and proto; returns the whole payload (kmalloc'd; the
 // caller frees it) with its length in *out_len once every fragment is in, else null.
@@ -119,6 +124,7 @@ int ip6_send(const uint8_t* dst, uint8_t next, const void* payload, size_t len, 
 const uint8_t* ip6_source(const uint8_t* dst);  // source for dst, or null
 bool ip6_is_local(const uint8_t* a);           // ::1 or an address of this machine
 size_t ip6_mtu_payload(const uint8_t* dst);    // path MTU less the IPv6 header
+size_t ip6_link_payload(const uint8_t* dst);   // link MTU less the IPv6 header
 void icmp6_too_big(const uint8_t* msg, size_t len);   // an ICMPv6 Packet Too Big message
 void ipv6_timer(uint64_t now_ms);              // also starts IPv6 once the link is up
 int ping6(const uint8_t dst[16], uint16_t seq, uint32_t timeout_ms, uint32_t* rtt_ms);
@@ -141,9 +147,11 @@ void tcp_timer(uint64_t now_ms);
 // matches a connection and a sequence number in flight; else the connection's MSS shrinks.
 bool tcp_path_mtu(const Addr& dst, const uint8_t* hdr, uint32_t room);
 // Path MTU cache (RFC 1191 / RFC 8201): the MTU learned for dst, 0 if none (entries age out
-// after 10 minutes); pmtu_set records one.
+// after 10 minutes); pmtu_set records one (only ever lowering it); pmtu_raise records that
+// a packet of `mtu` bytes got through (a TCP probe was acknowledged).
 uint32_t pmtu_get(const Addr& dst);
 void pmtu_set(const Addr& dst, uint32_t mtu);
+void pmtu_raise(const Addr& dst, uint32_t mtu);
 // Handle an ICMP destination-unreachable "fragmentation needed" message (type 3 code 4).
 void icmp_frag_needed(const uint8_t* icmp, size_t len);
 // Unix domain sockets: collect in-flight descriptor cycles when asked (net thread, no locks)

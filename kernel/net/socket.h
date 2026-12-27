@@ -42,6 +42,12 @@ struct Tcb {
     uint64_t retransmits;    // segments sent again (timeouts and fast recovery)
     // congestion control / timers
     uint32_t mss, cwnd, ssthresh;
+    // packetization-layer path MTU discovery (RFC 4821): probes for a larger MSS
+    uint32_t mss_max;        // what the peer's MSS option and our link allow (0: no probing)
+    uint32_t probe_lo, probe_hi; // the search: lo is known to get through, hi is the most to try
+    uint32_t probe_seq, probe_len; // the probe in flight, if probe_len
+    uint64_t probe_at;       // when the next search may start (0: not before the MSS is lowered)
+    uint64_t probes, probe_raises, blackholes; // statistics
     int dupacks;
     uint64_t rto, rtx_deadline, timewait_deadline;
     int retries;

@@ -213,6 +213,11 @@ size_t ip6_mtu_payload(const uint8_t* dst) {
     return (p && p < link ? p : link) - sizeof(Ip6Hdr);
 }
 
+size_t ip6_link_payload(const uint8_t* dst) {
+    if (ip6_is_local(dst)) return MTU - sizeof(Ip6Hdr);
+    return (g6.mtu ? g6.mtu : MTU) - sizeof(Ip6Hdr);
+}
+
 // Send one packet of at most the MTU to `dst`, resolving the next hop through the
 // neighbour cache (g_lock held).
 static int ip6_send_one(const uint8_t* dst, uint8_t next, const void* payload, size_t len, const uint8_t* src) {
@@ -276,8 +281,9 @@ void icmp6_too_big(const uint8_t* m, size_t len) {
 // Send to `dst`; a packet larger than the path MTU goes as fragments, each with a Fragment
 // header and (MTU - 48) & ~7 bytes of the payload.
 int ip6_send(const uint8_t* dst, uint8_t next, const void* payload, size_t len, const uint8_t* src) {
-    size_t room = ip6_mtu_payload(dst);
+    size_t room = g_ip_dontfrag ? ip6_link_payload(dst) : ip6_mtu_payload(dst);
     if (len <= room) return ip6_send_one(dst, next, payload, len, src);
+    if (g_ip_dontfrag) return -MOS_EMSGSIZE;
     if (len > 65535) return -MOS_EMSGSIZE;   // the reassembled payload length (RFC 8200 4.5)
     if (!src) {
         src = ip6_source(dst);

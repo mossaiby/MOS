@@ -8,6 +8,12 @@
 // when both sides offer them, give an RTT sample per ACK (retransmissions included) and
 // protect against old duplicates (PAWS). Path MTU discovery (RFC 1191 / 8201): segments go
 // with "don't fragment", and an ICMP "too big" for one in flight shrinks the MSS and resends.
+// Packetization-layer path MTU discovery (RFC 4821) works without ICMP: two retransmission
+// timeouts in a row halve the MSS (a black hole that drops large packets), and while the MSS
+// is below what the peer and the link allow, a binary search sends one larger segment at a
+// time as a probe; an acknowledged probe raises the MSS (and the path MTU cache), a lost one
+// (a timeout, three duplicate ACKs at its start, or an ICMP "too big") lowers the upper bound
+// and is not taken as congestion. A finished search starts again after TCP_PROBE_MS.
 // All functions run with net::g_lock held.
 #include "net/socket.h"
 #include "fs/file.h"
@@ -42,6 +48,37 @@ int tcp_connection_count() { return g_count; }
 void (*g_tcp_tx_hook)(const uint8_t* seg, size_t len);
 
 static size_t rbuf_free(const Tcb* t) { return TCP_BUF - t->rlen; }
+
+// ---------------------------------------------------------------- PLPMTUD (RFC 4821)
+static constexpr uint64_t TCP_PROBE_MS = 600000; // as long as a path MTU cache entry lives
+static constexpr uint32_t PROBE_STEP = 32;      // a search ends once hi - lo is below this
+
+// The smallest MSS a black hole takes us to: 576 bytes for IPv4, 1280 for IPv6.
+static uint32_t mss_floor(const Tcb* t) { return (t->rip.is_v4() ? 536u : 1220u) - (t->ts_ok ? 12 : 0); }
+
+// The search ended or the MSS fell: next search after TCP_PROBE_MS.
+static void probe_later(Tcb* t) {
+    t->probe_lo = t->probe_hi = 0;
+    t->probe_len = 0;
+    t->probe_at = t->mss < t->mss_max ? kern::uptime_ms() + TCP_PROBE_MS : 0;
+}
+
+// The size of the next probe, or 0 if none is due. A search starts with the largest size.
+static uint32_t probe_size(const Tcb* t) {
+    if (t->probe_len || !t->mss_max || t->mss >= t->mss_max || !t->probe_at) return 0;
+    if (!t->probe_hi) return kern::uptime_ms() >= t->probe_at ? t->mss_max : 0;
+    if (t->probe_hi < t->probe_lo + PROBE_STEP) return 0;
+    return t->probe_lo + (t->probe_hi - t->probe_lo + 1) / 2;
+}
+
+// A probe was lost: what got through stays the MSS; at most `cap` (if non-zero) is tried next.
+static void probe_lost(Tcb* t, uint32_t cap) {
+    uint32_t hi = t->probe_len - 1;
+    if (cap && cap < hi) hi = cap;
+    t->probe_len = 0;
+    t->probe_hi = hi;
+    if (t->probe_hi < t->probe_lo + PROBE_STEP) probe_later(t);
+}
 
 static inline uint32_t ts_now(const Tcb* t) { return (uint32_t)kern::uptime_ms() + t->ts_off; }
 
@@ -215,7 +252,19 @@ static void output(Tcb* t) {
             size_t n = unsent;
             if (n > t->mss) n = t->mss;
             if (n > window - in_flight) n = window - in_flight;
-            send_segment(t, t->snd_nxt, ACK | PSH, t->sbuf + sent_data, n);
+            uint32_t probe = t->state == TcpState::Established && t->snd_nxt == t->snd_max && !t->in_recovery
+                                 ? probe_size(t) : 0;
+            if (probe && unsent >= probe && window - in_flight >= probe) { // a probe: never fragmented
+                n = probe;
+                if (!t->probe_hi) t->probe_lo = t->mss, t->probe_hi = t->mss_max; // a new search
+                t->probe_seq = t->snd_nxt, t->probe_len = probe;
+                t->probes++;
+                g_ip_dontfrag = true;
+                send_segment(t, t->snd_nxt, ACK | PSH, t->sbuf + sent_data, n);
+                g_ip_dontfrag = false;
+            } else {
+                send_segment(t, t->snd_nxt, ACK | PSH, t->sbuf + sent_data, n);
+            }
             if (!t->timing) {
                 t->timing = true;
                 t->timed_seq = t->snd_nxt;
@@ -243,6 +292,7 @@ static void output(Tcb* t) {
 // Go back to snd_una: output() sends everything from there again. The peer may drop what it
 // reported holding (RFC 2018), so the scoreboard is forgotten.
 static void rewind(Tcb* t) {
+    if (t->probe_len) probe_lost(t, 0);
     t->nsacked = 0;
     t->in_recovery = false;
     t->dupacks = 0;
@@ -291,8 +341,24 @@ void tcp_timer(uint64_t now) {
             if (t->user_closed || (t->parent && !t->qlink.linked())) destroy(t);
             continue;
         }
+        if (t->rtx_deadline && now >= t->rtx_deadline && t->probe_len) {
+            // the probe (and what followed it) was lost: not a congestion signal
+            t->rtx_deadline = 0;
+            rewind(t);
+            output(t);
+            if (!t->rtx_deadline) arm_rtx(t);
+            continue;
+        }
         if (t->rtx_deadline && now >= t->rtx_deadline) {
-            if (++t->retries > 8) {
+            if (++t->retries == 2 && t->state != TcpState::SynSent && t->state != TcpState::SynRcvd &&
+                t->mss > mss_floor(t) && t->snd_nxt != t->snd_una) {
+                // a second timeout in a row: large segments may vanish in a black hole
+                uint32_t m = t->mss / 2;
+                t->mss = m > mss_floor(t) ? m : mss_floor(t);
+                t->blackholes++;
+                probe_later(t);
+            }
+            if (t->retries > 8) {
                 send_rst(t->rip, t->lip, t->rport, t->lport, t->snd_nxt, 0, false);
                 become_closed(t, t->state == TcpState::SynSent ? -MOS_ETIMEDOUT : -MOS_ECONNRESET);
                 continue;
@@ -402,6 +468,14 @@ static void process_ack(Tcb* t, uint32_t ack, uint32_t wnd, uint32_t tsecr) {
         t->slen -= data_acked;
         t->snd_una = ack;
         sack_trim(t);
+        if (t->probe_len && seq_le(t->probe_seq + t->probe_len, ack)) { // the probe got through
+            t->mss = t->probe_len;
+            t->probe_lo = t->probe_len;
+            t->probe_len = 0;
+            t->probe_raises++;
+            pmtu_raise(t->rip, t->mss + (uint32_t)sizeof(TcpHdr) + (t->ts_ok ? 12 : 0) + (t->rip.is_v4() ? 20 : 40));
+            if (t->probe_hi < t->probe_lo + PROBE_STEP || t->mss >= t->mss_max) probe_later(t);
+        }
         if (t->ts_ok && tsecr && ts_now(t) - tsecr < 60000) {
             update_rtt(t, ts_now(t) - tsecr);   // the echo names the segment's own send time
             t->timing = false;
@@ -411,7 +485,7 @@ static void process_ack(Tcb* t, uint32_t ack, uint32_t wnd, uint32_t tsecr) {
         }
         if (t->in_recovery && seq_le(t->recover, ack)) { // everything lost is repaired
             t->in_recovery = false;
-            t->cwnd = t->ssthresh;
+            if (t->cwnd > t->ssthresh) t->cwnd = t->ssthresh;
         } else if (t->in_recovery) {
             resend_hole(t);                                         // a partial ACK
         } else if (t->cwnd < t->ssthresh) {
@@ -444,8 +518,12 @@ static void process_ack(Tcb* t, uint32_t ack, uint32_t wnd, uint32_t tsecr) {
         if (t->in_recovery) {
             resend_hole(t);
         } else if (++t->dupacks == 3) { // fast retransmit, then recovery
-            t->ssthresh = (t->snd_nxt - t->snd_una) / 2 > 2 * t->mss ? (t->snd_nxt - t->snd_una) / 2 : 2 * t->mss;
-            t->cwnd = t->ssthresh;
+            if (t->probe_len && t->probe_seq == t->snd_una) {
+                probe_lost(t, 0);   // the probe is missing and what followed arrived: no congestion
+            } else {
+                t->ssthresh = (t->snd_nxt - t->snd_una) / 2 > 2 * t->mss ? (t->snd_nxt - t->snd_una) / 2 : 2 * t->mss;
+                t->cwnd = t->ssthresh;
+            }
             t->in_recovery = true;
             t->recover = t->snd_max;
             t->rtx_next = t->snd_una;
@@ -500,6 +578,9 @@ static void agree(Tcb* t, const Options& op) {
         t->ts_recent = op.tsval;
         t->mss -= 12;
     }
+    uint32_t link = (uint32_t)ip_link_payload(t->rip) - (uint32_t)sizeof(TcpHdr);
+    t->mss_max = (op.mss < link ? op.mss : link) - (op.ts ? 12 : 0);
+    probe_later(t);   // a cached path MTU lowered the MSS: try more once it may have changed
 }
 
 // Record [start, end) as received out of order, absorbing the ranges it touches. False if
@@ -727,8 +808,17 @@ bool tcp_path_mtu(const Addr& dst, const uint8_t* hdr, uint32_t room) {
     if (!t || seq_lt(seq, t->snd_una) || !seq_lt(seq, t->snd_max)) return false;   // not in flight: forged or stale
     if (room <= sizeof(TcpHdr) + 12 + 64) return false;
     uint32_t mss = room - (uint32_t)sizeof(TcpHdr) - (t->ts_ok ? 12 : 0);
+    if (t->probe_len && seq_le(t->probe_seq, seq) && seq_lt(seq, t->probe_seq + t->probe_len)) {
+        probe_lost(t, mss);   // the probe was too big: resend its data in segments that fit
+        if (mss < t->mss) t->mss = mss, probe_later(t);
+        rewind(t);
+        output(t);
+        if (!t->rtx_deadline) arm_rtx(t);
+        return true;
+    }
     if (mss >= t->mss) return true;
     t->mss = mss;
+    probe_later(t);
     if (t->snd_nxt != t->snd_una && t->state != TcpState::SynSent && t->state != TcpState::SynRcvd) {
         rewind(t);   // what was sent is lost: send it again in smaller segments, at once
         output(t);
