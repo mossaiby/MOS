@@ -85,7 +85,9 @@ DESCRIPTION
        not mapped, EACCES for write access to a MAP_SHARED mapping of a
        file opened read-only). Access that breaks it raises SIGSEGV, and
        system calls given such memory fail with EFAULT. madvise takes
-       MADV_NORMAL, MADV_RANDOM or MADV_SEQUENTIAL (no effect),
+       MADV_NORMAL (the default), MADV_SEQUENTIAL (a fault on a file
+       page also fills the next 31 pages while memory is plentiful),
+       MADV_RANDOM (no read-ahead of the file on faults; MOSFS),
        MADV_WILLNEED (fill the pages now) or MADV_DONTNEED (drop them:
        anonymous pages read as zeros again, file pages are read from the
        file again, MAP_SHARED pages are written back first).

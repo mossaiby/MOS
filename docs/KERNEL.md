@@ -320,7 +320,11 @@ frame, reads the file page into it with no lock held, and maps it only if the re
 list did not change meanwhile (`vma_gen`), so two threads touching one page get one
 frame and a racing `munmap` wins. `MAP_POPULATE` and `madvise(MADV_WILLNEED)` fault the
 range in at once; `MADV_DONTNEED` writes back shared pages and unmaps the range, so
-it is filled again on the next touch. `fork` copies the list (and the present pages
+it is filled again on the next touch. The advice `MADV_SEQUENTIAL` and `MADV_RANDOM` is
+kept per region (`Vma::advice`, split and joined like the protection): a fault on a file
+page of a sequential region also fills the next 31 pages (`fault_ahead`, only while more
+than 4 MiB above the user reserve is free, never calling the OOM killer), and a random
+region's reads set `Thread::no_readahead`, which the MOSFS read-ahead hook obeys. `fork` copies the list (and the present pages
 copy-on-write); `exec` and exit free it.
 
 `mprotect` splits regions at the range ends, sets their protection and joins neighbours

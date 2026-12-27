@@ -58,7 +58,21 @@ struct Volume {
     struct OpenIno { uint32_t ino, count; bool gone, swap; };
     OpenIno* open;
     int nopen, capopen;
+    // fsync: the cache stamp of each inode's last change, in a small table by inode number
+    // (a slot taken by another inode means "unknown": everything up to now is written)
+    struct Changed { uint32_t ino; uint64_t stamp; };
+    static constexpr int CHANGED = 128;
+    Changed changed[CHANGED];
+    uint64_t fsyncs, fsync_kept; // fsync calls; dirty blocks they left in the cache
 };
+
+static void note_change(Volume* v, uint32_t ino) {
+    v->changed[ino % Volume::CHANGED] = {ino, v->clock};
+}
+static uint64_t last_change(Volume* v, uint32_t ino) {
+    const Volume::Changed& c = v->changed[ino % Volume::CHANGED];
+    return c.ino == ino ? c.stamp : v->clock;
+}
 
 static Volume::OpenIno* open_find(Volume* v, uint32_t ino) {
     for (int i = 0; i < v->nopen; i++)
@@ -122,12 +136,14 @@ static void cache_unhash(Volume* v, CacheEntry* e) {
     e->valid = false;
 }
 
-// Write all dirty blocks in stamp order, merging runs of consecutive block numbers.
-static int cache_flush(Volume* v) {
+// Write the dirty blocks stamped up to `upto` in stamp order, merging runs of consecutive
+// block numbers. Any such prefix of the write order is a state the journal recovers from.
+static int cache_flush_upto(Volume* v, uint64_t upto) {
     if (!v->dirty) return 0;
     int n = 0;
     for (int i = 0; i < CACHE_BLOCKS; i++)
-        if (v->entries[i].dirty) v->sortbuf[n++] = &v->entries[i];
+        if (v->entries[i].dirty && v->entries[i].stamp <= upto) v->sortbuf[n++] = &v->entries[i];
+    if (!n) return 0;
     for (int gap = n / 2; gap > 0; gap /= 2) // shell sort by stamp
         for (int i = gap; i < n; i++) {
             CacheEntry* t = v->sortbuf[i];
@@ -156,6 +172,7 @@ static int cache_flush(Volume* v) {
     }
     return 0;
 }
+static int cache_flush(Volume* v) { return cache_flush_upto(v, ~0ull); }
 
 // Least recently used clean entry; if every entry is dirty, flush first.
 static CacheEntry* cache_victim(Volume* v) {
@@ -205,9 +222,11 @@ static int vol_read(void* ctx, uint32_t b, void* buf) {
 
 // Read blocks the cache does not hold in requests of up to RA_BLOCKS; cached blocks (which may
 // be newer than the disk) are left alone. At most half the cache is used, so read-ahead
-// never pushes out what the reader is working on.
+// never pushes out what the reader is working on. Not for a thread reading pages of a
+// MADV_RANDOM mapping.
 static void vol_readahead(void* ctx, uint32_t b, uint32_t count) {
     Volume* v = (Volume*)ctx;
+    if (sched::Thread* t = sched::current(); t && t->no_readahead) return;
     if (count > CACHE_BLOCKS / 2) count = CACHE_BLOCKS / 2;
     if (b >= v->fs.sb.total_blocks) return;
     if (count > v->fs.sb.total_blocks - b) count = v->fs.sb.total_blocks - b;
@@ -301,6 +320,7 @@ static int64_t mf_write(File* f, const void* buf, size_t n) {
         if (mosfs_read_inode(&mf->v->fs, mf->ino, &in) == 0) f->offset = in.size;
     }
     int64_t r = mosfs_write(&mf->v->fs, mf->ino, f->offset, buf, n);
+    note_change(mf->v, mf->ino); // also after an error: earlier blocks may be written
     if (r > 0) {
         pcache_write(mf->v, mf->ino, f->offset, buf, (size_t)r);
         f->offset += r;
@@ -361,12 +381,18 @@ static void mf_close(File* f) {
     mm::kfree(mf);
 }
 
-// The journal commits whole transactions, so a checkpoint of the volume is the unit of
-// durability: it covers the file's data and metadata (datasync makes no difference).
+// The cache is written in stamp order up to the file's last change: its data, the journal
+// commits of its metadata and everything written before them, a state the journal recovers
+// from. Later changes of other files stay cached, and there is no checkpoint. A directory
+// writes everything (its entries change with the files in it). datasync: the same.
 static int mf_fsync(File* f, bool) {
     auto* mf = (MFile*)f->priv;
-    sched::MutexGuard g(mf->v->lock);
-    return mosfs_sync(&mf->v->fs, 0);
+    Volume* v = mf->v;
+    sched::MutexGuard g(v->lock);
+    int r = cache_flush_upto(v, mf->dir ? v->clock : last_change(v, mf->ino));
+    v->fsyncs++;
+    v->fsync_kept += (uint64_t)v->dirty;
+    return r;
 }
 
 static int mf_swap_file(File* f, bool on, uint64_t npages, void** bd, SwapExtent* out, int max) {
@@ -493,6 +519,7 @@ static void set_new_owner(Volume* v, uint32_t ino, uint32_t mode) {
     in.gid = (uint16_t)c->egid;
     in.mode = (uint16_t)((in.mode & MOSFS_TYPE_MASK) | (mode & ~c->umask & MOSFS_PERM_MASK));
     mosfs_write_inode(&v->fs, ino, &in);
+    note_change(v, ino);
 }
 
 static int m_open(Mount* m, const char* rel, uint32_t flags, uint32_t mode, File** out) {
@@ -526,7 +553,9 @@ static int m_open(Mount* m, const char* rel, uint32_t flags, uint32_t mode, File
     if (dir && acc != MOS_O_RDONLY) return -MOS_EISDIR;
     if (!dir && (flags & MOS_O_DIRECTORY)) return -MOS_ENOTDIR;
     if (!dir && (flags & MOS_O_TRUNC) && acc != MOS_O_RDONLY) {
-        if ((r = mosfs_truncate(&v->fs, ino, 0))) return r;
+        r = mosfs_truncate(&v->fs, ino, 0);
+        note_change(v, ino);
+        if (r) return r;
         pcache_truncate(v, ino, 0);
     }
     auto* mf = (MFile*)mm::kcalloc(1, sizeof(MFile));
@@ -620,7 +649,9 @@ static int m_rename(Mount* m, const char* a, const char* b) {
     mosfs_inode src_in;
     if ((replaces && swap_busy(v, ino)) || (get(v, a, &src, &src_in) == 0 && swap_busy(v, src)))
         return -MOS_ETXTBSY;
+    bool has_src = get(v, a, &src, &src_in) == 0;
     r = mosfs_rename(&v->fs, a, b);
+    if (has_src) note_change(v, src); // its change time
     if (!r && replaces) forget_ino(v, ino); // the file that had name b
     return r;
 }
@@ -634,7 +665,10 @@ static int m_truncate(Mount* m, const char* rel, uint64_t len) {
     if (!r) r = get(v, rel, &ino, &in);
     if (!r) r = may(v, in, MOS_W_OK);
     if (!r && swap_busy(v, ino)) r = -MOS_ETXTBSY;
-    if (!r) r = mosfs_truncate(&v->fs, ino, len);
+    if (!r) {
+        r = mosfs_truncate(&v->fs, ino, len);
+        note_change(v, ino);
+    }
     if (!r) pcache_truncate(v, ino, len);
     return r;
 }
@@ -652,7 +686,9 @@ static int m_chmod(Mount* m, const char* rel, uint32_t mode) {
     mode &= MOSFS_PERM_MASK;
     if (c->euid != 0 && !proc::in_group(c, in.gid)) mode &= ~(uint32_t)MOS_S_ISGID;
     in.mode = (uint16_t)((in.mode & MOSFS_TYPE_MASK) | mode);
-    return mosfs_write_inode(&v->fs, ino, &in);
+    r = mosfs_write_inode(&v->fs, ino, &in);
+    note_change(v, ino);
+    return r;
 }
 
 static int m_chown(Mount* m, const char* rel, uint32_t uid, uint32_t gid) {
@@ -673,7 +709,9 @@ static int m_chown(Mount* m, const char* rel, uint32_t uid, uint32_t gid) {
     }
     if (uid != ~0u) in.uid = (uint16_t)uid;
     if (gid != ~0u) in.gid = (uint16_t)gid;
-    return mosfs_write_inode(&v->fs, ino, &in);
+    r = mosfs_write_inode(&v->fs, ino, &in);
+    note_change(v, ino);
+    return r;
 }
 
 static int m_access(Mount* m, const char* rel, int want, bool real) {
@@ -726,6 +764,8 @@ int mosfs_cache_info(int i, mosfs_cache_stats* out) {
     out->journal = v->fs.journal;
     out->readaheads = v->readaheads;
     out->readahead_blocks = v->readahead_blocks;
+    out->fsyncs = v->fsyncs;
+    out->fsync_kept = v->fsync_kept;
     return 0;
 }
 
@@ -809,7 +849,9 @@ static int m_acl_set(Mount* m, const char* rel, const mos_acl_entry* e, int n) {
     if (r) return r;
     if (c->euid != 0 && c->euid != in.uid) return -MOS_EPERM;
     uint16_t perm = (uint16_t)((in.mode & 07000) | (uint32_t)user_obj << 6 | group_bits << 3 | (uint32_t)other);
-    return mosfs_acl_write(&v->fs, ino, perm, st, k);
+    r = mosfs_acl_write(&v->fs, ino, perm, st, k);
+    note_change(v, ino);
+    return r;
 }
 
 static const FsOps g_ops = {m_open, m_stat, m_mkdir, m_unlink, m_rmdir, m_rename, m_truncate, m_sync,
@@ -872,8 +914,33 @@ int mosfs_mount_device(const char* prefix, const char* blockdev) {
 namespace {
 bool g_flush_paused; // keeps the periodic flusher out of the write-back test
 dev::BlockDevice* g_raw_bd;
-int raw_read(void*, uint32_t b, void* buf) { return dev::block_read(g_raw_bd, (uint64_t)b * 8, 8, buf); }
-int raw_drop(void*, uint32_t, const void*) { return 0; } // read-only view: writes are discarded
+// The view's own writes (journal replay at mount) stay in memory, over the disk's blocks.
+struct RawBlock { uint32_t b; RawBlock* next; uint8_t data[MOSFS_BLOCK_SIZE]; };
+RawBlock* g_raw_over;
+RawBlock* raw_find(uint32_t b) {
+    for (RawBlock* r = g_raw_over; r; r = r->next)
+        if (r->b == b) return r;
+    return nullptr;
+}
+int raw_read(void*, uint32_t b, void* buf) {
+    if (RawBlock* r = raw_find(b)) {
+        memcpy(buf, r->data, MOSFS_BLOCK_SIZE);
+        return 0;
+    }
+    return dev::block_read(g_raw_bd, (uint64_t)b * 8, 8, buf);
+}
+int raw_drop(void*, uint32_t b, const void* buf) { // the disk itself is never written
+    RawBlock* r = raw_find(b);
+    if (!r) {
+        r = (RawBlock*)mm::kmalloc(sizeof(RawBlock));
+        if (!r) return -MOS_ENOMEM;
+        r->b = b;
+        r->next = g_raw_over;
+        g_raw_over = r;
+    }
+    memcpy(r->data, buf, MOSFS_BLOCK_SIZE);
+    return 0;
+}
 uint64_t raw_now(void*) { return 0; }
 
 // Is `path` present with `len` bytes of `data` in what is on the disk right now (no cache)?
@@ -892,6 +959,10 @@ int on_disk(const char* path, const void* data, size_t len) {
         r = 0;
     }
     mosfs_unmount(&view);
+    while (RawBlock* o = g_raw_over) {
+        g_raw_over = o->next;
+        mm::kfree(o);
+    }
     return r;
 }
 } // namespace
@@ -918,15 +989,37 @@ KTEST("late", mosfs_writeback_and_journal) {
         sched::MutexGuard g(v->lock);
         KEXPECT(on_disk("/tmp/wb.dat", data, sizeof data) == 0); // only in the cache so far
     }
+    static char later[12000];   // written after wb.dat: its fsync leaves this in the cache
+    for (size_t i = 0; i < sizeof later; i++) later[i] = (char)(i * 5 + 1);
+    KEXPECT(fs::write_whole_file("/tmp/wb2.dat", later, sizeof later) == 0);
     fs::File* f = nullptr;   // fsync of the open file makes it durable
     KEXPECT(fs::open("/tmp/wb.dat", MOS_O_RDONLY, 0, &f) == 0 && f->ops->fsync);
     KEXPECT(f->ops->fsync(f, false) == 0);
     fs::file_unref(f);
+    fs::mosfs_cache_stats sf;
+    KEXPECT(fs::mosfs_cache_info(0, &sf) == 0);
+    kern::kprintf("  fsync of one file: %u dirty blocks left, %lu checkpoints\n", sf.dirty,
+                  sf.checkpoints - s1.checkpoints);
+    KEXPECT(sf.dirty > 0 && sf.checkpoints == s1.checkpoints && sf.fsyncs == s1.fsyncs + 1);
+    {
+        sched::MutexGuard g(v->lock);
+        KEXPECT(on_disk("/tmp/wb.dat", data, sizeof data) == 1);    // durable (in the journal)
+        KEXPECT(on_disk("/tmp/wb2.dat", later, sizeof later) == 0); // still only in the cache
+    }
+    f = nullptr;
+    KEXPECT(fs::open("/tmp/wb2.dat", MOS_O_RDONLY, 0, &f) == 0 && f->ops->fsync(f, true) == 0);
+    if (f) fs::file_unref(f);
+    {
+        sched::MutexGuard g(v->lock);
+        KEXPECT(on_disk("/tmp/wb2.dat", later, sizeof later) == 1);
+    }
+    fs::sync_all();
     KEXPECT(fs::mosfs_cache_info(0, &s2) == 0 && s2.dirty == 0 && s2.device_writes < s2.block_writes);
     {
         sched::MutexGuard g(v->lock);
         KEXPECT(on_disk("/tmp/wb.dat", data, sizeof data) == 1); // durable and readable without the cache
     }
+    KEXPECT(fs::unlink("/tmp/wb2.dat") == 0);
     kern::kprintf("  cache: %lu block writes in %lu device writes, %lu checkpoints\n", s2.block_writes,
                   s2.device_writes, s2.checkpoints);
     KEXPECT(fs::unlink("/tmp/wb.dat") == 0);
@@ -970,6 +1063,21 @@ KTEST("late", mosfs_readahead) {
     uint64_t misses = s1.misses - s0.misses;
     kern::kprintf("  read-ahead: %lu device reads for %lu blocks, %lu misses\n", reqs, blocks, misses);
     KEXPECT(blocks >= 240 && reqs <= 16 && misses < 16);
+    // a thread reading for a MADV_RANDOM mapping gets no read-ahead
+    {
+        sched::MutexGuard g(v->lock);
+        fs::drop_clean(v);
+    }
+    sched::Thread* t = sched::current();
+    t->no_readahead = true;
+    f = nullptr;
+    ok = fs::open("/tmp/ra.dat", MOS_O_RDONLY, 0, &f) == 0;
+    for (size_t off = 0; ok && off < 64 * 4096; off += 4096) ok = f->ops->read(f, back + off, 4096) == 4096;
+    if (f) fs::file_unref(f);
+    t->no_readahead = false;
+    fs::mosfs_cache_stats s2;
+    KEXPECT(ok && !memcmp(back, data, 64 * 4096));
+    KEXPECT(fs::mosfs_cache_info(0, &s2) == 0 && s2.readahead_blocks == s1.readahead_blocks);
     KEXPECT(fs::unlink("/tmp/ra.dat") == 0);
     mm::kfree(data);
     mm::kfree(back);

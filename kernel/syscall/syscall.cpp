@@ -469,7 +469,9 @@ static int64_t sys_madvise(uint64_t addr, uint64_t len, uint64_t advice, uint64_
     if (len == 0) return 0;
     proc::Process* p = proc::current();
     if (!mmap_range_ok(addr, len) || !proc::vma_covers(p, addr, len)) return -MOS_ENOMEM;
-    if (advice == MOS_MADV_WILLNEED) {
+    if (advice <= MOS_MADV_SEQUENTIAL) {
+        return proc::vma_advise(p, addr, len, (int)advice); // read-ahead of file pages on faults
+    } else if (advice == MOS_MADV_WILLNEED) {
         populate(p, addr, len, false); // advice: what cannot be filled stays for later
     } else if (advice == MOS_MADV_DONTNEED) {
         proc::filemap_sync(p, addr, len); // a shared file mapping keeps its changes in the file

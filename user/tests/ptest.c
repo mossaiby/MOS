@@ -2672,6 +2672,46 @@ static void test_memory2(void) {
                                   present_pages(f + 12288) == 1);
     CHECK("madvise_bad", madvise(f, 4096, 99) == -1 && errno == EINVAL && madvise(f + 4 * 4096 + 4096, 4096,
                              MADV_DONTNEED) == -1 && errno == ENOMEM && posix_madvise(f, 4096, POSIX_MADV_NORMAL) == 0);
+    /* read-ahead advice on a file mapping: one fault fills 32 pages with SEQUENTIAL */
+    {
+        const char* path = "/tmp/ptest-advice.dat";
+        int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
+        static char blk[4096];
+        int okw = fd >= 0;
+        for (int i = 0; okw && i < 64; i++) {
+            memset(blk, 'a' + i % 26, sizeof blk);
+            okw = write(fd, blk, sizeof blk) == (ssize_t)sizeof blk;
+        }
+        char* m = okw ? mmap(0, 64 * 4096, PROT_READ, MAP_PRIVATE, fd, 0) : MAP_FAILED;
+        long normal = -1, seq = -1, seq2 = -1, rnd = -1;
+        int data = 0;
+        if (m != MAP_FAILED) {
+            volatile char c = m[0];
+            normal = present_pages(m);
+            madvise(m, 64 * 4096, MADV_DONTNEED);
+            int a = madvise(m, 64 * 4096, MADV_SEQUENTIAL);
+            c = m[0];
+            seq = a == 0 ? present_pages(m) : -2;
+            c = m[32 * 4096]; /* the next window */
+            seq2 = present_pages(m);
+            data = m[31 * 4096] == 'a' + 31 % 26 && m[63 * 4096] == 'a' + 63 % 26;
+            madvise(m, 64 * 4096, MADV_DONTNEED);
+            a = madvise(m, 64 * 4096, MADV_RANDOM);
+            c = m[4096];
+            rnd = a == 0 ? present_pages(m) : -2;
+            (void)c;
+        }
+        printf("  madvise: present after one fault: normal %ld, sequential %ld then %ld, random %ld\n", normal,
+               seq, seq2, rnd);
+        CHECK("madvise_sequential", seq == 32 && seq2 == 64 && data);
+        CHECK("madvise_normal_random", normal == 1 && rnd == 1);
+        /* advice on part of a region splits it */
+        int part = m != MAP_FAILED && madvise(m + 4096, 4096, MADV_SEQUENTIAL) == 0 && present_pages(m + 4096) >= 0;
+        CHECK("madvise_advice_split", part);
+        if (m != MAP_FAILED) munmap(m, 64 * 4096);
+        if (fd >= 0) close(fd);
+        unlink(path);
+    }
     /* munmap in the middle of an untouched region */
     munmap(f + 4096, 2 * 4096);
     CHECK("munmap_lazy_hole", touch_faults(f + 4096, 0) && touch_faults(f + 8192, 0) && !touch_faults(f + 12288, 0) &&

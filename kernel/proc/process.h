@@ -122,7 +122,8 @@ struct VmaInfo {
     uint64_t va, len, flags;
     bool file, shared;
 };
-int vma_list(Process* p, VmaInfo* out, int max);            // a snapshot, in address order
+int vma_list(Process* p, VmaInfo* out, int max);
+int vma_advise(Process* p, uint64_t va, uint64_t len, int advice); // MOS_MADV_NORMAL/RANDOM/SEQUENTIAL            // a snapshot, in address order
 // Free memory until more than `want` pages above the user reserve are free: drop cached
 // pages, write pages to swap space, then kill the largest process. False: still short, or
 // me was the one killed.

@@ -137,9 +137,11 @@ plus all programs and checks it. Opening an image replays its journal, so
 
 - Disk queues: up to 8 requests in flight on virtio-blk and AHCI (NCQ); IDE runs one
   command per channel. DMA goes straight to cache/caller buffers; bounce buffers are only a fallback.
-- `fsync`/`fdatasync` on a MOSFS file commit the journal and write back the whole volume
-  (a checkpoint, like `sync` limited to one mount); on FAT, ext2/3/4 and NTFS they flush the file's
-  volume. `fdatasync` does no less than `fsync`. Pipes and sockets give `EINVAL`, devices succeed.
+- `fsync`/`fdatasync` on a MOSFS file write the cache in stamp order up to the file's last
+  change (its data, the journal commits of its metadata and every block written before them)
+  without a checkpoint; changes made later to other files stay cached. On a directory they
+  write the whole cache. On FAT, ext2/3/4 and NTFS they flush the file's volume. `fdatasync`
+  does no less than `fsync`, and dirty pages of `MAP_SHARED` mappings need `msync` first. Pipes and sockets give `EINVAL`, devices succeed.
   `O_SYNC` does not exist: otherwise durability is the 5 s flush interval.
 - File data is not journaled (ordered mode): an interrupted overwrite of existing
   file contents can leave a mix of old and new data in that file.

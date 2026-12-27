@@ -96,7 +96,8 @@ This list is kept up to date as features land; limitations and plans are in
   on first touch), file-backed `mmap` with `msync`, coherent `MAP_SHARED` (one page cache frame per file
   page, shared by every mapping and kept in step with `read`/`write`, and kept after
   `munmap` until memory runs short; dirty pages written back once 5 s old, or at once past
-  a dirty-page limit), shared anonymous memory across `fork`, `mprotect`, `madvise`, swap
+  a dirty-page limit), shared anonymous memory across `fork`, `mprotect`, `madvise` (with sequential
+  read-ahead and random-access advice for file mappings), swap
   space on up to 8 disk partitions and MOSFS swap files with priorities (equal ones used
   in turns; `/proc/swaps`; pages written out ahead of need by a background thread
   below a low watermark, and under memory pressure before the out-of-memory killer
@@ -128,7 +129,8 @@ This list is kept up to date as features land; limitations and plans are in
 - Read and write support for FAT12/16/32, ext2/3/4 (extents, htree directories, checksums)
   and NTFS (including reading compressed and sparse files), mounted automatically at
   `/mnt/<device>`. All written from the on-disk formats.
-- `fsync`, `fdatasync` and `sync`.
+- `fsync`, `fdatasync` (per file on MOSFS: the cache up to the file's last change, without
+  a checkpoint) and `sync`.
 
 **Networking**
 - NIC drivers: Intel e1000, e1000e (a Linux driver adapted through a small compatibility

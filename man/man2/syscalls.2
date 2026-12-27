@@ -120,7 +120,8 @@ SYSTEM CALLS
       123  MPROTECT     (address, length, prot): change the access of
                         mmap pages
       124  MADVISE      (address, length, MOS_MADV_*): WILLNEED fills
-                        pages now, DONTNEED drops them
+                        pages now, DONTNEED drops them, SEQUENTIAL
+                        and RANDOM set read-ahead on faults
       131  SWAPCTL      (MOS_SWAP_*, arg, out): ON/OFF (device name),
                         INFO (mos_swapinfo* out), MKSWAP (name),
                         PAGEOUT (pid or 0, max pages: values)

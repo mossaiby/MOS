@@ -58,8 +58,11 @@ DESCRIPTION
        readv and writev transfer several buffers in one call.
 
        fsync writes the file's data and metadata to the disk; fdatasync
-       only what is needed to read the data back. sync writes all file
-       systems. truncate sets a file's length.
+       only what is needed to read the data back. On MOSFS both write
+       the cache up to the file's last change (in the order it was
+       written, so the journal can recover it) and leave later changes
+       of other files cached; a directory writes everything. sync
+       writes all file systems. truncate sets a file's length.
 
        isatty returns 1 if fd is a terminal (the console, or the slave
        side of a pseudo-terminal), else 0 with errno = ENOTTY.
