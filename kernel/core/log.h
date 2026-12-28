@@ -17,6 +17,10 @@ void log_set_sink_replay(void (*sink)(char c), uint32_t max_lines);
 // Copy log output starting at absolute position `from` (clamped to what the ring still
 // holds); returns the byte count and the position after them in *next.
 uint64_t log_read(uint64_t from, char* buf, uint64_t n, uint64_t* next);
+// Run fn under the log lock (it may draw on the sink), then flush the sink.
+void log_call_locked(void (*fn)());
+// Called first thing in a panic (with the log lock possibly held by the panicking code).
+void log_set_panic_hook(void (*fn)());
 int kprintf(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 int vkprintf(const char* fmt, va_list ap);
 // Raw console output (serial + screen sink), serialized with the log.

@@ -68,6 +68,7 @@ table of `tests/run_tests.py`.
 |---|---|---|---|
 | Boot | BIOS (stage1/2) and UEFI, one hybrid image | UEFI (`BOOTAA64.EFI` on the ESP), or the Linux `Image` loaded by QEMU or a bootloader | Pi firmware (`kernel8.img`) |
 | Test mode | image flag (`mkimage --flags 1`) | kernel command line `test` (`BOOT.CFG` under UEFI) | `CMDLINE.TXT` (`test`) |
+| Boot log instead of splash | `splash=0` in `BOOT.CFG` (UEFI), `mkimage --flags 2` (BIOS) | kernel command line `splash=0` | `CMDLINE.TXT` (`splash=0`) |
 | SMP | ACPI MADT, INIT-SIPI | PSCI | spin table |
 | Interrupts | Local APIC, I/O APIC, MSI, MSI-X | GICv2, GICv2m MSI and MSI-X | BCM2836 per-core + BCM2835 |
 | Timer, clock | APIC timer, CMOS RTC | generic timer, PL031 RTC | generic timer |

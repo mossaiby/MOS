@@ -59,7 +59,7 @@ Failures print `MOS boot error: <reason>` and halt.
 | 8 | u16 | requested VBE width (0 = text mode) |
 | 10 | u16 | requested VBE height |
 | 12 | u16 | requested bpp (32) |
-| 14 | u16 | flags (bit 0: self-test image) |
+| 14 | u16 | flags (bit 0: self-test image; bit 1: show the kernel log instead of the splash screen) |
 
 ## Low memory map during boot
 
@@ -100,7 +100,8 @@ UEFI definitions (`boot/uefi/efi.h`), no EDK2 or gnu-efi.
 
 1. `LoadedImage` → `SimpleFileSystem` of the boot partition; read `\EFI\MOS\BOOT.CFG` and
    `\MOS\KERNEL.BIN`. BOOT.CFG lines: `flags=N` (1 = self-test image), `video=native|WxH`,
-   `ramdisk=0|1`, `stage=1` (debugging: force the staged kernel copy).
+   `ramdisk=0|1`, `splash=0|1` (0: show the kernel log at boot instead of the splash
+   screen), `stage=1` (debugging: force the staged kernel copy).
 2. Allocate exactly the kernel's memory size (header field) at physical 1 MiB
    (`AllocateAddress`) and copy the image there. If the firmware still uses that memory
    (OVMF keeps ACPI NVS at 8 MiB, real firmware may keep boot-services data at 1 MiB), the

@@ -62,6 +62,11 @@ static void on_mode_request(uint32_t w, uint32_t h) {
 
 void init() { dev::display::set_request_hook(on_mode_request); }
 
+void splash_finish() {
+    sched::MutexGuard ml(g_mode_lock);
+    if (!g_fb_owner) gui::fbcon_splash_finish();
+}
+
 void screen_size(uint32_t* w, uint32_t* h) {
     bool on = dev::display::present();
     *w = on ? dev::display::mode().width : 0;

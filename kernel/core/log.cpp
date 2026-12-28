@@ -34,8 +34,23 @@ static void out_char(char c, void*) {
     if (g_sink) g_sink(c);
 }
 
-void log_set_sink_replay(void (*sink)(char c), uint32_t max_lines) {
+static void (*g_panic_hook)();
+void log_set_panic_hook(void (*fn)()) { g_panic_hook = fn; }
+
+void log_call_locked(void (*fn)()) {
     IrqLockGuard g(g_log_lock);
+    fn();
+    flush_sink();
+}
+
+static void replay(void (*sink)(char c), uint32_t max_lines);
+void log_set_sink_replay(void (*sink)(char c), uint32_t max_lines) {
+    if (g_panicking) { replay(sink, max_lines); return; }   // the lock may be held: do not wait
+    IrqLockGuard g(g_log_lock);
+    replay(sink, max_lines);
+}
+
+static void replay(void (*sink)(char c), uint32_t max_lines) {
     uint64_t avail = g_ring_pos < RING ? g_ring_pos : RING;
     uint64_t start = g_ring_pos - avail;
     // Walk back over at most max_lines complete lines (a trailing partial line counts too).
@@ -101,6 +116,7 @@ void qemu_exit(uint32_t code) { arch::debug_exit(code); }
 void panic(const char* fmt, ...) {
     arch::cli();
     g_panicking = true;
+    if (g_panic_hook) g_panic_hook();   // e.g. the boot splash gives way to the log
     kprintf("\n*** KERNEL PANIC: ");
     va_list ap;
     va_start(ap, fmt);
@@ -109,6 +125,7 @@ void panic(const char* fmt, ...) {
     kprintf("\n");
     // Under automated tests QEMU is started with isa-debug-exit; exit with failure.
     qemu_exit(0x7F);
+    flush_sink();   // after qemu_exit: a display driver that waits must not keep a test from ending
     arch::halt_forever();
 }
 

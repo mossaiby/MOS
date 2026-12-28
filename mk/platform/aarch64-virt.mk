@@ -3,10 +3,11 @@
 # then the MOSFS root partition. QEMU boots it either way: loading the kernel Image directly
 # (-kernel, the default) or through UEFI firmware (AAVMF, make run-uefi).
 
-# BOOT.CFG: bootargs is the kernel command line ('test' runs the self-tests)
-$(POUT)/esp.img: $(UEFI_DIR)/$(EFI_APP) $(KERNEL_IMG) tools/mkfat.py
+# BOOT.CFG: bootargs is the kernel command line ('test' runs the self-tests, 'splash=0' shows the
+# kernel log instead of the splash screen)
+$(POUT)/esp.img: $(UEFI_DIR)/$(EFI_APP) $(KERNEL_IMG) tools/mkfat.py $(SPLASH_OPT)
 	@mkdir -p $(dir $@)
-	printf 'bootargs=\n' > $(POUT)/boot.cfg
+	printf 'bootargs=$(if $(NOSPLASH),splash=0)\n' > $(POUT)/boot.cfg
 	$(PY) tools/mkfat.py $@ 14336 2048 /EFI/BOOT/$(EFI_APP)=$< /MOS/KERNEL.BIN=$(KERNEL_IMG) /EFI/MOS/BOOT.CFG=$(POUT)/boot.cfg
 
 $(POUT)/esp-test.img: $(UEFI_DIR)/$(EFI_APP) $(KERNEL_IMG) tools/mkfat.py
@@ -28,7 +29,7 @@ QEMU_DEVS   := -global virtio-mmio.force-legacy=false \
     -drive file=$(IMAGE),format=raw,if=none,id=d0 -device virtio-blk-device,drive=d0 \
     -netdev user,id=n0,hostfwd=tcp::5555-:7 -device virtio-net-device,netdev=n0 \
     -device ramfb -device virtio-keyboard-device -device virtio-tablet-device
-QEMU_ARGS   := -M virt $(QEMU_CPU) -kernel $(KERNEL_IMG) $(QEMU_DEVS)
+QEMU_ARGS   := -M virt $(QEMU_CPU) -kernel $(KERNEL_IMG) $(if $(NOSPLASH),-append splash=0) $(QEMU_DEVS)
 QEMU_SERIAL := -serial mon:stdio
 RUN_DEPS    := $(KERNEL_IMG) $(IMAGE)
 

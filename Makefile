@@ -73,6 +73,13 @@ PLATFORM := $(ARCH)-$(MACHINE)
 POUT     := $(OUT)/$(MACHINE)
 IMAGE    := $(POUT)/mos.img
 TEST_IMAGE := $(POUT)/mos-test.img
+# SPLASH=0: the image boots showing the kernel log instead of the splash screen (the boot
+# option splash=0, in BOOT.CFG on PCs and on the kernel command line on ARM). Kept in
+# $(SPLASH_OPT), so the boot files are made again when it changes.
+SPLASH   ?= 1
+NOSPLASH := $(filter 0,$(SPLASH))
+SPLASH_OPT := $(POUT)/splash.opt
+$(shell mkdir -p $(POUT) && (echo $(SPLASH) | cmp -s - $(SPLASH_OPT) || echo $(SPLASH) > $(SPLASH_OPT)))
 
 KERNEL_CXX := $(filter-out $(KERNEL_EXCLUDE),$(KERNEL_SRC_ALL))
 KERNEL_ASM := $(filter-out $(KERNEL_EXCLUDE),$(KERNEL_ASM_ALL))

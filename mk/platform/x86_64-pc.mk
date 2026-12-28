@@ -4,10 +4,11 @@
 
 # BOOT.CFG: flags=1 runs the kernel self-tests (like mkimage --flags 1 for BIOS); video=native keeps
 # the firmware's mode (the panel resolution on real machines); ramdisk=1 makes the loader copy the
-# MOSFS partition into memory for machines whose boot disk MOS cannot drive (e.g. NVMe).
-$(POUT)/esp.img: $(UEFI_DIR)/$(EFI_APP) $(KERNEL_IMG) tools/mkfat.py
+# MOSFS partition into memory for machines whose boot disk MOS cannot drive (e.g. NVMe); splash=0
+# shows the kernel log instead of the splash screen (mkimage --flags 2 for BIOS).
+$(POUT)/esp.img: $(UEFI_DIR)/$(EFI_APP) $(KERNEL_IMG) tools/mkfat.py $(SPLASH_OPT)
 	@mkdir -p $(dir $@)
-	printf 'flags=0\nvideo=native\nramdisk=1\n' > $(POUT)/boot.cfg
+	printf 'flags=0\nvideo=native\nramdisk=1\n$(if $(NOSPLASH),splash=0\n)' > $(POUT)/boot.cfg
 	$(PY) tools/mkfat.py $@ 10240 6144 /EFI/BOOT/$(EFI_APP)=$< /MOS/KERNEL.BIN=$(KERNEL_IMG) /EFI/MOS/BOOT.CFG=$(POUT)/boot.cfg
 
 $(POUT)/esp-test.img: $(UEFI_DIR)/$(EFI_APP) $(KERNEL_IMG) tools/mkfat.py
@@ -19,8 +20,8 @@ IMAGE_DEPS := $(OUT)/boot/stage1.bin $(OUT)/boot/stage2.bin $(KERNEL_IMG) tools/
 MKIMAGE    = $(PY) tools/mkimage.py --stage1 $(OUT)/boot/stage1.bin --stage2 $(OUT)/boot/stage2.bin \
              --kernel $(KERNEL_IMG) --vbe $(VBE) --size-mb $(IMG_MB) --swap-mb $(SWAP_MB) --mosfs $(ROOTFS)
 
-$(IMAGE): $(IMAGE_DEPS) $(POUT)/esp.img
-	$(MKIMAGE) --esp $(POUT)/esp.img --out $@
+$(IMAGE): $(IMAGE_DEPS) $(POUT)/esp.img $(SPLASH_OPT)
+	$(MKIMAGE) --flags $(if $(NOSPLASH),2,0) --esp $(POUT)/esp.img --out $@
 
 # test image: same binaries and root fs, flag bit 0 set (the kernel runs its self-tests and exits QEMU)
 $(TEST_IMAGE): $(IMAGE_DEPS) $(POUT)/esp-test.img

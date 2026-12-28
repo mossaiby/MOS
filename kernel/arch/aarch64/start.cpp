@@ -194,6 +194,7 @@ extern "C" [[noreturn]] void arm_start(uint64_t dtb_phys) {
         if (fdt::prop(chosen, "linux,uefi-system-table")) g_bi.firmware = MOS_FIRMWARE_UEFI;
         const char* args = (const char*)fdt::prop(chosen, "bootargs");
         if (args && has_word(args, "test")) g_bi.flags |= MOS_BOOT_FLAG_TEST;
+        if (args && has_word(args, "splash=0")) g_bi.flags |= MOS_BOOT_FLAG_NOSPLASH;
     }
     platform_boot_info(&g_bi);                // framebuffer, reserved firmware memory
     build_map();

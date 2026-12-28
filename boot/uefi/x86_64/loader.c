@@ -12,7 +12,8 @@
  *   4. place the 8x16 font, BootInfo (v3), a GDT, the handoff stub, a stack, the page tables
  *      and the AP start-up page in memory below 1 MiB (the kernel keeps it reserved);
  *   5. convert the UEFI memory map into E820-style entries, ExitBootServices, and jump.
- * BOOT.CFG lines: flags=N, video=native|WxH, ramdisk=0|1, stage=1 (test the staged kernel copy).
+ * BOOT.CFG lines: flags=N, video=native|WxH, ramdisk=0|1, splash=0|1 (0: show the kernel log at
+ * boot), stage=1 (test the staged kernel copy).
  * Written from the UEFI specification; no EDK2 or gnu-efi code. */
 #include "efilib.h"
 #include <mos/bootinfo.h>
@@ -47,6 +48,7 @@ typedef struct {
     uint32_t flags;
     uint32_t video_w, video_h; /* 0 = keep the firmware's (native) mode */
     int ramdisk;
+    int nosplash;    /* splash=0 */
     int force_stage; /* debugging aid: stage the kernel even when 1 MiB is free */
 } BootCfg;
 
@@ -61,6 +63,9 @@ static void parse_cfg(const char* s, int64_t n, BootCfg* c) {
         } else if ((k = key_at(s, n, i, "ramdisk="))) {
             int64_t j = i + k;
             c->ramdisk = parse_num(s, n, &j) != 0;
+        } else if ((k = key_at(s, n, i, "splash="))) {
+            int64_t j = i + k;
+            c->nosplash = parse_num(s, n, &j) == 0;
         } else if ((k = key_at(s, n, i, "stage="))) {
             int64_t j = i + k;
             c->force_stage = parse_num(s, n, &j) != 0;
@@ -301,7 +306,7 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE* st) {
     if (EFI_ERROR(s)) fail("OpenVolume", s);
 
     /* boot configuration */
-    BootCfg cfg = {0, 0, 0, 0, 0};
+    BootCfg cfg = {0, 0, 0, 0, 0, 0};
     char* cfgtext = 0;
     int64_t cfg_len = read_file(u"\\EFI\\MOS\\BOOT.CFG", (void**)&cfgtext, 4096);
     if (cfg_len > 0) parse_cfg(cfgtext, cfg_len, &cfg);
@@ -397,7 +402,7 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE* st) {
     bi->fb_height = fbh;
     bi->fb_pitch = fbpitch;
     bi->fb_bpp = fb ? 32 : 0;
-    bi->flags = cfg.flags;
+    bi->flags = cfg.flags | (cfg.nosplash ? MOS_BOOT_FLAG_NOSPLASH : 0);
     bi->font_addr = font;
     bi->rsdp = rsdp;
     bi->firmware = MOS_FIRMWARE_UEFI;

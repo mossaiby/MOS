@@ -16,6 +16,8 @@
 #include "mm/mm.h"
 #include "mos_common.h"
 #include "fs/vfs.h"
+#include "gui/fbcon.h"
+#include "ipc/ipc.h"
 #include <mos/mosfs.h>
 
 namespace kern {
@@ -65,15 +67,29 @@ static void mount_root() {
     }
 }
 
+// The boot splash: the bar creeps on while /bin/init starts the window system; if nobody
+// has taken the screen after 15 s (a text-only system), the console shows the log.
+static void splash_watch(void*) {
+    for (int i = 0; i < 150 && gui::fbcon_splash_active(); i++) {
+        sched::sleep_ms(100);
+        gui::fbcon_progress_tick();
+    }
+    ipc::splash_finish();
+}
+
 static void kinit(void*) {
     dev::rtc::init();
     dev::probe_storage();       // disks must be known before the root mount
+    gui::fbcon_progress(40, 50);
     mount_root();
     fs::devfs_init();
     fs::procfs_init();
     arch::power_button_init(sys::power_button_pressed);
+    gui::fbcon_progress(50, 65);
     fs::fsx_automount();       // FAT, ext and NTFS partitions at /mnt/<device>
+    gui::fbcon_progress(65, 80);
     subsystems_late_init();
+    gui::fbcon_progress(80, 90);
     proc::background_start();   // kpaged: page-out ahead of need, MAP_SHARED write-back
     if (test_mode()) {
         int failed = ktest_run_all("late");
@@ -87,6 +103,8 @@ static void kinit(void*) {
         return;
     }
     kprintf("MOS: boot OK\n");
+    gui::fbcon_progress(90, 100);
+    if (gui::fbcon_splash_active()) sched::start(sched::create_kernel_thread("splash", splash_watch, nullptr));
     const char* argv[] = {"init", nullptr};
     const char* envp[] = {"PATH=/bin:/usr/bin", "HOME=/home", "TERM=mos", nullptr};
     proc::SpawnArgs a{};
@@ -99,6 +117,7 @@ static void kinit(void*) {
     }
     int status;
     proc::wait(pid, &status, 0);
+    ipc::splash_finish();
     kprintf("[init] init exited with status %d\n", status);
     proc::background_stop();
     fs::sync_all();

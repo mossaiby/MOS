@@ -51,6 +51,7 @@ typedef struct __attribute__((packed)) {
 #define MOS_FIRMWARE_UEFI 1
 #define MOS_FIRMWARE_DT   2  /* device tree (ARM: QEMU virt, Raspberry Pi firmware) */
 
-#define MOS_BOOT_FLAG_TEST 1u
+#define MOS_BOOT_FLAG_TEST     1u
+#define MOS_BOOT_FLAG_NOSPLASH 2u  /* show the kernel log at boot, not the splash screen */
 
 #endif

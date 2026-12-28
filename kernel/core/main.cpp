@@ -84,6 +84,7 @@ extern "C" [[noreturn]] void kmain(uint64_t bootinfo_phys) {
             g_bootinfo.fb_height, g_bootinfo.fb_pitch, g_bootinfo.fb_bpp);
 
     arch::platform_init();
+    gui::fbcon_progress(20, 35);
     time_init();
     arch::sti();
     LOG("boot", "interrupts enabled");

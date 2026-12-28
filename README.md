@@ -20,6 +20,9 @@ one tree, all built, run and tested with the same commands
   <img src="docs/images/login.png" width="49%" alt="MOS graphical login">
   <img src="docs/images/gcc.png" width="49%" alt="MOS desktop: g++ -v in a terminal, GCC 15.2 running natively on MOS">
 </p>
+<p align="center">
+  <img src="docs/images/splash.png" width="49%" alt="MOS boot splash screen: logo and progress bar">
+</p>
 
 ## Quick start (WSL / Linux)
 
@@ -46,6 +49,7 @@ make test-all        # every platform
 
 `make BUILD=release` builds an optimised image under `build/<arch>-release`.
 `make run-headless` boots without a display (serial console only).
+`make SPLASH=0` makes an image that shows the kernel log at boot instead of the splash screen.
 
 **Accounts.** MOS starts with a graphical login and a text login on the serial console.
 The built-in accounts and their **default passwords** are `root` / `root` and `user` /
@@ -85,6 +89,10 @@ This list is kept up to date as features land; limitations and plans are in
 - Raspberry Pi 3 boots from an SD card through the VideoCore firmware; AArch64 `virt` boots
   by UEFI (AAVMF) or as a Linux-style `Image`.
 - A common boot protocol: memory map, framebuffer, ACPI or device tree, boot modules.
+- Boot splash screen: an anti-aliased logo and a progress bar instead of the kernel log, until
+  the login screen appears; the log stays on the serial console and in `dmesg`. A panic, or
+  a system with no window system after 15 s, switches to the log. Boot option `splash=0`
+  (`make SPLASH=0`) shows the log from the start. Checked on `x86_64-pc` and `aarch64-virt`.
 
 **Kernel**
 - Modular monolithic C++ kernel with an architecture layer (`kernel/arch/x86_64`,

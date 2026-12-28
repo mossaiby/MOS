@@ -38,6 +38,7 @@ int display_owner();                             // pid owning the framebuffer, 
 int display_set_mode(proc::Process* p, uint32_t w, uint32_t h, mos_map_info* out);
 int display_flush(proc::Process* p, const mos_rect* r, int n);
 bool display_owned();   // a process (the compositor) holds the framebuffer
+void splash_finish();   // boot is over: the boot splash gives way to the log unless the screen is owned
 int display_cursor(proc::Process* p, int op, const uint32_t* image, int a, int b);
 
 // Process teardown: ports, mappings, handles, framebuffer/input ownership. Also used by

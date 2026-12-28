@@ -18,10 +18,12 @@ RPI_SD_MB    := $(shell n=128; while [ $$n -lt $$(( $(IMG_MB) + 48 )) ]; do n=$$
 RPI_BOOT_FILES = /KERNEL8.IMG=$(KERNEL_IMG) /CONFIG.TXT=boot/aarch64/rpi3/config.txt \
     $(foreach f,$(RPI_FW_HAVE),/$(shell basename $(f) | tr a-z A-Z)=$(f))
 
-$(POUT)/boot.img: $(KERNEL_IMG) boot/aarch64/rpi3/config.txt tools/mkfat.py $(RPI_FW_HAVE)
+# SPLASH=0: cmdline.txt asks for the kernel log instead of the splash screen
+$(POUT)/boot.img: $(KERNEL_IMG) boot/aarch64/rpi3/config.txt tools/mkfat.py $(RPI_FW_HAVE) $(SPLASH_OPT)
 	@mkdir -p $(dir $@)
 	$(if $(filter-out $(RPI_FW_HAVE),$(RPI_FW_FILES)),@echo "warning: $(filter-out $(RPI_FW_HAVE),$(RPI_FW_FILES)) missing: the card boots in QEMU only (see mk/platform/aarch64-rpi3.mk)" >&2)
-	$(PY) tools/mkfat.py $@ 65536 2048 $(RPI_BOOT_FILES)
+	$(if $(NOSPLASH),echo splash=0 > $(POUT)/cmdline.txt)
+	$(PY) tools/mkfat.py $@ 65536 2048 $(RPI_BOOT_FILES) $(if $(NOSPLASH),/CMDLINE.TXT=$(POUT)/cmdline.txt)
 
 # test card: the firmware passes cmdline.txt to the kernel ('test': run the self-tests)
 $(POUT)/cmdline-test.txt:
@@ -42,7 +44,7 @@ $(TEST_IMAGE): $(POUT)/boot-test.img $(ROOTFS) tools/mkdisk.py
 # USB hub with keyboard and tablet on the DWC2 controller. QEMU cannot read cmdline.txt: the
 # device tree it passes (-dtb, the kernel's own Pi 3 tree) carries the command line instead.
 # -semihosting: poweroff ends QEMU, as on the other platforms.
-QEMU_ARGS   := -M raspi3b -nodefaults -no-reboot -semihosting -kernel $(KERNEL_IMG) -dtb $(OUT)/rpi3.dtb -drive file=$(IMAGE),if=sd,format=raw \
+QEMU_ARGS   := -M raspi3b -nodefaults -no-reboot -semihosting -kernel $(KERNEL_IMG) -dtb $(OUT)/rpi3.dtb $(if $(NOSPLASH),-append splash=0) -drive file=$(IMAGE),if=sd,format=raw \
     -device usb-hub,bus=usb-bus.0,port=1 -device usb-kbd,port=1.1 -device usb-tablet,port=1.2
 QEMU_SERIAL := -serial null -serial mon:stdio
 RUN_DEPS    := $(KERNEL_IMG) $(OUT)/rpi3.dtb $(IMAGE)
