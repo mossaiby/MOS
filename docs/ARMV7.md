@@ -7,9 +7,11 @@ This file is the plan; it shrinks as stages land. Stages 1 to 4 are done.
 ## Facts that shape the design
 
 - Krait has no AArch64, so this is a real 32-bit port: ILP32 kernel and user space.
-- Krait and Cortex-A15 implement LPAE. Its long-descriptor page tables are nearly the
+- Cortex-A15 implements LPAE. Its long-descriptor page tables are nearly the
   AArch64 stage-1 format (3 levels, 4 KiB pages, 2 MiB blocks, the same attribute bits),
-  so `arch/aarch64/vmm.cpp` is the model, not the old short-descriptor format.
+  so `arch/aarch64/vmm.cpp` is the model. Whether the LT29i's Krait (MIDR `0x511f04d4`)
+  has LPAE is not known: Linux kernel threads say only the Krait 450 does. If its
+  `ID_MMFR0` says no, the phone needs the short-descriptor format (stage 5 checks first).
 - The interrupt controller on MSM8960 is a GICv2 (QGIC), so `gic.cpp` can be reused.
   Timers: the ARM generic timer on QEMU; the Krait KPSS timer (or the generic timer,
   if the bootloader enabled it) on the phone.
@@ -59,12 +61,34 @@ RAM above what the direct map covers is left out at first (no highmem).
    **Done:** `make test-all` runs armv7-virt, whose test image also boots on PCIe devices like
    aarch64-virt's (AHCI with a second NVMe disk, EHCI and xHCI with USB audio, e1000 and
    virtio-gpu; then NVMe as the root with e1000e, UHCI and bochs-display).
-5. **LT29i, first light.** An Android boot image the user starts with `fastboot boot`
-   (runs from RAM, writes nothing to the phone). Kernel log on the screen: the
-   bootloader leaves the MDP4 display running, so MOS reads the scan-out address from
-   the MDP's DMA_P registers and draws into that buffer (the `splash=0` text console).
-   To check first: the boot image format the hayabusa bootloader accepts, the RAM base,
-   whether the generic timer is usable.
+5. **LT29i, first light.** An image the user starts with `fastboot boot` (runs from RAM,
+   writes nothing to the phone). Kernel log on the screen: if the bootloader leaves the
+   MDP4 display running, MOS reads the scan-out address from the MDP and draws into
+   that buffer (the `splash=0` text console). Facts read from the phone (LineageOS 15.1,
+   Linux 3.4) and from that kernel's source:
+   - Boot image: the Kernel partition holds a Sony "mkelf" ELF32, not an Android boot
+     image: the zImage loaded at `0x80208000` (also the entry), a gzip ramdisk at
+     `0x81900000`, the RPM firmware at `0x00020000` (segment flags `0x01000000`) and the
+     command line as a note. Whether `fastboot boot` takes that ELF is the first test.
+   - Machine: a board file kernel ("BLUE CDB"), no device tree: the bootloader passes
+     ATAGs (`r2`). RAM: `0x80200000`-`0x88dfffff`, `0x90000000`-`0x9fdfffff`,
+     `0xa0000000`-`0xa3ffffff`, `0xa4100000`-`0xbe8fffff`, `0xbff00000`-`0xbfffffff`.
+   - CPU: Krait, 2 cores (VFPv4, NEON, IDIV). The second core starts through the SCM
+     and the KPSS power registers, so first light runs on one CPU.
+   - No ARM generic timer. The KPSS timer at `0x0200a000`: GP timer at `+0x00`
+     (32768 Hz, PPI 18), debug timer at `+0x10` (27 MHz / 4 = 6.75 MHz, PPI 17);
+     per timer `MATCH` `+0`, `COUNT` `+4`, `ENABLE` `+8`, `CLEAR` `+0xc`;
+     `DGT_CLK_CTL` at `+0x34`. The per-CPU window is `0x0208a000`.
+   - GICv2 (QGIC): distributor `0x02000000`, CPU interface `0x02002000`.
+   - Display: 720x1280 MIPI DSI video-mode panel, 32 bpp, MDP4 at `0x05100000`.
+     DMA_P: config `+0x90000`, size `+0x90004`, buffer `+0x90008`, stride `+0x9000c`.
+     RGB pipe 1 at `+0x40000` (source address `+0x10`, stride `+0x40`, format `+0x50`),
+     overlay 0 at `+0x10000`, the DSI video timing generator enable at `+0xe0000`.
+   - No serial console is reachable; the screen is the only output.
+
+   The first image is a probe, not MOS: it reads `ID_MMFR0` (LPAE), `ID_PFR1`, the ATAGs
+   and the MDP registers above, shows them on the screen (MMU and caches off) and stops.
+   The user holds the power key to restart into Android.
 6. **LT29i, drivers.** Keyboard-less input (the touch screen over I2C, the power and
    volume keys), the eMMC (SDCC), a USB gadget (serial console over USB, later networking).
 

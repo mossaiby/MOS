@@ -52,3 +52,24 @@ KERNEL_LD_CMD    = $(LD) -nostdlib -static
 KERNEL_LINK_ELF  = $(KERNEL_LD_CMD) -T $(KERNEL_LD) -o $@ $(KERNEL_OBJ)
 KERNEL_IMG_DEPS  = $(KERNEL_OBJ) $(KERNEL_LD) $(OUT)/kernel.elf
 KERNEL_LINK_IMG  = $(LD) -nostdlib -static --oformat binary -T $(KERNEL_LD) -o $@ $(KERNEL_OBJ)
+
+# LT29i first-light probe (boot/lt29i, docs/ARMV7.md stage 5): a bare program in the Sony ELF
+# format for `fastboot boot`, and an Android boot image of it in case the bootloader takes only
+# that. The ELF's RPM firmware segment is copied from the phone's own Kernel partition
+# (LT29I_KERNEL, read with adb; it is Qualcomm's and stays out of the repository).
+LT29I_KERNEL ?= build/lt29i/kernel-partition.elf
+LT29I_CFLAGS := -march=armv7-a -mfloat-abi=soft -mfpu=none -mno-unaligned-access -ffreestanding \
+                -fno-builtin -nostdlib -O2 -Wall -I$(UEFI_DIR)
+.PHONY: lt29i-probe
+lt29i-probe: $(OUT)/lt29i/probe.elf $(OUT)/lt29i/probe-boot.img
+$(OUT)/lt29i/probe.bin: boot/lt29i/start.S boot/lt29i/probe.c boot/lt29i/probe.ld $(UEFI_DIR)/uefi_font.h
+	@mkdir -p $(@D)
+	clang --target=$(TRIPLE) -marm $(LT29I_CFLAGS) -c -o $(@D)/start.o boot/lt29i/start.S
+	clang --target=$(TRIPLE) -marm $(LT29I_CFLAGS) -c -o $(@D)/probe.o boot/lt29i/probe.c
+	$(LD) -nostdlib -static -T boot/lt29i/probe.ld -o $(@D)/probe.out $(@D)/start.o $(@D)/probe.o
+	$(LD) -nostdlib -static --oformat binary -T boot/lt29i/probe.ld -o $@ $(@D)/start.o $(@D)/probe.o
+$(OUT)/lt29i/probe.elf: $(OUT)/lt29i/probe.bin tools/mksonyelf.py
+	@test -f $(LT29I_KERNEL) || { echo "$(LT29I_KERNEL) missing: copy the phone's Kernel partition (docs/ARMV7.md)"; exit 1; }
+	$(PY) tools/mksonyelf.py -o $@ --kernel $< --rpm-from $(LT29I_KERNEL) --cmdline "mos-probe"
+$(OUT)/lt29i/probe-boot.img: $(OUT)/lt29i/probe.bin tools/mksonyelf.py
+	$(PY) tools/mksonyelf.py -o $@ --format android --kernel $< --cmdline "mos-probe"
