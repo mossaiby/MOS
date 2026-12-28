@@ -165,6 +165,11 @@ KTEST("late", user_fault_kills_process) {
                                    0x00, 0x00, 0x40, 0xF9,   // ldr x0, [x0]
                                    0x00, 0x00, 0x00, 0x14};  // b .
     constexpr uint16_t machine = 183;                        // EM_AARCH64
+#elif defined(__arm__)
+    static const uint8_t code[] = {0x0F, 0x02, 0xA0, 0xE3,   // mov r0, #0xF0000000 (kernel image)
+                                   0x00, 0x00, 0x90, 0xE5,   // ldr r0, [r0]
+                                   0xFE, 0xFF, 0xFF, 0xEA};  // b .
+    constexpr uint16_t machine = 40;                         // EM_ARM
 #else
     static const uint8_t code[] = {0x48, 0xB8, 0, 0, 0, 0, 0, 0x80, 0xFF, 0xFF, // mov rax, 0xFFFF800000000000
                                    0x48, 0x8B, 0x00,                          // mov rax, [rax]
@@ -173,6 +178,26 @@ KTEST("late", user_fault_kills_process) {
 #endif
     static uint8_t elf[4096];
     memset(elf, 0, sizeof elf);
+#if defined(__arm__)
+    // ELF32 header and program header
+    memcpy(elf, "\x7f" "ELF\x01\x01\x01", 7);
+    *(uint16_t*)(elf + 16) = 2;      // ET_EXEC
+    *(uint16_t*)(elf + 18) = machine;
+    *(uint32_t*)(elf + 20) = 1;
+    *(uint32_t*)(elf + 24) = 0x401000; // entry
+    *(uint32_t*)(elf + 28) = 52;     // phoff
+    *(uint32_t*)(elf + 36) = 0x05000400; // EABI5, hard float
+    *(uint16_t*)(elf + 40) = 52;
+    *(uint16_t*)(elf + 42) = 32;
+    *(uint16_t*)(elf + 44) = 1;
+    uint8_t* ph = elf + 52;
+    *(uint32_t*)(ph + 0) = 1;        // PT_LOAD
+    *(uint32_t*)(ph + 4) = 0x100;    // offset
+    *(uint32_t*)(ph + 8) = 0x401000; // vaddr
+    *(uint32_t*)(ph + 16) = sizeof code;
+    *(uint32_t*)(ph + 20) = sizeof code;
+    *(uint32_t*)(ph + 24) = 5;       // R+X
+#else
     // ELF header
     memcpy(elf, "\x7f" "ELF\x02\x01\x01", 7);
     *(uint16_t*)(elf + 16) = 2;      // ET_EXEC
@@ -192,6 +217,7 @@ KTEST("late", user_fault_kills_process) {
     *(uint64_t*)(ph + 16) = 0x401000;
     *(uint64_t*)(ph + 32) = sizeof code;
     *(uint64_t*)(ph + 40) = sizeof code;
+#endif
     memcpy(elf + 0x100, code, sizeof code);
     proc::SpawnArgs a{};
     const char* argv[] = {"fault", nullptr};

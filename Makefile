@@ -270,7 +270,10 @@ $(UEFI_DIR)/uefi_font.h: $(UEFI_DIR)/font8x16.bin tools/bin2c.py
 # Headers are shared; libraries and the toolchain description are per architecture.
 SDK_LIB   := sdk/lib/$(ARCH)
 SDK_STAMP := $(SDK_LIB)/.stamp
+# The GCC runtime archives are prerequisites so that a missing one (scripts/toolchain.sh not run) is
+# an error here, not an empty path written into toolchain.conf.
 $(SDK_STAMP): $(LIBC_A) $(CRT0) $(LIBCPP_A) $(MOSGUI_A) $(ULD_SCRIPT) $(MOSFS_TOOL) mk/arch/$(ARCH).mk \
+              $(LIBGCC) $(LIBGCC_EH) $(LIBSUPCXX) \
               $(shell find libc/include libcpp/include include/mos libgui/mos -type f)
 	mkdir -p $(SDK_LIB) sdk/include/c++ sdk/include/mos
 	cp -r libc/include/. sdk/include/

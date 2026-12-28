@@ -2,7 +2,7 @@
 
 Goal: a fourth architecture, 32-bit ARMv7-A, first on QEMU and then on a Sony Xperia TX
 (LT29i, codename hayabusa: Qualcomm MSM8260A, two Krait cores, 1 GiB RAM, 720x1280 panel).
-This file is the plan; it shrinks as stages land. Stage 1 is done.
+This file is the plan; it shrinks as stages land. Stages 1 to 3 are done.
 
 ## Facts that shape the design
 
@@ -43,9 +43,17 @@ RAM above what the direct map covers is left out at first (no highmem).
 2. **32-bit clean shared kernel.** Fix the places that assume 64-bit (address windows in
    `mm.h`/`regions.cpp`, `size_t`/`long` formatting, syscall argument widths, structure
    layouts shared with user space, KASLR ranges). x86_64 and aarch64 suites stay green.
+   **Done.** `off_t` and `time_t` are 32 bits on ARMv7 (files up to 2 GiB, dates up to 2038);
+   no KASLR on ARMv7.
 3. **User space.** ELF32 loading, `svc` system calls, signal frames, TLS (`TPIDRURO`),
    libc and libc++ for armv7 (`long` is 32 bits: `stdint.h` and printf need care),
    the system programs, the compositor. Done when the QEMU shell and GUI tests pass.
+   **Done:** `python3 tests/run_tests.py --platform armv7-virt` passes (707 tests). TinyCC
+   keeps its ARM back end (EABI, VFP, hard float; local-exec TLS fixed in `arm-gen.c`);
+   system calls from tcc-built code go through `__mos_syscall6` (tcc cannot bind r7).
+   `strtod` rounds with big integers there (`long double` is `double`). ARMv7 has no
+   single-step: `db` steps by planting breakpoints, and the kernel steps over a watched
+   access with a hardware breakpoint on the next instruction (cp14 debug registers).
 4. **SMP and devices on QEMU.** PSCI start-up of the second CPU, virtio-mmio block/net/input,
    ramfb; the armv7-virt suite in `make test-all`.
 5. **LT29i, first light.** An Android boot image the user starts with `fastboot boot`

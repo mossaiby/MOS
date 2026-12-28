@@ -15,6 +15,9 @@ static inline long __mos_syscall6(long n, long a0, long a1, long a2, long a3, lo
     __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5) : "memory");
     return x0;
 }
+#elif defined(__arm__) && defined(__TINYC__)
+/* ARMv7 with TinyCC, which cannot bind variables to r4, r5 and r7: a function in libc */
+long __mos_syscall6(long n, long a0, long a1, long a2, long a3, long a4, long a5);
 #elif defined(__arm__)
 /* ARMv7: the number in r7, arguments in r0-r5, the result in r0 */
 static inline long __mos_syscall6(long n, long a0, long a1, long a2, long a3, long a4, long a5) {

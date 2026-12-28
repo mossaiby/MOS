@@ -72,6 +72,8 @@ struct fparse {
     int exp;                /* power of 10 (decimal) or 2 (hex) */
     int hex, neg, special;  /* special: 1 inf, 2 nan */
     int inexact;            /* nonzero digits were dropped */
+    int dropped;            /* digits not kept in m (decimal) */
+    const char* digits;     /* where the decimal digits start */
     const char* end;
 };
 
@@ -133,6 +135,7 @@ static int fp_parse(const char* s, struct fparse* f) {
         return 1;
     }
     int digits = 0;
+    f->digits = p;
     for (;; p++) {
         if (*p == '.' && !seen_point) { seen_point = 1; continue; }
         if (!isdigit((unsigned char)*p)) break;
@@ -145,6 +148,7 @@ static int fp_parse(const char* s, struct fparse* f) {
         } else {
             if (d) f->inexact = 1;
             if (!seen_point) f->exp++;
+            f->dropped++;
         }
     }
     if (!any) return 0;
@@ -163,6 +167,12 @@ static int fp_parse(const char* s, struct fparse* f) {
     return 1;
 }
 
+static const double g_pow10d[] = {
+    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11,
+    1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
+};
+
+#if __LDBL_MAX_EXP__ > 1024
 static long double pow10l_(int n) {
     long double r = 1, b = 10;
     while (n) {
@@ -172,31 +182,153 @@ static long double pow10l_(int n) {
     }
     return r;
 }
+#endif
+
+#if __LDBL_MAX_EXP__ <= 1024
+/* Unsigned big integers, 32-bit words, enough for 10^(343+800) * 2^1076 * 2^56. */
+typedef struct { int n; unsigned w[200]; } big;
+
+static void big_set(big* b, unsigned long long v) {
+    b->n = 0;
+    while (v) { b->w[b->n++] = (unsigned)v; v >>= 32; }
+}
+
+static void big_mul(big* b, unsigned k) {
+    unsigned long long c = 0;
+    for (int i = 0; i < b->n; i++) {
+        c += (unsigned long long)b->w[i] * k;
+        b->w[i] = (unsigned)c;
+        c >>= 32;
+    }
+    if (c) b->w[b->n++] = (unsigned)c;
+}
+
+static void big_pow10(big* b, int e) {
+    static const unsigned p[9] = {1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000};
+    for (; e >= 9; e -= 9) big_mul(b, 1000000000u);
+    if (e) big_mul(b, p[e]);
+}
+
+static void big_shl(big* b, int s) {
+    if (!b->n || !s) return;
+    int words = s / 32, bits = s % 32;
+    if (bits) {
+        unsigned c = 0;
+        for (int i = 0; i < b->n; i++) {
+            unsigned w = b->w[i];
+            b->w[i] = w << bits | c;
+            c = w >> (32 - bits);
+        }
+        if (c) b->w[b->n++] = c;
+    }
+    if (words) {
+        memmove(b->w + words, b->w, (size_t)b->n * sizeof b->w[0]);
+        memset(b->w, 0, (size_t)words * sizeof b->w[0]);
+        b->n += words;
+    }
+}
+
+static int big_cmp(const big* a, const big* b) {
+    if (a->n != b->n) return a->n < b->n ? -1 : 1;
+    for (int i = a->n - 1; i >= 0; i--)
+        if (a->w[i] != b->w[i]) return a->w[i] < b->w[i] ? -1 : 1;
+    return 0;
+}
+
+/* the parsed number (m, plus half a digit if digits were dropped, times 10^e10 * 2^e2)
+   against c * 2^q: -1, 0 or 1 */
+static int fp_cmp(const struct fparse* f, int e10, int e2, unsigned long long c, int q) {
+    big a, b;
+    int sticky = f->inexact;
+    big_set(&a, f->m);
+    if (f->dropped) { /* all the digits, up to 800 (a midpoint has fewer significant ones) */
+        big_set(&a, 0);
+        int n = 0, used = 0;
+        sticky = 0;
+        for (const char* p = f->digits; n < 19 + f->dropped; p++) {
+            if (*p == '.') continue;
+            unsigned d = (unsigned)(*p - '0');
+            if (!n && !d && !a.n) continue; /* leading zeros */
+            n++;
+            if (used < 800) {
+                big_mul(&a, 10);
+                if (d) {
+                    if (!a.n) a.n = 1, a.w[0] = 0;
+                    unsigned long long t = (unsigned long long)a.w[0] + d;
+                    a.w[0] = (unsigned)t;
+                    for (int i = 1; t >> 32; i++) {
+                        if (i == a.n) a.w[a.n++] = 0;
+                        t = (unsigned long long)a.w[i] + 1;
+                        a.w[i] = (unsigned)t;
+                    }
+                }
+                used++;
+            } else if (d) {
+                sticky = 1;
+            }
+        }
+        e10 -= used - (n - f->dropped); /* the kept 19 digits' exponent, less the extra digits used */
+    }
+    if (sticky) { big_mul(&a, 2); a.w[0] |= 1; q++; } /* 2a+1 against c*2^(q+1) */
+    big_set(&b, c);
+    if (e10 >= 0) big_pow10(&a, e10);
+    else big_pow10(&b, -e10);
+    q -= e2;
+    if (q >= 0) big_shl(&b, q);
+    else big_shl(&a, -q);
+    return big_cmp(&a, &b);
+}
+
+static long double fp_exact(const struct fparse* f) {
+    int e10 = f->hex ? 0 : f->exp, e2 = f->hex ? f->exp : 0;
+    if (e10 > 310 || e2 > 1100) return __builtin_inf();
+    if (e10 < -343 || e2 < -1200) return 0;
+    /* an estimate a few ulps off, then corrected one ulp at a time */
+    double z = (double)f->m;
+    if (f->hex) z = ldexpl(z, e2);
+    for (int t = e10; t > 0; t -= 22) z *= g_pow10d[t > 22 ? 22 : t];
+    for (int t = e10; t < 0; t += 22) z /= g_pow10d[-t > 22 ? 22 : -t];
+    if (z - z != 0) z = __DBL_MAX__;
+    if (z == 0) z = __DBL_DENORM_MIN__;
+    union { double d; unsigned long long u; } b = {z};
+    for (;;) {
+        int ex = (int)(b.u >> 52), k = ex ? ex - 1075 : -1074;
+        unsigned long long m = b.u & ((1ull << 52) - 1);
+        if (ex) m |= 1ull << 52;
+        int c = fp_cmp(f, e10, e2, 2 * m + 1, k - 1); /* halfway to the next double up */
+        if (c > 0 || (c == 0 && (m & 1))) {
+            if (b.u == 0x7fefffffffffffffull) return __builtin_inf();
+            b.u++;
+            continue;
+        }
+        if (m == 1ull << 52 && ex > 1) c = fp_cmp(f, e10, e2, 4 * m - 1, k - 2); /* the gap below halves */
+        else c = fp_cmp(f, e10, e2, 2 * m - 1, k - 1);
+        if (c < 0 || (c == 0 && (m & 1))) {
+            if (b.u == 1) return 0;
+            b.u--;
+            continue;
+        }
+        return b.d;
+    }
+}
+#endif
 
 static long double fp_value(const struct fparse* f) {
-    long double v = (long double)f->m;
-    if (f->inexact && f->m) v += 0.5L;   /* sticky: break ties upward */
     if (f->m == 0) return 0;
+#if __LDBL_MAX_EXP__ <= 1024 /* long double is double (ARMv7): no spare bits, round exactly */
+    return fp_exact(f);
+#else
+    long double v = (long double)f->m;
+    if (f->inexact) v += 0.5L;   /* sticky: break ties upward */
     if (f->hex) return ldexpl(v, f->exp);
     int e = f->exp;
-#if __LDBL_MAX_EXP__ > 1024
     if (e > 5000) return v * 1e4000L * 1e4000L;
     if (e < -5100) return 0;
     if (e >= 0) return v * pow10l_(e);
     while (e < -4000) { v /= 1e4000L; e += 4000; }
-#else /* long double is double (ARMv7) */
-    if (e > 400) return v * 1e300L * 1e300L;
-    if (e < -800) return 0;
-    if (e >= 0) return v * pow10l_(e);
-    while (e < -300) { v /= 1e300L; e += 300; }
-#endif
     return v / pow10l_(-e);
+#endif
 }
-
-static const double g_pow10d[] = {
-    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11,
-    1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
-};
 
 long double strtold(const char* s, char** end) {
     struct fparse f;

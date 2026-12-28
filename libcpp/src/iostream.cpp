@@ -321,7 +321,7 @@ istream& istream::unget() {
 
 istream& istream::ignore(streamsize n, int delim) {
     m_gcount = 0;
-    while (n == 0x7fffffffffffffffL || m_gcount < n) {
+    while (n == __LONG_MAX__ || m_gcount < n) {
         int c = in_get();
         if (c == EOF) { setstate(eofbit); break; }
         m_gcount++;

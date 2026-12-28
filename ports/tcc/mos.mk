@@ -11,7 +11,9 @@
 #                   usr/share/tcc/tests  tests/tcc: programs the shell-session test compiles
 
 TCC_DIR    := ports/tcc
-TCC_T      := $(if $(filter aarch64,$(ARCH)),ARM64,X86_64)
+TCC_T      := $(if $(filter aarch64,$(ARCH)),ARM64,$(if $(filter armv7,$(ARCH)),ARM,X86_64))
+# ARMv7: the EABI with VFP and the hard-float calling convention, as MOS user space is built
+TCC_TDEFS  := -DTCC_TARGET_$(TCC_T) $(if $(filter armv7,$(ARCH)),-DTCC_ARM_EABI -DTCC_ARM_VFP -DTCC_ARM_HARDFLOAT)
 TCC_SRCS   := $(wildcard $(TCC_DIR)/*.c $(TCC_DIR)/*.h $(TCC_DIR)/*.def) $(wildcard $(TCC_DIR)/include/*.h)
 # upstream builds tcc with these (see its configure)
 TCC_WFLAGS := -Wno-unused-result -Wno-sign-compare -Wno-pointer-sign -Wno-missing-field-initializers \
@@ -29,13 +31,14 @@ STRIP_DEBUG := $(firstword $(foreach t,llvm-objcopy llvm-objcopy-22,$(shell comm
 
 $(TCC_CROSS): $(TCC_SRCS)
 	@mkdir -p $(dir $@)
-	$(HOSTCC) -O2 -g $(TCC_WFLAGS) -DTCC_TARGET_$(TCC_T) -DTARGETOS_MOS -DONE_SOURCE=1 -I$(TCC_DIR) \
+	$(HOSTCC) -O2 -g $(TCC_WFLAGS) $(TCC_TDEFS) -DTARGETOS_MOS -DONE_SOURCE=1 -I$(TCC_DIR) \
 	    -o $@ $(TCC_DIR)/tcc.c -lm -ldl
 
-# libtcc1.a: helpers tcc-generated code calls (va_arg on x86-64, long double on AArch64,
+# libtcc1.a: helpers tcc-generated code calls (va_arg on x86-64, long double on AArch64, EABI on ARMv7,
 # atomics, alloca), compiled by tcc itself as upstream does
 LIBTCC1_SRC_x86_64  := libtcc1.c va_list.c
 LIBTCC1_SRC_aarch64 := lib-arm64.c
+LIBTCC1_SRC_armv7   := libtcc1.c armeabi.c   # long long and float conversions, the EABI helpers
 LIBTCC1_SRC := $(LIBTCC1_SRC_$(ARCH)) stdatomic.c atomic.S builtin.c alloca.S alloca-bt.S
 LIBTCC1_OBJ := $(patsubst %,$(TCC_OUT)/lib/%.o,$(LIBTCC1_SRC))
 TCC_XFLAGS  := -B$(TCC_DIR) -nostdinc -I$(TCC_DIR)/include -Ilibc/include -Iinclude
@@ -44,6 +47,9 @@ $(TCC_OUT)/lib/%.o: $(TCC_DIR)/lib/% $(TCC_CROSS)
 	@mkdir -p $(dir $@)
 	$(TCC_CROSS) $(TCC_XFLAGS) -c -o $@ $<
 
+# armeabi.c includes tcc's config.h
+$(TCC_OUT)/lib/armeabi.c.o: TCC_XFLAGS += -I$(TCC_DIR)
+
 $(LIBTCC1): $(LIBTCC1_OBJ) $(TCC_CROSS)
 	rm -f $@
 	$(TCC_CROSS) -ar rcs $@ $(LIBTCC1_OBJ)
@@ -51,7 +57,7 @@ $(LIBTCC1): $(LIBTCC1_OBJ) $(TCC_CROSS)
 # tcc for MOS
 $(OUT)/user/$(TCC_DIR)/tcc.o: $(TCC_DIR)/tcc.c $(TCC_SRCS)
 	@mkdir -p $(dir $@)
-	$(CC) $(UCFLAGS) $(TCC_WFLAGS) -DTCC_TARGET_$(TCC_T) -DONE_SOURCE=1 -I$(TCC_DIR) -MD -MP -c -o $@ $<
+	$(CC) $(UCFLAGS) $(TCC_WFLAGS) $(TCC_TDEFS) -DONE_SOURCE=1 -I$(TCC_DIR) -MD -MP -c -o $@ $<
 
 $(TCC_ELF): $(OUT)/user/$(TCC_DIR)/tcc.o $(LIBC_A) $(CRT0)
 	$(call link_user,$@,$<)

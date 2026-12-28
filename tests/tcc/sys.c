@@ -133,17 +133,17 @@ int main(void) {
         if (c == 0) {
             ptrace(PTRACE_TRACEME, 0, NULL, NULL);
             kill(getpid(), SIGSTOP);
-            read(pfd[0], (void*)&g_wbuf[1], 8);
+            read(pfd[0], (void*)&g_wbuf[1], sizeof(long));
             g_wbuf[1] = 42;
             _exit(g_wbuf[1] == 42 ? 0 : 1);
         }
         int st = 0, ok = 0;
         waitpid(c, &st, 0);
-        mos_watch w = { (unsigned long)&g_wbuf[1], 8, MOS_WATCH_WRITE };
+        mos_watch w = { (unsigned long)&g_wbuf[1], sizeof(long), MOS_WATCH_WRITE };
         int set = ptrace(PTRACE_SETWATCH, c, (void*)0, &w) == 0;
-        mos_watch bad = { (unsigned long)&g_wbuf[1] + 1, 8, MOS_WATCH_WRITE };
+        mos_watch bad = { (unsigned long)&g_wbuf[1] + 1, sizeof(long), MOS_WATCH_WRITE };
         int refused = ptrace(PTRACE_SETWATCH, c, (void*)1, &bad) < 0 && errno == EINVAL;
-        write(pfd[1], "12345678", 8);
+        write(pfd[1], "12345678", sizeof(long));
         ptrace(PTRACE_CONT, c, NULL, NULL);
         waitpid(c, &st, 0);
         if (WIFSTOPPED(st) && WSTOPSIG(st) == SIGTRAP) {

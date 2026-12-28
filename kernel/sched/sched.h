@@ -64,6 +64,7 @@ struct Thread {
     bool trace_exec = false;      // ptrace: execve succeeded, stop with SIGTRAP
     bool watch_step = false;      // ptrace: stepping over a watched access, watchpoints off
     int8_t watch_slot = -1;       // the watchpoint that access hit
+    uintptr_t step_at = 0;        // ARMv7: the user address of the breakpoint ending that step
     uint64_t restart_deadline = 0; // its deadline (uptime ms), kept across the restart
     char name[24];
     alignas(16) uint8_t fxstate[arch::FPU_STATE_SIZE];

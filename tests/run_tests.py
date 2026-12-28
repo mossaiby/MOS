@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """MOS automated test runner.
 
-  tests/run_tests.py [--platform x86_64-pc|aarch64-virt|aarch64-rpi3|all] [--build-type debug]
+  tests/run_tests.py [--platform x86_64-pc|aarch64-virt|aarch64-rpi3|armv7-virt|all] [--build-type debug]
 
 1. Host unit tests (tests/host/*, built with the host compiler) and the foreign file system tests.
 2. On every platform: a boot of the test image (the kernel runs its KTEST suites and the
@@ -631,7 +631,7 @@ def tool_qemu(name):
 
 class Platform:
     """One MOS platform, <arch>-<machine>: its build output and how QEMU runs it."""
-    ALL = ("x86_64-pc", "aarch64-virt", "aarch64-rpi3")
+    ALL = ("x86_64-pc", "aarch64-virt", "aarch64-rpi3", "armv7-virt")
 
     def __init__(self, name, build_type, index):
         self.name = name
@@ -641,7 +641,7 @@ class Platform:
         self.image = os.path.join(self.pout, "mos.img")
         self.test_image = os.path.join(self.pout, "mos-test.img")
         self.build_type = build_type
-        self.qemu = tool_qemu("qemu-system-" + self.arch)
+        self.qemu = tool_qemu("qemu-system-" + ("arm" if self.arch == "armv7" else self.arch))
         # QEMU from ~/mos-tools loads its display modules (GTK, virtio-gpu) from there
         moddir = os.path.expanduser("~/mos-tools/root/usr/lib/x86_64-linux-gnu/qemu")
         tools = bool(self.qemu) and self.qemu.startswith(os.path.expanduser("~/mos-tools/"))
@@ -649,11 +649,11 @@ class Platform:
         # virtio-gpu is a module: scripts/toolchain.sh fetches it (qemu-system-common)
         self.virtio_gpu = not tools or os.path.exists(os.path.join(moddir, "hw-display-virtio-gpu.so"))
         self.hostfwd = HOSTFWD_PORT + index          # each platform's own host port
-        self.slow = {"x86_64-pc": 1, "aarch64-virt": 2, "aarch64-rpi3": 3}.get(name, 2)   # TCG speed
+        self.slow = {"x86_64-pc": 1, "aarch64-virt": 2, "aarch64-rpi3": 3, "armv7-virt": 2}.get(name, 2)   # TCG speed
         self.smp = 4 if self.machine == "rpi3" else 2   # the Pi always has 4 cores
         self.net = True   # QEMU's raspi3b has no NIC of its own: the Pi gets a USB one (usb-net)
         self.power_button = self.machine in ("pc", "virt")
-        self.kernel = os.path.join(self.out, "kernel.bin" if self.arch == "x86_64" else "Image")
+        self.kernel = os.path.join(self.out, {"x86_64": "kernel.bin", "armv7": "zImage"}.get(self.arch, "Image"))
 
     def exit_status(self, code):
         """QEMU's exit status after MOS's test-harness exit with `code`."""
@@ -717,7 +717,10 @@ class Platform:
             # on the Cortex-A53 that the Raspberry Pi 3 has (ARMv8.0, no PAN: the fallback path)
             cpu = "cortex-a76" if test else "cortex-a53"
             uefi = variant == "uefi"
-            cmd = [self.qemu, "-M", "virt,acpi=off" if uefi else "virt", "-cpu", cpu, "-smp", str(smp),
+            board = "virt,acpi=off" if uefi else "virt"
+            if self.arch == "armv7":   # LPAE Cortex-A15; highmem=off keeps every device below 4 GiB
+                cpu, board = "cortex-a15", "virt,highmem=off"
+            cmd = [self.qemu, "-M", board, "-cpu", cpu, "-smp", str(smp),
                    "-m", mem or "512M", "-nodefaults", "-semihosting", "-serial", serial,
                    "-global", "virtio-mmio.force-legacy=false",
                    "-drive", "file=%s,format=raw,if=none,id=d0" % img, "-device", "ramfb"]
@@ -835,7 +838,7 @@ def run_test_boot(plat, results, smp=4, mem="1024M", variant=None, img=None):
                               "" if m.group(3) == "PASS" else where))
     panic = re.search(r"KERNEL PANIC: (.*)", text)
     ok = code == plat.exit_status(0) and "KTEST-DONE" in text and not panic
-    randomized = kaslr_ok(text, "aarch64")
+    randomized = plat.arch == "armv7" or kaslr_ok(text, "aarch64")   # armv7: no KASLR yet
     ok = ok and randomized
     missing = []
     if variant:
@@ -1225,7 +1228,7 @@ def run_shell_session(plat, results):
         ("fileio", "fileio demo done"),
         ("memory", "mapped 8 MiB"),
         # TinyCC on MOS (ports/tcc): compile and run C programs (tests/tcc), and tcc itself
-        ("tcc -v", "tcc version 0.9.28rc (%s MOS)" % ("AArch64" if plat.arch == "aarch64" else "x86_64")),
+        ("tcc -v", "tcc version 0.9.28rc (%s MOS)" % {"aarch64": "AArch64", "armv7": "ARM eabihf"}.get(plat.arch, "x86_64")),
         ("export T=/usr/share/tcc/tests; tcc $T/hello.c -o hello; ./hello a b",
          "hello from tcc on MOS, argc=3"),
         ("tcc -c $T/calc.c; tcc -c $T/calc_main.c; tcc calc_main.o calc.o -o calc; ./calc '1 2 + 4 *'",
@@ -1255,7 +1258,7 @@ def run_shell_session(plat, results):
         ("db -q -batch -ex 'b dbt.c:16' -ex r -ex 'info locals' dbt", "total = 14"),
         ("db -q -batch -ex 'b 16' -ex r -ex 'p counter' -ex 'p/x total' -ex 'x/s name' dbt",
          "$ = 7\n(db) p/x total\n$ = 0xe\n(db) x/s name\n0x"),
-        ("db -q -batch -ex 'b 16' -ex r -ex 'set $%s = 0' -ex kill dbt" % ("rax" if plat.arch == "x86_64" else "x0"),
+        ("db -q -batch -ex 'b 16' -ex r -ex 'set $%s = 0' -ex kill dbt" % {"x86_64": "rax", "armv7": "r0"}.get(plat.arch, "x0"),
          "[process killed]"),
         ("echo 'list square' | db -q dbt", "6\tint square(int x) {"),
         # conditional breakpoints and hardware watchpoints (ptrace PTRACE_SETWATCH)
@@ -1564,7 +1567,7 @@ def main():
                 parts.append(("nvme", plat, lambda r, p=plat: chain(p, "nvme", ["nvme", "nvme-reboot"], r), 0))
             parts.append(("big", plat, lambda r, p=plat: chain(p, "big", ["big"], r), 0))
             parts.append(("kpad", plat, lambda r, p=plat: run_large_kernel(p, r, uefi), 2))
-        elif plat.machine == "virt":   # the test image on virtio-mmio, then on PCIe devices
+        elif plat.name == "aarch64-virt":   # the test image on virtio-mmio, then on PCIe devices
             parts.append(("test", plat, lambda r, p=plat: run_virt_chain(p, r), 4))
         else:
             parts.append(("test", plat, lambda r, p=plat: run_test_boot(p, r), 4))

@@ -2,25 +2,45 @@
 #define _STDINT_H
 /* MOS libc <stdint.h> (LP64; ILP32 on ARMv7), built on the compiler's predefined type macros. */
 #ifndef __INT8_TYPE__
-/* compilers without GCC's type macros (TinyCC): the same types GCC uses on MOS */
+/* compilers without GCC's type macros (TinyCC): the same types clang and GCC use on MOS */
 #define __INT8_TYPE__ signed char
 #define __INT16_TYPE__ short
 #undef __INT32_TYPE__
 #define __INT32_TYPE__ int
-#undef __INT64_TYPE__
-#define __INT64_TYPE__ long
 #define __UINT8_TYPE__ unsigned char
 #define __UINT16_TYPE__ unsigned short
 #define __UINT32_TYPE__ unsigned int
-#define __UINT64_TYPE__ unsigned long
-#if !defined(__arm__) /* LP64: the types GCC uses on MOS; ARMv7 keeps the compiler's */
 #define __INT_LEAST8_TYPE__ signed char
 #define __INT_LEAST16_TYPE__ short
 #define __INT_LEAST32_TYPE__ int
-#define __INT_LEAST64_TYPE__ long
 #define __UINT_LEAST8_TYPE__ unsigned char
 #define __UINT_LEAST16_TYPE__ unsigned short
 #define __UINT_LEAST32_TYPE__ unsigned int
+#define __INT_FAST8_TYPE__ signed char
+#define __UINT_FAST8_TYPE__ unsigned char
+#if defined(__arm__) /* ILP32: 64-bit types are long long */
+#undef __INT64_TYPE__
+#define __INT64_TYPE__ long long
+#define __UINT64_TYPE__ unsigned long long
+#define __INT_LEAST64_TYPE__ long long
+#define __UINT_LEAST64_TYPE__ unsigned long long
+#define __INT_FAST16_TYPE__ short
+#define __INT_FAST32_TYPE__ int
+#define __INT_FAST64_TYPE__ long long
+#define __UINT_FAST16_TYPE__ unsigned short
+#define __UINT_FAST32_TYPE__ unsigned int
+#define __UINT_FAST64_TYPE__ unsigned long long
+#undef __INTPTR_TYPE__
+#undef __UINTPTR_TYPE__
+#define __INTPTR_TYPE__ int
+#define __UINTPTR_TYPE__ unsigned int
+#define __INTMAX_TYPE__ long long
+#define __UINTMAX_TYPE__ unsigned long long
+#else /* LP64 */
+#undef __INT64_TYPE__
+#define __INT64_TYPE__ long
+#define __UINT64_TYPE__ unsigned long
+#define __INT_LEAST64_TYPE__ long
 #define __UINT_LEAST64_TYPE__ unsigned long
 #if defined(__aarch64__)
 #define __INT_FAST16_TYPE__ short
@@ -33,16 +53,12 @@
 #define __UINT_FAST16_TYPE__ unsigned long
 #define __UINT_FAST32_TYPE__ unsigned long
 #endif
-#define __INT_FAST8_TYPE__ signed char
 #define __INT_FAST64_TYPE__ long
-#define __UINT_FAST8_TYPE__ unsigned char
 #define __UINT_FAST64_TYPE__ unsigned long
-#endif
 #ifndef __INTPTR_TYPE__
 #define __INTPTR_TYPE__ long
 #define __UINTPTR_TYPE__ unsigned long
 #endif
-#if !defined(__arm__)
 #define __INTMAX_TYPE__ long
 #define __UINTMAX_TYPE__ unsigned long
 #endif

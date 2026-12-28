@@ -117,8 +117,8 @@ int copy_string_vector(uint64_t uvec, char*** out, int max_count, size_t max_byt
     char tmp[1024];
     for (;; count++) {
         if (count >= max_count || count >= 256) return -MOS_E2BIG;
-        uint64_t p;
-        if (copy_from_user(&p, (void*)(uvec + count * 8), 8) < 0) return -MOS_EFAULT;
+        uintptr_t p; // a user pointer: the same width as the kernel's on every MOS target
+        if (copy_from_user(&p, (void*)(uintptr_t)(uvec + count * sizeof p), sizeof p) < 0) return -MOS_EFAULT;
         if (!p) break;
         int64_t len = strncpy_from_user(tmp, (const char*)p, sizeof tmp);
         if (len < 0) return (int)len;

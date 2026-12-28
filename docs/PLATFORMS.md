@@ -7,7 +7,7 @@ MOS builds for several platforms from one tree. A platform is `<arch>-<machine>`
 | `x86_64-pc` | x86-64 | PCs (BIOS or UEFI), QEMU `pc`/`q35` | real hardware and QEMU |
 | `aarch64-virt` | AArch64 (ARMv8-A) | QEMU `virt` | QEMU |
 | `aarch64-rpi3` | AArch64 (ARMv8-A) | Raspberry Pi 3 Model B (BCM2837), QEMU `raspi3b` | QEMU; real board untested |
-| `armv7-virt` | ARMv7-A, 32-bit (LPAE) | QEMU `virt` (Cortex-A15) | in progress: the kernel boots and runs its self-tests; no user space yet (see [ARMV7.md](ARMV7.md)) |
+| `armv7-virt` | ARMv7-A, 32-bit (LPAE) | QEMU `virt` (Cortex-A15) | in progress: user space, the desktop and the shell and GUI tests run (see [ARMV7.md](ARMV7.md)) |
 
 No platform is the main one. They share every line of architecture-independent code: the
 scheduler, memory manager, file systems, network stack, GUI, libc, C++ runtime and all programs.

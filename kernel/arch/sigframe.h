@@ -30,5 +30,11 @@ bool frame_step_armed(const InterruptFrame* fr);
 // (AArch64: the instruction must be stepped with the watchpoints off), clear when it has (x86).
 void debug_load(const mos_watch* w);
 int debug_hit(const InterruptFrame* fr, const mos_watch* w, bool* before);
+#if defined(__arm__)
+// ARMv7 has no single-step: frame_set_step plants a hardware breakpoint on the next
+// instruction instead, kept in the thread (Thread::step_at) and loaded here on each switch
+// (0 clears it).
+void debug_load_step(uintptr_t at);
+#endif
 
 } // namespace arch

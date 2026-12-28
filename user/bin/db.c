@@ -24,28 +24,46 @@
 
 /* ---- ELF and stabs layouts ---------------------------------------------- */
 
+/* the ELF class of the programs db debugs: 32-bit on ARMv7, 64-bit elsewhere */
+#if UINTPTR_MAX == 0xffffffffu
+#define ELF_CLASS 1
+typedef uint32_t Addr;
+#else
+#define ELF_CLASS 2
+typedef uint64_t Addr;
+#endif
+
 typedef struct {
     unsigned char ident[16];
     uint16_t type, machine;
     uint32_t version;
-    uint64_t entry, phoff, shoff;
+    Addr entry, phoff, shoff;
     uint32_t flags;
     uint16_t ehsize, phentsize, phnum, shentsize, shnum, shstrndx;
 } Ehdr;
 
 typedef struct {
     uint32_t name, type;
-    uint64_t flags, addr, offset, size;
+    Addr flags, addr, offset, size;
     uint32_t link, info;
-    uint64_t addralign, entsize;
+    Addr addralign, entsize;
 } Shdr;
 
+#if ELF_CLASS == 1
+typedef struct {
+    uint32_t name;
+    uint32_t value, size;
+    unsigned char info, other;
+    uint16_t shndx;
+} Sym;
+#else
 typedef struct {
     uint32_t name;
     unsigned char info, other;
     uint16_t shndx;
     uint64_t value, size;
 } Sym;
+#endif
 
 typedef struct {
     uint32_t strx;
@@ -530,7 +548,7 @@ static int load_program(const char* path) {
     }
     close(fd);
     const Ehdr* eh = (const Ehdr*)img;
-    if (len < (off_t)sizeof *eh || memcmp(eh->ident, "\177ELF", 4) || eh->ident[4] != 2 ||
+    if (len < (off_t)sizeof *eh || memcmp(eh->ident, "\177ELF", 4) || eh->ident[4] != ELF_CLASS ||
         eh->shoff + (uint64_t)eh->shnum * sizeof(Shdr) > (uint64_t)len) {
         free(img);
         return -1;
@@ -1527,17 +1545,46 @@ static void cmd_examine(const char* arg) { /* x/Nx ADDR, x/Nw ADDR, x/s ADDR, x/
     printf("\n");
 }
 
+static uint64_t func_start(uint64_t pc) {
+    int f = func_at(pc);
+    const Symbol* s = sym_at(pc);
+    return f >= 0 ? g_funcs[f].lo : s ? s->addr : 0;
+}
+
+#if defined(__arm__)
+/* ARM frames come in two layouts. Clang: push {..., r11, lr}, r11 at the saved r11 and the
+   return address above it. TinyCC: mov r12, sp; push {r11, r12, lr}; mov r11, sp, so the
+   saved sp sits between the two. */
+static uint64_t ret_offset(uint64_t pc) {
+    uint64_t lo = func_start(pc), w;
+    if (lo && peek(lo, &w) == 0 && (uint32_t)w == 0xe1a0c00du) return 2 * WORD; /* mov r12, sp */
+    return WORD;
+}
+#else
+static uint64_t ret_offset(uint64_t pc) { (void)pc; return WORD; }
+#endif
+
 /* The return address of the innermost frame while its prologue has not yet set up the frame
    pointer (a stop at a function's entry): 1 and *ret if so. */
 static int prologue_return(uint64_t* ret) {
     uint64_t pc = PC(g_regs);
-    int f = func_at(pc);
-    const Symbol* s = sym_at(pc);
-    uint64_t lo = f >= 0 ? g_funcs[f].lo : s ? s->addr : 0;
+    uint64_t lo = func_start(pc);
     if (!lo || pc < lo) return 0;
 #if defined(__x86_64__)
     if (pc == lo) return read_mem(SP(g_regs), ret, 8) == 0;         /* before push rbp */
     if (pc == lo + 1) return read_mem(SP(g_regs) + 8, ret, 8) == 0; /* before mov rbp, rsp */
+#elif defined(__arm__)
+    /* up to and including the instruction that sets r11 (mov r11, sp or add r11, sp, #n) */
+    for (uint64_t a = lo; a < lo + 8 * 4; a += 4) {
+        uint64_t w;
+        if (peek(a, &w) < 0) break;
+        uint32_t in = (uint32_t)w;
+        if (in == 0xe1a0b00du || (in & 0xfffff000u) == 0xe28db000u) {
+            if (pc > a) return 0;
+            *ret = LR(g_regs);
+            return 1;
+        }
+    }
 #else
     if (pc < lo + 8) { *ret = LR(g_regs); return 1; } /* before mov x29, sp */
 #endif
@@ -1558,7 +1605,7 @@ static void cmd_backtrace(void) {
             continue;
         }
         if (!fp) break;
-        if (read_mem(fp, &next, WORD) < 0 || read_mem(fp + WORD, &ret, WORD) < 0 || !ret) break;
+        if (read_mem(fp, &next, WORD) < 0 || read_mem(fp + ret_offset(pc), &ret, WORD) < 0 || !ret) break;
         if (next && next <= fp) break;
         int f = func_at(pc);
         const Symbol* s = sym_at(pc);
@@ -1654,7 +1701,7 @@ static void cmd_finish(void) {
         printf("\"finish\" not meaningful in the outermost frame.\n");
         return;
     }
-    if ((!prologue_return(&ret) && read_mem(fp + WORD, &ret, WORD) < 0) || !ret) {
+    if ((!prologue_return(&ret) && read_mem(fp + ret_offset(PC(g_regs)), &ret, WORD) < 0) || !ret) {
         printf("Cannot find the caller.\n");
         return;
     }

@@ -63,6 +63,12 @@ static void load_debug(int cpu, Thread* t) {
     if (p && p->watch_on && !t->watch_step) {
         arch::debug_load(p->watch);
         g_debug_on[cpu] = true;
+#if defined(__arm__)
+    } else if (p && t->watch_step && t->step_at) { // ARMv7: a breakpoint stands in for the single step
+        if (g_debug_on[cpu]) arch::debug_load(nullptr);
+        arch::debug_load_step(t->step_at);
+        g_debug_on[cpu] = true;
+#endif
     } else if (g_debug_on[cpu]) {
         arch::debug_load(nullptr);
         g_debug_on[cpu] = false;

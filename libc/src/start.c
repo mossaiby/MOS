@@ -49,6 +49,15 @@ static size_t tls_data_offset(void) {
 size_t __mos_tls_alloc_size(void) {
     return sizeof(struct __mos_tcb) + tls_tp_align() + tls_data_offset() + tls_block_size();
 }
+#if defined(__arm__)
+/* General-dynamic TLS accesses (GCC's prebuilt libsupc++ uses them; lld does not relax them to
+   local-exec on ARM) call this with a GOT pair {module, offset}. A static program has one module,
+   so the variable is at the start of its TLS block plus the offset. */
+typedef struct { unsigned long module, offset; } tls_index;
+void* __tls_get_addr(tls_index* ti) {
+    return (char*)__builtin_thread_pointer() + tls_data_offset() + ti->offset;
+}
+#endif
 
 struct __mos_tcb* __mos_tls_init(void* mem) {
     size_t a = tls_tp_align();
