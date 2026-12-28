@@ -6,8 +6,8 @@
 // are switched to ALT3 so it is wired to this controller rather than to the SDHOST one the
 // firmware prefers.
 #include "arch/arch.h"
-#include "arch/aarch64/fdt.h"
-#include "arch/aarch64/platform.h"
+#include "arch/arm/fdt.h"
+#include "arch/arm/platform.h"
 #include "core/log.h"
 #include "drivers/block.h"
 #include "mm/mm.h"

@@ -1,7 +1,7 @@
 // Device discovery on AArch64 boards: devices come from the device tree, not PCI.
 #include "arch/arch.h"
-#include "arch/aarch64/fdt.h"
-#include "arch/aarch64/platform.h"
+#include "arch/arm/fdt.h"
+#include "arch/arm/platform.h"
 #include "core/log.h"
 #include "drivers/block.h"
 #include "drivers/usb.h"

@@ -50,7 +50,7 @@ static void scan() {
         if (type) g_handles[g_nhandles++] = Handle{Handle::PCI, type, d, 0, -1};
     }
 #endif
-#if defined(__aarch64__)
+#if defined(MOS_ARM)
     uint64_t phys;
     int irq;
     for (int i = 0; g_nhandles < MAX_HANDLES && arch::virtio_mmio_window(i, &phys, &irq); i++) {
@@ -78,7 +78,7 @@ bool register_irq(const Handle* h, IrqHandler fn, void* ctx) {
 #if MOS_VIRTIO_PCI
     if (h->kind == Handle::PCI) return pci::register_irq(*h->pci, fn, ctx);
 #endif
-#if defined(__aarch64__)
+#if defined(MOS_ARM)
     if (h->kind == Handle::MMIO && h->irq >= 0) return arch::request_irq(h->irq, fn, ctx);
 #endif
     (void)fn;

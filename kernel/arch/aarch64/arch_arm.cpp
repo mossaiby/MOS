@@ -1,7 +1,7 @@
 // AArch64 architecture glue: exception dispatch, faults, threads, timer, SMP (PSCI), misc.
 #include "arch/arch.h"
-#include "arch/aarch64/platform.h"
-#include "arch/aarch64/fdt.h"
+#include "arch/arm/platform.h"
+#include "arch/arm/fdt.h"
 #include "core/log.h"
 #include "core/kernel.h"
 #include "core/time.h"

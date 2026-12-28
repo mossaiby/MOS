@@ -7,6 +7,26 @@
 namespace mm {
 
 constexpr uint64_t PAGE_SIZE = 4096;
+#if defined(__arm__)
+// ARMv7 (2 GiB user / 2 GiB kernel): the direct map covers 1 GiB of RAM from g_direct_phys (the
+// 1 GiB-aligned base of the GiB holding the kernel); RAM outside it is not used.
+constexpr uint64_t DIRECT_MAP_BASE = 0x80000000ull;
+constexpr uint64_t DIRECT_MAP_SIZE = 0x40000000ull;
+constexpr uint64_t KERNEL_HEAP_BASE = 0xC0000000ull;
+constexpr uint64_t KERNEL_HEAP_MAX = 0x1C000000ull;          // 448 MiB of VA
+constexpr uint64_t KERNEL_MMIO_BASE = 0xDC000000ull;
+constexpr uint64_t KERNEL_STACKS_BASE = 0xE4000000ull;
+constexpr uint64_t REGION_ALIGN = 0x200000;
+constexpr uint64_t HEAP_SLIDE_WINDOW = 0x02000000ull;        // 32 MiB
+constexpr uint64_t MMIO_SLIDE_WINDOW = 0x02000000ull;        // 32 MiB (of 128)
+constexpr uint64_t STACKS_SLIDE_WINDOW = 0x02000000ull;      // 32 MiB (of 160)
+extern uint64_t g_heap_base, g_mmio_base, g_stacks_base;
+void kaslr_regions_init(); // before pmm_init
+constexpr uint64_t KERNEL_VMA = 0xF0000000ull;
+constexpr uint64_t USER_TOP = 0x7FFFF000ull;
+extern uint64_t g_direct_phys asm("g_direct_phys");
+inline uint64_t direct_map_end_phys() { return g_direct_phys + DIRECT_MAP_SIZE; }
+#else
 constexpr uint64_t DIRECT_MAP_BASE = 0xFFFF800000000000ull; // all physical memory
 constexpr uint64_t KERNEL_HEAP_BASE = 0xFFFFC00000000000ull;
 constexpr uint64_t KERNEL_HEAP_MAX = 0x0000004000000000ull; // 256 GiB of VA
@@ -22,17 +42,31 @@ extern uint64_t g_heap_base, g_mmio_base, g_stacks_base;
 void kaslr_regions_init(); // before pmm_init
 constexpr uint64_t KERNEL_VMA = 0xFFFFFFFF80000000ull;
 constexpr uint64_t USER_TOP = 0x00007FFFFFFFF000ull;
+#endif
 
 inline uint64_t align_up(uint64_t v, uint64_t a) { return (v + a - 1) & ~(a - 1); }
 inline uint64_t align_down(uint64_t v, uint64_t a) { return v & ~(a - 1); }
 
+#if defined(__arm__)
+template <typename T = void>
+inline T* phys_to_virt(uint64_t p) { return reinterpret_cast<T*>((uintptr_t)(p - g_direct_phys + DIRECT_MAP_BASE)); }
+inline uint64_t virt_to_phys_direct(const void* v) { return (uintptr_t)v - DIRECT_MAP_BASE + g_direct_phys; }
+#else
 template <typename T = void>
 inline T* phys_to_virt(uint64_t p) { return reinterpret_cast<T*>(p + DIRECT_MAP_BASE); }
 inline uint64_t virt_to_phys_direct(const void* v) { return (uint64_t)v - DIRECT_MAP_BASE; }
+#endif
 // KASLR: how far the running kernel is from its link address (0 if not moved); set by the
 // entry code before any C++ runs
 extern uint64_t g_kernel_slide asm("g_kernel_slide");
-#if defined(__aarch64__)
+#if defined(__arm__)
+// boot.S maps the image at KERNEL_VMA and the direct map before the C++ code starts; no KASLR
+extern uint64_t g_kernel_phys asm("g_kernel_phys");    // physical address of KERNEL_VMA
+inline uint64_t kernel_virt_to_phys(const void* v) { return (uintptr_t)v - KERNEL_VMA + g_kernel_phys; }
+template <typename T = void>
+inline T* boot_phys_to_virt(uint64_t p) { return phys_to_virt<T>(p); }
+inline uint64_t boot_map_end() { return direct_map_end_phys(); }
+#elif defined(__aarch64__)
 // The kernel image runs wherever the firmware loaded it; boot.S maps RAM from the 1 GiB-aligned
 // base below it into the direct map before the C++ code starts.
 extern uint64_t g_kernel_phys asm("g_kernel_phys");    // physical address of KERNEL_VMA

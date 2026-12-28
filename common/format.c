@@ -256,13 +256,20 @@ int mos_vformat(mos_putc_fn out, void* ctx, const char* fmt, va_list ap) {
             if (*fmt == '*') { prec = va_arg(ap, int); fmt++; }
             else while (*fmt >= '0' && *fmt <= '9') prec = prec * 10 + (*fmt++ - '0');
         }
-        int lng = 0; /* 0 int, 1 long, 2 long long, -1 short, -2 char */
+        /* 0 int, 1 long, 2 long long, -1 short, -2 char; then lng >= 1 means a 64-bit argument.
+           On 32-bit targets long, size_t and ptrdiff_t are 32 bits, except that the kernel's
+           %lx/%lu/%ld always take 64-bit values (its addresses and sizes are uint64_t). */
+        int lng = 0;
         for (;; fmt++) {
             if (*fmt == 'l') lng++;
             else if (*fmt == 'h') lng--;
-            else if (*fmt == 'z' || *fmt == 't' || *fmt == 'j') lng = 2;
+            else if (*fmt == 'z' || *fmt == 't') lng = sizeof(size_t) == 8 ? 2 : 0;
+            else if (*fmt == 'j') lng = 2;
             else break;
         }
+#if !defined(MOS_KERNEL)
+        if (lng == 1 && sizeof(long) == 4) lng = 0;
+#endif
         char c = *fmt;
         if (!c) break;
         switch (c) {

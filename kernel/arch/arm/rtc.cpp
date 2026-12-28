@@ -1,7 +1,7 @@
 // Wall-clock time: ARM PL031 RTC (QEMU virt). The Raspberry Pi has no RTC, so time starts at
 // the epoch there until the network sets it.
 #include "drivers/rtc.h"
-#include "arch/aarch64/fdt.h"
+#include "arch/arm/fdt.h"
 #include "core/log.h"
 #include "core/time.h"
 #include "mm/mm.h"

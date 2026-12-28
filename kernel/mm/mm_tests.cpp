@@ -46,9 +46,14 @@ KTEST("early", pmm_low_and_high_memory) {
         if (e.base >= LOW_END) high_ram += e.length;
         for (uint64_t pa = align_up(e.base, 0x200000); pa + 0x200000 <= e.base + e.length; pa += 0x200000) {
             uint64_t ent[4]; // every 2 MiB of RAM is in the direct map, with caching
-            int n = walk_entries(kernel_space(), DIRECT_MAP_BASE + pa, ent);
-            KEXPECT(n == 3 && (ent[2] & PTE_PRESENT) && (ent[2] & PTE_HUGE));
-            (ent[2] & PTE_PCD ? uncached : cached)++;
+            int n = walk_entries(kernel_space(), (uintptr_t)phys_to_virt(pa), ent);
+#if defined(__arm__)
+            constexpr int BLOCK_LEVELS = 2; // LPAE: level 1, then the 2 MiB block
+#else
+            constexpr int BLOCK_LEVELS = 3;
+#endif
+            KEXPECT(n == BLOCK_LEVELS && (ent[n - 1] & PTE_PRESENT) && (ent[n - 1] & PTE_HUGE));
+            (ent[n - 1] & PTE_PCD ? uncached : cached)++;
         }
     }
     KEXPECT(!high_ram || any >= LOW_END); // general allocations leave the low memory to devices

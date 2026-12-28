@@ -53,7 +53,10 @@ else
 endif
 
 # kernel objects must be known before the arch file's link rules are read
-KERNEL_SRC_ALL := $(shell find kernel -name '*.cpp' \( -not -path 'kernel/arch/*' -o -path 'kernel/arch/$(ARCH)/*' \) | sort)
+# ARM architectures (aarch64, armv7) also build the code they share in kernel/arch/arm
+ARCH_FAMILY := $(if $(filter aarch64 armv7,$(ARCH)),arm)
+KERNEL_SRC_ALL := $(shell find kernel -name '*.cpp' \( -not -path 'kernel/arch/*' -o -path 'kernel/arch/$(ARCH)/*' \
+                  $(if $(ARCH_FAMILY),-o -path 'kernel/arch/$(ARCH_FAMILY)/*') \) | sort)
 KERNEL_ASM_ALL := $(sort $(wildcard kernel/arch/$(ARCH)/*.asm kernel/arch/$(ARCH)/*.S))
 COMMON_C   := common/format.c common/string.c
 FSX_C      := common/fsx.c common/fsx_fat.c common/fsx_ext.c common/fsx_ntfs.c
@@ -89,7 +92,7 @@ KERNEL_OBJ := $(patsubst %,$(OUT)/%.o,$(KERNEL_ASM)) $(KERNEL_CXX:%.cpp=$(OUT)/%
 
 KFLAGS_COMMON := -ffreestanding -fno-stack-protector -fno-pic -fno-pie -fno-omit-frame-pointer -fno-builtin \
                  $(KARCH_FLAGS) -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers $(OPT) \
-                 -Ikernel -Iinclude -Icommon -DMOS_KERNEL
+                 -Ikernel -Iinclude -Icommon -DMOS_KERNEL $(if $(ARCH_FAMILY),-DMOS_ARM)
 KCFLAGS   := -std=c11 $(KFLAGS_COMMON)
 KCXXFLAGS := -std=c++20 $(KFLAGS_COMMON) -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit
 LINUX_CFLAGS := -std=gnu11 $(KFLAGS_COMMON) -fno-strict-aliasing -Wno-sign-compare -Wno-unused-function \

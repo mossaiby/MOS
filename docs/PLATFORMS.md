@@ -7,6 +7,7 @@ MOS builds for several platforms from one tree. A platform is `<arch>-<machine>`
 | `x86_64-pc` | x86-64 | PCs (BIOS or UEFI), QEMU `pc`/`q35` | real hardware and QEMU |
 | `aarch64-virt` | AArch64 (ARMv8-A) | QEMU `virt` | QEMU |
 | `aarch64-rpi3` | AArch64 (ARMv8-A) | Raspberry Pi 3 Model B (BCM2837), QEMU `raspi3b` | QEMU; real board untested |
+| `armv7-virt` | ARMv7-A, 32-bit (LPAE) | QEMU `virt` (Cortex-A15) | in progress: the kernel boots and runs its self-tests; no user space yet (see [ARMV7.md](ARMV7.md)) |
 
 No platform is the main one. They share every line of architecture-independent code: the
 scheduler, memory manager, file systems, network stack, GUI, libc, C++ runtime and all programs.
@@ -48,6 +49,7 @@ with `[WARN:COPY MODE]`), the WSLg display link is stuck: run `wsl --shutdown` f
 | Path | Contents |
 |---|---|
 | `kernel/arch/<arch>/` | CPU, MMU, interrupts, timers, console UART, platform devices, linker script |
+| `kernel/arch/arm/` | code shared by `aarch64` and `armv7`: GIC, device tree, PL011, PL031, ramfb, PCI host, platform devices |
 | `boot/<arch>/` | boot code and firmware files (`x86_64/bios`, `aarch64/rpi3`) |
 | `boot/uefi/<arch>/` | the UEFI loader of each architecture (`BOOTX64.EFI`, `BOOTAA64.EFI`); `efi.h` and `efilib.h` are shared |
 | `libc/arch/<arch>/` | `crt0`, `setjmp`, the user linker script `mos.ld` |

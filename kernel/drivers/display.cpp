@@ -5,8 +5,8 @@
 #include "mm/mm.h"
 #include "mos_common.h"
 #include <mos/syscall.h>
-#if defined(__aarch64__)
-#include "arch/aarch64/platform.h"
+#if defined(MOS_ARM)
+#include "arch/arm/platform.h"
 #endif
 
 namespace dev::display {
@@ -22,7 +22,7 @@ static const mos_display_mode k_modes[] = {
     {2560, 1440}, {2560, 1600},
 };
 
-#if !defined(__aarch64__)
+#if !defined(MOS_ARM)
 } // namespace dev::display
 namespace arch {
 const char* firmware_display_name() { return nullptr; }   // GOP / VBE: the boot mode stays
@@ -192,7 +192,7 @@ void cursor_move(int x, int y, bool visible) {
 }
 
 const char* kernel_args() {
-#if defined(__aarch64__)
+#if defined(MOS_ARM)
     return arch::boot_args();
 #else
     return "";

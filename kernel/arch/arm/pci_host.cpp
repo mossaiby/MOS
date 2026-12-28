@@ -4,8 +4,8 @@
 // GICv2m frame. PCI bus addresses equal CPU physical addresses (no IOMMU, dma-coherent).
 #include "drivers/pci_host.h"
 #include "arch/arch.h"
-#include "arch/aarch64/fdt.h"
-#include "arch/aarch64/platform.h"
+#include "arch/arm/fdt.h"
+#include "arch/arm/platform.h"
 #include "core/log.h"
 #include "mm/mm.h"
 

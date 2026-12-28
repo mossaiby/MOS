@@ -49,8 +49,8 @@ $(OUT)/kernel/arch/aarch64/rpi3_dtb.S.o: kernel/arch/aarch64/rpi3_dtb.S $(OUT)/r
 	$(CC) -DRPI3_DTB='"$(OUT)/rpi3.dtb"' -c -o $@ $<
 
 # the console font is generated for the UEFI loader and shared with the early console
-$(OUT)/kernel/arch/aarch64/platform.o: $(UEFI_DIR)/uefi_font.h
-$(OUT)/kernel/arch/aarch64/platform.o: KCXXFLAGS += -I$(UEFI_DIR)
+$(OUT)/kernel/arch/arm/platform.o: $(UEFI_DIR)/uefi_font.h
+$(OUT)/kernel/arch/arm/platform.o: KCXXFLAGS += -I$(UEFI_DIR)
 
 # kernel link (rules in the Makefile): ELF for debugging, and the Linux arm64 Image format
 # (header in boot.S) that UEFI, QEMU -kernel and the Pi firmware load

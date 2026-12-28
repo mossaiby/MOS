@@ -59,11 +59,13 @@ static inline unsigned long lock_irqsave(volatile int* l) {
     unsigned long flags;
 #if defined(__aarch64__)
     __asm__ volatile("mrs %0, daif; msr daifset, #2" : "=r"(flags)::"memory");
+#elif defined(__arm__)
+    __asm__ volatile("mrs %0, cpsr; cpsid i" : "=r"(flags)::"memory");
 #else
     __asm__ volatile("pushfq; popq %0; cli" : "=r"(flags)::"memory");
 #endif
     while (__atomic_exchange_n(l, 1, __ATOMIC_ACQUIRE))
-#if defined(__aarch64__)
+#if defined(__aarch64__) || defined(__arm__)
         __asm__ volatile("yield");
 #else
         __asm__ volatile("pause");
@@ -73,9 +75,13 @@ static inline unsigned long lock_irqsave(volatile int* l) {
 
 static inline void unlock_irqrestore(volatile int* l, unsigned long flags) {
     __atomic_store_n(l, 0, __ATOMIC_RELEASE);
-#if defined(__aarch64__)
-    if (!(flags & 0x80))   /* DAIF.I was clear */
+#if defined(__aarch64__) || defined(__arm__)
+    if (!(flags & 0x80))   /* DAIF.I / CPSR.I was clear */
+#if defined(__arm__)
+        __asm__ volatile("cpsie i" ::: "memory");
+#else
         __asm__ volatile("msr daifclr, #2" ::: "memory");
+#endif
 #else
     if (flags & 0x200)     /* RFLAGS.IF */
         __asm__ volatile("sti" ::: "memory");

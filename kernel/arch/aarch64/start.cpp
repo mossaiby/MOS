@@ -3,8 +3,8 @@
 // only the 1 GiB of RAM holding the kernel is mapped (direct map), plus the kernel image.
 #include <mos/bootinfo.h>
 #include "arch/arch.h"
-#include "arch/aarch64/fdt.h"
-#include "arch/aarch64/platform.h"
+#include "arch/arm/fdt.h"
+#include "arch/arm/platform.h"
 #include "mm/mm.h"
 #include "mos_common.h"
 

@@ -7,8 +7,8 @@
 //   32-63     -> BCM2835 GPU interrupts 0-31 (bank 1)
 //   64-95     -> BCM2835 GPU interrupts 32-63 (bank 2)
 //   96-103    -> BCM2835 ARM basic interrupts 0-7 (bank 0)
-#include "arch/aarch64/platform.h"
-#include "arch/aarch64/fdt.h"
+#include "arch/arm/platform.h"
+#include "arch/arm/fdt.h"
 #include "arch/arch.h"
 #include "core/log.h"
 #include "core/spinlock.h"

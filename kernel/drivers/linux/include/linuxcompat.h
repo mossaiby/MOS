@@ -107,6 +107,14 @@ int memcmp(const void* a, const void* b, size_t n);
 #define dma_rmb() __asm__ volatile("dmb oshld" ::: "memory")
 #define mos_iormb() __asm__ volatile("dmb oshld" ::: "memory")
 #define mos_iowmb() __asm__ volatile("dmb oshst" ::: "memory")
+#elif defined(__arm__)   /* ARMv7 has no load-only barriers */
+#define mb() __asm__ volatile("dsb sy" ::: "memory")
+#define rmb() __asm__ volatile("dsb sy" ::: "memory")
+#define wmb() __asm__ volatile("dsb st" ::: "memory")
+#define dma_wmb() __asm__ volatile("dmb oshst" ::: "memory")
+#define dma_rmb() __asm__ volatile("dmb osh" ::: "memory")
+#define mos_iormb() __asm__ volatile("dmb osh" ::: "memory")
+#define mos_iowmb() __asm__ volatile("dmb oshst" ::: "memory")
 #else
 #define mb() __asm__ volatile("mfence" ::: "memory")
 #define rmb() __asm__ volatile("lfence" ::: "memory")

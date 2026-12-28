@@ -13,8 +13,8 @@
 // Hot-plug: the core polls the root port's connect-detect bit and the hubs' status-change
 // endpoints; pipes are plain host-side records, freed when their device goes away.
 #include "arch/arch.h"
-#include "arch/aarch64/fdt.h"
-#include "arch/aarch64/platform.h"
+#include "arch/arm/fdt.h"
+#include "arch/arm/platform.h"
 #include "core/log.h"
 #include "core/time.h"
 #include "drivers/usb/core.h"

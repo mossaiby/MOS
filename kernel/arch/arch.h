@@ -15,6 +15,8 @@
 #include "arch/x86_64/arch.h"
 #elif defined(__aarch64__)
 #include "arch/aarch64/arch.h"
+#elif defined(__arm__)
+#include "arch/armv7/arch.h"
 #else
 #error "unsupported architecture"
 #endif

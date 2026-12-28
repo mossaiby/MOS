@@ -37,6 +37,8 @@ constexpr int64_t DT_NULL = 0, DT_PLTRELSZ = 2, DT_RELA = 7, DT_RELASZ = 8, DT_R
 // the one relocation a static PIE needs: *where = base + addend
 #if defined(__x86_64__)
 constexpr uint32_t R_RELATIVE = 8;
+#elif defined(__arm__)
+constexpr uint32_t R_RELATIVE = 23;    // R_ARM_RELATIVE
 #else
 constexpr uint32_t R_RELATIVE = 1027;
 #endif

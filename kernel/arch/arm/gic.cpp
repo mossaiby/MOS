@@ -1,6 +1,6 @@
 // ARM Generic Interrupt Controller v2 (QEMU virt with gic-version=2, GIC-400).
-#include "arch/aarch64/platform.h"
-#include "arch/aarch64/fdt.h"
+#include "arch/arm/platform.h"
+#include "arch/arm/fdt.h"
 #include "arch/arch.h"
 #include "core/log.h"
 #include "mm/mm.h"

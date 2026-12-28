@@ -1,7 +1,7 @@
 // Board detection and the board-specific pieces of boot (console, boot info).
 #include "drivers/display.h"
-#include "arch/aarch64/platform.h"
-#include "arch/aarch64/fdt.h"
+#include "arch/arm/platform.h"
+#include "arch/arm/fdt.h"
 #include "arch/arch.h"
 #include "mos_common.h"
 #include "uefi_font.h"   // 8x16 console font, generated from DejaVu Sans Mono (shared with the UEFI loader)

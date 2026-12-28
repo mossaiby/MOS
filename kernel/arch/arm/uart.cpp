@@ -2,7 +2,7 @@
 // and the BCM2835 auxiliary "mini UART" (Pi 3 default with enable_uart=1).
 // The early mapping from start.cpp stays valid after vmm_init (the same L2 slot is kept).
 #include "drivers/serial.h"
-#include "arch/aarch64/platform.h"
+#include "arch/arm/platform.h"
 
 namespace arch {
 namespace {

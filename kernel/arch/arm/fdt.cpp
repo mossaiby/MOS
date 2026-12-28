@@ -1,4 +1,4 @@
-#include "arch/aarch64/fdt.h"
+#include "arch/arm/fdt.h"
 #include "mos_common.h"
 
 namespace fdt {

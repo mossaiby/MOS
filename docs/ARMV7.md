@@ -2,7 +2,7 @@
 
 Goal: a fourth architecture, 32-bit ARMv7-A, first on QEMU and then on a Sony Xperia TX
 (LT29i, codename hayabusa: Qualcomm MSM8260A, two Krait cores, 1 GiB RAM, 720x1280 panel).
-Nothing here is implemented yet; this file is the plan, and it shrinks as stages land.
+This file is the plan; it shrinks as stages land. Stage 1 is done.
 
 ## Facts that shape the design
 
@@ -36,6 +36,10 @@ RAM above what the direct map covers is left out at first (no highmem).
    `mk/platform/armv7-virt.mk`, `kernel/arch/armv7`: entry in SVC mode, LPAE tables
    with the MMU on, exception vectors, PL011 console, GIC, generic timer, the device tree.
    Done when the kernel prints its log and runs the kernel self-tests on serial.
+   **Done:** `make ARCH=armv7` builds a zImage that QEMU boots to
+   `MOS: boot OK` (1 or 2 CPUs: PSCI, GICv2, generic timer, PL011, PL031, PCI ECAM).
+   The early self-tests all pass; of the late ones, the 8 that need a disk or user programs
+   fail until stage 3. Only RAM in the GiB holding the kernel is used (512 MiB on QEMU).
 2. **32-bit clean shared kernel.** Fix the places that assume 64-bit (address windows in
    `mm.h`/`regions.cpp`, `size_t`/`long` formatting, syscall argument widths, structure
    layouts shared with user space, KASLR ranges). x86_64 and aarch64 suites stay green.
