@@ -1,0 +1,60 @@
+# ARMv7 port plan
+
+Goal: a fourth architecture, 32-bit ARMv7-A, first on QEMU and then on a Sony Xperia TX
+(LT29i, codename hayabusa: Qualcomm MSM8260A, two Krait cores, 1 GiB RAM, 720x1280 panel).
+Nothing here is implemented yet; this file is the plan, and it shrinks as stages land.
+
+## Facts that shape the design
+
+- Krait has no AArch64, so this is a real 32-bit port: ILP32 kernel and user space.
+- Krait and Cortex-A15 implement LPAE. Its long-descriptor page tables are nearly the
+  AArch64 stage-1 format (3 levels, 4 KiB pages, 2 MiB blocks, the same attribute bits),
+  so `arch/aarch64/vmm.cpp` is the model, not the old short-descriptor format.
+- The interrupt controller on MSM8960 is a GICv2 (QGIC), so `gic.cpp` can be reused.
+  Timers: the ARM generic timer on QEMU; the Krait KPSS timer (or the generic timer,
+  if the bootloader enabled it) on the phone.
+- The shared kernel keeps physical and virtual addresses in `uint64_t`. That stays:
+  physical addresses are 40-bit under LPAE anyway, and a 32-bit virtual address fits.
+  The work is in the places that assume a 64-bit address space, not in the types.
+- Tools exist: clang `--target=armv7a-none-eabi`, ld.lld, `qemu-system-arm`
+  (in `$(TOOLS)/usr/bin`).
+
+## Address space (2 GiB / 2 GiB)
+
+| Range | Use |
+|---|---|
+| `0x00000000`–`0x7FFFFFFF` | user (2 GiB) |
+| `0x80000000`–`0xBFFFFFFF` | direct map of the first 1 GiB of RAM (the phone has 1 GiB) |
+| `0xC0000000`–`0xEFFFFFFF` | kernel heap, MMIO, kernel stacks (smaller windows, less KASLR) |
+| `0xF0000000`–`0xFFFFFFFF` | kernel image, vectors |
+
+RAM above what the direct map covers is left out at first (no highmem).
+
+## Stages
+
+1. **Build and boot on QEMU `virt` (cortex-a15).** `mk/arch/armv7.mk`,
+   `mk/platform/armv7-virt.mk`, `kernel/arch/armv7`: entry in SVC mode, LPAE tables
+   with the MMU on, exception vectors, PL011 console, GIC, generic timer, the device tree.
+   Done when the kernel prints its log and runs the kernel self-tests on serial.
+2. **32-bit clean shared kernel.** Fix the places that assume 64-bit (address windows in
+   `mm.h`/`regions.cpp`, `size_t`/`long` formatting, syscall argument widths, structure
+   layouts shared with user space, KASLR ranges). x86_64 and aarch64 suites stay green.
+3. **User space.** ELF32 loading, `svc` system calls, signal frames, TLS (`TPIDRURO`),
+   libc and libc++ for armv7 (`long` is 32 bits: `stdint.h` and printf need care),
+   the system programs, the compositor. Done when the QEMU shell and GUI tests pass.
+4. **SMP and devices on QEMU.** PSCI start-up of the second CPU, virtio-mmio block/net/input,
+   ramfb; the armv7-virt suite in `make test-all`.
+5. **LT29i, first light.** An Android boot image the user starts with `fastboot boot`
+   (runs from RAM, writes nothing to the phone). Kernel log on the screen: the
+   bootloader leaves the MDP4 display running, so MOS reads the scan-out address from
+   the MDP's DMA_P registers and draws into that buffer (the `splash=0` text console).
+   To check first: the boot image format the hayabusa bootloader accepts, the RAM base,
+   whether the generic timer is usable.
+6. **LT29i, drivers.** Keyboard-less input (the touch screen over I2C, the power and
+   volume keys), the eMMC (SDCC), a USB gadget (serial console over USB, later networking).
+
+## Safety on the phone
+
+`fastboot boot` only loads an image into RAM. MOS never writes to the eMMC until a
+driver for it exists, has been tested on QEMU and the user asks for it; the user runs
+every fastboot command.
