@@ -2616,6 +2616,45 @@ static void test_fsync(void) {
     CHECK("fsync_console", fsync(1) == 0);
 }
 
+static void test_ftruncate(void) {
+    const char* path = "/tmp/ptest-ftrunc.dat";
+    char buf[300];
+    int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    memset(buf, 'x', sizeof buf);
+    int ok = fd >= 0 && write(fd, buf, sizeof buf) == (ssize_t)sizeof buf && ftruncate(fd, 100) == 0;
+    struct stat st;
+    CHECK("ftruncate_shrink", ok && fstat(fd, &st) == 0 && st.st_size == 100);
+    /* growing reads back zeros; the offset stays where it was */
+    ok = ftruncate(fd, 200) == 0 && fstat(fd, &st) == 0 && st.st_size == 200 && lseek(fd, 0, SEEK_CUR) == 300 &&
+         lseek(fd, 0, SEEK_SET) == 0 && read(fd, buf, sizeof buf) == 200 && buf[99] == 'x' && buf[100] == 0 &&
+         buf[199] == 0;
+    CHECK("ftruncate_grow_zeros", ok);
+    /* a mapping sees the new end (MAP_SHARED pages past it are zeroed) */
+    char* p = ok ? mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
+    ok = p != MAP_FAILED && p[50] == 'x' && ftruncate(fd, 10) == 0 && p[50] == 0 && p[5] == 'x';
+    CHECK("ftruncate_mapping", ok);
+    if (p != MAP_FAILED) munmap(p, 4096);
+    if (fd >= 0) close(fd);
+    errno = 0;
+    fd = open(path, O_RDONLY);
+    CHECK("ftruncate_read_only_einval", fd >= 0 && ftruncate(fd, 0) == -1 && errno == EINVAL &&
+                                            stat(path, &st) == 0 && st.st_size == 10);
+    if (fd >= 0) close(fd);
+    unlink(path);
+    errno = 0;
+    fd = open("/tmp", O_RDONLY);
+    CHECK("ftruncate_directory", fd >= 0 && ftruncate(fd, 0) == -1 && (errno == EINVAL || errno == EISDIR));
+    if (fd >= 0) close(fd);
+    int pf[2];
+    errno = 0;
+    ok = pipe(pf) == 0 && ftruncate(pf[1], 0) == -1 && errno == EINVAL;
+    CHECK("ftruncate_pipe_einval", ok);
+    close(pf[0]);
+    close(pf[1]);
+    errno = 0;
+    CHECK("ftruncate_bad_fd", ftruncate(1000, 0) == -1 && errno == EBADF);
+}
+
 static void test_mmap_file(void) {
     const char* path = "/tmp/ptest-mmap.dat";
     unlink(path);
@@ -3580,6 +3619,7 @@ int main(int argc, char** argv) {
     test_mmap_file();
     test_mmap_coherent();
     test_fsync();
+    test_ftruncate();
     test_unix_sockets();
     test_scm_rights();
     test_epoll();

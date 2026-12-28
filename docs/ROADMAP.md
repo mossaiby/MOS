@@ -120,8 +120,7 @@ documented limitations; **planned** = not implemented.
   320 MB image; a 512 MB SD card on the Pi). GCC's sources are not in git: `make toolchain`
   (`scripts/fetch-toolchain.sh`, then `toolchain/build.sh`) downloads them, applies the patches
   in `toolchain/patches` and builds them, about an hour; see `toolchain/README`. No shared libraries, plugins or LTO; tested with small programs in the default
-  512 MB of memory. Missing libc pieces (`ftruncate` returns `ENOSYS`, `mktime` treats local
-  time as UTC) limit some programs.
+  512 MB of memory. MOS has no time zones (local time is UTC, for `localtime` and `mktime` alike).
 - Boot: BIOS and UEFI on x86 (hybrid image), UEFI or a Linux-style `Image` load on AArch64; x86 kernel image limited to ~3 MiB by the disk layout (LBA 64–6143); no Secure Boot.
 - Real hardware (see HARDWARE.md): NVMe untested on the laptop; no I2C HID touchpads, Wi-Fi, USB NICs, GPU drivers or ACPI AML (battery, thermal, sleep, lid; the power button works only as a fixed-feature button); root file system from a USB stick or the loader's RAM copy.
 

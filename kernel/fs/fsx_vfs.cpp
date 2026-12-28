@@ -367,8 +367,24 @@ static int xf_fsync(File* f, bool) {
     return v->fv.ops->sync(v->fv.fs);
 }
 
+// ftruncate: the open mode stands for the write permission (checked at open).
+static int xf_truncate(File* f, uint64_t len) {
+    auto* xf = (XFile*)f->priv;
+    if (xf->type == MOS_FT_DIR) return -MOS_EISDIR;
+    FsxVolume* v = xf->v;
+    sched::MutexGuard g(v->lock);
+    if (v->down) return -MOS_EIO;
+    if (v->fv.readonly) return -MOS_EROFS;
+    int r = v->fv.ops->truncate(v->fv.fs, xf->ino, len);
+    if (!r) {
+        pcache_truncate(v, xf->ino, len);
+        v->dirty = true;
+    }
+    return r;
+}
+
 static const FileOps g_file_ops = {xf_read, xf_write, xf_seek, xf_readdir, xf_stat, nullptr, xf_close, nullptr,
-                                   xf_fsync};
+                                   xf_fsync, nullptr, nullptr, nullptr, xf_truncate};
 
 // ---- FsOps
 static FsxVolume* vol(Mount* m) { return (FsxVolume*)m->priv; }
@@ -864,6 +880,21 @@ bool fsx_volume_round(const char* pre, const char* type) {
         kern::ksnprintf(p, sizeof p, "%s/mos/A rather long file name number %d.txt", pre, i);
         KEXPECT(fs::unlink(p) == 0);
     }
+    // ftruncate through the open file: shrink, then grow with zeros
+    kern::ksnprintf(p, sizeof p, "%s/mos/trunc.bin", pre);
+    KEXPECT(fs::write_whole_file(p, buf, 5000) == 0);
+    fs::File* t;
+    KEXPECT(fs::open(p, MOS_O_RDWR, 0, &t) == 0);
+    KEXPECT(t->ops->truncate && t->ops->truncate(t, 100) == 0);
+    KEXPECT(fs::stat(p, &st) == 0 && st.size == 100);
+    KEXPECT(t->ops->truncate(t, 300) == 0);
+    static uint8_t back[300];
+    KEXPECT(fs::file_pread(t, back, sizeof back, 0) == 300);
+    bool zeros = !memcmp(back, buf, 100);
+    for (int i = 100; i < 300; i++) zeros &= back[i] == 0;
+    KEXPECT(zeros);
+    fs::file_unref(t);
+    KEXPECT(fs::unlink(p) == 0);
     kern::ksnprintf(p, sizeof p, "%s/mos/sub", pre);
     KEXPECT(fs::mkdir(p, 0755) == 0);
     kern::ksnprintf(p, sizeof p, "%s/mos", pre);

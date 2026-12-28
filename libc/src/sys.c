@@ -29,13 +29,7 @@ int unlink(const char* p) { return (int)R(mos_syscall1(SYS_UNLINK, p)); }
 int rmdir(const char* p) { return (int)R(mos_syscall1(SYS_RMDIR, p)); }
 int chdir(const char* p) { return (int)R(mos_syscall1(SYS_CHDIR, p)); }
 int truncate(const char* p, off_t len) { return (int)R(mos_syscall2(SYS_TRUNCATE, p, len)); }
-/* no system call truncates by descriptor */
-int ftruncate(int fd, off_t len) {
-    (void)fd;
-    (void)len;
-    errno = ENOSYS;
-    return -1;
-}
+int ftruncate(int fd, off_t len) { return (int)R(mos_syscall2(SYS_FTRUNCATE, fd, len)); }
 pid_t getpid(void) { return (pid_t)mos_syscall0(SYS_GETPID); }
 pid_t getppid(void) { return (pid_t)mos_syscall0(SYS_GETPPID); }
 int rename(const char* a, const char* b) { return (int)R(mos_syscall2(SYS_RENAME, a, b)); }

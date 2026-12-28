@@ -198,6 +198,15 @@ static int64_t sys_fsync(uint64_t fd, uint64_t datasync, uint64_t, uint64_t, uin
     return 0;   // devices, /proc, windows: nothing cached
 }
 
+static int64_t sys_ftruncate(uint64_t fd, uint64_t len, uint64_t, uint64_t, uint64_t, uint64_t) {
+    FileRef r((int)fd);
+    if (!r.f) return -MOS_EBADF;
+    if ((int64_t)len < 0) return -MOS_EINVAL;
+    if ((r.f->flags & MOS_O_ACCMODE) == MOS_O_RDONLY) return -MOS_EINVAL; // POSIX: EBADF or EINVAL
+    if (!r.f->ops->truncate) return -MOS_EINVAL; // directories, pipes, sockets, devices
+    return r.f->ops->truncate(r.f, len);
+}
+
 static int64_t sys_sync(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
     fs::sync_all();
     return 0;
@@ -205,6 +214,7 @@ static int64_t sys_sync(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64
 
 void register_fd_syscalls() {
     register_syscall(SYS_FSYNC, sys_fsync);
+    register_syscall(SYS_FTRUNCATE, sys_ftruncate);
     register_syscall(SYS_SYNC, sys_sync);
     register_syscall(SYS_WRITE, sys_write);
     register_syscall(SYS_READ, sys_read);

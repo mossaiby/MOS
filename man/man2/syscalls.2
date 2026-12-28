@@ -65,6 +65,8 @@ SYSTEM CALLS
       105  PIPE2        (int fds[2], MOS_O_CLOEXEC|MOS_O_NONBLOCK)
       115  SYNC         () write all cached file system data to disk
       116  FSYNC        (fd, datasync); pipes and sockets: EINVAL
+      136  FTRUNCATE    (fd, length): open for writing, else EINVAL;
+                        a directory: EISDIR; pipes, sockets, devices: EINVAL
 
    Processes and threads
         0  EXIT         (status)

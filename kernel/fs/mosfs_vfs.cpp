@@ -620,8 +620,21 @@ static int mf_swap_file(File* f, bool on, uint64_t npages, void** bd, SwapExtent
     return n;
 }
 
+// ftruncate: the open mode stands for the write permission (checked at open).
+static int mf_truncate(File* f, uint64_t len) {
+    auto* mf = (MFile*)f->priv;
+    if (mf->dir) return -MOS_EISDIR;
+    Volume* v = mf->v;
+    sched::MutexGuard g(v->lock);
+    if (swap_busy(v, mf->ino)) return -MOS_ETXTBSY;
+    int r = mosfs_truncate(&v->fs, mf->ino, len);
+    note_change(v, mf->ino);
+    if (!r) pcache_truncate(v, mf->ino, len);
+    return r;
+}
+
 static const FileOps g_file_ops = {mf_read, mf_write, mf_seek, mf_readdir, mf_stat, nullptr, mf_close, nullptr,
-                                   mf_fsync, nullptr, mf_swap_file};
+                                   mf_fsync, nullptr, mf_swap_file, nullptr, mf_truncate};
 
 // ---- FsOps (with Unix permission checks for the calling process's credentials)
 static bool is_dir(const mosfs_inode& in) { return (in.mode & MOSFS_TYPE_MASK) == MOSFS_TYPE_DIR; }

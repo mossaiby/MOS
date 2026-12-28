@@ -148,7 +148,8 @@
                                   -> signal taken from the pending set; EAGAIN on timeout */
 #define SYS_CAPCTL        134  /* (MOS_CAP_*, pid, arg): capabilities, see mos_caps */
 #define SYS_QUOTACTL      135  /* (MOS_QUOTA_*, path, mos_quota*, n): disk quotas, see mos_quota */
-#define SYS_COUNT         136
+#define SYS_FTRUNCATE     136  /* (fd, len): truncate or extend a file open for writing */
+#define SYS_COUNT         137
 
 /* error codes (returned negated) */
 #define MOS_EPERM    1

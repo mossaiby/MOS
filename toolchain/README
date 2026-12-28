@@ -60,8 +60,8 @@ On MOS
     as m.s -o m.o; objdump -d m.o
 
 Programs are static position-independent executables (the default; there are no shared
-libraries). Limitations: no LTO, plugins or sanitizers. MOS libc lacks some functions
-(`ftruncate` returns ENOSYS, `mktime` treats local time as UTC). g++ is slow on MOS: a small
+libraries). Limitations: no LTO, plugins or sanitizers. MOS has no time zones: local time is
+UTC (`localtime` and `mktime` alike). g++ is slow on MOS: a small
 program using libstdc++ containers and iostream can take a few minutes in QEMU. The default
 512 MB of memory is enough for the tested programs.
 

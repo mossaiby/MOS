@@ -34,6 +34,9 @@ struct FileOps {
     // or a hang-up arrives, even while the descriptor stays ready (exact EPOLLET); null: only
     // changes of the poll() bits count.
     uint32_t (*poll_seq)(File* f);
+    // ftruncate: set the size of a regular file (zeros past the old end); null: -EINVAL.
+    // The system call has checked that the file is open for writing.
+    int (*truncate)(File* f, uint64_t len);
 };
 
 struct File {
