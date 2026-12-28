@@ -1,8 +1,8 @@
 # ARMv7-A (32-bit, LPAE) architecture: toolchain and the architecture-specific parts of the
 # kernel and user runtime. Included by the top-level Makefile; the machines are in
 # mk/platform/armv7-*.mk. The code shared with AArch64 is in kernel/arch/arm.
-# Toolchain: host clang (--target=armv7a-none-eabi), ld.lld and qemu-system-arm (both under
-# $(TOOLS), see scripts/toolchain.sh).
+# Toolchain: host clang (--target=armv7a-none-eabi), ld.lld, the GCC armhf runtime archives
+# (libgcc, libgcc_eh, libsupc++) and qemu-system-arm (all under $(TOOLS), see scripts/toolchain.sh).
 
 MACHINES        := virt
 DEFAULT_MACHINE := virt
@@ -23,10 +23,19 @@ KERNEL_LD     := kernel/arch/armv7/kernel.ld
 KERNEL_IMG    := $(OUT)/zImage
 BOOT_FILES     =
 
-# user space
-UARCH_FLAGS   := -mfloat-abi=soft -ffunction-sections -fdata-sections -Wno-unknown-warning-option
+# user space: the hard-float procedure call standard (VFPv4 + NEON, as on the Cortex-A15 and the
+# phone's Krait), int-sized enums and wchar_t like arm-linux-gnueabihf, whose GCC runtime archives
+# MOS programs link with; the thread pointer is TPIDRURO
+UARCH_FLAGS   := -mfloat-abi=hard -mfpu=neon-vfpv4 -mtp=cp15 -fno-short-enums \
+                 -ffunction-sections -fdata-sections -Wno-unknown-warning-option
+UASFLAGS      := -mfloat-abi=hard -mfpu=neon-vfpv4
 NOBUILTIN     := -fno-builtin
 ULD_ARCH      := --gc-sections -z norelro
+# GCC's armhf runtime archives (Ubuntu libgcc-N-dev-armhf-cross, libstdc++-N-dev-armhf-cross)
+GCC_CROSS     := $(lastword $(sort $(wildcard $(TOOLS)/usr/lib/gcc-cross/arm-linux-gnueabihf/* /usr/lib/gcc-cross/arm-linux-gnueabihf/*)))
+LIBGCC        := $(GCC_CROSS)/libgcc.a
+LIBGCC_EH     := $(GCC_CROSS)/libgcc_eh.a
+LIBSUPCXX     := $(GCC_CROSS)/libsupc++.a
 
 QEMU    ?= $(firstword $(wildcard $(TOOLS)/usr/bin/qemu-system-arm) $(shell command -v qemu-system-arm) qemu-system-arm)
 ifneq ($(wildcard $(TOOLS)/usr/lib/x86_64-linux-gnu/qemu/ui-gtk.so),)

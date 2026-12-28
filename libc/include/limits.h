@@ -4,22 +4,34 @@
 #define SCHAR_MIN (-128)
 #define SCHAR_MAX 127
 #define UCHAR_MAX 255
+#ifdef __CHAR_UNSIGNED__ /* ARM: plain char is unsigned */
+#define CHAR_MIN 0
+#define CHAR_MAX UCHAR_MAX
+#else
 #define CHAR_MIN SCHAR_MIN
 #define CHAR_MAX SCHAR_MAX
+#endif
 #define SHRT_MIN (-32768)
 #define SHRT_MAX 32767
 #define USHRT_MAX 65535
 #define INT_MIN (-2147483647 - 1)
 #define INT_MAX 2147483647
 #define UINT_MAX 4294967295U
+#define LLONG_MIN (-9223372036854775807LL - 1)
+#define LLONG_MAX 9223372036854775807LL
+#define ULLONG_MAX 18446744073709551615ULL
+#if defined(__ILP32__) || defined(__arm__) /* 32-bit long (ARMv7) */
+#define LONG_MIN (-2147483647L - 1)
+#define LONG_MAX 2147483647L
+#define ULONG_MAX 4294967295UL
+#define SSIZE_MAX 2147483647
+#else
 #define LONG_MIN (-9223372036854775807L - 1)
 #define LONG_MAX 9223372036854775807L
 #define ULONG_MAX 18446744073709551615UL
-#define LLONG_MIN LONG_MIN
-#define LLONG_MAX LONG_MAX
-#define ULLONG_MAX ULONG_MAX
+#define SSIZE_MAX LONG_MAX
+#endif
 #define PATH_MAX 256
 #define NAME_MAX 59
 #define MB_LEN_MAX 4
-#define SSIZE_MAX LONG_MAX
 #endif

@@ -23,20 +23,29 @@ static const void* g_tls_image;
 static size_t g_tls_filesz, g_tls_memsz, g_tls_align = 16; /* g_tls_align: alignment of tp */
 static size_t g_tls_seg_align = 1; /* PT_TLS p_align: the linker rounds the block to this */
 
+#if defined(__arm__)
+typedef struct {
+    uint32_t type, offset, vaddr, paddr, filesz, memsz, flags, align;
+} elf_phdr; /* ELF32 */
+#else
 typedef struct {
     uint32_t type, flags;
     uint64_t offset, vaddr, paddr, filesz, memsz, align;
 } elf_phdr;
+#endif
 
 static size_t tls_block_size(void) {
     size_t a = g_tls_seg_align;
     return (g_tls_memsz + a - 1) & ~(a - 1);
 }
 
-#if defined(__aarch64__)
-/* AArch64 variant I: [TCB (tp = tcb + 48)][TLS block at tp + align_up(16, p_align)] */
+#if defined(__aarch64__) || defined(__arm__)
+/* TLS variant I: [TCB (tp = tcb + __MOS_TP_OFFSET)][TLS block at tp + align_up(H, p_align)], where
+   H is the ABI's thread-pointer header: 16 bytes on AArch64, 8 on ARM */
 static size_t tls_tp_align(void) { return g_tls_align > 16 ? g_tls_align : 16; }
-static size_t tls_data_offset(void) { return (16 + g_tls_seg_align - 1) & ~(g_tls_seg_align - 1); }
+static size_t tls_data_offset(void) {
+    return (__MOS_TP_HEADER + g_tls_seg_align - 1) & ~(g_tls_seg_align - 1);
+}
 size_t __mos_tls_alloc_size(void) {
     return sizeof(struct __mos_tcb) + tls_tp_align() + tls_data_offset() + tls_block_size();
 }
@@ -76,14 +85,14 @@ static struct __mos_thread g_main_thread;
 uintptr_t __mos_image_start, __mos_image_end, __mos_eh_frame_hdr; /* for the C++ unwinder */
 /* the program headers, for dl_iterate_phdr (glibc_compat.c) */
 const void* __mos_phdr;
-uint64_t __mos_phnum, __mos_load_bias;
+uintptr_t __mos_phnum, __mos_load_bias;
 
 static void setup_tls(char** envp) {
     char** p = envp;
     while (*p) p++;
-    uint64_t* auxv = (uint64_t*)(p + 1);
+    uintptr_t* auxv = (uintptr_t*)(p + 1); /* pointer-sized words */
     const elf_phdr* ph = 0;
-    uint64_t phnum = 0, bias = 0; /* bias: where a PIE image went, minus its link address */
+    uintptr_t phnum = 0, bias = 0; /* bias: where a PIE image went, minus its link address */
     for (; auxv[0] != MOS_AT_NULL; auxv += 2) {
         if (auxv[0] == MOS_AT_PHDR) ph = (const elf_phdr*)auxv[1];
         if (auxv[0] == MOS_AT_PHNUM) phnum = auxv[1];
@@ -92,9 +101,9 @@ static void setup_tls(char** envp) {
     __mos_phdr = ph;
     __mos_phnum = phnum;
     __mos_load_bias = bias;
-    for (uint64_t i = 0; ph && i < phnum; i++) {
+    for (uintptr_t i = 0; ph && i < phnum; i++) {
         if (ph[i].type == 1 /* PT_LOAD */) {
-            uint64_t va = ph[i].vaddr + bias;
+            uintptr_t va = ph[i].vaddr + bias;
             if (!__mos_image_start || va < __mos_image_start) __mos_image_start = va;
             if (va + ph[i].memsz > __mos_image_end) __mos_image_end = va + ph[i].memsz;
         }

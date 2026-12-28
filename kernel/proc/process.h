@@ -15,6 +15,18 @@ namespace arch { struct InterruptFrame; }
 namespace proc {
 
 constexpr int MAX_FDS = 64;
+#if defined(__arm__)
+// ARMv7: 2 GiB of user space. Image at 4 MiB (+16 MiB ASLR) up to 256 MiB, mmap from 256 MiB
+// (+64 MiB), thread stacks from 1.5 GiB (+16 MiB), the main stack below 2 GiB (-16 MiB).
+constexpr uint64_t USER_STACK_TOP = 0x7FFFE000ull;
+constexpr uint64_t USER_STACK_SIZE = 8ull << 20;          // grows on demand up to 8 MiB
+constexpr uint64_t USER_STACK_INITIAL = 64 * 1024;
+constexpr uint64_t USER_MMAP_BASE = 0x10000000ull;
+constexpr uint64_t USER_THREAD_STACKS = 0x60000000ull;
+constexpr uint64_t ASLR_STACK_PAGES = 1ull << 12, ASLR_MMAP_PAGES = 1ull << 14, ASLR_TSTACK_PAGES = 1ull << 12;
+constexpr uint64_t USER_IMAGE_BASE = 0x400000, ASLR_IMAGE_PAGES = 1ull << 12;
+constexpr uint64_t USER_IMAGE_LIMIT = USER_MMAP_BASE;     // an image ends below the mmap area
+#else
 constexpr uint64_t USER_STACK_TOP = 0x00007FFFFFFFE000ull;
 constexpr uint64_t USER_STACK_SIZE = 8ull << 20;          // grows on demand up to 8 MiB
 constexpr uint64_t USER_STACK_INITIAL = 64 * 1024;
@@ -26,6 +38,8 @@ constexpr uint64_t ASLR_STACK_PAGES = 1ull << 18, ASLR_MMAP_PAGES = 1ull << 28, 
 // A PIE program image (ET_DYN) starts at 4 MiB plus up to 2^24 pages (64 GiB); ET_EXEC images
 // stay at their link address.
 constexpr uint64_t USER_IMAGE_BASE = 0x400000, ASLR_IMAGE_PAGES = 1ull << 24;
+constexpr uint64_t USER_IMAGE_LIMIT = 0x00007F0000000000ull;
+#endif
 extern bool g_aslr;  // default on
 
 struct Process {

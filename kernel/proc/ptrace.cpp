@@ -271,13 +271,13 @@ int64_t sys_ptrace(int64_t req, int pid, uint64_t addr, uint64_t data) {
         sched::unlock(f);
         if (!p) return -MOS_ESRCH;
         uint64_t word = data;
-        int r = access_memory(p, as, addr, &word, sizeof word, req == MOS_PTRACE_POKEDATA);
+        int r = access_memory(p, as, addr, &word, sizeof(uintptr_t), req == MOS_PTRACE_POKEDATA); // a long
         f = sched::lock();
         p->trace_access--;
         sched::wake_all_locked(&p->stop_wq);
         sched::unlock(f);
         if (r < 0) return r;
-        if (req == MOS_PTRACE_PEEKDATA && sys::copy_to_user((void*)data, &word, sizeof word) < 0) return -MOS_EFAULT;
+        if (req == MOS_PTRACE_PEEKDATA && sys::copy_to_user((void*)data, &word, sizeof(uintptr_t)) < 0) return -MOS_EFAULT;
         return 0;
     }
     case MOS_PTRACE_GETREGS:
@@ -332,6 +332,9 @@ int64_t sys_ptrace(int64_t req, int pid, uint64_t addr, uint64_t data) {
     case MOS_PTRACE_SINGLESTEP:
     case MOS_PTRACE_DETACH: {
         if (data >= MOS_NSIG) return -MOS_EIO;
+#if defined(__arm__)
+        if (req == MOS_PTRACE_SINGLESTEP) return -MOS_EIO; // no hardware step: debuggers plant breakpoints
+#endif
         uint64_t f = sched::lock();
         Process* p = stopped_tracee_locked(me, pid);
         if (!p) {

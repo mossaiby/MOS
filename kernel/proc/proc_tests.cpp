@@ -32,7 +32,8 @@ KTEST("late", aslr_layouts_differ) {
         KEXPECT(stacks[i] % mm::PAGE_SIZE == 0 && stacks[i] <= proc::USER_STACK_TOP &&
                 stacks[i] > proc::USER_STACK_TOP - proc::ASLR_STACK_PAGES * mm::PAGE_SIZE);
         KEXPECT(mmaps[i] >= proc::USER_MMAP_BASE && mmaps[i] < proc::USER_THREAD_STACKS);
-        KEXPECT(tstacks[i] >= proc::USER_THREAD_STACKS && tstacks[i] < proc::USER_STACK_TOP - (2ull << 30));
+        KEXPECT(tstacks[i] >= proc::USER_THREAD_STACKS && tstacks[i] < proc::USER_STACK_TOP - proc::USER_STACK_SIZE -
+                                                              proc::ASLR_STACK_PAGES * mm::PAGE_SIZE);
         KEXPECT(images[i] % mm::PAGE_SIZE == 0 && images[i] >= proc::USER_IMAGE_BASE &&
                 images[i] < proc::USER_IMAGE_BASE + proc::ASLR_IMAGE_PAGES * mm::PAGE_SIZE);
         bool unique = true;

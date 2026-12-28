@@ -262,20 +262,24 @@ static uint64_t setup_stack(mm::AddressSpace* as, const char* const* argv, const
     uint64_t phdr_va = sp;
     if (top - sp > USER_STACK_INITIAL / 2) return 0;
     sp &= ~15ull;
-    // [argc][argv...][0][envp...][0][auxv pairs...][AT_NULL 0]
-    uint64_t auxv[] = {MOS_AT_PHDR, phdr_va, MOS_AT_PHENT, info.phentsize, MOS_AT_PHNUM, info.phnum,
-                       MOS_AT_PAGESZ, 4096, MOS_AT_ENTRY, info.entry, MOS_AT_BASE, info.bias, MOS_AT_NULL, 0};
-    size_t words = 1 + argc + 1 + envc + 1 + sizeof(auxv) / 8;
-    sp -= words * 8;
+    // [argc][argv...][0][envp...][0][auxv pairs...][AT_NULL 0], in words of the user pointer size
+    // (the kernel's: 32 bits on ARMv7)
+    using uword = uintptr_t;
+    constexpr size_t W = sizeof(uword);
+    uword auxv[] = {MOS_AT_PHDR, (uword)phdr_va, MOS_AT_PHENT, (uword)info.phentsize, MOS_AT_PHNUM, (uword)info.phnum,
+                    MOS_AT_PAGESZ, 4096, MOS_AT_ENTRY, (uword)info.entry, MOS_AT_BASE, (uword)info.bias, MOS_AT_NULL, 0};
+    size_t words = 1 + argc + 1 + envc + 1 + sizeof(auxv) / W;
+    sp -= words * W;
     sp &= ~15ull;
     uint64_t w = sp;
-    uint64_t v = argc;
-    copy_to_space(as, w, &v, 8); w += 8;
-    for (int i = 0; i < argc; i++, w += 8) copy_to_space(as, w, &argv_ptrs[i], 8);
+    uword v = (uword)argc;
+    copy_to_space(as, w, &v, W); w += W;
+    for (int i = 0; i < argc; i++, w += W) { v = (uword)argv_ptrs[i]; copy_to_space(as, w, &v, W); }
     v = 0;
-    copy_to_space(as, w, &v, 8); w += 8;
-    for (int i = 0; i < envc; i++, w += 8) copy_to_space(as, w, &env_ptrs[i], 8);
-    copy_to_space(as, w, &v, 8); w += 8;
+    copy_to_space(as, w, &v, W); w += W;
+    for (int i = 0; i < envc; i++, w += W) { v = (uword)env_ptrs[i]; copy_to_space(as, w, &v, W); }
+    v = 0;
+    copy_to_space(as, w, &v, W); w += W;
     copy_to_space(as, w, auxv, sizeof auxv);
     return sp;
 }
@@ -896,7 +900,7 @@ void maps_flush(MapsCtx* c) {
     if (!c->end || c->len + 96 > c->cap) return;
     const char* what = "";
     if (c->start >= c->stack_lo && c->start < USER_STACK_TOP) what = "[stack]";
-    else if (c->start >= USER_THREAD_STACKS && c->start < USER_THREAD_STACKS + (1ull << 40)) what = "[thread stack]";
+    else if (c->start >= USER_THREAD_STACKS && c->start < USER_STACK_TOP - USER_STACK_SIZE - (ASLR_STACK_PAGES * mm::PAGE_SIZE)) what = "[thread stack]";
     else if (c->end <= c->image_end) what = "[image]";
     else if (c->start >= USER_MMAP_BASE) what = "[mmap]";
     c->len += kern::ksnprintf(c->buf + c->len, c->cap - c->len, "%012lx-%012lx %c%c%c%c %6lu %s\n", c->start, c->end,

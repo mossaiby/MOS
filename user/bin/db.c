@@ -68,6 +68,7 @@ enum { N_GSYM = 0x20, N_FUN = 0x24, N_STSYM = 0x26, N_LCSYM = 0x28, N_RSYM = 0x4
 #define BP_SIZE 1
 #define BP_INSN 0xccull
 #define BP_PC_AFTER 1 /* int3 leaves the pc after the instruction */
+#define LR(r) ((r).rbp) /* unused */
 static const char* const k_regnames[] = { "r15", "r14", "r13", "r12", "r11", "r10", "r9", "r8",
                                           "rbp", "rdi", "rsi", "rdx", "rcx", "rbx", "rax",
                                           "rip", "rflags", "rsp" };
@@ -78,6 +79,7 @@ static uint64_t* reg_slot(mos_regs* r, int i) { return &((uint64_t*)r)[i]; }
 #define SP(r) ((r).sp)
 #define FP(r) ((r).x[29])
 #define RET(r) ((r).x[0])
+#define LR(r) ((r).x[30])
 #define BP_SIZE 4
 #define BP_INSN 0xd4200000ull /* brk #0 */
 #define BP_PC_AFTER 0
@@ -90,9 +92,38 @@ static uint64_t* reg_slot(mos_regs* r, int i) {
     if (i < 31) return &r->x[i];
     return i == 31 ? &r->sp : i == 32 ? &r->pc : &r->pstate;
 }
+#elif defined(__arm__)
+#define PC(x) ((x).r[15])
+#define SP(x) ((x).r[13])
+#define FP(x) ((x).r[11])
+#define RET(x) ((x).r[0])
+#define LR(x) ((x).r[14])
+#define BP_SIZE 4
+#define BP_INSN 0xe1200070ull /* bkpt #0 */
+#define BP_PC_AFTER 0
+#define SOFT_STEP 1 /* no hardware single-step: breakpoints at the possible next instructions */
+static const char* const k_regnames[] = {
+    "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
+    "sp", "lr", "pc", "cpsr" };
+#define NREGS 17
+/* the registers are 32 bits: one 64-bit slot per read or write, copied back by sync_slot */
+static uint64_t g_slots[NREGS];
+static uint64_t* reg_slot(mos_regs* r, int i) {
+    g_slots[i] = i < 16 ? r->r[i] : r->cpsr;
+    return &g_slots[i];
+}
+static void sync_slot(mos_regs* r, int i) {
+    if (i < 16) r->r[i] = (uint32_t)g_slots[i];
+    else r->cpsr = (uint32_t)g_slots[i];
+}
 #else
 #error "db: unsupported architecture"
 #endif
+
+#ifndef SOFT_STEP
+static void sync_slot(mos_regs* r, int i) { (void)r, (void)i; }
+#endif
+#define WORD ((uint64_t)sizeof(long)) /* the size of a ptrace word and of a saved register */
 
 /* ---- program information ------------------------------------------------- */
 
@@ -662,7 +693,7 @@ static int get_regs(void) { return (int)ptrace(PTRACE_GETREGS, g_pid, NULL, &g_r
 static int set_regs(void) { return (int)ptrace(PTRACE_SETREGS, g_pid, NULL, &g_regs); }
 
 static int insert_bp(Breakpoint* b) {
-    uint64_t base = b->addr & ~7ull, w;
+    uint64_t base = b->addr & ~(WORD - 1), w;
     int shift = (int)(b->addr - base) * 8;
     uint64_t mask = (BP_SIZE == 8 ? ~0ull : ((1ull << (BP_SIZE * 8)) - 1)) << shift;
     if (peek(base, &w) < 0) return -1;
@@ -673,7 +704,7 @@ static int insert_bp(Breakpoint* b) {
 }
 
 static void remove_bp(Breakpoint* b) {
-    uint64_t base = b->addr & ~7ull, w;
+    uint64_t base = b->addr & ~(WORD - 1), w;
     int shift = (int)(b->addr - base) * 8;
     uint64_t mask = (BP_SIZE == 8 ? ~0ull : ((1ull << (BP_SIZE * 8)) - 1)) << shift;
     if (!b->inserted || peek(base, &w) < 0) return;
@@ -769,15 +800,84 @@ static int wait_stop(int* sig) {
     }
 }
 
+#ifdef SOFT_STEP
+static int read_mem(uint64_t addr, void* buf, size_t n);
+
+/* the register an ARM instruction reads (the pc reads 8 bytes ahead) */
+static uint64_t arm_reg(int n) { return n == 15 ? PC(g_regs) + 8 : g_regs.r[n]; }
+
+/* the places an ARM instruction may continue at: the next one and a jump's target */
+static int arm_next_pcs(uint64_t out[2]) {
+    uint64_t pc = PC(g_regs), w;
+    out[0] = pc + 4;
+    if (peek(pc, &w) < 0) return 1;
+    uint32_t in = (uint32_t)w, t = 0;
+    int have = 0;
+    if ((in >> 28) == 0xf) return 1;                          /* unconditional space (blx imm) */
+    if ((in & 0x0e000000u) == 0x0a000000u) {                  /* b, bl */
+        int32_t off = (int32_t)(in << 8) >> 6;
+        t = (uint32_t)(pc + 8 + (uint64_t)(int64_t)off), have = 1;
+    } else if ((in & 0x0ffffff0u) == 0x012fff10u || (in & 0x0ffffff0u) == 0x012fff30u) { /* bx, blx */
+        t = (uint32_t)arm_reg((int)(in & 15)), have = 1;
+    } else if ((in & 0x0e108000u) == 0x08108000u) {           /* ldm with the pc in the list */
+        int count = __builtin_popcount(in & 0xffff);
+        uint64_t rn = arm_reg((int)(in >> 16) & 15), start;
+        int p = (in >> 24) & 1, u = (in >> 23) & 1;
+        start = u ? rn + (p ? 4 : 0) : rn - 4 * (uint64_t)count + (p ? 0 : 4);
+        uint64_t v = 0;
+        if (read_mem(start + 4 * (uint64_t)(count - 1), &v, 4) == 0) t = (uint32_t)v, have = 1;
+    } else if ((in & 0x0c50f000u) == 0x0410f000u) {           /* ldr pc, [rn, ...] */
+        uint64_t rn = arm_reg((int)(in >> 16) & 15), off;
+        if (in & (1u << 25)) {                                /* register offset, lsl only */
+            if (in & 0x60) return 1;
+            off = arm_reg((int)(in & 15)) << ((in >> 7) & 31);
+        } else {
+            off = in & 0xfff;
+        }
+        uint64_t a = (in & (1u << 24)) ? ((in & (1u << 23)) ? rn + off : rn - off) : rn, v = 0;
+        if (read_mem(a & 0xffffffffu, &v, 4) == 0) t = (uint32_t)v, have = 1;
+    } else if ((in & 0x0de0f000u) == 0x01a0f000u && !(in & 0x02000ff0u)) { /* mov pc, rm */
+        t = (uint32_t)arm_reg((int)(in & 15)), have = 1;
+    }
+    if (!have || (t & ~1u) == (uint32_t)out[0]) return 1;
+    out[1] = t & ~1u;                                         /* thumb targets are not stepped into */
+    return 2;
+}
+#endif
+
 /* one instruction with no breakpoints in memory: 1 stopped, 0 gone */
 static int step_insn(void) {
     int sig;
+#ifdef SOFT_STEP
+    if (g_regs.cpsr & 0x20) {
+        printf("Cannot step Thumb code.\n");
+        return 0;
+    }
+    uint64_t next[2];
+    int n = arm_next_pcs(next);
+    Breakpoint tmp[2];
+    memset(tmp, 0, sizeof tmp);
+    for (int i = 0; i < n; i++) {
+        tmp[i].addr = next[i];
+        insert_bp(&tmp[i]);
+    }
+    long r = ptrace(PTRACE_CONT, g_pid, NULL, (void*)(long)g_pending_sig);
+    g_pending_sig = 0;
+    int alive = r >= 0 && wait_stop(&sig);
+    for (int i = n - 1; alive && i >= 0; i--) remove_bp(&tmp[i]);
+    if (r < 0) {
+        perror("db: ptrace");
+        return 0;
+    }
+    if (!alive) return 0;
+#else
     if (ptrace(PTRACE_SINGLESTEP, g_pid, NULL, (void*)(long)g_pending_sig) < 0) {
         perror("db: ptrace");
         return 0;
     }
     g_pending_sig = 0;
     if (!wait_stop(&sig)) return 0;
+#endif
     if (sig != SIGTRAP) {
         g_pending_sig = sig;
         printf("\nProgram received signal %s.\n", strsignal_name(sig));
@@ -978,9 +1078,9 @@ static const Var* find_global(const char* name) {
 static int read_mem(uint64_t addr, void* buf, size_t n) {
     unsigned char* out = buf;
     while (n) {
-        uint64_t base = addr & ~7ull, w;
+        uint64_t base = addr & ~(WORD - 1), w;
         if (peek(base, &w) < 0) return -1;
-        size_t off = (size_t)(addr - base), k = 8 - off < n ? 8 - off : n;
+        size_t off = (size_t)(addr - base), k = WORD - off < n ? WORD - off : n;
         memcpy(out, (unsigned char*)&w + off, k);
         out += k, addr += k, n -= k;
     }
@@ -1439,7 +1539,7 @@ static int prologue_return(uint64_t* ret) {
     if (pc == lo) return read_mem(SP(g_regs), ret, 8) == 0;         /* before push rbp */
     if (pc == lo + 1) return read_mem(SP(g_regs) + 8, ret, 8) == 0; /* before mov rbp, rsp */
 #else
-    if (pc < lo + 8) { *ret = g_regs.x[30]; return 1; } /* before mov x29, sp */
+    if (pc < lo + 8) { *ret = LR(g_regs); return 1; } /* before mov x29, sp */
 #endif
     return 0;
 }
@@ -1451,14 +1551,14 @@ static void cmd_backtrace(void) {
         printf("#%-2d ", n);
         describe(pc, n > 0);
         printf("\n");
-        uint64_t next, ret;
+        uint64_t next = 0, ret = 0;
         if (n == 0 && prologue_return(&ret)) { /* the caller's frame pointer is still in place */
             if (!ret) break;
             pc = ret;
             continue;
         }
         if (!fp) break;
-        if (read_mem(fp, &next, 8) < 0 || read_mem(fp + 8, &ret, 8) < 0 || !ret) break;
+        if (read_mem(fp, &next, WORD) < 0 || read_mem(fp + WORD, &ret, WORD) < 0 || !ret) break;
         if (next && next <= fp) break;
         int f = func_at(pc);
         const Symbol* s = sym_at(pc);
@@ -1502,7 +1602,7 @@ static int entered_call(uint64_t old_pc, uint64_t old_sp, uint64_t* ret) {
     return 1;
 #else
     (void)old_sp;
-    if (g_regs.x[30] != old_pc + 4 || PC(g_regs) == old_pc + 4) return 0;
+    if (LR(g_regs) != old_pc + 4 || PC(g_regs) == old_pc + 4) return 0;
     *ret = old_pc + 4;
     return 1;
 #endif
@@ -1548,13 +1648,13 @@ static int step_line(int over) {
 
 static void cmd_finish(void) {
     if (!need_process()) return;
-    uint64_t ret, fp = FP(g_regs), sp = SP(g_regs);
+    uint64_t ret = 0, fp = FP(g_regs), sp = SP(g_regs);
     int f = cur_func();
     if (f >= 0 && !strcmp(g_funcs[f].name, "main")) {
         printf("\"finish\" not meaningful in the outermost frame.\n");
         return;
     }
-    if ((!prologue_return(&ret) && read_mem(fp + 8, &ret, 8) < 0) || !ret) {
+    if ((!prologue_return(&ret) && read_mem(fp + WORD, &ret, WORD) < 0) || !ret) {
         printf("Cannot find the caller.\n");
         return;
     }
@@ -1663,7 +1763,10 @@ static void cmd_set(const char* arg) {
     int i = reg_index(name);
     if (i == -1 || eval(arg, &v, NULL) < 0) { printf("Bad register or value.\n"); return; }
     if (!need_process()) return;
-    if (i >= 0) *reg_slot(&g_regs, i) = v;
+    if (i >= 0) {
+        *reg_slot(&g_regs, i) = v;
+        sync_slot(&g_regs, i);
+    }
     else if (i == -2) PC(g_regs) = v;
     else if (i == -3) SP(g_regs) = v;
     else FP(g_regs) = v;

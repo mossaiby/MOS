@@ -179,10 +179,17 @@ static long double fp_value(const struct fparse* f) {
     if (f->m == 0) return 0;
     if (f->hex) return ldexpl(v, f->exp);
     int e = f->exp;
+#if __LDBL_MAX_EXP__ > 1024
     if (e > 5000) return v * 1e4000L * 1e4000L;
     if (e < -5100) return 0;
     if (e >= 0) return v * pow10l_(e);
     while (e < -4000) { v /= 1e4000L; e += 4000; }
+#else /* long double is double (ARMv7) */
+    if (e > 400) return v * 1e300L * 1e300L;
+    if (e < -800) return 0;
+    if (e >= 0) return v * pow10l_(e);
+    while (e < -300) { v /= 1e300L; e += 300; }
+#endif
     return v / pow10l_(-e);
 }
 

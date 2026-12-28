@@ -2,7 +2,11 @@
 #define _SYS_TYPES_H
 #include <stddef.h>
 #include <stdint.h>
+#if defined(__arm__)
+typedef int ssize_t;    /* the signed size_t (ILP32) */
+#else
 typedef long ssize_t;
+#endif
 typedef long off_t;
 typedef int pid_t;
 typedef unsigned int mode_t;

@@ -1,6 +1,6 @@
 #ifndef _ELF_H
 #define _ELF_H
-/* ELF64 types and the constants MOS programs need (program headers, dynamic tags). */
+/* ELF64 and ELF32 types and the constants MOS programs need (program headers, dynamic tags). */
 #include <stdint.h>
 
 typedef uint64_t Elf64_Addr;
@@ -33,6 +33,35 @@ typedef struct {
     Elf64_Sxword d_tag;
     union { Elf64_Xword d_val; Elf64_Addr d_ptr; } d_un;
 } Elf64_Dyn;
+
+/* ELF32 (ARMv7 programs) */
+typedef uint32_t Elf32_Addr;
+typedef uint32_t Elf32_Off;
+typedef uint32_t Elf32_Word;
+typedef int32_t Elf32_Sword;
+typedef uint16_t Elf32_Half;
+
+typedef struct {
+    unsigned char e_ident[EI_NIDENT];
+    Elf32_Half e_type, e_machine;
+    Elf32_Word e_version;
+    Elf32_Addr e_entry;
+    Elf32_Off e_phoff, e_shoff;
+    Elf32_Word e_flags;
+    Elf32_Half e_ehsize, e_phentsize, e_phnum, e_shentsize, e_shnum, e_shstrndx;
+} Elf32_Ehdr;
+
+typedef struct {
+    Elf32_Word p_type;
+    Elf32_Off p_offset;
+    Elf32_Addr p_vaddr, p_paddr;
+    Elf32_Word p_filesz, p_memsz, p_flags, p_align;
+} Elf32_Phdr;
+
+typedef struct {
+    Elf32_Sword d_tag;
+    union { Elf32_Word d_val; Elf32_Addr d_ptr; } d_un;
+} Elf32_Dyn;
 
 #define PT_NULL 0
 #define PT_LOAD 1

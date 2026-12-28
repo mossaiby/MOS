@@ -28,7 +28,7 @@ static int phdr_cb(struct dl_phdr_info* info, size_t size, void* data) {
     uintptr_t self = (uintptr_t)&phdr_cb;
     s->calls++;
     for (int i = 0; i < info->dlpi_phnum; i++) {
-        const Elf64_Phdr* p = &info->dlpi_phdr[i];
+        const ElfW(Phdr)* p = &info->dlpi_phdr[i];
         if (p->p_type == PT_GNU_EH_FRAME) s->has_eh = 1;
         if (p->p_type == PT_LOAD && self >= info->dlpi_addr + p->p_vaddr &&
             self < info->dlpi_addr + p->p_vaddr + p->p_memsz)

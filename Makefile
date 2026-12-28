@@ -175,7 +175,7 @@ $(OUT)/user/%.asm.o: %.asm
 
 $(OUT)/user/%.S.o: %.S
 	@mkdir -p $(dir $@)
-	$(CC) -MD -MP -c -o $@ $<
+	$(CC) $(UASFLAGS) -MD -MP -c -o $@ $<
 
 $(OUT)/user/%.o: %.cpp
 	@mkdir -p $(dir $@)

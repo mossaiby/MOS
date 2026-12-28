@@ -256,7 +256,10 @@ static int64_t sys_sigprocmask(uint64_t how, uint64_t set, uint64_t old, uint64_
 static int64_t sys_sigpending(uint64_t set, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
     return proc::sys_sigpending(set);
 }
-static int64_t sys_sigsuspend(uint64_t mask, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+static int64_t sys_sigsuspend(uint64_t mask, uint64_t mask_hi, uint64_t, uint64_t, uint64_t, uint64_t) {
+#if defined(__arm__)
+    mask = (uint32_t)mask | (uint64_t)(uint32_t)mask_hi << 32; // 32-bit registers: the mask in two
+#endif
     return proc::sys_sigsuspend(mask);
 }
 

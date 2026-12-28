@@ -73,6 +73,29 @@ typedef void (*sighandler_t)(int);
 typedef uint64_t sigset_t;
 typedef int sig_atomic_t;
 
+#if defined(__arm__)
+/* ILP32 (ARMv7): the kernel's mos_siginfo layout, a pointer in the low half of a 64-bit field */
+union sigval {
+    int sival_int;
+    void* sival_ptr;
+    unsigned long long __sival_u64;
+};
+
+typedef struct {
+    int si_signo;
+    int si_errno;
+    int si_code;
+    pid_t si_pid;
+    union {
+        void* si_addr;
+        unsigned long long __si_addr_u64;
+    };
+    int si_status;
+    uid_t si_uid;
+    union sigval si_value;
+    long long __reserved;
+} siginfo_t;
+#else
 union sigval {
     int sival_int;
     void* sival_ptr;
@@ -89,6 +112,7 @@ typedef struct {
     union sigval si_value;
     long __reserved;
 } siginfo_t;
+#endif
 #define si_int si_value.sival_int
 #define si_ptr si_value.sival_ptr
 

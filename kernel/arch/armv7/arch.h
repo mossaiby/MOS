@@ -182,7 +182,9 @@ inline void frame_sanitize_user(InterruptFrame* f) {
 }
 inline uint64_t frame_syscall_nr(const InterruptFrame* f) { return f->r[7]; }
 inline void frame_syscall_args(const InterruptFrame* f, uint64_t a[6]) {
-    for (int i = 0; i < 6; i++) a[i] = f->r[i];
+    // sign-extended: negative ints and longs (offsets, AT_FDCWD, -1 timeouts) keep their value;
+    // user pointers are below 2 GiB, so they do not change
+    for (int i = 0; i < 6; i++) a[i] = (uint64_t)(int64_t)(int32_t)f->r[i];
 }
 inline void frame_rewind_syscall(InterruptFrame* f, int64_t nr) {
     f->r[7] = (uint32_t)nr;

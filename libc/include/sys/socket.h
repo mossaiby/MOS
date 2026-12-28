@@ -71,6 +71,16 @@ struct msghdr {
     int msg_flags;
 };
 
+#if defined(__arm__)
+/* ILP32: the kernel's mos_cmsghdr layout (a 64-bit length; sendmsg clears the high half) */
+struct cmsghdr {
+    size_t cmsg_len;     /* header and data, unpadded */
+    unsigned int __cmsg_len_hi;
+    int cmsg_level;
+    int cmsg_type;
+};
+#define CMSG_ALIGN(n) (((size_t)(n) + 7) & ~(size_t)7)
+#else
 struct cmsghdr {
     size_t cmsg_len;     /* header and data, unpadded */
     int cmsg_level;
@@ -78,6 +88,7 @@ struct cmsghdr {
 };
 
 #define CMSG_ALIGN(n) (((size_t)(n) + sizeof(size_t) - 1) & ~(sizeof(size_t) - 1))
+#endif
 #define CMSG_SPACE(n) (CMSG_ALIGN(sizeof(struct cmsghdr)) + CMSG_ALIGN(n))
 #define CMSG_LEN(n) (CMSG_ALIGN(sizeof(struct cmsghdr)) + (n))
 #define CMSG_DATA(c) ((unsigned char*)(c) + CMSG_ALIGN(sizeof(struct cmsghdr)))

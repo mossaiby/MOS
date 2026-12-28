@@ -55,14 +55,34 @@ int pthread_sigmask(int how, const sigset_t* set, sigset_t* old) {
     return r < 0 ? (int)-r : 0;
 }
 
+#if defined(__arm__)
+/* ILP32: stack_t has 32-bit fields, the kernel's mos_stack 64-bit ones */
+int sigaltstack(const stack_t* ss, stack_t* old) {
+    mos_stack k, ko;
+    if (ss) {
+        memset(&k, 0, sizeof k);
+        k.sp = (uintptr_t)ss->ss_sp;
+        k.flags = ss->ss_flags;
+        k.size = ss->ss_size;
+    }
+    long r = R(mos_syscall2(SYS_SIGALTSTACK, ss ? &k : 0, old ? &ko : 0));
+    if (r == 0 && old) {
+        old->ss_sp = (void*)(uintptr_t)ko.sp;
+        old->ss_flags = ko.flags;
+        old->ss_size = (size_t)ko.size;
+    }
+    return (int)r;
+}
+#else
 _Static_assert(sizeof(stack_t) == sizeof(mos_stack), "stack_t matches mos_stack");
 int sigaltstack(const stack_t* ss, stack_t* old) {
     return (int)R(mos_syscall2(SYS_SIGALTSTACK, ss, old));
 }
+#endif
 
 _Static_assert(sizeof(siginfo_t) == sizeof(mos_siginfo), "siginfo_t matches mos_siginfo");
 int sigqueue(pid_t pid, int sig, const union sigval value) {
-    return (int)R(mos_syscall3(SYS_SIGQUEUE, pid, sig, (uint64_t)value.sival_ptr));
+    return (int)R(mos_syscall3(SYS_SIGQUEUE, pid, sig, (long)(intptr_t)value.sival_ptr));
 }
 
 int sigtimedwait(const sigset_t* set, siginfo_t* info, const struct timespec* ts) {
@@ -85,7 +105,10 @@ int sigwait(const sigset_t* set, int* sig) {
 }
 
 int sigpending(sigset_t* set) { return (int)R(mos_syscall1(SYS_SIGPENDING, set)); }
-int sigsuspend(const sigset_t* mask) { return (int)R(mos_syscall1(SYS_SIGSUSPEND, *mask)); }
+int sigsuspend(const sigset_t* mask) {
+    /* the second word is the mask's high half for 32-bit registers (ignored on 64-bit) */
+    return (int)R(mos_syscall2(SYS_SIGSUSPEND, (long)*mask, (long)(*mask >> 32)));
+}
 int pause(void) {
     sigset_t cur;
     sigprocmask(SIG_BLOCK, 0, &cur);

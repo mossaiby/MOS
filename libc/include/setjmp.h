@@ -6,6 +6,8 @@ extern "C" {
 #endif
 #if defined(__aarch64__)
 typedef unsigned long jmp_buf[22];   /* x19-x30, sp, d8-d15 */
+#elif defined(__arm__)
+typedef unsigned long long jmp_buf[13]; /* r4-r11, sp, lr, d8-d15 (8-byte aligned) */
 #else
 typedef unsigned long jmp_buf[8];    /* rbx rbp r12-r15 rsp rip */
 #endif

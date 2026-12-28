@@ -17,7 +17,7 @@ typedef struct { unsigned wc; int left, len; } mbstate_t;   /* a partly decoded 
 #if defined(__WCHAR_MIN__) && defined(__WCHAR_MAX__)
 #define WCHAR_MIN __WCHAR_MIN__
 #define WCHAR_MAX __WCHAR_MAX__
-#elif defined(__WCHAR_UNSIGNED__) || defined(__aarch64__)
+#elif defined(__WCHAR_UNSIGNED__) || defined(__aarch64__) || defined(__arm__)
 #define WCHAR_MIN 0u
 #define WCHAR_MAX 0xFFFFFFFFu
 #else

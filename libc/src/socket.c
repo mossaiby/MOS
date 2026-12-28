@@ -40,6 +40,46 @@ ssize_t mos_recvfrom_timeout(int fd, void* b, size_t n, struct sockaddr* a, unsi
 }
 ssize_t send(int fd, const void* b, size_t n, int fl) { return sendto(fd, b, n, fl, 0, 0); }
 ssize_t recv(int fd, void* b, size_t n, int fl) { return recvfrom(fd, b, n, fl, 0, 0); }
+#if defined(__arm__)
+/* ILP32: struct msghdr and struct iovec have 32-bit pointers and sizes, the kernel's records 64-bit
+ * ones; copy them (struct cmsghdr already has the kernel's layout) */
+_Static_assert(sizeof(struct cmsghdr) == sizeof(mos_cmsghdr), "struct cmsghdr matches mos_cmsghdr");
+static long msg_call(long nr, int fd, const struct msghdr* m, int fl, mos_msghdr* k) {
+    if (!m) return mos_syscall3(nr, fd, 0, fl);
+    size_t n = m->msg_iovlen;
+    if (n > IOV_MAX) return -EMSGSIZE;
+    mos_iovec iov[IOV_MAX];
+    for (size_t i = 0; i < n; i++) {
+        iov[i].base = (uintptr_t)m->msg_iov[i].iov_base;
+        iov[i].len = m->msg_iov[i].iov_len;
+    }
+    memset(k, 0, sizeof *k);
+    k->name = (uintptr_t)m->msg_name;
+    k->namelen = m->msg_namelen;
+    k->iov = (uintptr_t)iov;
+    k->iovlen = n;
+    k->control = (uintptr_t)m->msg_control;
+    k->controllen = m->msg_controllen;
+    k->flags = m->msg_flags;
+    return mos_syscall3(nr, fd, k, fl);
+}
+ssize_t sendmsg(int fd, const struct msghdr* m, int fl) {
+    if (m && m->msg_control) /* the length's high half, which callers do not set */
+        for (struct cmsghdr* c = CMSG_FIRSTHDR(m); c; c = CMSG_NXTHDR((struct msghdr*)m, c)) c->__cmsg_len_hi = 0;
+    mos_msghdr k;
+    return R(msg_call(SYS_SENDMSG, fd, m, fl, &k));
+}
+ssize_t recvmsg(int fd, struct msghdr* m, int fl) {
+    mos_msghdr k;
+    long r = R(msg_call(SYS_RECVMSG, fd, m, fl, &k));
+    if (r >= 0 && m) {
+        m->msg_namelen = k.namelen;
+        m->msg_controllen = (size_t)k.controllen;
+        m->msg_flags = k.flags;
+    }
+    return r;
+}
+#else
 _Static_assert(sizeof(struct msghdr) == sizeof(mos_msghdr) &&
                    __builtin_offsetof(struct msghdr, msg_iov) == __builtin_offsetof(mos_msghdr, iov) &&
                    __builtin_offsetof(struct msghdr, msg_controllen) == __builtin_offsetof(mos_msghdr, controllen) &&
@@ -49,6 +89,7 @@ _Static_assert(sizeof(struct cmsghdr) == sizeof(mos_cmsghdr), "struct cmsghdr ma
 _Static_assert(sizeof(struct iovec) == sizeof(mos_iovec), "struct iovec matches mos_iovec");
 ssize_t sendmsg(int fd, const struct msghdr* m, int fl) { return R(mos_syscall3(SYS_SENDMSG, fd, m, fl)); }
 ssize_t recvmsg(int fd, struct msghdr* m, int fl) { return R(mos_syscall3(SYS_RECVMSG, fd, m, fl)); }
+#endif
 int shutdown(int fd, int how) { return (int)R(mos_syscall2(SYS_SOCK_SHUTDOWN, fd, how)); }
 int setsockopt(int fd, int level, int opt, const void* val, socklen_t len) {
     return (int)R(mos_syscall5(SYS_SETSOCKOPT, fd, level, opt, val, len));

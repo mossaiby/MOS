@@ -2344,6 +2344,11 @@ static void test_exec_threads(void) {
 #define T_BP_INSN 0xccull
 #define T_BP_MASK 0xffull
 #define T_BP_AFTER 1
+#elif defined(__arm__)
+#define T_PC(x) ((x).r[15])
+#define T_BP_INSN 0xe1200070ull /* bkpt #0 */
+#define T_BP_MASK 0xffffffffull
+#define T_BP_AFTER 0
 #else
 #define T_PC(r) ((r).pc)
 #define T_BP_INSN 0xd4200000ull
@@ -2434,7 +2439,12 @@ static void test_ptrace(void) {
     pid = traced_child(body_steps);
     ok = stopped_with(pid, SIGSTOP);
     int moved = 0;
-    for (int i = 0; ok && i < 20; i++) {
+#if defined(__arm__) /* no hardware single-step on ARMv7: refused, as on Linux */
+    errno = 0;
+    ok = ok && ptrace(PTRACE_SINGLESTEP, pid, 0, 0) == -1 && errno == EIO;
+    moved = 20;
+#endif
+    for (int i = 0; ok && i < 20 && moved < 20; i++) {
         mos_regs a, b;
         ok = ptrace(PTRACE_GETREGS, pid, 0, &a) == 0 && ptrace(PTRACE_SINGLESTEP, pid, 0, 0) == 0 &&
              stopped_with(pid, SIGTRAP) && ptrace(PTRACE_GETREGS, pid, 0, &b) == 0;
@@ -2448,12 +2458,12 @@ static void test_ptrace(void) {
     /* a breakpoint written into the code */
     pid = traced_child(body_breakpoint);
     ok = stopped_with(pid, SIGSTOP);
-    uint64_t addr = (uint64_t)(uintptr_t)&trace_target, base = addr & ~7ull;
+    uint64_t addr = (uint64_t)(uintptr_t)&trace_target, base = addr & ~(uint64_t)(sizeof(long) - 1);
     int shift = (int)(addr - base) * 8;
     errno = 0;
-    uint64_t orig = (uint64_t)ptrace(PTRACE_PEEKDATA, pid, (void*)base, 0);
+    uint64_t orig = (uint64_t)(unsigned long)ptrace(PTRACE_PEEKDATA, pid, (void*)base, 0);
     ok = ok && errno == 0 &&
-         ptrace(PTRACE_POKEDATA, pid, (void*)base, (void*)((orig & ~(T_BP_MASK << shift)) | (T_BP_INSN << shift))) == 0 &&
+         ptrace(PTRACE_POKEDATA, pid, (void*)base, (void*)(uintptr_t)((orig & ~(T_BP_MASK << shift)) | (T_BP_INSN << shift))) == 0 &&
          ptrace(PTRACE_CONT, pid, 0, 0) == 0 && stopped_with(pid, SIGTRAP);
     memset(&regs, 0, sizeof regs);
     ok = ok && ptrace(PTRACE_GETREGS, pid, 0, &regs) == 0 && T_PC(regs) == addr + T_BP_AFTER;
@@ -2462,7 +2472,7 @@ static void test_ptrace(void) {
     memset(&si, 0, sizeof si);
     CHECK("ptrace_getsiginfo", ptrace(PTRACE_GETSIGINFO, pid, 0, &si) == 0 && si.si_signo == SIGTRAP);
     T_PC(regs) = addr;
-    ok = ok && ptrace(PTRACE_POKEDATA, pid, (void*)base, (void*)orig) == 0 &&
+    ok = ok && ptrace(PTRACE_POKEDATA, pid, (void*)base, (void*)(uintptr_t)orig) == 0 &&
          ptrace(PTRACE_SETREGS, pid, 0, &regs) == 0 && ptrace(PTRACE_CONT, pid, 0, 0) == 0;
     st = wait_status(pid);
     CHECK("ptrace_resume_after_breakpoint", ok && WIFEXITED(st) && WEXITSTATUS(st) == 47);
@@ -2787,7 +2797,8 @@ static void test_timezones(void) {
     if (stat("/usr/share/zoneinfo/Europe/Berlin", &st) == 0) {
         tz_hour("Europe/Berlin", 646833600, &dst, b, sizeof b);        /* 1990-07-01 12:00 UTC */
         int ok = dst == 1 && !strcmp(b, "14:00 CEST +0200");
-        tz_hour(":Europe/Berlin", 4102488000L, &dst, b, sizeof b);      /* 2100-01-01 12:00 UTC */
+        /* 2100-01-01 12:00 UTC; 2037-01-01 where time_t is 32 bits */
+        tz_hour(":Europe/Berlin", sizeof(time_t) > 4 ? (time_t)4102488000LL : (time_t)2114337600, &dst, b, sizeof b);
         CHECK("tz_tzif_berlin", ok && dst == 0 && !strcmp(b, "13:00 CET +0100"));
         tz_hour("Asia/Tehran", 1593604800, &dst, b, sizeof b);          /* 2020: +04:30 in summer */
         ok = !strcmp(b, "16:30 +0430 +0430");
@@ -3142,6 +3153,8 @@ static void test_memory2(void) {
     static const unsigned char code[] = {0xb8, 0x2a, 0, 0, 0, 0xc3};            /* mov eax, 42; ret */
 #elif defined(__aarch64__)
     static const unsigned int code[] = {0x52800540, 0xd65f03c0};                /* mov w0, #42; ret */
+#elif defined(__arm__)
+    static const unsigned int code[] = {0xe3a0002a, 0xe12fff1e};                /* mov r0, #42; bx lr */
 #endif
     char* jit = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     memcpy(jit, code, sizeof code);

@@ -9,13 +9,17 @@
 extern "C" {
 #endif
 
+#if defined(__arm__)
+#define ElfW(type) Elf32_##type
+#else
 #define ElfW(type) Elf64_##type
+#endif
 
 struct dl_phdr_info {
-    Elf64_Addr dlpi_addr;           /* load bias */
+    ElfW(Addr) dlpi_addr;           /* load bias */
     const char* dlpi_name;          /* "" for the program */
-    const Elf64_Phdr* dlpi_phdr;
-    Elf64_Half dlpi_phnum;
+    const ElfW(Phdr)* dlpi_phdr;
+    ElfW(Half) dlpi_phnum;
     unsigned long long dlpi_adds, dlpi_subs;
     size_t dlpi_tls_modid;
     void* dlpi_tls_data;
