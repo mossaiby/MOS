@@ -109,7 +109,7 @@ documented limitations; **planned** = not implemented.
 - USB: UHCI, EHCI and xHCI (several controllers) with hubs and hot-plug; HID, mass storage (bulk-only), CDC Ethernet and audio output; isochronous transfers on xHCI only (OUT, one audio stream), so audio does not play on UHCI, EHCI or the Pi's DWC2; no audio input or volume controls.
 - Network: no TCP segmentation offload; checksum offload and jumbo frames on the e1000e only.
 - Memory: the page cache holds only pages of `MAP_SHARED` mappings (`read` and `write` go through the file systems' block caches); swap and the OOM killer act on page faults and on the system calls that can run again (others, such as `write` to a pipe, get `ENOMEM`).
-- Native tools: tcc, `make`, `ar`, `edit` and `db` (no C++ compiler on MOS); `tcc -run` runs a temporary executable as a child (not in tcc's process); `db` has
+- Native tools: tcc, `make`, `ar`, `edit` and `db` in every image (GCC and g++ only in a `make GCC=1` image); `tcc -run` runs a temporary executable as a child (not in tcc's process); `db` has
   four hardware watchpoints of up to 8 bytes (no software watchpoints for larger objects) and reads variable types only from tcc's stabs (DWARF gives it lines, not types);
   `make` has no GPATH and reads only short-name archives (members of up to 15 characters); man pages are plain text (no
   roff); the console (shared by the screen and the serial line) does not report its size
