@@ -65,6 +65,9 @@ KCOMMON_C  := $(COMMON_C) common/mosfs_core.c $(FSX_C)
 # built against the MOS compatibility layer (linuxcompat.h, force-included).
 LINUX_C_ALL := $(shell find kernel/drivers/linux -name '*.c' | sort)
 
+# `make` alone builds the image: the files included below define rules before `all`
+.DEFAULT_GOAL := all
+
 # the architecture: toolchain, flags, the kernel link and boot loader rules
 include mk/arch/$(ARCH).mk
 
