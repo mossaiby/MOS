@@ -3362,7 +3362,9 @@ static void test_writeback(void) {
     fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
     ok = fd >= 0 && limit > 0;
     for (unsigned long o = 0; ok && o < len; o += sizeof zero) ok = write(fd, zero, sizeof zero) == (ssize_t)sizeof zero;
+    if (!ok) printf("  writeback_limit: making the %lu kB file failed (errno %d)\n", len / 1024, errno);
     m = ok ? mmap(0, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
+    if (ok && m == MAP_FAILED) printf("  writeback_limit: mmap failed (errno %d)\n", errno);
     ok = m != MAP_FAILED;
     CHECK("writeback_limit_setup", ok);
     before = now = meminfo_kb("WrittenBack:");

@@ -465,6 +465,13 @@ bool is_dirty(AddressSpace* as, uint64_t va, uint64_t* pa) {
     return (*pte & PTE_DIRTY) != 0;
 }
 
+void set_dirty(AddressSpace* as, uint64_t va) {
+    kern::IrqLockGuard g(as->lock);
+    uint64_t* pte = walk(as->pml4_phys, va, false, false);
+    // atomic: other CPUs' page walks may set the accessed bit meanwhile
+    if (pte && (*pte & PTE_PRESENT) && (*pte & PTE_WRITE)) __atomic_or_fetch(pte, PTE_DIRTY, __ATOMIC_RELAXED);
+}
+
 int map_user_page_new(AddressSpace* as, uint64_t va, uint64_t pa, uint64_t flags) {
     kern::IrqLockGuard g(as->lock);
     if (occupied(as, va)) return 0;

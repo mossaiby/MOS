@@ -6,6 +6,7 @@
 #include "arch/arch.h"
 #include "mm/mm.h"
 #include "mos_common.h"
+#include "core/log.h"
 
 namespace proc {
 
@@ -16,10 +17,12 @@ struct FileMap {
     FileMap* next;
 };
 
-static uint64_t file_size(fs::File* f) {
+// The file's size, or a negative error (nothing is written back then: no page is cleaned).
+static int64_t file_size(fs::File* f) {
     mos_stat st;
-    if (!f->ops->stat || f->ops->stat(f, &st) < 0) return 0;
-    return st.size;
+    if (!f->ops->stat) return 0;
+    int r = f->ops->stat(f, &st);
+    return r < 0 ? r : (int64_t)st.size;
 }
 
 int filemap_add(Process* p, uint64_t va, uint64_t len, fs::File* f, uint64_t off) {
@@ -55,7 +58,9 @@ static int sync_one(Process* p, FileMap* m, uint64_t s, uint64_t e, bool foreign
     if (s < m->va) s = m->va;
     if (e > m->va + m->len) e = m->va + m->len;
     if (s >= e) return 0;
-    uint64_t size = file_size(m->file);
+    int64_t fsize = file_size(m->file);
+    if (fsize < 0) return (int)fsize;
+    uint64_t size = (uint64_t)fsize;
     void* cdev = m->file->cache_dev;
     uint64_t cino = m->file->cache_ino;
     int err = 0;
@@ -109,7 +114,14 @@ static int sync_one(Process* p, FileMap* m, uint64_t s, uint64_t e, bool foreign
                 continue;
             }
             int64_t w = fs::file_pwrite(m->file, src ? src : buf, k, fo);
-            if (w < 0 && !err) err = (int)w;
+            if (w < 0) { // the pages stay dirty, so a later write-back tries them again
+                for (int q = i; q < i + got; q++) mm::set_dirty(p->as, vas[q]);
+                if (!err) err = (int)w;
+                static int reported;
+                if (reported < 8 && __atomic_fetch_add(&reported, 1, __ATOMIC_RELAXED) < 8)
+                    LOG("filemap", "pid %d: writing back %d page(s) at offset %lu failed (error %d)", p->pid, got,
+                        (unsigned long)fo, (int)w);
+            }
             for (int q = 0; w >= 0 && q < got; q++) {
                 if (written) ++*written;
                 if (cdev) fs::pcache_cleaned(cdev, cino, fo / mm::PAGE_SIZE + q);
