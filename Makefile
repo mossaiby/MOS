@@ -346,12 +346,17 @@ man-check: $(LIBC_A) $(MOSGUI_A)
 	    --bins $(BIN_NAMES)
 
 ROOTFS := $(OUT)/rootfs.img
-# rebuild the root file system when GCC= or IMG_MB= changes (the stamp changes only then)
-ROOTFS_CFG := $(OUT)/rootfs.cfg
-$(shell mkdir -p $(OUT); echo 'GCC=$(GCC) GCC_ROOT=$(GCC_ROOT) FS_MB=$(FS_MB)' | cmp -s - $(ROOTFS_CFG) || \
-    echo 'GCC=$(GCC) GCC_ROOT=$(GCC_ROOT) FS_MB=$(FS_MB)' > $(ROOTFS_CFG))
-$(ROOTFS): $(ROOTFS_CFG) $(USER_PROGS) $(EXAMPLES_STAMP) $(MOSFS_TOOL) tools/mkshadow.py $(shell find sysroot -type f 2>/dev/null) \
+# Rebuild the root file system when GCC=, GCC_ROOT= or IMG_MB= differ from the settings it was built
+# with. The recipe records them in rootfs.cfg only once the file system is complete, so another make
+# reading the Makefile in the meantime (make toolchain, make -n) cannot mark it as built otherwise.
+ROOTFS_CFG  := $(OUT)/rootfs.cfg
+ROOTFS_WANT := GCC=$(GCC) GCC_ROOT=$(GCC_ROOT) FS_MB=$(FS_MB)
+ROOTFS_SAME := $(shell mkdir -p $(OUT); [ "$$(cat $(ROOTFS_CFG) 2>/dev/null)" = '$(ROOTFS_WANT)' ] && echo y)
+.PHONY: rootfs-settings-changed
+rootfs-settings-changed: ;
+$(ROOTFS): $(if $(ROOTFS_SAME),,rootfs-settings-changed) $(USER_PROGS) $(EXAMPLES_STAMP) $(MOSFS_TOOL) tools/mkshadow.py $(shell find sysroot -type f 2>/dev/null) \
           $(TCC_ELF) $(DEVROOT_STAMP) $(MAN_STAMP)
+	rm -f $(ROOTFS_CFG)
 	$(MOSFS_TOOL) mkfs $@ $(FS_MB) MOSROOT
 	$(MOSFS_TOOL) import $@ sysroot /
 	$(MOSFS_TOOL) import $@ $(DEVROOT) /
@@ -379,6 +384,7 @@ $(ROOTFS): $(ROOTFS_CFG) $(USER_PROGS) $(EXAMPLES_STAMP) $(MOSFS_TOOL) tools/mks
 	$(MOSFS_TOOL) chmod $@ 4755 /bin/su
 	$(MOSFS_TOOL) chmod $@ 4755 /bin/passwd
 	$(MOSFS_TOOL) check $@
+	echo '$(ROOTFS_WANT)' > $(ROOTFS_CFG)
 
 rootfs: $(ROOTFS)
 
