@@ -2,7 +2,7 @@
 
 Goal: a fourth architecture, 32-bit ARMv7-A, first on QEMU and then on a Sony Xperia TX
 (LT29i, codename hayabusa: Qualcomm MSM8260A, two Krait cores, 1 GiB RAM, 720x1280 panel).
-This file is the plan; it shrinks as stages land. Stages 1 to 3 are done.
+This file is the plan; it shrinks as stages land. Stages 1 to 4 are done.
 
 ## Facts that shape the design
 
@@ -56,6 +56,9 @@ RAM above what the direct map covers is left out at first (no highmem).
    access with a hardware breakpoint on the next instruction (cp14 debug registers).
 4. **SMP and devices on QEMU.** PSCI start-up of the second CPU, virtio-mmio block/net/input,
    ramfb; the armv7-virt suite in `make test-all`.
+   **Done:** `make test-all` runs armv7-virt, whose test image also boots on PCIe devices like
+   aarch64-virt's (AHCI with a second NVMe disk, EHCI and xHCI with USB audio, e1000 and
+   virtio-gpu; then NVMe as the root with e1000e, UHCI and bochs-display).
 5. **LT29i, first light.** An Android boot image the user starts with `fastboot boot`
    (runs from RAM, writes nothing to the phone). Kernel log on the screen: the
    bootloader leaves the MDP4 display running, so MOS reads the scan-out address from

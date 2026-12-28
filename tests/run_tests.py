@@ -126,8 +126,12 @@ AAVMF_VARS = AAVMF_DIR and os.path.join(AAVMF_DIR, "AAVMF_VARS.fd")
 BIG_CPUS = 40
 # Disk images and serial logs of running machines. The build tree may be on /mnt/<drive>, where
 # every guest disk write and log character is a round trip to Windows: boots took minutes.
+# MOS_TEST_KEEP=1 keeps them (the runner prints where).
 WORK = tempfile.mkdtemp(prefix="mos-test-")
-atexit.register(shutil.rmtree, WORK, ignore_errors=True)
+if os.environ.get("MOS_TEST_KEEP"):
+    print("test work directory kept: " + WORK, flush=True)
+else:
+    atexit.register(shutil.rmtree, WORK, ignore_errors=True)
 HARD_LIMIT = 600   # seconds for one test boot
 
 
@@ -662,8 +666,12 @@ class Platform:
     def make(self):
         extra = ["pad-image"] if self.machine == "pc" else []   # the large-kernel image (run_large_kernel)
         return subprocess.run(["make", "-s", "-j8", "ARCH=" + self.arch, "MACHINE=" + self.machine,
-                               "BUILD=" + self.build_type] + GCC_MAKE + ["image", "test-image"] + extra,
+                               "BUILD=" + self.build_type] + self.gcc_make() + ["image", "test-image"] + extra,
                               cwd=ROOT, capture_output=True, text=True)
+
+    def gcc_make(self):
+        """GCC_MAKE where GCC is ported (not ARMv7)."""
+        return GCC_MAKE if self.arch != "armv7" else []
 
     def variant(self, name):
         """VIRT_VARIANTS[name], without the virtio-gpu device when this QEMU lacks it."""
@@ -870,12 +878,12 @@ def run_test_boot(plat, results, smp=4, mem="1024M", variant=None, img=None):
 
 
 def run_virt_chain(plat, results):
-    """aarch64-virt: the test image on virtio-mmio, on PCIe (AHCI, then NVMe), then through
+    """virt: the test image on virtio-mmio, on PCIe (AHCI, then NVMe), then (aarch64) through
     UEFI firmware (when AAVMF is installed). The boots share the image: the boot counter must
     advance through all of them."""
     img = os.path.join(WORK, "%s-test.img" % plat.name)
     shutil.copyfile(plat.test_image, img)
-    labels = [None] + [v for v in plat.VIRT_VARIANTS if v != "uefi" or AAVMF_CODE]
+    labels = [None] + [v for v in plat.VIRT_VARIANTS if v != "uefi" or (AAVMF_CODE and plat.arch == "aarch64")]
     counts = []
     for v in labels:
         m = re.search(r"PERSIST-COUNT (\d+)", run_test_boot(plat, results, variant=v, img=img))
@@ -1407,7 +1415,7 @@ def run_shell_session(plat, results):
     ]
     if plat.machine == "rpi3":
         script += [("cat /mnt/usb0p1/NOTE.TXT", "hello-from-usb-stick")]
-    if GCC_MAKE:   # GNU binutils and GCC for MOS (toolchain/build.sh, make GCC=1) in /usr/bin
+    if plat.gcc_make():   # GNU binutils and GCC for MOS (toolchain/build.sh, make GCC=1) in /usr/bin
         script += gcc_steps(plat)
     if plat.net:   # QEMU user network: host is 10.0.2.2; peers started by start_host_servers
         script += [
@@ -1567,7 +1575,7 @@ def main():
                 parts.append(("nvme", plat, lambda r, p=plat: chain(p, "nvme", ["nvme", "nvme-reboot"], r), 0))
             parts.append(("big", plat, lambda r, p=plat: chain(p, "big", ["big"], r), 0))
             parts.append(("kpad", plat, lambda r, p=plat: run_large_kernel(p, r, uefi), 2))
-        elif plat.name == "aarch64-virt":   # the test image on virtio-mmio, then on PCIe devices
+        elif plat.machine == "virt":   # the test image on virtio-mmio, then on PCIe devices
             parts.append(("test", plat, lambda r, p=plat: run_virt_chain(p, r), 4))
         else:
             parts.append(("test", plat, lambda r, p=plat: run_test_boot(p, r), 4))

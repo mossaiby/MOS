@@ -120,7 +120,7 @@ static int sync_one(Process* p, FileMap* m, uint64_t s, uint64_t e, bool foreign
                 static int reported;
                 if (reported < 8 && __atomic_fetch_add(&reported, 1, __ATOMIC_RELAXED) < 8)
                     LOG("filemap", "pid %d: writing back %d page(s) at offset %lu failed (error %d)", p->pid, got,
-                        (unsigned long)fo, (int)w);
+                        (uint64_t)fo, (int)w);
             }
             for (int q = 0; w >= 0 && q < got; q++) {
                 if (written) ++*written;

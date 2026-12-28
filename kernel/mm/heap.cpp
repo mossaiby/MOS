@@ -159,7 +159,7 @@ void* kmalloc(size_t size) {
         }
         if (!grow(need)) break;
     }
-    kern::kprintf("[heap] out of memory (request %lu bytes)\n", size);
+    kern::kprintf("[heap] out of memory (request %lu bytes)\n", (uint64_t)size);
     return nullptr;
 }
 

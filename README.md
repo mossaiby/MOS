@@ -99,9 +99,10 @@ This list is kept up to date as features land; limitations and plans are in
   `kernel/arch/aarch64`, `kernel/arch/armv7`, and `kernel/arch/arm` shared by the two ARM ones).
 - In progress: 32-bit ARMv7-A (LPAE) on QEMU `virt` (Cortex-A15). The kernel, libc, libc++,
   the system programs, the desktop, TinyCC (an ARM EABI hard-float back end) and `db` (with
-  hardware watchpoints) run, and the armv7-virt suite (`tests/run_tests.py --platform
-  armv7-virt`, not yet in `make test-all`) passes. No GCC port; the Xperia TX phone comes
-  next ([docs/ARMV7.md](docs/ARMV7.md)).
+  hardware watchpoints) run on 2 and 4 CPUs, with virtio-mmio devices and, on PCIe, the
+  AHCI, NVMe, e1000/e1000e, xHCI/EHCI/UHCI, USB audio and virtio-gpu drivers; armv7-virt is
+  part of `make test-all`. No GCC port; the Xperia TX phone comes next
+  ([docs/ARMV7.md](docs/ARMV7.md)).
 - SMP (tested with 4 CPUs): LAPIC/IOAPIC, x2APIC, MSI and MSI-X on x86; GICv2 with MSI and MSI-X on `virt`,
   the BCM2836/BCM2835 interrupt controllers on the Pi.
 - Preemptive priority scheduler with per-CPU run queues, a lock per run queue and load

@@ -406,7 +406,7 @@ static void add_namespace(Controller* c, uint32_t nsid, const uint8_t* id) {
     n->bd.read = nvme_read;
     n->bd.write = nvme_write;
     n->bd.priv = n;
-    LOG("nvme", "%s: %lu MiB, %u-byte blocks", n->bd.name, (unsigned long)(n->bd.sectors >> 11), 1u << shift);
+    LOG("nvme", "%s: %lu MiB, %u-byte blocks", n->bd.name, (uint64_t)(n->bd.sectors >> 11), 1u << shift);
     block_register(&n->bd);
 }
 
