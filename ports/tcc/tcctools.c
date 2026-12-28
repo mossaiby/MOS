@@ -49,6 +49,31 @@ static unsigned long le2belong(unsigned long ul) {
         ((ul & 0xFF)<<24)+((ul & 0xFF00)<<8);
 }
 
+/* MOS: a member's name from its header field p (trailing blanks already cut). Names over 15
+   characters are kept in the GNU "//" member, lt (ltsize bytes), and the header holds "/N",
+   their offset in it; each ends with "/\n" there. Other names end with '/'. */
+#define AR_NAMEMAX 256
+static void ar_name(const char *p, const char *lt, int ltsize, char *out)
+{
+    int n = 0;
+    if (p[0] == '/' && p[1] >= '0' && p[1] <= '9' && lt) {
+        int off = atoi(p + 1);
+        while (off >= 0 && off + n < ltsize && n < AR_NAMEMAX - 1 &&
+               lt[off + n] != '/' && lt[off + n] != '\n') {
+            out[n] = lt[off + n];
+            n++;
+        }
+    } else {
+        while (p[n] && n < AR_NAMEMAX - 1) {
+            out[n] = p[n];
+            n++;
+        }
+        if (n > 1 && out[n - 1] == '/')
+            n--;
+    }
+    out[n] = 0;
+}
+
 static int ar_usage(int ret) {
     fprintf(stderr, "usage: tcc -ar [crstvx] lib [files]\n");
     fprintf(stderr, "create library ([abdiopN] not supported).\n");
@@ -88,6 +113,9 @@ ST_FUNC int tcc_tool_ar(int argc, char **argv)
     int table = 0;
     int verbose = 0;
     int keep = 0;     /* MOS: r or q, keep the members not named */
+    char *lt = NULL;  /* MOS: the archive's long-name table, ltsize bytes */
+    int ltsize = 0;
+    char aname[AR_NAMEMAX];
 
     i_lib = 0; i_obj = 0;  // will hold the index of the lib and first obj
     for (i = 1; i < argc; i++) {
@@ -146,17 +174,23 @@ no_ar:
 	    fsize = atoi(arhdr.ar_size);
 	    buf = tcc_malloc(fsize + 1);
 	    fread(buf, fsize, 1, fh);
-	    if (strcmp(arhdr.ar_name,"/") && strcmp(arhdr.ar_name,"/SYM64/")) {
-		if (e > p && e[-1] == '/')
-		    e[-1] = '\0';
+	    if (fsize & 1)
+		fgetc(fh);
+	    if (!strcmp(p, "//")) {        /* MOS: the long-name table */
+		tcc_free(lt);
+		lt = buf;
+		ltsize = fsize;
+		continue;
+	    }
+	    if (strcmp(p, "/") && strcmp(p, "/SYM64/")) {
+		ar_name(p, lt, ltsize, aname);
 		/* tv not implemented */
 	        if (table || verbose)
-		    printf("%s%s\n", extract ? "x - " : "", arhdr.ar_name);
+		    printf("%s%s\n", extract ? "x - " : "", aname);
 		if (extract) {
-		    if ((fo = fopen(arhdr.ar_name, "wb")) == NULL)
+		    if ((fo = fopen(aname, "wb")) == NULL)
 		    {
-			fprintf(stderr, "tcc: ar: can't create file %s\n",
-				arhdr.ar_name);
+			fprintf(stderr, "tcc: ar: can't create file %s\n", aname);
 		        tcc_free(buf);
 			goto finish;
 		    }
@@ -165,14 +199,13 @@ no_ar:
 		    /* ignore date/uid/gid/mode */
 		}
 	    }
-            if (fsize & 1)
-                fgetc(fh);
             tcc_free(buf);
 	}
 	ret = 0;
 finish:
 	if (fh)
 		fclose(fh);
+	tcc_free(lt);
 	return ret;
     }
 
@@ -181,9 +214,11 @@ finish:
        as with other ar programs; without it the archive holds just the files named. Each
        member records its file's modification time, which make uses for lib.a(member.o). */
     {
-        typedef struct { char name[16]; long date; char* buf; int size; } ArMem;
+        typedef struct { char name[AR_NAMEMAX]; long date; char* buf; int size; int lofs; } ArMem;
         ArMem* mem = NULL;
         int nmem = 0, m;
+        char *ltab = NULL;     /* the long-name table written, ltlen bytes */
+        int ltlen = 0;
 
         funcmax = 250;
         afpos = tcc_realloc(NULL, funcmax * sizeof *afpos); // 250 func
@@ -210,14 +245,18 @@ finish:
                     }
                     if (fsize & 1)
                         fgetc(fh);
-                    if (!strcmp(p, "/") || !strcmp(p, "//") || !strcmp(p, "/SYM64/")) {
+                    if (!strcmp(p, "//")) {
+                        tcc_free(lt);
+                        lt = buf;
+                        ltsize = fsize;
+                        continue;
+                    }
+                    if (!strcmp(p, "/") || !strcmp(p, "/SYM64/")) {
                         tcc_free(buf);
                         continue;
                     }
-                    if (e > p && e[-1] == '/')
-                        e[-1] = '\0';
                     mem = tcc_realloc(mem, (nmem + 1) * sizeof *mem);
-                    strcpy(mem[nmem].name, p);
+                    ar_name(p, lt, ltsize, mem[nmem].name);
                     mem[nmem].date = date;
                     mem[nmem].buf = buf;
                     mem[nmem].size = fsize;
@@ -231,7 +270,7 @@ finish:
         // i_obj = first input object file
         for (; i_obj < argc; i_obj++) {
             struct stat st;
-            char mname[16];
+            char mname[AR_NAMEMAX];
             if (*argv[i_obj] == '-')  // by now, all options start with '-'
                 continue;
             if ((fi = fopen(argv[i_obj], "rb")) == NULL) {
@@ -257,12 +296,17 @@ finish:
                  name > file && name[-1] != '/' && name[-1] != '\\';
                  --name);
             istrlen = strlen(name);
-            if (istrlen > 15)
-                istrlen = 15;   /* with the '/', the 16 bytes of ar_name */
+            if (istrlen > AR_NAMEMAX - 1)
+                istrlen = AR_NAMEMAX - 1;
             memcpy(mname, name, istrlen);
             mname[istrlen] = 0;
-            for (m = 0; m < nmem && strcmp(mem[m].name, mname); m++)
+            /* an archive from an older ar holds the name cut to 15 characters */
+            for (m = 0; m < nmem && strcmp(mem[m].name, mname) &&
+                        !(istrlen > 15 && strlen(mem[m].name) == 15 &&
+                          !strncmp(mem[m].name, mname, 15)); m++)
                 ;
+            if (m < nmem)
+                strcpy(mem[m].name, mname);
             if (m == nmem) {
                 mem = tcc_realloc(mem, (nmem + 1) * sizeof *mem);
                 strcpy(mem[nmem++].name, mname);
@@ -272,6 +316,19 @@ finish:
             mem[m].buf = buf;
             mem[m].size = fsize;
             mem[m].date = stat(argv[i_obj], &st) == 0 ? (long)st.st_mtime : 0;
+        }
+
+        // the GNU long-name table: names that do not fit the 16 bytes with their '/'
+        for (m = 0; m < nmem; m++) {
+            int len = strlen(mem[m].name);
+            mem[m].lofs = -1;
+            if (len > 15) {
+                ltab = tcc_realloc(ltab, ltlen + len + 2);
+                mem[m].lofs = ltlen;
+                memcpy(ltab + ltlen, mem[m].name, len);
+                memcpy(ltab + ltlen + len, "/\n", 2);
+                ltlen += len + 2;
+            }
         }
 
         // the symbol index: global symbols defined by each member
@@ -335,6 +392,8 @@ finish:
             hofs = 8 + sizeof(arhdr) + strpos + (funccnt+1) * sizeof(int);
             pad = hofs & 1;
             hofs += pad;
+            if (ltlen)
+                hofs += sizeof(arhdr) + ltlen + (ltlen & 1);
             sprintf(stmp, "%-10d", (int)(strpos + (funccnt+1) * sizeof(int)) + pad);
             memcpy(&arhdr, &arhdr_init, sizeof arhdr);
             memcpy(&arhdr.ar_size, stmp, 10);
@@ -347,13 +406,29 @@ finish:
             if (pad)
                 fwrite("", 1, 1, fh);
         }
+        if (ltlen) {
+            memset(&arhdr, ' ', sizeof arhdr);
+            memcpy(arhdr.ar_name, "//", 2);
+            sprintf(stmp, "%-10d", ltlen);
+            memcpy(&arhdr.ar_size, stmp, 10);
+            memcpy(arhdr.ar_fmag, ARFMAG, 2);
+            fwrite(&arhdr, sizeof(arhdr), 1, fh);
+            fwrite(ltab, ltlen, 1, fh);
+            if (ltlen & 1)
+                fputc('\n', fh);
+        }
         memcpy(&arhdro.ar_mode, "100644", 6);
         for (m = 0; m < nmem; m++) {
             char date[16];
             memset(arhdro.ar_name, ' ', sizeof(arhdro.ar_name));
-            istrlen = strlen(mem[m].name);
-            memcpy(arhdro.ar_name, mem[m].name, istrlen);
-            arhdro.ar_name[istrlen] = '/';
+            if (mem[m].lofs >= 0) {
+                sprintf(stmp, "/%d", mem[m].lofs);
+                memcpy(arhdro.ar_name, stmp, strlen(stmp));
+            } else {
+                istrlen = strlen(mem[m].name);
+                memcpy(arhdro.ar_name, mem[m].name, istrlen);
+                arhdro.ar_name[istrlen] = '/';
+            }
             sprintf(date, "%-12ld", mem[m].date);
             memcpy(arhdro.ar_date, date, 12);
             sprintf(stmp, "%-10d", mem[m].size);
@@ -381,7 +456,9 @@ finish:
         for (m = 0; m < nmem; m++)
             tcc_free(mem[m].buf);
         tcc_free(mem);
+        tcc_free(ltab);
     }
+    tcc_free(lt);
     if (anames)
         tcc_free(anames);
     if (afpos)

@@ -15,6 +15,8 @@
 #include <poll.h>
 #include <sys/stat.h>
 #include <fcntl.h>
+#include <utime.h>
+#include <sys/time.h>
 #include <grp.h>
 #include <sched.h>
 #include <sys/mman.h>
@@ -2655,6 +2657,158 @@ static void test_ftruncate(void) {
     CHECK("ftruncate_bad_fd", ftruncate(1000, 0) == -1 && errno == EBADF);
 }
 
+/* ---- fchmod, utime, utimes, futimes, pread and pwrite */
+static int utime_child(const char* path, int writable) {
+    gid_t none[1] = {0};
+    if (setgroups(0, none) || setgid(100) || setuid(1000)) return 1;
+    struct utimbuf ub = {5, 6};
+    errno = 0;
+    if (utime(path, &ub) != -1 || errno != EPERM) return 2;           /* explicit times: owner only */
+    errno = 0;
+    if (writable) {
+        if (utime(path, NULL) != 0) return 3;                         /* now: write access is enough */
+        int fd = open(path, O_RDWR);
+        errno = 0;
+        int r = fd >= 0 && fchmod(fd, 0777) == -1 && errno == EPERM;
+        if (fd >= 0) close(fd);
+        if (!r) return 4;
+    } else if (utime(path, NULL) != -1 || errno != EACCES) return 5;
+    return 0;
+}
+
+static void test_utime_pread(void) {
+    const char* path = "/tmp/ptest-utime.dat";
+    unlink(path);
+    int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    struct stat st;
+    CHECK("fchmod", fd >= 0 && fchmod(fd, 0600) == 0 && stat(path, &st) == 0 && (st.st_mode & 0777) == 0600);
+    errno = 0;
+    CHECK("fchmod_bad_fd", fchmod(1000, 0600) == -1 && errno == EBADF);
+    struct utimbuf ub = {1000000000, 1234567890};
+    CHECK("utime_set", utime(path, &ub) == 0 && stat(path, &st) == 0 && st.st_mtime == 1234567890);
+    time_t now = time(0);
+    CHECK("utime_now", utime(path, NULL) == 0 && stat(path, &st) == 0 && st.st_mtime >= now - 2 &&
+                           st.st_mtime <= now + 2);
+    struct timeval tv[2] = {{1000, 0}, {2000, 0}};
+    CHECK("utimes", utimes(path, tv) == 0 && stat(path, &st) == 0 && st.st_mtime == 2000);
+    tv[1].tv_sec = 3000;
+    CHECK("futimes", futimes(fd, tv) == 0 && fstat(fd, &st) == 0 && st.st_mtime == 3000);
+    errno = 0;
+    CHECK("utime_missing_enoent", utime("/tmp/ptest-no-such-file", NULL) == -1 && errno == ENOENT);
+    /* the same as user 1000 on root's file: writable, then not */
+    int ok = fd >= 0 && fchmod(fd, 0666) == 0;
+    pid_t pid = ok ? fork() : -1;
+    if (pid == 0) _exit(utime_child(path, 1));
+    int stc = pid > 0 ? wait_status(pid) : -1;
+    ok = ok && WIFEXITED(stc) && WEXITSTATUS(stc) == 0 && fchmod(fd, 0644) == 0;
+    pid = ok ? fork() : -1;
+    if (pid == 0) _exit(utime_child(path, 0));
+    stc = pid > 0 ? wait_status(pid) : -1;
+    CHECK("utime_fchmod_permissions", ok && WIFEXITED(stc) && WEXITSTATUS(stc) == 0);
+
+    char b[8] = {0};
+    ok = write(fd, "0123456789", 10) == 10 && pread(fd, b, 4, 3) == 4 && !memcmp(b, "3456", 4) &&
+         lseek(fd, 0, SEEK_CUR) == 10;
+    CHECK("pread_offset_kept", ok);
+    ok = pwrite(fd, "ab", 2, 1) == 2 && lseek(fd, 0, SEEK_CUR) == 10 && pread(fd, b, 3, 0) == 3 &&
+         !memcmp(b, "0ab", 3);
+    CHECK("pwrite_offset_kept", ok);
+    CHECK("pread_past_end", pread(fd, b, 4, 100) == 0);
+    errno = 0;
+    CHECK("pread_negative_einval", pread(fd, b, 1, -1) == -1 && errno == EINVAL);
+    int af = open(path, O_WRONLY | O_APPEND);
+    ok = af >= 0 && pwrite(af, "Z", 1, 0) == 1 && pread(fd, b, 1, 0) == 1 && b[0] == 'Z' &&
+         fstat(fd, &st) == 0 && st.st_size == 10;
+    CHECK("pwrite_append_at_offset", ok);
+    errno = 0;
+    CHECK("pread_write_only_ebadf", af >= 0 && pread(af, b, 1, 0) == -1 && errno == EBADF);
+    if (af >= 0) close(af);
+    int pf[2];
+    errno = 0;
+    ok = pipe(pf) == 0 && pread(pf[0], b, 1, 0) == -1 && errno == ESPIPE;
+    CHECK("pread_pipe_espipe", ok);
+    close(pf[0]);
+    close(pf[1]);
+    int dfd = open("/tmp", O_RDONLY);
+    errno = 0;
+    CHECK("pread_directory_eisdir", dfd >= 0 && pread(dfd, b, 1, 0) == -1 && errno == EISDIR);
+    if (dfd >= 0) close(dfd);
+    if (fd >= 0) close(fd);
+    unlink(path);
+}
+
+/* ---- time zones: POSIX TZ strings, TZif files, /etc/timezone, strftime */
+static int tz_hour(const char* tz, time_t t, int* isdst, char* out, size_t n) {
+    struct tm tm;
+    if (tz) setenv("TZ", tz, 1);
+    else unsetenv("TZ");
+    tzset();
+    localtime_r(&t, &tm);
+    if (isdst) *isdst = tm.tm_isdst;
+    if (out) strftime(out, n, "%H:%M %Z %z", &tm);
+    return tm.tm_hour;
+}
+
+static void test_timezones(void) {
+    const time_t summer = 1719835200, winter = 1704110400; /* 2024-07-01, 2024-01-01 12:00 UTC */
+    char b[64];
+    int dst = -1;
+    const char* cet = "CET-1CEST,M3.5.0,M10.5.0/3";
+    tz_hour(cet, summer, &dst, b, sizeof b);
+    CHECK("tz_posix_summer", dst == 1 && !strcmp(b, "14:00 CEST +0200"));
+    tz_hour(cet, winter, &dst, b, sizeof b);
+    CHECK("tz_posix_winter", dst == 0 && !strcmp(b, "13:00 CET +0100") && !strcmp(tzname[0], "CET") &&
+                                 !strcmp(tzname[1], "CEST") && timezone == -3600 && daylight == 1);
+    tz_hour("<-03>3", summer, &dst, b, sizeof b);
+    CHECK("tz_posix_quoted_negative", dst == 0 && !strcmp(b, "09:00 -03 -0300") && daylight == 0);
+    tz_hour("AEST-10AEDT,M10.1.0,M4.1.0/3", winter, &dst, b, sizeof b);
+    CHECK("tz_posix_southern", dst == 1 && !strcmp(b, "23:00 AEDT +1100"));
+    /* mktime: an ordinary time, one in the gap when the clocks go forward (2024-03-31 02:30
+       is 03:30 CEST), and one that comes twice when they go back (2024-10-27 02:30) */
+    setenv("TZ", cet, 1);
+    tzset();
+    struct tm m = {0, 0, 14, 1, 6, 124, 0, 0, -1};
+    CHECK("tz_mktime", mktime(&m) == summer && m.tm_isdst == 1 && m.tm_wday == 1);
+    m = (struct tm){0, 30, 2, 31, 2, 124, 0, 0, -1};
+    CHECK("tz_mktime_gap", mktime(&m) == 1711848600 && m.tm_hour == 3 && m.tm_isdst == 1);
+    m = (struct tm){0, 30, 2, 27, 9, 124, 0, 0, -1};
+    time_t first = mktime(&m);
+    m = (struct tm){0, 30, 2, 27, 9, 124, 0, 0, 0};
+    time_t second = mktime(&m);
+    CHECK("tz_mktime_repeated_hour", first == 1729989000 && second == 1729992600 && m.tm_hour == 2);
+    struct tm tm;
+    localtime_r(&summer, &tm);
+    strftime(b, sizeof b, "%a %A %b %B %j %e %I %p %u %V %G %F %T", &tm);
+    CHECK("tz_strftime_fields", !strcmp(b, "Mon Monday Jul July 183  1 02 PM 1 27 2024 2024-07-01 14:00:00"));
+    CHECK("tz_strftime_too_small", strftime(b, 5, "%Y-%m", &tm) == 0);
+    /* TZif files (the image has the host's /usr/share/zoneinfo): history from the table,
+       the future from the footer */
+    struct stat st;
+    if (stat("/usr/share/zoneinfo/Europe/Berlin", &st) == 0) {
+        tz_hour("Europe/Berlin", 646833600, &dst, b, sizeof b);        /* 1990-07-01 12:00 UTC */
+        int ok = dst == 1 && !strcmp(b, "14:00 CEST +0200");
+        tz_hour(":Europe/Berlin", 4102488000L, &dst, b, sizeof b);      /* 2100-01-01 12:00 UTC */
+        CHECK("tz_tzif_berlin", ok && dst == 0 && !strcmp(b, "13:00 CET +0100"));
+        tz_hour("Asia/Tehran", 1593604800, &dst, b, sizeof b);          /* 2020: +04:30 in summer */
+        ok = !strcmp(b, "16:30 +0430 +0430");
+        tz_hour("Asia/Tehran", summer, &dst, b, sizeof b);              /* none since 2022 */
+        CHECK("tz_tzif_tehran", ok && !strcmp(b, "15:30 +0330 +0330") && dst == 0);
+        /* /etc/timezone when TZ is not set */
+        int fd = open("/etc/timezone", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        ok = fd >= 0 && write(fd, "Asia/Tehran\n", 12) == 12;
+        if (fd >= 0) close(fd);
+        ok = ok && tz_hour(0, summer, 0, b, sizeof b) == 15 && !strcmp(b, "15:30 +0330 +0330");
+        unlink("/etc/timezone");
+        CHECK("tz_etc_timezone", ok);
+    }
+    tz_hour(0, summer, &dst, b, sizeof b);
+    CHECK("tz_default_utc", dst == 0 && !strcmp(b, "12:00 UTC +0000") && !strcmp(tzname[0], "UTC"));
+    time_t neg = -1;
+    gmtime_r(&neg, &tm);
+    CHECK("gmtime_before_1970", tm.tm_year == 69 && tm.tm_mon == 11 && tm.tm_mday == 31 && tm.tm_hour == 23 &&
+                                    tm.tm_sec == 59 && tm.tm_wday == 3 && tm.tm_yday == 364);
+}
+
 static void test_mmap_file(void) {
     const char* path = "/tmp/ptest-mmap.dat";
     unlink(path);
@@ -3620,6 +3774,8 @@ int main(int argc, char** argv) {
     test_mmap_coherent();
     test_fsync();
     test_ftruncate();
+    test_utime_pread();
+    test_timezones();
     test_unix_sockets();
     test_scm_rights();
     test_epoll();

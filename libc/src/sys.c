@@ -186,72 +186,8 @@ int nanosleep(const struct timespec* req, struct timespec* rem) {
     }
     return (int)R(r);
 }
-struct tm* gmtime(const time_t* t) {
-    static struct tm tm;
-    long v = (long)*t;
-    long days = v / 86400, rem = v % 86400;
-    memset(&tm, 0, sizeof tm);
-    tm.tm_sec = (int)(rem % 60);
-    tm.tm_min = (int)(rem / 60 % 60);
-    tm.tm_hour = (int)(rem / 3600);
-    tm.tm_wday = (int)((days + 4) % 7);
-    long z = days + 719468, era = (z >= 0 ? z : z - 146096) / 146097;
-    long doe = z - era * 146097, yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    long doy = doe - (365 * yoe + yoe / 4 - yoe / 100), mp = (5 * doy + 2) / 153;
-    long m = mp < 10 ? mp + 3 : mp - 9;
-    tm.tm_mday = (int)(doy - (153 * mp + 2) / 5 + 1);
-    tm.tm_mon = (int)m - 1;
-    tm.tm_year = (int)(yoe + era * 400 + (m <= 2)) - 1900;
-    return &tm;
-}
-struct tm* localtime(const time_t* t) { return gmtime(t); }
-static long days_from_civil(long y, long mo, long d) { /* mo 0..11 */
-    long yy = mo < 2 ? y - 1 : y, era = (yy >= 0 ? yy : yy - 399) / 400, yoe = yy - era * 400;
-    long mp = mo < 2 ? mo + 10 : mo - 2, doy = (153 * mp + 2) / 5 + d - 1;
-    return era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
-}
-/* MOS keeps UTC as local time, so mktime is timegm. Out-of-range fields are normalised, and
- * tm_wday and tm_yday are filled in. */
-time_t timegm(struct tm* tm) {
-    long y = tm->tm_year + 1900L, mo = tm->tm_mon;
-    y += mo / 12;
-    mo %= 12;
-    if (mo < 0) { mo += 12; y--; }
-    long days = days_from_civil(y, mo, tm->tm_mday);
-    time_t t = (time_t)(days * 86400L + tm->tm_hour * 3600L + tm->tm_min * 60L + tm->tm_sec);
-    *tm = *gmtime(&t);
-    tm->tm_yday = (int)(days_from_civil(tm->tm_year + 1900L, tm->tm_mon, tm->tm_mday) -
-                        days_from_civil(tm->tm_year + 1900L, 0, 1));
-    return t;
-}
-time_t mktime(struct tm* tm) { return timegm(tm); }
+/* gmtime, localtime, mktime, timegm, tzset and strftime are in tz.c */
 double difftime(time_t a, time_t b) { return (double)a - (double)b; }
-size_t strftime(char* s, size_t max, const char* fmt, const struct tm* tm) {
-    static const char* const wd[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
-    static const char* const mn[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
-    size_t o = 0;
-    for (; *fmt && o + 1 < max; fmt++) {
-        if (*fmt != '%') { s[o++] = *fmt; continue; }
-        fmt++;
-        char tmp[32];
-        tmp[0] = 0;
-        switch (*fmt) {
-        case 'Y': snprintf(tmp, sizeof tmp, "%d", tm->tm_year + 1900); break;
-        case 'm': snprintf(tmp, sizeof tmp, "%02d", tm->tm_mon + 1); break;
-        case 'd': snprintf(tmp, sizeof tmp, "%02d", tm->tm_mday); break;
-        case 'H': snprintf(tmp, sizeof tmp, "%02d", tm->tm_hour); break;
-        case 'M': snprintf(tmp, sizeof tmp, "%02d", tm->tm_min); break;
-        case 'S': snprintf(tmp, sizeof tmp, "%02d", tm->tm_sec); break;
-        case 'a': snprintf(tmp, sizeof tmp, "%s", wd[tm->tm_wday % 7]); break;
-        case 'b': snprintf(tmp, sizeof tmp, "%s", mn[tm->tm_mon % 12]); break;
-        case '%': tmp[0] = '%'; tmp[1] = 0; break;
-        }
-        for (char* q = tmp; *q && o + 1 < max; q++) s[o++] = *q;
-    }
-    s[o] = 0;
-    return o;
-}
-
 /* ---- MOS API */
 pid_t mos_spawn(const char* path, char* const argv[], char* const envp[], const int* stdio_fds, int flags) {
     return (pid_t)R(mos_syscall5(SYS_SPAWN, path, argv, envp ? envp : environ, flags, stdio_fds));
@@ -427,7 +363,26 @@ char* asctime(const struct tm* tm) {
 }
 char* ctime(const time_t* t) { return asctime(localtime(t)); }
 
-/* No syscall sets a file's mode by descriptor or a file's times: both fail with ENOSYS. */
-int fchmod(int fd, mode_t mode) { (void)fd; (void)mode; errno = ENOSYS; return -1; }
+int fchmod(int fd, mode_t mode) { return (int)R(mos_syscall2(SYS_FCHMOD, fd, mode)); }
 #include <utime.h>
-int utime(const char* path, const struct utimbuf* times) { (void)path; (void)times; errno = ENOSYS; return -1; }
+#include <sys/time.h>
+int utime(const char* path, const struct utimbuf* times) {
+    uint64_t t[2];
+    if (times) t[0] = (uint64_t)times->actime, t[1] = (uint64_t)times->modtime;
+    return (int)R(mos_syscall2(SYS_UTIME, path, times ? t : 0));
+}
+/* whole seconds: the file systems keep no fractions */
+int utimes(const char* path, const struct timeval tv[2]) {
+    uint64_t t[2];
+    if (tv) t[0] = (uint64_t)tv[0].tv_sec, t[1] = (uint64_t)tv[1].tv_sec;
+    return (int)R(mos_syscall2(SYS_UTIME, path, tv ? t : 0));
+}
+int futimes(int fd, const struct timeval tv[2]) {
+    uint64_t t[2];
+    if (tv) t[0] = (uint64_t)tv[0].tv_sec, t[1] = (uint64_t)tv[1].tv_sec;
+    return (int)R(mos_syscall2(SYS_FUTIME, fd, tv ? t : 0));
+}
+ssize_t pread(int fd, void* buf, size_t n, off_t off) { return (ssize_t)R(mos_syscall4(SYS_PREAD, fd, buf, n, off)); }
+ssize_t pwrite(int fd, const void* buf, size_t n, off_t off) {
+    return (ssize_t)R(mos_syscall4(SYS_PWRITE, fd, buf, n, off));
+}

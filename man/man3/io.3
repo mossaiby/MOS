@@ -1,7 +1,7 @@
 NAME
        io, open, close, read, write, lseek, dup, dup2, pipe, pipe2, fcntl,
-       readv, writev, fsync, fdatasync, sync, truncate, isatty - file
-       descriptor input and output
+       pread, pwrite, readv, writev, fsync, fdatasync, sync, truncate,
+       isatty - file descriptor input and output
 
 SYNOPSIS
        #include <fcntl.h>
@@ -11,6 +11,8 @@ SYNOPSIS
        #include <unistd.h>
        ssize_t read(int fd, void* buf, size_t n);
        ssize_t write(int fd, const void* buf, size_t n);
+       ssize_t pread(int fd, void* buf, size_t n, off_t offset);
+       ssize_t pwrite(int fd, const void* buf, size_t n, off_t offset);
        int close(int fd);
        off_t lseek(int fd, off_t offset, int whence);
        int dup(int fd);
@@ -43,6 +45,11 @@ DESCRIPTION
 
        lseek whence: SEEK_SET, SEEK_CUR, SEEK_END. Pipes, sockets and
        terminals fail with ESPIPE.
+
+       pread and pwrite read or write at offset without using or moving
+       the file offset (pwrite ignores O_APPEND). They need a file that
+       can seek: pipes, sockets and terminals fail with ESPIPE, a
+       directory with EISDIR and a negative offset with EINVAL.
 
        dup returns the lowest free descriptor for the same open file;
        dup2 makes newfd one (closing it first). Both share the offset

@@ -292,6 +292,7 @@ static void wildcard1(Buf* out, const char* pat) {
 /* ------------------------------------------------------------------ running commands */
 
 static int g_silent, g_ignore, g_dry, g_keep_going, g_always;
+static int g_recipes; /* recipes started: none means "Nothing to be done" for a recipe-less goal */
 
 static void export_vars(void) {
     for (int i = 0; i < VHASH; i++)
@@ -1474,24 +1475,59 @@ static char* arch_expand(const char* s) {
 }
 
 /* the modification time a member records in an ar archive (the archive's own when the
-   member has none), 0 when the archive or the member does not exist */
+   member has none), 0 when the archive or the member does not exist. Names of up to 15
+   characters sit in the member header; longer ones are in the GNU "//" table (the header
+   says "/offset") or, BSD style, right after the header ("#1/length", counted in the size). */
 static time_t member_time(const char* arch, const char* mem, size_t mlen) {
     for (const char* sl = mem; sl < mem + mlen; sl++)   /* members are stored by base name */
         if (*sl == '/') { mlen -= (size_t)(sl + 1 - mem); mem = sl + 1; sl = mem - 1; }
-    if (mlen > 15) mlen = 15;                         /* ar keeps 15 characters */
     FILE* f = fopen(arch, "rb");
     if (!f) return 0;
     char hdr[60];
     time_t t = 0;
+    char* names = 0;     /* the GNU long-name table */
+    long nnames = 0;
     if (fread(hdr, 1, 8, f) == 8 && !memcmp(hdr, "!<arch>\n", 8)) {
         while (fread(hdr, 1, 60, f) == 60 && hdr[58] == '`') {
             char num[13];
             memcpy(num, hdr + 48, 10);
             num[10] = 0;
-            long size = atol(num);
+            long size = atol(num), full = size;
+            if (size < 0) break;
+            const char* nm = hdr;
             size_t nl = 16;
-            while (nl && (hdr[nl - 1] == ' ' || hdr[nl - 1] == '/')) nl--;
-            if (nl && hdr[0] != '/' && nl == mlen && !memcmp(hdr, mem, mlen)) {
+            char* lname = 0;
+            if (hdr[0] == '/' && hdr[1] == '/' && hdr[2] == ' ' && !names) { /* the long-name table */
+                names = malloc((size_t)size + 1);
+                if (!names || fread(names, 1, (size_t)size, f) != (size_t)size) break;
+                names[size] = 0;
+                nnames = size;
+                if (size & 1) fgetc(f);
+                continue;
+            }
+            if (hdr[0] == '/' && isdigit((unsigned char)hdr[1])) { /* GNU: "/offset" */
+                long off = atol(hdr + 1);
+                if (!names || off < 0 || off >= nnames) nl = 0;
+                else {
+                    nm = names + off;
+                    nl = 0;
+                    while (off + (long)nl < nnames && nm[nl] != '/' && nm[nl] != '\n') nl++;
+                }
+            } else if (!memcmp(hdr, "#1/", 3)) { /* BSD: the name follows the header */
+                long ln = atol(hdr + 3);
+                if (ln <= 0 || ln > size || !(lname = malloc((size_t)ln + 1))) break;
+                if (fread(lname, 1, (size_t)ln, f) != (size_t)ln) { free(lname); break; }
+                lname[ln] = 0;
+                nm = lname;
+                nl = strlen(lname);   /* the name may be padded with NULs */
+                size -= ln;
+            } else {
+                while (nl && (hdr[nl - 1] == ' ' || hdr[nl - 1] == '/')) nl--;
+                if (hdr[0] == '/') nl = 0;   /* the symbol table */
+            }
+            int hit = nl && nl == mlen && !memcmp(nm, mem, mlen);
+            free(lname);
+            if (hit) {
                 memcpy(num, hdr + 16, 12);
                 num[12] = 0;
                 t = atol(num);
@@ -1501,9 +1537,10 @@ static time_t member_time(const char* arch, const char* mem, size_t mlen) {
                 }
                 break;
             }
-            if (fseek(f, size + (size & 1), SEEK_CUR)) break;
+            if (fseek(f, size + (full & 1), SEEK_CUR)) break;
         }
     }
+    free(names);
     fclose(f);
     return t;
 }
@@ -1583,6 +1620,28 @@ static char* vpath_find(const char* name) {
     char* path = search_dirs(dirs, name);
     free(dirs);
     return path;
+}
+
+/* is the directory that vpath found path in one of GPATH's? A target found there that must
+   be remade is remade there, not in the current directory (GNU make). */
+static int in_gpath(const char* path) {
+    const char* sl = strrchr(path, '/');
+    if (!sl) return 0;
+    size_t dl = (size_t)(sl - path);
+    while (dl > 1 && path[dl - 1] == '/') dl--;
+    char* g = var_value("GPATH");
+    int hit = 0;
+    const char* p = g;
+    while (*p && !hit) {
+        while (*p == ' ' || *p == '\t' || *p == ':') p++;
+        const char* d = p;
+        while (*p && *p != ' ' && *p != '\t' && *p != ':') p++;
+        size_t n = (size_t)(p - d);
+        while (n > 1 && d[n - 1] == '/') n--;
+        if (n && n == dl && !memcmp(d, path, n)) hit = 1;
+    }
+    free(g);
+    return hit;
 }
 
 static int make(const char* name, int depth, const char* parent);
@@ -1687,7 +1746,7 @@ static void job_free(Job* j) {
 
 static void target_done(Target* t, int result) {
     t->remade = 1;
-    t->mtime = name_time(t->name);
+    t->mtime = t->path ? file_time(t->path) : name_time(t->name);
     if (!t->mtime) t->mtime = time(0);
     t->state = 2;
     t->result = result;
@@ -1752,6 +1811,7 @@ static int job_run(Job* j) {
 
 /* expand t's recipe and start it; returns 1 if it is running, 0 if it finished at once */
 static int job_start(Target* t) {
+    g_recipes++;
     Job* j = &g_jobs[g_njobs];
     memset(j, 0, sizeof *j);
     j->t = t;
@@ -1941,9 +2001,12 @@ static int make(const char* name, int depth, const char* parent) {
                 result = PENDING;     /* wait for a free job slot (or for the archive) */
                 t->state = 0;
             } else {
-                /* a target found through vpath that must be remade is made here */
-                free(t->path);
-                t->path = 0;
+                /* a target found through vpath that must be remade is made here, unless it
+                   was found in a GPATH directory */
+                if (t->path && !in_gpath(t->path)) {
+                    free(t->path);
+                    t->path = 0;
+                }
                 size_t alen, mlen;
                 const char* mem;
                 if (member_split(name, &alen, &mem, &mlen)) {
@@ -1954,7 +2017,7 @@ static int make(const char* name, int depth, const char* parent) {
                     free(arch);
                     free(m);
                 } else {
-                    set_auto("@", name);
+                    set_auto("@", t->path ? t->path : name);
                     set_auto("%", "");
                 }
                 set_auto("<", ndeps ? dep_path(deps[0]) : "");
@@ -2264,7 +2327,8 @@ int main(int argc, char** argv) {
             if (!g_keep_going) break;
             continue;
         }
-        if (!t->remade && !g_dry) {
+        /* like GNU make: a goal with no recipe whose prerequisites ran nothing has nothing done */
+        if ((!t->remade || (!t->ncmds && !g_recipes)) && !g_dry) {
             if (t->ncmds || t->phony || !t->has_rule) {
                 if (t->phony || (!t->ncmds && t->has_rule))
                     printf("make: Nothing to be done for '%s'.\n", goals[i]);

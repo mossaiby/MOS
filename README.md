@@ -205,7 +205,7 @@ This list is kept up to date as features land; limitations and plans are in
   about 50 utilities (`ls`, `cp`, `grep`, `ps`, `kill`,
   `free`, `dmesg`, `stty`, `su`, `passwd`, ...).
 - Native development on MOS: the TinyCC C compiler (x86_64 and AArch64, rebuilds itself, `tcc -run` and C scripts),
-  `make` (POSIX with common GNU extensions, parallel jobs with `-j` and a job server shared with recursive makes, VPATH and archive members), `ar`, `edit` (a full-screen console editor) and
+  `make` (POSIX with common GNU extensions, parallel jobs with `-j` and a job server shared with recursive makes, VPATH, GPATH and archive members), `ar` (GNU long member names), `edit` (a full-screen console editor) and
   `db`, a source-level debugger (tcc's stabs and DWARF line tables) with conditional breakpoints and hardware watchpoints.
 - GCC 15.2 and GNU binutils 2.44 on MOS (x86_64 and AArch64; build them once with
   `make toolchain`, then make the image with `make GCC=1`, see
@@ -216,7 +216,8 @@ This list is kept up to date as features land; limitations and plans are in
 
 **Libraries and SDK**
 - MOS libc (stdio with exact `%f`/`%e`/`%g`, stdlib, string, math, pthreads, sockets, DNS,
-  time, signals, `glob`, wide characters and UTF-8, a "C" locale) and MOS libc++ (`vector`,
+  time with time zones (`TZ`, `/etc/timezone` and zoneinfo files), `pread`/`pwrite`,
+  `utime`, signals, `glob`, wide characters and UTF-8, a "C" locale) and MOS libc++ (`vector`,
   `deque`, `list`, maps, sets, `queue`, `stack`, `priority_queue`, `tuple`, the
   `<algorithm>` set, strings, iostreams with manipulators, string and file streams, threads,
   exceptions, RTTI).

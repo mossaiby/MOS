@@ -633,8 +633,10 @@ static int mf_truncate(File* f, uint64_t len) {
     return r;
 }
 
+static int mf_chmod(File* f, uint32_t mode);
+static int mf_utime(File* f, const uint64_t* times);
 static const FileOps g_file_ops = {mf_read, mf_write, mf_seek, mf_readdir, mf_stat, nullptr, mf_close, nullptr,
-                                   mf_fsync, nullptr, mf_swap_file, nullptr, mf_truncate};
+                                   mf_fsync, nullptr, mf_swap_file, nullptr, mf_truncate, mf_chmod, mf_utime};
 
 // ---- FsOps (with Unix permission checks for the calling process's credentials)
 static bool is_dir(const mosfs_inode& in) { return (in.mode & MOSFS_TYPE_MASK) == MOSFS_TYPE_DIR; }
@@ -884,22 +886,67 @@ static int m_truncate(Mount* m, const char* rel, uint64_t len) {
     return r;
 }
 
-static int m_chmod(Mount* m, const char* rel, uint32_t mode) {
-    Volume* v = vol(m);
-    sched::MutexGuard g(v->lock);
+// chmod and utime of one inode, for the path-based and the open-file calls (volume locked).
+static int chmod_ino(Volume* v, uint32_t ino, mosfs_inode& in, uint32_t mode) {
     const proc::Cred* c = proc::current_cred();
-    uint32_t ino;
-    mosfs_inode in;
-    int r = search(v, rel);
-    if (!r) r = get(v, rel, &ino, &in);
-    if (r) return r;
     if (!proc::capable(c, MOS_CAP_FOWNER) && c->euid != in.uid) return -MOS_EPERM;
     mode &= MOSFS_PERM_MASK;
     if (!proc::capable(c, MOS_CAP_FSETID) && !proc::in_group(c, in.gid)) mode &= ~(uint32_t)MOS_S_ISGID;
     in.mode = (uint16_t)((in.mode & MOSFS_TYPE_MASK) | mode);
-    r = mosfs_write_inode(&v->fs, ino, &in);
+    int r = mosfs_write_inode(&v->fs, ino, &in);
     note_change(v, ino);
     return r;
+}
+
+// POSIX utime: explicit times need the owner (or CAP_FOWNER); "now" also write permission.
+static int utime_ino(Volume* v, uint32_t ino, mosfs_inode& in, const uint64_t* times) {
+    const proc::Cred* c = proc::current_cred();
+    bool owner = proc::capable(c, MOS_CAP_FOWNER) || c->euid == in.uid;
+    if (times && !owner) return -MOS_EPERM;
+    if (!times && !owner && may(v, in, MOS_W_OK)) return -MOS_EACCES;
+    uint64_t now = v->fs.dev.now ? v->fs.dev.now(v->fs.dev.ctx) : 0;
+    in.atime = times ? times[0] : now;
+    in.mtime = times ? times[1] : now;
+    in.ctime = now;
+    int r = mosfs_write_inode(&v->fs, ino, &in);
+    note_change(v, ino);
+    return r;
+}
+
+static int m_chmod(Mount* m, const char* rel, uint32_t mode) {
+    Volume* v = vol(m);
+    sched::MutexGuard g(v->lock);
+    uint32_t ino;
+    mosfs_inode in;
+    int r = search(v, rel);
+    if (!r) r = get(v, rel, &ino, &in);
+    return r ? r : chmod_ino(v, ino, in, mode);
+}
+
+static int m_utime(Mount* m, const char* rel, const uint64_t* times) {
+    Volume* v = vol(m);
+    sched::MutexGuard g(v->lock);
+    uint32_t ino;
+    mosfs_inode in;
+    int r = search(v, rel);
+    if (!r) r = get(v, rel, &ino, &in);
+    return r ? r : utime_ino(v, ino, in, times);
+}
+
+static int mf_chmod(File* f, uint32_t mode) {
+    auto* mf = (MFile*)f->priv;
+    sched::MutexGuard g(mf->v->lock);
+    mosfs_inode in;
+    if (mosfs_read_inode(&mf->v->fs, mf->ino, &in)) return -MOS_EIO;
+    return chmod_ino(mf->v, mf->ino, in, mode);
+}
+
+static int mf_utime(File* f, const uint64_t* times) {
+    auto* mf = (MFile*)f->priv;
+    sched::MutexGuard g(mf->v->lock);
+    mosfs_inode in;
+    if (mosfs_read_inode(&mf->v->fs, mf->ino, &in)) return -MOS_EIO;
+    return utime_ino(mf->v, mf->ino, in, times);
 }
 
 static int m_chown(Mount* m, const char* rel, uint32_t uid, uint32_t gid) {
@@ -1131,7 +1178,7 @@ static int m_quota(Mount* m, int op, mos_quota* q, int n) {
 }
 
 static const FsOps g_ops = {m_open, m_stat, m_mkdir, m_unlink, m_rmdir, m_rename, m_truncate, m_sync,
-                            m_chmod, m_chown, m_access, m_acl_get, m_acl_set, m_quota};
+                            m_chmod, m_chown, m_access, m_acl_get, m_acl_set, m_quota, m_utime};
 
 static void report(void*, const char* msg) { kern::kprintf("[mosfs] check: %s\n", msg); }
 

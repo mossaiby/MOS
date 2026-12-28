@@ -25,6 +25,7 @@ struct FsOps {
     int (*acl_get)(Mount* m, const char* rel, mos_acl_entry* out, int max); // entries or -errno
     int (*acl_set)(Mount* m, const char* rel, const mos_acl_entry* e, int n);
     int (*quota)(Mount* m, int op, mos_quota* q, int n); // MOS_QUOTA_*; NULL: no quotas
+    int (*utime)(Mount* m, const char* rel, const uint64_t* times); // [atime, mtime]; null: now
 };
 
 // Kernel-internal open flag: check execute instead of read permission (program loading).
@@ -54,6 +55,7 @@ int rename(const char* from, const char* to);
 int truncate(const char* path, uint64_t len);
 int chmod(const char* path, uint32_t mode);
 int chown(const char* path, uint32_t uid, uint32_t gid);
+int utime(const char* path, const uint64_t* times); // times[0] access, [1] modification; null: now
 int access(const char* path, int want, bool real); // permission check for the caller
 int acl_get(const char* path, mos_acl_entry* out, int max); // -EOPNOTSUPP without ACL support
 int acl_set(const char* path, const mos_acl_entry* e, int n);

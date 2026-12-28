@@ -10,7 +10,7 @@ SYNOPSIS
        rm [-r] [-f] FILE...
        mkdir [-p] DIR...
        rmdir DIR...
-       touch FILE...
+       touch [-c] FILE...
        echo [-n] [WORD...]
        wc [FILE]
        head [-n N] [FILE]
@@ -50,7 +50,8 @@ DESCRIPTION
 
        rmdir  Remove empty directories.
 
-       touch  Create files that do not exist (existing ones are kept).
+       touch  Set the files' access and modification times to now, creating
+              files that do not exist (not with -c).
 
        echo   Print the words separated by spaces and a newline; -n
               leaves out the newline.

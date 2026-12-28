@@ -8,6 +8,7 @@
 #include <errno.h>
 #include <dirent.h>
 #include <sys/stat.h>
+#include <utime.h>
 #include <pwd.h>
 #include <grp.h>
 #include <mos/mos.h>
@@ -180,15 +181,18 @@ static int rmdir_cmd(int argc, char** argv) {
     return r;
 }
 
+/* touch [-c] FILE...: set the access and modification times to now, creating missing files
+   (not with -c) */
 static int touch(int argc, char** argv) {
-    int r = 0;
-    for (int i = 1; i < argc; i++) {
-        int fd = open(argv[i], O_WRONLY | O_CREAT | O_APPEND, 0644);
+    int r = 0, i = 1, create = 1;
+    if (i < argc && !strcmp(argv[i], "-c")) { create = 0; i++; }
+    for (; i < argc; i++) {
+        if (utime(argv[i], NULL) == 0) continue;
+        if (errno != ENOENT) { r |= err(argv[i]); continue; }
+        if (!create) continue;
+        int fd = open(argv[i], O_WRONLY | O_CREAT, 0644);
         if (fd < 0) r |= err(argv[i]);
-        else {
-            write(fd, "", 0);
-            close(fd);
-        }
+        else close(fd);
     }
     return r;
 }

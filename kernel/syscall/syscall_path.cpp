@@ -92,6 +92,13 @@ static int64_t sys_chown(uint64_t upath, uint64_t uid, uint64_t gid, uint64_t, u
     return fs::chown(path, (uint32_t)uid, (uint32_t)gid);
 }
 
+static int64_t sys_utime(uint64_t upath, uint64_t utimes, uint64_t, uint64_t, uint64_t, uint64_t) {
+    PATH(path, upath);
+    uint64_t t[2];
+    if (utimes && copy_from_user(t, (const void*)utimes, sizeof t)) return -MOS_EFAULT;
+    return fs::utime(path, utimes ? t : nullptr);
+}
+
 static int64_t sys_access(uint64_t upath, uint64_t mode, uint64_t, uint64_t, uint64_t, uint64_t) {
     PATH(path, upath);
     return fs::access(path, (int)(mode & 7), true); // real ids, as POSIX access()
@@ -185,6 +192,7 @@ void register_fs_syscalls() {
     register_syscall(SYS_TRUNCATE, sys_truncate);
     register_syscall(SYS_CHDIR, sys_chdir);
     register_syscall(SYS_CHMOD, sys_chmod);
+    register_syscall(SYS_UTIME, sys_utime);
     register_syscall(SYS_CHOWN, sys_chown);
     register_syscall(SYS_ACCESS, sys_access);
     register_syscall(SYS_GETCWD, sys_getcwd);

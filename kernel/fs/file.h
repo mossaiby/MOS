@@ -37,6 +37,10 @@ struct FileOps {
     // ftruncate: set the size of a regular file (zeros past the old end); null: -EINVAL.
     // The system call has checked that the file is open for writing.
     int (*truncate)(File* f, uint64_t len);
+    // fchmod and futime (times[0] access, times[1] modification; null: both now), with the
+    // same permission checks as the path-based calls; null: -EPERM.
+    int (*chmod)(File* f, uint32_t mode);
+    int (*utime)(File* f, const uint64_t* times);
 };
 
 struct File {
@@ -51,8 +55,9 @@ struct File {
 };
 
 File* file_new(const FileOps* ops, void* priv, uint32_t flags, uint32_t type);
-// Read or write at a position without moving the file offset (mmap). Serialised against each
-// other; a concurrent read() or write() on the same open file may still move its offset.
+// Read or write at a position without moving the file offset (pread, pwrite, mmap). Regular
+// files are read through a copy of the open file, so a concurrent read() or write() is not
+// disturbed; other files are serialised against each other only.
 int64_t file_pread(File* f, void* buf, size_t n, uint64_t off);
 int64_t file_pwrite(File* f, const void* buf, size_t n, uint64_t off);
 void file_ref(File* f);

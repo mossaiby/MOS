@@ -100,6 +100,7 @@ int rmdir(const char* path) { DISPATCH(rmdir, path); }
 int truncate(const char* path, uint64_t len) { DISPATCH(truncate, path, len); }
 int chmod(const char* path, uint32_t mode) { DISPATCH(chmod, path, mode); }
 int chown(const char* path, uint32_t uid, uint32_t gid) { DISPATCH(chown, path, uid, gid); }
+int utime(const char* path, const uint64_t* times) { DISPATCH(utime, path, times); }
 int acl_get(const char* path, mos_acl_entry* out, int max) {
     const char* rel;
     Mount* m = resolve(path, &rel);

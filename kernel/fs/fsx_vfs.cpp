@@ -383,8 +383,59 @@ static int xf_truncate(File* f, uint64_t len) {
     return r;
 }
 
+// chmod and utime of one file, for the path-based and the open-file calls (volume locked).
+static int chmod_st(FsxVolume* v, uint64_t ino, const fsx_stat& st, uint32_t mode) {
+    if (v->fv.readonly) return -MOS_EROFS;
+    const proc::Cred* c = proc::current_cred();
+    uint32_t owner = v->unix_perms ? st.uid : 0;
+    if (!proc::capable(c, MOS_CAP_FOWNER) && c->euid != owner) return -MOS_EPERM;
+    mode &= 07777;
+    if (v->unix_perms && !proc::capable(c, MOS_CAP_FSETID) && !proc::in_group(c, st.gid)) mode &= ~(uint32_t)MOS_S_ISGID;
+    fsx_stat ns{};
+    ns.mode = (st.mode & FSX_IFMT) | mode; // FAT/NTFS: the owner write bit sets the read-only attribute
+    int r = v->fv.ops->setattr(v->fv.fs, ino, &ns, FSX_SET_MODE);
+    if (!r) v->dirty = true;
+    return r;
+}
+
+// POSIX utime: explicit times need the owner (or CAP_FOWNER); "now" also write permission.
+static int utime_st(FsxVolume* v, uint64_t ino, const fsx_stat& st, const uint64_t* times) {
+    if (v->fv.readonly) return -MOS_EROFS;
+    const proc::Cred* c = proc::current_cred();
+    bool owner = proc::capable(c, MOS_CAP_FOWNER) || c->euid == (v->unix_perms ? st.uid : 0);
+    if (times && !owner) return -MOS_EPERM;
+    if (!times && !owner && may(v, st, MOS_W_OK)) return -MOS_EACCES;
+    uint64_t now = dev::rtc::now();
+    fsx_stat ns{};
+    ns.atime = times ? times[0] : now;
+    ns.mtime = times ? times[1] : now;
+    int r = v->fv.ops->setattr(v->fv.fs, ino, &ns, FSX_SET_MTIME | FSX_SET_ATIME);
+    if (!r) v->dirty = true;
+    return r;
+}
+
+static int xf_chmod(File* f, uint32_t mode) {
+    auto* xf = (XFile*)f->priv;
+    FsxVolume* v = xf->v;
+    sched::MutexGuard g(v->lock);
+    if (v->down) return -MOS_EIO;
+    fsx_stat st;
+    int r = v->fv.ops->getattr(v->fv.fs, xf->ino, &st);
+    return r ? r : chmod_st(v, xf->ino, st, mode);
+}
+
+static int xf_utime(File* f, const uint64_t* times) {
+    auto* xf = (XFile*)f->priv;
+    FsxVolume* v = xf->v;
+    sched::MutexGuard g(v->lock);
+    if (v->down) return -MOS_EIO;
+    fsx_stat st;
+    int r = v->fv.ops->getattr(v->fv.fs, xf->ino, &st);
+    return r ? r : utime_st(v, xf->ino, st, times);
+}
+
 static const FileOps g_file_ops = {xf_read, xf_write, xf_seek, xf_readdir, xf_stat, nullptr, xf_close, nullptr,
-                                   xf_fsync, nullptr, nullptr, nullptr, xf_truncate};
+                                   xf_fsync, nullptr, nullptr, nullptr, xf_truncate, xf_chmod, xf_utime};
 
 // ---- FsOps
 static FsxVolume* vol(Mount* m) { return (FsxVolume*)m->priv; }
@@ -544,22 +595,22 @@ static int x_chmod(Mount* m, const char* rel, uint32_t mode) {
     FsxVolume* v = vol(m);
     sched::MutexGuard g(v->lock);
     if (v->down) return -MOS_EIO;
-    const proc::Cred* c = proc::current_cred();
     uint64_t ino;
     fsx_stat st;
     int r = search(v, rel);
     if (!r) r = get(v, rel, &ino, &st);
-    if (r) return r;
-    if (v->fv.readonly) return -MOS_EROFS;
-    uint32_t owner = v->unix_perms ? st.uid : 0;
-    if (!proc::capable(c, MOS_CAP_FOWNER) && c->euid != owner) return -MOS_EPERM;
-    mode &= 07777;
-    if (v->unix_perms && !proc::capable(c, MOS_CAP_FSETID) && !proc::in_group(c, st.gid)) mode &= ~(uint32_t)MOS_S_ISGID;
-    fsx_stat ns{};
-    ns.mode = (st.mode & FSX_IFMT) | mode; // FAT/NTFS: the owner write bit sets the read-only attribute
-    r = v->fv.ops->setattr(v->fv.fs, ino, &ns, FSX_SET_MODE);
-    if (!r) v->dirty = true;
-    return r;
+    return r ? r : chmod_st(v, ino, st, mode);
+}
+
+static int x_utime(Mount* m, const char* rel, const uint64_t* times) {
+    FsxVolume* v = vol(m);
+    sched::MutexGuard g(v->lock);
+    if (v->down) return -MOS_EIO;
+    uint64_t ino;
+    fsx_stat st;
+    int r = search(v, rel);
+    if (!r) r = get(v, rel, &ino, &st);
+    return r ? r : utime_st(v, ino, st, times);
 }
 
 static int x_chown(Mount* m, const char* rel, uint32_t uid, uint32_t gid) {
@@ -711,7 +762,7 @@ static int x_acl_set(Mount* m, const char* rel, const mos_acl_entry* e, int n) {
 }
 
 static const FsOps g_ops = {x_open, x_stat, x_mkdir, x_unlink, x_rmdir, x_rename, x_truncate, x_sync,
-                            x_chmod, x_chown, x_access, x_acl_get, x_acl_set};
+                            x_chmod, x_chown, x_access, x_acl_get, x_acl_set, nullptr, x_utime};
 
 static void flush_thread(void*) {
     for (;;) {

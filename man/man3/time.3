@@ -1,7 +1,8 @@
 NAME
-       time, clock, clock_gettime, nanosleep, gmtime, localtime, strftime,
-       gettimeofday, setitimer, getitimer, asctime, ctime, mktime, timegm,
-       difftime - clocks, timers and dates
+       time, clock, clock_gettime, nanosleep, gmtime, localtime, gmtime_r,
+       localtime_r, tzset, strftime, gettimeofday, setitimer, getitimer,
+       asctime, ctime, mktime, timegm, difftime, tzname, timezone,
+       daylight - clocks, timers, dates and time zones
 
 SYNOPSIS
        #include <time.h>
@@ -11,6 +12,10 @@ SYNOPSIS
        int nanosleep(const struct timespec* req, struct timespec* rem);
        struct tm* gmtime(const time_t* t);
        struct tm* localtime(const time_t* t);
+       struct tm* gmtime_r(const time_t* t, struct tm* out);
+       struct tm* localtime_r(const time_t* t, struct tm* out);
+       void tzset(void);
+       extern char* tzname[2];  extern long timezone;  extern int daylight;
        size_t strftime(char* s, size_t max, const char* fmt,
                        const struct tm* tm);
 
@@ -29,8 +34,7 @@ SYNOPSIS
 
 DESCRIPTION
        time returns the seconds since 1970-01-01 00:00 UTC, read from
-       the machine's real-time clock. MOS keeps no time zone: all times
-       are UTC, and localtime is gmtime.
+       the machine's real-time clock, which MOS takes to be UTC.
 
        clock_gettime supports CLOCK_REALTIME (whole seconds, like time)
        and CLOCK_MONOTONIC (time since boot, in milliseconds).
@@ -42,9 +46,33 @@ DESCRIPTION
        usleep in process(3).
 
        gmtime splits a time into struct tm (tm_sec, tm_min, tm_hour,
-       tm_mday, tm_mon 0-11, tm_year since 1900, tm_wday, tm_yday) in
-       static storage. strftime formats it; it supports %Y %m %d %H %M
-       %S %a %b and %%.
+       tm_mday, tm_mon 0-11, tm_year since 1900, tm_wday, tm_yday,
+       tm_isdst) in UTC; localtime does the same in local time. Both use
+       static storage; gmtime_r and localtime_r fill out instead. Times
+       before 1970 work.
+
+   Time zones
+       The local zone comes from the TZ environment variable, else from
+       the first line of /etc/timezone, else it is UTC. A zone (a leading
+       ':' is ignored) is first looked up as a TZif file under
+       /usr/share/zoneinfo (Europe/Berlin, Asia/Tehran; an absolute path
+       is used as is), else read as a POSIX TZ string such as "EST5EDT"
+       or "CET-1CEST,M3.5.0,M10.5.0/3" (names of 3 or more letters or
+       <+0330>, offsets west of Greenwich [+-]hh[:mm[:ss]], rules Jn, n
+       or Mm.w.d with an optional /time; with no rules, the US ones).
+       Anything else is UTC. A TZif file's POSIX footer covers times after
+       its last transition. The image holds the build host's zoneinfo
+       tree. tzset reads TZ and /etc/timezone again (localtime and mktime
+       call it when TZ changes) and sets tzname (standard and summer
+       names), timezone (seconds west of UTC) and daylight (1 if the zone
+       has summer time).
+
+       strftime formats tm and returns the length, or 0 if it does not
+       fit in max. It supports %a %A %b %h %B %c %C %d %D %e %F %g %G %H
+       %I %j %k %l %m %M %n %p %P %r %R %s %S %t %T %u %U %V %w %W %x %X
+       %y %Y %z %Z and %%, in the C locale; E and O modifiers are
+       ignored. %z and %Z give the local zone's offset and name for that
+       time (tm is local time).
 
        setitimer with ITIMER_REAL sends SIGALRM after it_value and then
        every it_interval (both struct timeval; zero disarms it). It
@@ -53,10 +81,15 @@ DESCRIPTION
        asctime formats tm as "Sun Sep 16 01:03:52 1973\n" in a static
        buffer; ctime(t) is asctime(localtime(t)).
 
-       mktime and timegm turn tm into seconds since the epoch; they are
-       the same because local time is UTC. Fields out of range are
-       normalised, and tm_wday and tm_yday are filled in. difftime
-       returns a - b.
+       mktime turns local time in tm into seconds since the epoch and
+       timegm does so for UTC. Fields out of range are normalised, and
+       tm_wday, tm_yday and (mktime) tm_isdst are filled in. A local time
+       that comes twice when the clocks go back is the first one, or the
+       standard-time one if tm_isdst is 0; one skipped when they go
+       forward is moved forward by the gap. difftime returns a - b.
+
+FILES
+       /etc/timezone, /usr/share/zoneinfo
 
 SEE ALSO
        process(3), signal(3), pthread(3)

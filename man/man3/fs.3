@@ -1,7 +1,8 @@
 NAME
        fs, stat, fstat, mkdir, rmdir, unlink, chdir, getcwd, access, chmod,
        chown, umask, opendir, readdir, closedir, mmap, munmap, msync, mprotect,
-       madvise, posix_madvise, lstat, fchmod, utime, pathconf, fpathconf,
+       madvise, posix_madvise, lstat, fchmod, utime, utimes, futimes,
+       pathconf, fpathconf,
        ftruncate, sysconf, getpagesize - files, directories and memory mappings
 
 SYNOPSIS
@@ -42,6 +43,11 @@ SYNOPSIS
        int lstat(const char* path, struct stat* st);
        int fchmod(int fd, mode_t mode);
        int utime(const char* path, const struct utimbuf* times);
+
+       #include <sys/time.h>
+       int utimes(const char* path, const struct timeval times[2]);
+       int futimes(int fd, const struct timeval times[2]);
+
        long pathconf(const char* path, int name);
        long fpathconf(int fd, int name);
 
@@ -108,9 +114,15 @@ DESCRIPTION
        setting errno.
 
        lstat is stat: MOS never follows symbolic links (only foreign
-       file systems have them; stat reports one as S_IFLNK). fchmod and
-       utime fail with ENOSYS: no system call changes a mode by
-       descriptor or sets file times.
+       file systems have them; stat reports one as S_IFLNK).
+
+       fchmod is chmod on an open descriptor. utime sets a file's access
+       and modification times (struct utimbuf: actime, modtime); utimes
+       and futimes take them as two struct timevals (whole seconds are
+       kept), futimes on a descriptor. With NULL times they set both to
+       now, which needs the owner, root or write permission; explicit
+       times need the owner or root (EPERM). FAT keeps times to 2
+       seconds.
 
        pathconf and fpathconf return the limits of every MOS file system:
        _PC_NAME_MAX 255, _PC_PATH_MAX 4096, _PC_PIPE_BUF 4096,

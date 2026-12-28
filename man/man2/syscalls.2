@@ -38,6 +38,8 @@ SYSTEM CALLS
    Files and directories
         1  WRITE        (fd, buf, len) -> bytes
         2  READ         (fd, buf, len) -> bytes
+      140  PREAD        (fd, buf, len, offset) -> bytes; offset kept
+      141  PWRITE       (fd, buf, len, offset) -> bytes; ignores O_APPEND
         3  OPEN         (path, flags, mode) -> fd
         4  CLOSE        (fd)
         5  SEEK         (fd, offset, whence) -> new offset
@@ -55,6 +57,10 @@ SYSTEM CALLS
        32  IOCTL        (fd, request, arg)
        37  TRUNCATE     (path, length)
        93  CHMOD        (path, mode)
+      137  FCHMOD       (fd, mode)
+      138  UTIME        (path, uint64_t times[2] or 0): access and
+                        modification times; 0 is now
+      139  FUTIME       (fd, uint64_t times[2] or 0)
        94  CHOWN        (path, uid, gid): -1 keeps a value
       129  ACL_GET      (path, mos_acl_entry* out, max) -> entries;
                         ERANGE, EOPNOTSUPP

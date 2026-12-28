@@ -149,7 +149,13 @@
 #define SYS_CAPCTL        134  /* (MOS_CAP_*, pid, arg): capabilities, see mos_caps */
 #define SYS_QUOTACTL      135  /* (MOS_QUOTA_*, path, mos_quota*, n): disk quotas, see mos_quota */
 #define SYS_FTRUNCATE     136  /* (fd, len): truncate or extend a file open for writing */
-#define SYS_COUNT         137
+#define SYS_FCHMOD        137  /* (fd, mode): chmod of an open file */
+#define SYS_UTIME         138  /* (path, const uint64_t times[2] or 0): access and modification times
+                                  (seconds since the epoch); 0 sets both to now */
+#define SYS_FUTIME        139  /* (fd, const uint64_t times[2] or 0): SYS_UTIME of an open file */
+#define SYS_PREAD         140  /* (fd, buf, n, off): read at off without moving the file offset */
+#define SYS_PWRITE        141  /* (fd, buf, n, off): write at off (O_APPEND ignored), offset kept */
+#define SYS_COUNT         142
 
 /* error codes (returned negated) */
 #define MOS_EPERM    1

@@ -111,7 +111,7 @@ documented limitations; **planned** = not implemented.
 - Memory: the page cache holds only pages of `MAP_SHARED` mappings (`read` and `write` go through the file systems' block caches); swap and the OOM killer act on page faults and on the system calls that can run again (others, such as `write` to a pipe, get `ENOMEM`).
 - Native tools: tcc, `make`, `ar`, `edit` and `db` in every image (GCC and g++ only in a `make GCC=1` image); `tcc -run` runs a temporary executable as a child (not in tcc's process); `db` has
   four hardware watchpoints of up to 8 bytes (no software watchpoints for larger objects) and reads variable types only from tcc's stabs (DWARF gives it lines, not types);
-  `make` has no GPATH and reads only short-name archives (members of up to 15 characters); man pages are plain text (no
+  man pages are plain text (no
   roff); the console (shared by the screen and the serial line) does not report its size
   (`stty rows N cols M` sets it); terminal windows do.
 - C++ on MOS: MOS libc++ has the common containers, algorithms and streams (phase 59) but
@@ -120,7 +120,9 @@ documented limitations; **planned** = not implemented.
   320 MB image; a 512 MB SD card on the Pi). GCC's sources are not in git: `make toolchain`
   (`scripts/fetch-toolchain.sh`, then `toolchain/build.sh`) downloads them, applies the patches
   in `toolchain/patches` and builds them, about an hour; see `toolchain/README`. No shared libraries, plugins or LTO; tested with small programs in the default
-  512 MB of memory. MOS has no time zones (local time is UTC, for `localtime` and `mktime` alike).
+  512 MB of memory.
+- Time: the real-time clock is taken to be UTC; time zones are libc's (`TZ`, `/etc/timezone`,
+  the build host's zoneinfo files), and the kernel and file systems keep UTC only.
 - Boot: BIOS and UEFI on x86 (hybrid image), UEFI or a Linux-style `Image` load on AArch64; x86 kernel image limited to ~3 MiB by the disk layout (LBA 64–6143); no Secure Boot.
 - Real hardware (see HARDWARE.md): NVMe untested on the laptop; no I2C HID touchpads, Wi-Fi, USB NICs, GPU drivers or ACPI AML (battery, thermal, sleep, lid; the power button works only as a fixed-feature button); root file system from a USB stick or the loader's RAM copy.
 

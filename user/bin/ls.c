@@ -61,13 +61,8 @@ static void print_entry(const char* dir, const char* name) {
         char when[48] = "";
         if (ok && st.st_mtime) {
             time_t t = st.st_mtime;
-            long days = t / 86400;
-            /* civil date from days (Hinnant) */
-            long z = days + 719468, era = (z >= 0 ? z : z - 146096) / 146097;
-            long doe = z - era * 146097, yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-            long y = yoe + era * 400, doy = doe - (365 * yoe + yoe / 4 - yoe / 100), mp = (5 * doy + 2) / 153;
-            long d = doy - (153 * mp + 2) / 5 + 1, m = mp < 10 ? mp + 3 : mp - 9;
-            snprintf(when, sizeof when, "%04d-%02d-%02d %02d:%02d", (int)(y + (m <= 2)) % 10000, (int)m, (int)d, (int)(t / 3600 % 24), (int)(t / 60 % 60));
+            struct tm tm;
+            strftime(when, sizeof when, "%Y-%m-%d %H:%M", localtime_r(&t, &tm));
         }
         printf("%s %-6s %-6s %9ld %s %s%s\033[0m\n", perm, ok ? owner_name(st.st_uid) : "?", ok ? group_name(st.st_gid) : "?",
                ok ? (long)st.st_size : 0L, when, isdir ? "\033[94m" : "", name);

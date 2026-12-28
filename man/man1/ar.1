@@ -18,8 +18,10 @@ OPERATIONS
             of the same name is replaced, the others are kept (q is
             the same). Each member records its file's modification
             time, which make(1) uses for LIB.a(MEMBER) targets.
-            Member names are the files' base names, up to 15
-            characters.
+            Member names are the files' base names; names longer
+            than 15 characters go in a GNU long-name table (//).
+            A member that an older ar stored cut to 15 characters
+            is replaced by the file of the full name.
        c, s accepted (the archive is always indexed)
        t    list the members
        x    extract every member into the current directory

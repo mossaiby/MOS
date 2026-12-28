@@ -340,6 +340,19 @@ $(MAN_STAMP): $(shell find man -type f 2>/dev/null) tools/mkman.py
 	$(PY) tools/mkman.py build man $(MAN_STAGE)/usr/share/man
 	touch $@
 
+# Time zones: the host's TZif files (the region directories, UTC and GMT, links copied as files
+# since MOSFS has none) -> /usr/share/zoneinfo. Without them libc still reads POSIX TZ strings.
+ZONEINFO      ?= /usr/share/zoneinfo
+ZONEINFO_DIRS := Africa America Antarctica Arctic Asia Atlantic Australia Europe Indian Pacific Etc UTC GMT
+TZ_STAGE      := $(OUT)/tzroot
+TZ_STAMP      := $(OUT)/tz.stamp
+$(TZ_STAMP):
+	rm -rf $(TZ_STAGE)
+	mkdir -p $(TZ_STAGE)/usr/share/zoneinfo
+	for d in $(ZONEINFO_DIRS); do if [ -e $(ZONEINFO)/$$d ]; then \
+	    cp -rL $(ZONEINFO)/$$d $(TZ_STAGE)/usr/share/zoneinfo/ || exit 1; fi; done
+	touch $@
+
 # Every libc and libmosgui function, program and system call has a page.
 man-check: $(LIBC_A) $(MOSGUI_A)
 	$(PY) tools/mkman.py check man --libc $(LIBC_A) --libc $(MOSGUI_A) --syscalls include/mos/syscall.h \
@@ -355,12 +368,13 @@ ROOTFS_SAME := $(shell mkdir -p $(OUT); [ "$$(cat $(ROOTFS_CFG) 2>/dev/null)" = 
 .PHONY: rootfs-settings-changed
 rootfs-settings-changed: ;
 $(ROOTFS): $(if $(ROOTFS_SAME),,rootfs-settings-changed) $(USER_PROGS) $(EXAMPLES_STAMP) $(MOSFS_TOOL) tools/mkshadow.py $(shell find sysroot -type f 2>/dev/null) \
-          $(TCC_ELF) $(DEVROOT_STAMP) $(MAN_STAMP)
+          $(TCC_ELF) $(DEVROOT_STAMP) $(MAN_STAMP) $(TZ_STAMP)
 	rm -f $(ROOTFS_CFG)
 	$(MOSFS_TOOL) mkfs $@ $(FS_MB) MOSROOT
 	$(MOSFS_TOOL) import $@ sysroot /
 	$(MOSFS_TOOL) import $@ $(DEVROOT) /
 	$(MOSFS_TOOL) import $@ $(MAN_STAGE) /
+	$(MOSFS_TOOL) import $@ $(TZ_STAGE) /
 	$(if $(filter 1,$(GCC)),$(MOSFS_TOOL) import $@ $(GCC_ROOT) /)
 	$(MOSFS_TOOL) mkdir $@ /bin
 	$(MOSFS_TOOL) put $@ $(TCC_ELF) /bin/tcc

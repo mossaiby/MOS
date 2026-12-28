@@ -1307,6 +1307,14 @@ def run_shell_session(plat, results):
         ("make -f $T/vpath.mk both; ar t libcalc3.a; cd ..",
          "member calc_main.o of libcalc3.a from calc_main.o\nar rcs libcalc3.a calc_main.o\n"
          "calc.o\ncalc_main.o"),
+        # GPATH: calc.o found in src/ is rebuilt in place; a member name of more than 15
+        # characters goes into ar's long-name table and make reads its date from there
+        ("mkdir gp; cd gp; mkdir src inc; cp $T/calc.c src; cp $T/calc.c calculator_long_name.c; "
+         "cp $T/calc.h inc; tcc -Iinc -c -o src/calc.o src/calc.c; sleep 1.2; echo >> src/calc.c; "
+         "make -f $T/gpath.mk",
+         "tcc -Iinc -c -o src/calc.o src/calc.c\ntcc -Iinc -c -o calculator_long_name.o calculator_long_name.c\n"
+         "ar rcs libgp.a calculator_long_name.o"),
+        ("make -f $T/gpath.mk; ar t libgp.a; cd ..", "make: Nothing to be done for 'all'.\ncalculator_long_name.o"),
         # the display driver: its modes, and a mode change the compositor follows
         ("display", "driver:    %s" % {"pc": "bochs", "virt": "ramfb", "rpi3": "rpi"}.get(plat.machine, "?")),
         ("display -l | grep -c 640x480", "\n1\n"),

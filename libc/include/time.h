@@ -20,6 +20,12 @@ int clock_gettime(int clk, struct timespec* ts);
 int nanosleep(const struct timespec* req, struct timespec* rem);
 struct tm* gmtime(const time_t* t);
 struct tm* localtime(const time_t* t);
+struct tm* gmtime_r(const time_t* t, struct tm* tm);
+struct tm* localtime_r(const time_t* t, struct tm* tm);
+void tzset(void);
+extern char* tzname[2];
+extern long timezone; /* seconds west of UTC of standard time */
+extern int daylight;  /* the zone has daylight saving time */
 time_t mktime(struct tm* tm);
 time_t timegm(struct tm* tm);
 double difftime(time_t a, time_t b);

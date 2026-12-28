@@ -18,8 +18,27 @@ File* file_new(const FileOps* ops, void* priv, uint32_t flags, uint32_t type) {
 
 static sched::Mutex g_pio_lock;
 
+// A regular file's read and write work on the open file's offset under the volume lock, so a
+// copy of the open file with its own offset reads and writes at any position without the
+// original's offset moving (and without a lock of its own).
+static int64_t copy_pio(File* f, void* rbuf, const void* wbuf, size_t n, uint64_t off) {
+    File c = *f;
+    c.offset = off;
+    c.flags &= ~MOS_O_APPEND;
+    size_t done = 0;
+    int64_t r = 0;
+    while (done < n) {
+        r = rbuf ? f->ops->read(&c, (uint8_t*)rbuf + done, n - done)
+                 : f->ops->write(&c, (const uint8_t*)wbuf + done, n - done);
+        if (r <= 0) break;
+        done += (size_t)r;
+    }
+    return done ? (int64_t)done : r;
+}
+
 int64_t file_pread(File* f, void* buf, size_t n, uint64_t off) {
     if (!f->ops->read) return -MOS_EINVAL;
+    if (f->type == MOS_FT_FILE) return copy_pio(f, buf, nullptr, n, off);
     sched::MutexGuard g(g_pio_lock);
     uint64_t saved = f->offset;
     f->offset = off;
@@ -36,6 +55,7 @@ int64_t file_pread(File* f, void* buf, size_t n, uint64_t off) {
 
 int64_t file_pwrite(File* f, const void* buf, size_t n, uint64_t off) {
     if (!f->ops->write) return -MOS_EINVAL;
+    if (f->type == MOS_FT_FILE) return copy_pio(f, nullptr, buf, n, off);
     sched::MutexGuard g(g_pio_lock);
     uint64_t saved = f->offset;
     uint32_t flags = f->flags;

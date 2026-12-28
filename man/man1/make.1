@@ -83,11 +83,15 @@ MAKEFILES
                       PATTERN (with %) matches, in order, then in VPATH;
                       $<, $^ and $? give the path where it was found.
                       A target found that way that must be remade is
-                      made in the current directory. vpath PATTERN
-                      clears PATTERN's directories, vpath alone all.
+                      made in the current directory, unless it was found
+                      in a directory listed in GPATH (blanks or colons
+                      between them): then it is remade where it was
+                      found. vpath PATTERN clears PATTERN's
+                      directories, vpath alone all.
        Archives       LIB.a(MEMBER) names a member of an ar archive; its
                       time is the one ar recorded for the member, and it
                       does not exist when the member is not there.
+                      Long member names (GNU and BSD archives) work.
                       LIB.a(a.o b.o) is LIB.a(a.o) LIB.a(b.o). A member
                       is made by a rule for it, or for (MEMBER): the
                       built-in (%): % puts the file into the archive.
@@ -111,9 +115,7 @@ BUILT-IN RULES
        CC is tcc, AR is ar, ARFLAGS is rcs, RM is rm -f.
 
 DIFFERENCES FROM GNU MAKE
-       No GPATH, and archive members only of the
-       archives ar(1) writes (no long-name table: names of up to 15
-       characters). Target-specific variables (target: NAME = VALUE)
+       Target-specific variables (target: NAME = VALUE)
        are set for the whole Makefile. Double-colon rules are ordinary
        rules. Recipes run in the MOS shell, sh(1), which has no if, for
        or &&: put longer logic in a script.

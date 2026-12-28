@@ -403,7 +403,7 @@ static void draw_panel(void) {
     }
     char clock[32];
     time_t now = time(0);
-    strftime(clock, sizeof clock, "%a %H:%M", gmtime(&now));
+    strftime(clock, sizeof clock, "%a %H:%M", localtime(&now));
     mgui_draw_text(&c, UI, c.w - mgui_text_width(UI, clock) - 12, (c.h - mgui_font_height(UI)) / 2, clock, cfg.panel_text);
     mgui_present(g_panel);
 }

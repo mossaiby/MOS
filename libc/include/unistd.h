@@ -16,6 +16,9 @@ extern "C" {
 #endif
 ssize_t read(int fd, void* buf, size_t n);
 ssize_t write(int fd, const void* buf, size_t n);
+/* at off, without moving the file offset; pipes, sockets and terminals: ESPIPE */
+ssize_t pread(int fd, void* buf, size_t n, off_t off);
+ssize_t pwrite(int fd, const void* buf, size_t n, off_t off);
 int close(int fd);
 off_t lseek(int fd, off_t off, int whence);
 int dup(int fd);

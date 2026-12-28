@@ -5,6 +5,12 @@ struct utimbuf {
     time_t actime;
     time_t modtime;
 };
-/* MOS cannot set file times: fails with ENOSYS */
+#ifdef __cplusplus
+extern "C" {
+#endif
+/* times null: both now (needs write permission); otherwise the owner only. Whole seconds. */
 int utime(const char* path, const struct utimbuf* times);
+#ifdef __cplusplus
+}
+#endif
 #endif
