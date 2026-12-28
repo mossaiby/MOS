@@ -89,6 +89,7 @@ struct AhciPort {
     kern::IrqSpinlock lock; // slot bookkeeping, issue and reap
     uint32_t free_mask, issued;
     sched::Semaphore free_slots{0};
+    sched::Mutex excl_turn; // one exclusive() at a time: two taking slots in turns would deadlock
     bool lba48, ncq;
     int inflight, max_inflight;
     BlockDevice bd;
@@ -300,8 +301,11 @@ static int finish(AhciPort* p, Slot* s) {
     return r;
 }
 
-// One command with no others outstanding (IDENTIFY, FLUSH): reserve every slot.
+// One command with no others outstanding (IDENTIFY, FLUSH): reserve every slot. The slots
+// are taken one by one, so two callers at once (two threads flushing after their writes)
+// could each hold some and wait for the rest forever: they take turns.
 static int exclusive(AhciPort* p, uint8_t cmd, void* buf, uint32_t bytes) {
+    sched::MutexGuard turn(p->excl_turn);
     for (int i = 0; i < p->nslots; i++) p->free_slots.down();
     Slot* s;
     {

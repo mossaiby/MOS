@@ -78,6 +78,48 @@ KTEST("late", ata_dma_io) {
     return true;
 }
 
+// Four threads write (each write ends with a cache flush, which takes every command slot)
+// into their own part of the gap at once, 16 times each; then each part reads back. Two
+// flushes taking slots in turns once deadlocked here.
+struct GapWriter {
+    dev::BlockDevice* d;
+    uint64_t lba;
+    uint8_t* buf;
+    int result;
+};
+static sched::Semaphore g_gap_done{0};
+static void gap_writer(void* arg) {
+    auto* w = (GapWriter*)arg;
+    w->result = 0;
+    for (int i = 0; i < 16 && !w->result; i++) w->result = dev::block_write(w->d, w->lba, 8, w->buf);
+    g_gap_done.up();
+}
+static bool concurrent_flush_check(dev::BlockDevice* d) {
+    constexpr int N = 4;
+    constexpr uint32_t BASE = 16100;
+    auto* orig = (uint8_t*)mm::kmalloc(N * 4096);
+    auto* back = (uint8_t*)mm::kmalloc(4096);
+    GapWriter w[N] = {};
+    bool ok = orig && back && dev::block_read(d, BASE, 8 * N, orig) == 0;
+    for (int i = 0; ok && i < N; i++) {
+        w[i] = {d, BASE + 8 * (uint64_t)i, (uint8_t*)mm::kmalloc(4096), -1};
+        ok = w[i].buf;
+        if (ok) memset(w[i].buf, 0x40 + i, 4096);
+    }
+    int started = 0;
+    for (int i = 0; ok && i < N; i++, started++)
+        sched::start(sched::create_kernel_thread("ktest-flush", gap_writer, &w[i]));
+    for (int i = 0; i < started; i++) ok = g_gap_done.down_timeout(20000) && ok;
+    for (int i = 0; ok && i < N; i++)
+        ok = w[i].result == 0 && dev::block_read(d, w[i].lba, 8, back) == 0 && memcmp(back, w[i].buf, 4096) == 0;
+    if (!ok) kern::kprintf("  %s: concurrent writes with flushes failed\n", d->name);
+    if (orig && started == N) ok = dev::block_write(d, BASE, 8 * N, orig) == 0 && ok;
+    for (int i = 0; i < N; i++) mm::kfree(w[i].buf);
+    mm::kfree(orig);
+    mm::kfree(back);
+    return ok;
+}
+
 KTEST("late", ahci_io) {
     dev::BlockDevice* d = dev::block_find("sda");
     if (!d) {
@@ -86,6 +128,7 @@ KTEST("late", ahci_io) {
     }
     KEXPECT(disk_io_check(d));
     KEXPECT(block_parallel_check(d));
+    KEXPECT(concurrent_flush_check(d));
     uint64_t irqs = 0, cmds = dev::ahci_stats(0, &irqs);
     uint64_t zc = 0, bounced = 0, queued = 0;
     int depth = 0, slots = 0;

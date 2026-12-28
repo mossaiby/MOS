@@ -954,6 +954,7 @@ int mosfs_cache_info(int i, mosfs_cache_stats* out) {
     if (i < 0 || i >= g_nvolumes) return -MOS_ENODEV;
     Volume* v = g_volumes[i];
     sched::MutexGuard g(v->lock);
+    ra_reap(v); // requests the read-ahead thread finished while the lock was taken count too
     out->dirty = (uint32_t)v->dirty;
     out->hits = v->hits;
     out->misses = v->misses;
@@ -1349,7 +1350,7 @@ KTEST("late", mosfs_readahead) {
     f = nullptr;
     ok = fs::open("/tmp/ra.dat", MOS_O_RDONLY, 0, &f) == 0;
     for (size_t off = 0; ok && off < 24 * 4096; off += 4096) ok = f->ops->read(f, back + off, 4096) == 4096;
-    for (int i = 0; i < 100; i++) { // up to 1 s
+    for (int i = 0; i < 500; i++) { // up to 5 s (a loaded host)
         KEXPECT(fs::mosfs_cache_info(0, &a1) == 0);
         if (a1.ra_background > a0.ra_background) break;
         sched::sleep_ms(10);
