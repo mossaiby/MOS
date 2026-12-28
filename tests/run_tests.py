@@ -1438,8 +1438,10 @@ def run_shell_session(plat, results):
                 time.sleep(0.05)
         while time.time() - t0 < (10 if interrupt_after is not None else limit) * slow:
             out = text()[mark:]
-            # kernel log lines ("[net] ...") can land after the prompt; ignore them
-            tail = "\n".join(l for l in out.rstrip().split("\n") if not l.startswith("[")).rstrip()
+            # kernel log lines ("[net] ...") can land after the prompt; ignore them, and the
+            # compositor's line after a mode change, which can follow the prompt on its line
+            tail = "\n".join(l for l in re.sub(r"compositor: \d+x\d+", "", out).rstrip().split("\n")
+                             if not l.startswith("[")).rstrip()
             if expect in out and (tail.endswith(("$", "#")) or c.endswith("&")):
                 ok = True
                 break
