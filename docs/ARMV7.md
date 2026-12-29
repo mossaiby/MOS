@@ -9,9 +9,9 @@ This file is the plan; it shrinks as stages land. Stages 1 to 4 are done.
 - Krait has no AArch64, so this is a real 32-bit port: ILP32 kernel and user space.
 - Cortex-A15 implements LPAE. Its long-descriptor page tables are nearly the
   AArch64 stage-1 format (3 levels, 4 KiB pages, 2 MiB blocks, the same attribute bits),
-  so `arch/aarch64/vmm.cpp` is the model. Whether the LT29i's Krait (MIDR `0x511f04d4`)
-  has LPAE is not known: Linux kernel threads say only the Krait 450 does. If its
-  `ID_MMFR0` says no, the phone needs the short-descriptor format (stage 5 checks first).
+  so `arch/aarch64/vmm.cpp` is the model. The LT29i's Krait (MIDR `0x511f04d4`) has
+  **no LPAE** (the stage 5 probe read `ID_MMFR0`), so the phone needs the short-descriptor
+  format (two levels: 1 MiB sections and 4 KiB small pages); stage 6 adds it.
 - The interrupt controller on MSM8960 is a GICv2 (QGIC), so `gic.cpp` can be reused.
   Timers: the ARM generic timer on QEMU; the Krait KPSS timer (or the generic timer,
   if the bootloader enabled it) on the phone.
@@ -69,27 +69,52 @@ RAM above what the direct map covers is left out at first (no highmem).
    - Boot image: the Kernel partition holds a Sony "mkelf" ELF32, not an Android boot
      image: the zImage loaded at `0x80208000` (also the entry), a gzip ramdisk at
      `0x81900000`, the RPM firmware at `0x00020000` (segment flags `0x01000000`) and the
-     command line as a note. Whether `fastboot boot` takes that ELF is the first test.
+     command line as a note. `fastboot boot` does not take it (see below).
    - Machine: a board file kernel ("BLUE CDB"), no device tree: the bootloader passes
      ATAGs (`r2`). RAM: `0x80200000`-`0x88dfffff`, `0x90000000`-`0x9fdfffff`,
      `0xa0000000`-`0xa3ffffff`, `0xa4100000`-`0xbe8fffff`, `0xbff00000`-`0xbfffffff`.
    - CPU: Krait, 2 cores (VFPv4, NEON, IDIV). The second core starts through the SCM
      and the KPSS power registers, so first light runs on one CPU.
-   - No ARM generic timer. The KPSS timer at `0x0200a000`: GP timer at `+0x00`
-     (32768 Hz, PPI 18), debug timer at `+0x10` (27 MHz / 4 = 6.75 MHz, PPI 17);
-     per timer `MATCH` `+0`, `COUNT` `+4`, `ENABLE` `+8`, `CLEAR` `+0xc`;
-     `DGT_CLK_CTL` at `+0x34`. The per-CPU window is `0x0208a000`.
+   - No ARM generic timer. The KPSS timer at `0x0200a000`: on Krait the GP timer starts
+     at `+0x04` (32768 Hz, PPI 18) and the debug timer at `+0x24` (27 MHz / 4 = 6.75 MHz,
+     PPI 17); per timer `MATCH` `+0`, `COUNT` `+4`, `ENABLE` `+8`, `CLEAR` `+0xc`;
+     `DGT_CLK_CTL` at `+0x34`. CPU 0's window is `0x0208a000`; watchdog 0 there:
+     `RST` `+0x38`, `EN` `+0x40`, `BARK_TIME` `+0x4c`, `BITE_TIME` `+0x5c` (32768 Hz ticks).
+   - PMIC: PM8921 behind the SSBI controller at `0x00500000` in PMIC arbiter mode
+     (command `+0x0`: bit 24 read, address `<< 8`, data; status `+0x4`: bit 27 done,
+     bit 26 denied, read data in bits 0-7). The vibrator is register `0x4a`
+     (level in bits 7:3, 31 = 3.1 V). `PS_HOLD` is TLMM `0x00800000` `+0x820`.
    - GICv2 (QGIC): distributor `0x02000000`, CPU interface `0x02002000`.
    - Display: 720x1280 MIPI DSI video-mode panel, 32 bpp, MDP4 at `0x05100000`.
      DMA_P: config `+0x90000`, size `+0x90004`, buffer `+0x90008`, stride `+0x9000c`.
      RGB pipe 1 at `+0x40000` (source address `+0x10`, stride `+0x40`, format `+0x50`),
      overlay 0 at `+0x10000`, the DSI video timing generator enable at `+0xe0000`.
-   - No serial console is reachable; the screen is the only output.
+   - No serial console is reachable, and the display is off in fastboot mode (black
+     screen, blue LED): a kernel started from fastboot must bring up the DSI panel itself.
 
-   The first image is a probe, not MOS: it reads `ID_MMFR0` (LPAE), `ID_PFR1`, the ATAGs
-   and the MDP registers above, shows them on the screen (MMU and caches off) and stops.
-   The user holds the power key to restart into Android.
-6. **LT29i, drivers.** Keyboard-less input (the touch screen over I2C, the power and
+   **fastboot on Windows.** s1boot's fastboot device is USB `0FCE:0DDE`. Neither Google's
+   nor Sony's driver lists it, and it boots Android after about 16 s if no host answers,
+   so [tools/win-fastboot-winusb.ps1](../tools/win-fastboot-winusb.ps1) waits for it and
+   binds Windows' own WinUSB "ADB Device" driver (run it once as administrator). That driver
+   exposes the ADB interface, so a running adb server can hold the phone and make
+   `fastboot boot` hang at "Sending": run `adb kill-server` first. Enter fastboot from a
+   cold start (phone off, hold Volume Up, plug in USB) rather than from recovery.
+
+   **What s1boot boots.** `fastboot boot` accepts only an Android boot image (raw sends of
+   the Sony ELF fail with "Not an android image"; fastboot.exe wraps an ELF itself at
+   `0x10008000`, outside s1boot's allowed `0x80208000`-`0x8dcfffff`). An Android v0 image
+   with the kernel at `0x80208000` and the ramdisk at `0x81900000` boots, in SVC mode with
+   the MMU off.
+
+   The first image is a probe, not MOS (`make ARCH=armv7 lt29i-probe`, then
+   `fastboot boot build/armv7-debug/lt29i/probe-boot.img`). With no screen it reports with
+   the PMIC vibrator: one long buzz, then one or two short ones for LPAE (no, yes), then
+   one or two for the MMU at entry (off, on); then watchdog 0 restarts the phone into
+   Android (any CPU exception does the same, and `PS_HOLD` is the fallback). It also draws
+   its readings into the MDP4 scan-out buffer if one is running. On the LT29i it buzzed
+   long, short, short: no LPAE, MMU off.
+6. **LT29i, drivers.** Short-descriptor page tables (no LPAE), the KPSS timer, the
+   ATAG memory map, the MDP4/DSI panel bring-up for a screen console. Keyboard-less input (the touch screen over I2C, the power and
    volume keys), the eMMC (SDCC), a USB gadget (serial console over USB, later networking).
 
 ## Safety on the phone
