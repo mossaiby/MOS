@@ -69,7 +69,7 @@ void prime(int ep, bool in, int t, uint32_t buf_off, uint32_t len) {
 bool busy(int t) { return td(t)->info & TD_ACTIVE; }
 uint32_t left(int t) { return (td(t)->info >> 16) & 0x7FFF; }
 
-bool g_configured, g_hs;
+bool g_configured, g_hs, g_host_seen;
 uint8_t g_line[7] = {0x00, 0xC2, 0x01, 0x00, 0, 0, 8};   // 115200 8N1 (only remembered)
 
 // ep0: wait for the transfer in descriptor 0; false when the host moved on (a new SETUP or a
@@ -194,6 +194,7 @@ void setup() {
 }
 
 void bus_reset() {
+    g_host_seen = true;
     uw(SETUPSTAT, ur(SETUPSTAT));
     uw(COMPLETE, ur(COMPLETE));
     for (int t = 0; t < 1000 && ur(PRIME); t++) sched::sleep_ms(1);
@@ -362,6 +363,7 @@ void usb_thread(void*) {
 } // namespace
 
 bool usb_configured() { return g_configured; }
+bool usb_host_seen() { return g_host_seen; }
 
 void lt29i_usb() {
     auto gcc = (volatile uint8_t*)mm::map_mmio(GCC_PHYS, 0x4000);

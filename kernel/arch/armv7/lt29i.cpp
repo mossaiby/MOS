@@ -37,6 +37,7 @@
 
 void lt29i_usb();         // lt29i_usb.cpp: the USB port as a serial device
 bool usb_configured();
+bool usb_host_seen();
 
 namespace arch {
 
@@ -607,8 +608,126 @@ void key_pins() {
     }
 }
 
+// The battery charger in the PM8921 (Linux's pm8921-charger.c and board-blue_hayabusa-pmic.c).
+// The charger is a hardware state machine; software sets its limits and turns it on, as Linux's
+// pm8921_chg_hw_init does. MOS differs on purpose where it cannot watch the battery: it has no
+// ADC driver, so no software temperature or voltage checks. The charger's own end-of-charge
+// detection stays on (Linux turns it off and checks in software), the battery current is 525 mA
+// (Sony's 1525 mA assumes Linux lowers it when the battery is warm), and recharging resumes
+// 60 mV below the full voltage. The hardware's battery-temperature cut-off, its 512-minute
+// safety timer and the 4.2 V limit (the battery's rating in the board file) stay in force.
+// The USB input current is 500 mA once a host configured the phone (the configuration
+// descriptor asks for 500 mA) or when no host shows up (a wall charger), else 100 mA.
+constexpr uint32_t PBL_ACCESS2 = 0x005, SYS_CONFIG_2 = 0x007, CHG_BUCK_CLOCK_CTRL = 0x014,
+                   CHG_CNTRL = 0x204, CHG_IBAT_MAX = 0x205, CHG_TEST = 0x206,
+                   CHG_IBAT_SAFE = 0x210, CHG_CNTRL_2 = 0x212, CHG_VBAT_DET = 0x213,
+                   CHG_ITERM = 0x215, CHG_CNTRL_3 = 0x216, CHG_TWDOG = 0x218,
+                   CHG_TCHG_MAX = 0x21B, CHG_VDD_MAX = 0x220, CHG_VDD_SAFE = 0x221;
+constexpr int CHG_VDD_MV = 4200, CHG_IBAT_MA = 525, CHG_ITERM_MA = 70, CHG_RESUME_MV = 60;
+
+int pm_rd(uint32_t a) { return ssbi((1u << 24) | (a << 8)); }
+void pm_wr(uint32_t a, uint32_t v) { ssbi((a << 8) | (v & 0xFF)); }
+void pm_mask(uint32_t a, uint32_t mask, uint32_t v) {
+    int r = pm_rd(a);
+    if (r >= 0) pm_wr(a, ((uint32_t)r & ~mask) | (v & mask));
+}
+uint32_t chg_mv(int mv) { return (uint32_t)(mv - 3240) / 20; }     // 20 mV steps from 3.24 V
+uint32_t chg_ma(int ma) { return (uint32_t)(ma - 225) / 50; }      // 50 mA steps from 225 mA
+int chg_vdd_get() {
+    int r = pm_rd(CHG_VDD_MAX);
+    return r < 0 ? -1 : (r & 0x7F) * 20 + 3240 + (r & 0x80 ? 10 : 0);
+}
+
+// the charger's state machine (pm_chg_get_fsm_state): capture, then banks 7 and 4
+int chg_fsm() {
+    pm_wr(CHG_TEST, 0xC2);
+    pm_wr(CHG_TEST, 0x70);
+    int lo = pm_rd(CHG_TEST);
+    pm_wr(CHG_TEST, 0x40);
+    int hi = pm_rd(CHG_TEST);
+    return lo < 0 || hi < 0 ? -1 : (lo & 0xF) | (hi & 1) << 4;
+}
+const char* chg_fsm_name(int s) {
+    switch (s) {
+    case 0: return "off";
+    case 1: return "on the charger";
+    case 2: case 18: return "trickle charging a flat battery";
+    case 3: return "on the battery";
+    case 4: return "trickle charging failed";
+    case 6: return "on the charger and the battery";
+    case 7: return "fast charging";
+    case 8: return "trickle charging";
+    case 9: return "charging failed";
+    case 10: return "charged";
+    case 11: return "on the charger (regulated)";
+    case 13: case 14: case 15: return "paused (battery temperature)";
+    default: return "busy";
+    }
+}
+int pm_rt_block(int block) {
+    if (ssbi((0x1C0u << 8) | (uint32_t)block) < 0) return -1;
+    return ssbi((1u << 24) | (0x1C3u << 8));
+}
+
+void charger_init() {
+    LOG("charger", "left by the boot loader: pbl %x sys %x cntrl %x/%x/%x ibat %x vdd %x twdog %x",
+        pm_rd(PBL_ACCESS2), pm_rd(SYS_CONFIG_2), pm_rd(CHG_CNTRL), pm_rd(CHG_CNTRL_2),
+        pm_rd(CHG_CNTRL_3), pm_rd(CHG_IBAT_MAX), pm_rd(CHG_VDD_MAX), pm_rd(CHG_TWDOG));
+    // the charger's 19.2 MHz clock (pm8921_chg_force_19p2mhz_clk)
+    static const uint8_t clk[] = {0xD1, 0xD3, 0xD1, 0xD5};
+    for (uint8_t v : clk) pm_wr(CHG_TEST, v);
+    udelay(183);
+    pm_wr(CHG_TEST, 0xD1);
+    pm_wr(CHG_TEST, 0xD0);
+    pm_mask(SYS_CONFIG_2, 1u << 6, 1u << 6);                     // BOOT_DONE
+    pm_mask(CHG_VDD_SAFE, 0x7F, chg_mv(4500));
+    pm_mask(CHG_VBAT_DET, 0x7F, chg_mv(CHG_VDD_MV - CHG_RESUME_MV));
+    for (int mv = chg_vdd_get(); mv > 0 && mv != CHG_VDD_MV;) {  // in steps, as Linux does
+        mv = mv < CHG_VDD_MV ? (mv + 20 > CHG_VDD_MV ? CHG_VDD_MV : mv + 20)
+                             : (mv - 20 < CHG_VDD_MV ? CHG_VDD_MV : mv - 20);
+        pm_wr(CHG_VDD_MAX, chg_mv(mv) | (mv % 20 >= 10 ? 0x80u : 0u));
+    }
+    pm_mask(CHG_IBAT_SAFE, 0x3F, chg_ma(1500));
+    pm_mask(CHG_IBAT_MAX, 0x3F, chg_ma(CHG_IBAT_MA));
+    pm_mask(CHG_ITERM, 0xF, (uint32_t)(CHG_ITERM_MA - 50) / 10);
+    pm_mask(PBL_ACCESS2, 1u << 1, 1u << 1);                      // stop the enumeration timer
+    pm_mask(PBL_ACCESS2, 0x1C, 0);                               // USB input 100 mA for now
+    pm_mask(CHG_TCHG_MAX, 0x7F, (512 - 1) / 4);                  // safety timer, minutes
+    pm_mask(CHG_TWDOG, 0x1F, 0);                                 // no charger watchdog
+    pm_mask(CHG_CNTRL_2, 1u << 2, 0);                            // battery temperature checks on
+    pm_mask(CHG_CNTRL_2, 3u, 0);                                 // cold and hot thresholds
+    pm_wr(CHG_BUCK_CLOCK_CTRL, 0x15);                            // 3.2 MHz buck
+    pm_mask(CHG_CNTRL, 1u << 7, 1u << 7);                        // thermistor reference on
+    pm_mask(CHG_CNTRL, 1u << 1, 0);                              // charging allowed
+    pm_mask(CHG_CNTRL_3, 1u << 7, 1u << 7);                      // the charger on
+    LOG("charger", "on: %d mV, %d mA, end at %d mA", chg_vdd_get(), CHG_IBAT_MA, CHG_ITERM_MA);
+}
+
+// called every second: the USB input limit, and the state in the log when it changes
+void charger_poll() {
+    static int last_state = -2, last_ma = -1, plugged_for;
+    int b1 = pm_rt_block(1);
+    if (b1 < 0) return;
+    bool usbin = b1 & (1 << 7);
+    plugged_for = usbin ? plugged_for + 1 : 0;
+    int ma = usbin && (usb_configured() || (!usb_host_seen() && plugged_for > 5)) ? 500 : 100;
+    if (ma != last_ma) {
+        pm_mask(PBL_ACCESS2, 0x1C, (ma == 500 ? 1u : 0u) << 2);
+        last_ma = ma;
+    }
+    int s = chg_fsm();
+    if (s == last_state) return;
+    last_state = s;
+    int b2 = pm_rt_block(2), b3 = pm_rt_block(3);
+    LOG("charger", "%s (state %d); USB %s, input %d mA%s%s", chg_fsm_name(s), s,
+        usbin ? "in" : "out", ma,
+        b3 >= 0 && !(b3 & (1 << 2)) ? ", battery temperature not ok" : "",
+        b2 >= 0 && (b2 & (1 << 4)) ? ", failed" : "");
+}
+
 void keys(void*) {
     constexpr int N = sizeof(g_keys) / sizeof(g_keys[0]);
+    charger_init();
     key_pins();
     sched::sleep_ms(5);
     bool down[N] = {};
@@ -618,8 +737,9 @@ void keys(void*) {
         LOG("key", "%s: level %d", g_keys[i].name, v);
         down[i] = v >= 0 && (v == 0) == g_keys[i].active_low;
     }
-    for (;;) {
+    for (int tick = 0;; tick++) {
         sched::sleep_ms(20);
+        if (tick % 50 == 0) charger_poll();              // the keys' thread owns the PMIC
         for (int i = 0; i < N; i++) {
             int v = pm_rt(g_keys[i].irq);
             if (v < 0) continue;

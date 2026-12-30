@@ -122,7 +122,8 @@ This list is kept up to date as features land; limitations and plans are in
   restart); `reboot`, or holding the power key for 4 s, returns to Android. It drives the
   microSD slot (SDCC3, read and write): booted once with `LT29I_CMDLINE=install-sd`, MOS copies
   its root file system to the card, and from then on `/` is on the card and changes are kept
-  (`LT29I_CMDLINE=ram-root` leaves the card out). The desktop shows its on-screen keyboard from
+  (`LT29I_CMDLINE=ram-root` leaves the card out). It charges the battery from USB (the PMIC's
+  charger, 525 mA, 4.2 V, with the hardware's temperature cut-off and safety timer). The desktop shows its on-screen keyboard from
   the start, and `tools/mos-screenshot.ps1` takes a screenshot over the USB cable without a
   login, as adb's `screencap` does ([docs/ARMV7.md](docs/ARMV7.md)).
 - SMP (tested with 4 CPUs): LAPIC/IOAPIC, x2APIC, MSI and MSI-X on x86; GICv2 with MSI and MSI-X on `virt`,

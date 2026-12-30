@@ -203,6 +203,16 @@ RAM above what the direct map covers is left out at first (no highmem).
    memory and copied a byte at a time. Windows may switch the port off when idle (MOS does not
    handle USB suspend yet); replugging the cable brings it back.
 
+   **Charging.** The PM8921's charger is a hardware state machine; the boot loader leaves it
+   off (`CHG_CNTRL_3` 0x08, the limit at 3.6 V) and the USB input at its own setting. MOS sets
+   it up as Linux's `pm8921_chg_hw_init` does (registers at 0x005-0x007, 0x014, 0x204-0x221)
+   and turns it on, with limits chosen for a kernel that cannot read the battery's temperature
+   or voltage (no ADC driver): 4.2 V, 525 mA, end of charge at 70 mA by the hardware. The key
+   thread, which owns the PMIC, sets the USB input to 500 mA once the PC configures the phone
+   (or when no host shows up within 5 s) and logs the state machine's state when it changes
+   (written 0xC2 to `CHG_TEST`, then banks 7 and 4 read back). On the PC's port it reaches
+   state 7, fast charging.
+
    **The eMMC.** SDCC1 is at 0x12400000 (core version 0x18; its apps clock is at GCC
    0x2828/0x282C, the bus clock at 0x2820). The bootloader leaves the controller at 48 MHz
    with an 8-bit bus (clock register 0x9D00) and the card selected at RCA 2 in the transfer
