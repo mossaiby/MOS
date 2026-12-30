@@ -211,8 +211,15 @@ RAM above what the direct map covers is left out at first (no highmem).
    one uncached 16 KiB block. It enumerates as one CDC-ACM function behind an interface
    association (pid.codes' test vendor 1209, product 0001, no serial number string), which
    Windows binds to its inbox `usbser` driver. The kernel log goes out on bulk endpoint 1
-   (with CR LF line ends) and what the PC sends is fed to the console as key presses. When
-   the port is configured, the bring-up's restart waits 40 s longer.
+   (with CR LF line ends) and what the PC sends is typed into the system console (not the
+   desktop, which would otherwise take it), so the PC gets a text login and shell there.
+
+   **The shell.** `make ARCH=armv7 lt29i` packs `rootfs.img` into the boot image as the RAM disk
+   (`LT29I_ROOT=0` leaves it out; the image is then 0.85 MB instead of 76 MB). s1boot loads it
+   and passes it as ATAG_INITRD2; MOS mounts it as `/` (nothing is saved) and runs `/bin/init`.
+   With a root file system MOS stays up instead of restarting after the bring-up's report;
+   `reboot`, `poweroff` or the power key held for 4 s restart into Android. On a PC, open the
+   phone's COM port at any speed and press Enter for the login.
 
 ## Safety on the phone
 

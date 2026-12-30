@@ -108,12 +108,14 @@ This list is kept up to date as features land; limitations and plans are in
   in the RAM console that Android shows as `/proc/last_kmsg`. It lights the screen itself (the
   panel's power, the DSI PHY and PLL, the panel's commands, MDP4 scan-out, the backlight) early
   in the boot, and the framebuffer console shows the splash screen on it, reads its volume and
-  power keys through the PMIC, and its ClearPad touchscreen over I2C. It reads the phone's eMMC (strictly read-only) and
+  power keys through the PMIC, and its ClearPad touchscreen over I2C (as a touchpad: slide to move
+  the pointer, tap to click). It reads the phone's eMMC (strictly read-only) and
   mounts Android's ext4 partitions read-only under `/mnt`. Its USB port shows up on the PC as a
-  serial port (CDC-ACM, no driver to install) that carries the kernel log live and types what the
-  PC sends into the console; there is no MOS root partition on
-  it, so the boot stops before
-  `/bin/init` ([docs/ARMV7.md](docs/ARMV7.md)).
+  serial port (CDC-ACM, no driver to install) that is the system console: the kernel log, then a
+  text login and shell. The boot image carries MOS's root file system as a RAM disk, so
+  `/bin/init` starts the desktop on the screen as on the other platforms (changes are lost at
+  restart); `reboot`, or holding the power key for 4 s, returns to Android
+  ([docs/ARMV7.md](docs/ARMV7.md)).
 - SMP (tested with 4 CPUs): LAPIC/IOAPIC, x2APIC, MSI and MSI-X on x86; GICv2 with MSI and MSI-X on `virt`,
   the BCM2836/BCM2835 interrupt controllers on the Pi.
 - Preemptive priority scheduler with per-CPU run queues, a lock per run queue and load

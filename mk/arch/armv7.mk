@@ -92,11 +92,15 @@ $(OUT)/lt29i/probe-boot.img: $(OUT)/lt29i/probe.bin tools/mksonyelf.py
 	$(PY) tools/mksonyelf.py -o $@ --format android --kernel $< --cmdline "mos-probe"
 
 # MOS on the LT29i: an Android boot image of the kernel for `fastboot boot` (it runs from RAM and
-# writes nothing to the phone). No screen yet: the kernel reports with the vibrator
-# (kernel/arch/armv7/lt29i.cpp). LT29I_CMDLINE=test runs the kernel tests instead.
+# writes nothing to the phone; kernel/arch/armv7/lt29i.cpp). LT29I_CMDLINE=test runs the kernel
+# tests instead.
 LT29I_CMDLINE ?= mos
+# LT29I_ROOT=1 (the default) packs the root file system in as the RAM disk: MOS mounts it as /
+# (changes are lost at restart) and starts /bin/init; LT29I_ROOT=0 boots the kernel alone.
+LT29I_ROOT ?= 1
 .PHONY: lt29i $(OUT)/lt29i/mos-boot.img   # always remade: the command line may change
 lt29i: $(OUT)/lt29i/mos-boot.img
-$(OUT)/lt29i/mos-boot.img: $(KERNEL_IMG) tools/mksonyelf.py
+$(OUT)/lt29i/mos-boot.img: $(KERNEL_IMG) tools/mksonyelf.py $(if $(filter 1,$(LT29I_ROOT)),$(OUT)/rootfs.img)
 	@mkdir -p $(@D)
-	$(PY) tools/mksonyelf.py -o $@ --format android --kernel $(KERNEL_IMG) --cmdline "$(LT29I_CMDLINE)"
+	$(PY) tools/mksonyelf.py -o $@ --format android --kernel $(KERNEL_IMG) --cmdline "$(LT29I_CMDLINE)" \
+	    $(if $(filter 1,$(LT29I_ROOT)),--ramdisk $(ROOTFS))

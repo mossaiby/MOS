@@ -442,10 +442,12 @@ void cpu_brand(char vendor[16], char brand[49]) {
 }
 
 void power_off() {
+    if (g_board == Board::LT29i) lt29i_reboot();
     psci_call(0x84000008, 0, 0, 0);   // SYSTEM_OFF
 }
 
 void reboot() {
+    if (g_board == Board::LT29i) lt29i_reboot();
     psci_call(0x84000009, 0, 0, 0);   // SYSTEM_RESET
     halt_forever();
 }

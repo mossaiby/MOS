@@ -8,7 +8,7 @@
 #include "arch/arch.h"
 #include "core/kernel.h"
 #include "core/log.h"
-#include "drivers/input.h"
+#include "drivers/console.h"
 #include "mm/mm.h"
 #include "sched/sched.h"
 
@@ -221,16 +221,8 @@ void pump() {
     if (g_rx && !busy(2)) {
         g_rx = false;
         uint32_t n = 512 - left(2);
-        char line[80];
-        uint32_t k = 0;
-        for (uint32_t i = 0; i < n; i++) {
-            char c = (char)g_mem[RX_OFF + i];
-            input::key((uint8_t)c, (uint8_t)c, true);
-            input::key((uint8_t)c, (uint8_t)c, false);
-            if (k < sizeof line - 1) line[k++] = c >= ' ' && c < 127 ? c : '.';
-        }
-        line[k] = 0;
-        LOG("usb", "the host sent %u bytes: %s", n, line);
+        for (uint32_t i = 0; i < n; i++)       // typed into the console (not the desktop)
+            dev::console::input_char((char)g_mem[RX_OFF + i]);
     }
     if (!g_rx) { prime(1, false, 2, RX_OFF, 512); g_rx = true; }
 }

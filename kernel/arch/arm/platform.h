@@ -67,6 +67,7 @@ void rpi_power_off();
 // with the vibrator (docs/ARMV7.md).
 void lt29i_early();            // platform_detect: the KPSS timer and watchdog, the first buzz
 void lt29i_late();             // probe_late: the vibrator report, then a restart
+void lt29i_reboot();              // reboot and power off: back to the installed system
 void lt29i_exit(uint32_t code);   // debug_exit: test result or panic -> buzzes, restart
 
 // Built-in Raspberry Pi 3 device tree, used when the loader passes none (QEMU raspi3b without

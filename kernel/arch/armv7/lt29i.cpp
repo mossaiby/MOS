@@ -133,7 +133,7 @@ void buzzes(int n, uint32_t on_ms) {
 
 // a crude wait for when the counter is not usable
 void spin(uint32_t n) {
-    for (volatile uint32_t i = 0; i < n; i++) {}
+    for (uint32_t i = 0; i < n; i++) asm volatile("" ::: "memory");
 }
 
 void kpss_irq(InterruptFrame* f) {
@@ -610,6 +610,7 @@ void keys(void*) {
     key_pins();
     sched::sleep_ms(5);
     bool down[N] = {};
+    int held[N] = {};                  // 20 ms polls each key has been down
     for (int i = 0; i < N; i++) {
         int v = pm_rt(g_keys[i].irq);
         LOG("key", "%s: level %d", g_keys[i].name, v);
@@ -621,6 +622,11 @@ void keys(void*) {
             int v = pm_rt(g_keys[i].irq);
             if (v < 0) continue;
             bool d = (v == 0) == g_keys[i].active_low;
+            held[i] = d ? held[i] + 1 : 0;
+            if (held[i] == 200 && g_keys[i].code == MOS_KEY_ENTER) {   // power held 4 s
+                LOG("key", "power held: restarting into the installed system");
+                lt29i_reboot();
+            }
             if (d == down[i]) continue;
             down[i] = d;
             LOG("key", "%s %s", g_keys[i].name, d ? "down" : "up");
@@ -865,9 +871,11 @@ void touch(void*) {
     // Sony's board data: the tall modules (y to 1332 or 1336) start the screen 49 or 55 rows in,
     // above a dead strip; screen pixels are 720 x 1280.
     uint32_t off = ymax >= 1336 ? 55 : ymax >= 1332 ? 49 : 0;
+    // As a touchpad: a sliding finger moves the pointer by its own movement, and a short tap
+    // that hardly moves clicks where the pointer is, so it is easy to aim at small targets.
     bool was = false;
     uint32_t lx = 0, ly = 0;
-    int logged = 0;
+    int polls = 0, moved = 0, logged = 0;
     for (;;) {
         sched::sleep_ms(20);
         uint8_t irq, b[16];
@@ -879,13 +887,20 @@ void touch(void*) {
         y = y > off ? y - off : 0;
         if (x > 719) x = 719;
         if (y > 1279) y = 1279;
-        if (down != was || (down && (x != lx || y != ly))) {
-            if (down != was || logged < 200) { LOG("tp", "%s %d,%d", down ? "touch" : "lift", x, y); logged++; }
-            uint32_t sx = (down ? x : lx) * 4095 / 719, sy = (down ? y : ly) * 4095 / 1279;
-            input::mouse_absolute(sx, sy, 4095, down ? 1 : 0, 0);
-            if (down) { lx = x; ly = y; }
-            was = down;
+        if (down && !was) {
+            polls = moved = 0;
+            if (logged < 5) { LOG("tp", "touch %d,%d", x, y); logged++; }
+        } else if (down) {
+            int dx = (int)x - (int)lx, dy = (int)y - (int)ly;
+            polls++;
+            moved += (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
+            if (dx || dy) input::mouse_relative(dx * 3 / 2, dy * 3 / 2, 0, 0);
+        } else if (was && polls < 12 && moved < 24) {   // a tap: under 1/4 s and still
+            input::mouse_relative(0, 0, 1, 0);
+            input::mouse_relative(0, 0, 0, 0);
         }
+        if (down) { lx = x; ly = y; }
+        was = down;
     }
 }
 
@@ -893,6 +908,10 @@ void report(void*) {
     g_panic_restart = true;          // restart into the installed system: its last_kmsg holds this log
     sched::sleep_ms(2000);           // the tick and the scheduler
     buzzes(3, 200);
+    if (kern::g_bootinfo.ramdisk_size) {   // a root file system: MOS stays up
+        LOG("lt29i", "root file system in RAM: staying up (reboot returns to the installed system)");
+        return;
+    }
     sched::sleep_ms(20000);          // time to look at the screen
     if (usb_configured()) sched::sleep_ms(40000);   // and to read the log over USB
     display_status("end");
@@ -1067,6 +1086,11 @@ void lt29i_late() {
     sched::start(sched::create_kernel_thread("lt29i-keys", keys, nullptr));
     sched::start(sched::create_kernel_thread("lt29i-touch", touch, nullptr));
     sched::start(sched::create_kernel_thread("lt29i-report", report, nullptr));
+}
+
+void lt29i_reboot() {
+    g_panic_restart = true;
+    restart();
 }
 
 void lt29i_exit(uint32_t code) {
