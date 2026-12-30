@@ -1,0 +1,301 @@
+// The LT29i's USB port as a device: a CDC-ACM serial port that carries the kernel log to the
+// PC (inbox drivers on Windows, Linux and macOS) and logs what the PC sends back.
+//
+// The controller is MSM8960's USB1_HS, a ChipIdea core with an EHCI-style device interface and
+// a ULPI PHY. Sony's boot loader runs fastboot on it, so its clocks are on when MOS starts;
+// MOS resets the core and runs it in device mode, polled from a kernel thread. Register
+// layout and start-up order as LK's hsusb.c (platform/msm_shared) and Linux's ci13xxx_udc.c.
+#include "arch/arch.h"
+#include "core/kernel.h"
+#include "core/log.h"
+#include "drivers/input.h"
+#include "mm/mm.h"
+#include "sched/sched.h"
+
+using namespace arch;
+
+namespace {
+
+constexpr uint64_t USB_PHYS = 0x12500000, GCC_PHYS = 0x00900000;
+constexpr uint32_t USBCMD = 0x140, USBSTS = 0x144, USBINTR = 0x148, DEVICEADDR = 0x154,
+                   EPLISTADDR = 0x158, PORTSC = 0x184, OTGSC = 0x1A4, USBMODE = 0x1A8,
+                   SETUPSTAT = 0x1AC, PRIME = 0x1B0, FLUSH = 0x1B4,
+                   COMPLETE = 0x1BC, SBUSCFG = 0x090, AHBMODE = 0x098;
+constexpr uint32_t EPCTRL(int n) { return 0x1C0 + 4u * n; }
+constexpr uint32_t STS_URI = 1u << 6, STS_PCI = 1u << 2;
+constexpr uint32_t TXE = 1u << 23, TXR = 1u << 22, TXS = 1u << 16, RXE = 1u << 7,
+                   RXR = 1u << 6, RXS = 1u << 0, TXT_BULK = 2u << 18, TXT_INT = 3u << 18,
+                   RXT_BULK = 2u << 2;
+constexpr uint32_t CFG_ZLT = 1u << 29, CFG_IOS = 1u << 15;
+constexpr uint32_t TD_IOC = 1u << 15, TD_ACTIVE = 1u << 7, TD_HALTED = 1u << 6;
+
+volatile uint8_t* g_usb;
+uint32_t ur(uint32_t o) { return mmio_read32(g_usb + o); }
+void uw(uint32_t o, uint32_t v) { mmio_write32(g_usb + o, v); }
+
+// The endpoint queue heads (64 bytes each, out then in per endpoint), the transfer descriptors
+// and the buffers, in one uncached 16 KiB block: [0, 2K) heads, [2K, 3K) descriptors,
+// [4K, 8K) the log's IN buffer, [8K, 9K) ep0, [9K, 10K) the OUT buffer.
+struct Qh {
+    uint32_t cfg, cur, next, info, page[5], rsv, setup[2];
+    uint32_t pad[4];
+};
+struct Td {
+    uint32_t next, info, page[5], rsv;
+};
+volatile uint8_t* g_mem;
+uint64_t g_mem_phys;
+volatile Qh* qh(int ep, bool in) { return (volatile Qh*)g_mem + ep * 2 + (in ? 1 : 0); }
+volatile Td* td(int i) { return (volatile Td*)(g_mem + 2048) + i;  }   // 0 ep0, 1 IN, 2 OUT
+constexpr uint32_t TX_OFF = 4096, EP0_OFF = 8192, RX_OFF = 9216, TX_MAX = 4096;
+uint32_t bit(int ep, bool in) { return 1u << (ep + (in ? 16 : 0)); }
+
+void prime(int ep, bool in, int t, uint32_t buf_off, uint32_t len) {
+    auto d = td(t);
+    uint64_t p = g_mem_phys + buf_off;
+    d->next = 1;
+    d->info = (len << 16) | TD_IOC | TD_ACTIVE;
+    for (int i = 0; i < 5; i++) d->page[i] = (uint32_t)((p & ~0xFFFull) + 0x1000ull * i);
+    d->page[0] = (uint32_t)p;
+    auto q = qh(ep, in);
+    q->next = (uint32_t)(g_mem_phys + 2048 + 32u * t);
+    q->info = 0;
+    dsb_sy();
+    uw(PRIME, bit(ep, in));
+}
+bool busy(int t) { return td(t)->info & TD_ACTIVE; }
+uint32_t left(int t) { return (td(t)->info >> 16) & 0x7FFF; }
+
+bool g_configured, g_hs;
+uint8_t g_line[7] = {0x00, 0xC2, 0x01, 0x00, 0, 0, 8};   // 115200 8N1 (only remembered)
+
+// ep0: wait for the transfer in descriptor 0; false when the host moved on (a new SETUP or a
+// bus reset) or gave up.
+bool ep0_wait() {
+    for (int ms = 0; ms < 1000; ms++) {
+        if (!busy(0)) return !(td(0)->info & TD_HALTED);
+        if (ur(SETUPSTAT) & 1 || ur(USBSTS) & STS_URI) break;
+        sched::sleep_ms(1);
+    }
+    uw(FLUSH, bit(0, false) | bit(0, true));
+    return false;
+}
+void ep0_stall() { uw(EPCTRL(0), ur(EPCTRL(0)) | TXS | RXS); }
+void ep0_status(bool in) { prime(0, in, 0, EP0_OFF, 0); ep0_wait(); }
+void ep0_send(const uint8_t* p, uint32_t n, uint32_t want) {
+    if (n > want) n = want;
+    for (uint32_t i = 0; i < n; i++) g_mem[EP0_OFF + i] = p[i];
+    prime(0, true, 0, EP0_OFF, n);
+    if (ep0_wait()) ep0_status(false);
+}
+
+// Descriptors: one CDC-ACM function behind an interface association (Windows binds usbser.sys
+// to it). pid.codes' test IDs; no serial number string.
+const uint8_t k_dev[18] = {18, 1, 0x00, 0x02, 0xEF, 0x02, 0x01, 64, 0x09, 0x12, 0x01, 0x00,
+                           0x00, 0x01, 1, 2, 0, 1};
+const uint8_t k_qual[10] = {10, 6, 0x00, 0x02, 0xEF, 0x02, 0x01, 64, 1, 0};
+uint8_t g_cfg[75] = {
+    9, 2, 75, 0, 2, 1, 0, 0x80, 250,             // configuration: 2 interfaces, 500 mA
+    8, 11, 0, 2, 2, 2, 1, 0,                     // interface association: ACM
+    9, 4, 0, 0, 1, 2, 2, 1, 0,                   // interface 0: communications, 1 endpoint
+    5, 0x24, 0x00, 0x10, 0x01,                   // CDC header 1.10
+    5, 0x24, 0x01, 0x00, 1,                      // call management: data on interface 1
+    4, 0x24, 0x02, 0x02,                         // ACM: line coding and line state
+    5, 0x24, 0x06, 0, 1,                         // union: 0 controls 1
+    7, 5, 0x83, 3, 16, 0, 9,                     // EP3 IN interrupt (notifications, unused)
+    9, 4, 1, 0, 2, 0x0A, 0, 0, 0,                // interface 1: data, 2 endpoints
+    7, 5, 0x81, 2, 0, 2, 0,                      // EP1 IN bulk (the log)
+    7, 5, 0x01, 2, 0, 2, 0,                      // EP1 OUT bulk
+};
+void string_desc(const char* s, uint32_t want) {
+    uint8_t b[64];
+    uint32_t n = 2;
+    for (; *s && n < sizeof b; s++) { b[n++] = (uint8_t)*s; b[n++] = 0; }
+    b[0] = (uint8_t)n;
+    b[1] = 3;
+    ep0_send(b, n, want);
+}
+
+void configure_eps() {
+    uint32_t mps = g_hs ? 512 : 64;
+    auto set = [](int ep, bool in, uint32_t cfg) {
+        auto q = qh(ep, in);
+        q->cfg = cfg;
+        q->next = 1;
+        q->info = 0;
+    };
+    set(1, true, (mps << 16) | CFG_ZLT);
+    set(1, false, (mps << 16) | CFG_ZLT);
+    set(3, true, (16u << 16) | CFG_ZLT);
+    dsb_sy();
+    uw(EPCTRL(1), TXE | TXR | TXT_BULK | RXE | RXR | RXT_BULK);
+    uw(EPCTRL(3), TXE | TXR | TXT_INT | RXT_BULK);
+}
+
+void setup() {
+    uint32_t s0, s1;
+    do {                                         // the setup tripwire (USBCMD.SUTW)
+        uw(USBCMD, ur(USBCMD) | (1u << 13));
+        s0 = qh(0, false)->setup[0];
+        s1 = qh(0, false)->setup[1];
+    } while (!(ur(USBCMD) & (1u << 13)));
+    uw(USBCMD, ur(USBCMD) & ~(1u << 13));
+    uw(SETUPSTAT, 1);
+    while (ur(SETUPSTAT) & 1) {}
+    g_hs = ((ur(PORTSC) >> 26) & 3) == 2;
+    uint8_t type = s0 & 0xFF, req = (s0 >> 8) & 0xFF;
+    uint16_t value = s0 >> 16, length = s1 >> 16;
+    if (type == 0x80 && req == 6) {              // GET_DESCRIPTOR
+        uint8_t dt = value >> 8, idx = value & 0xFF;
+        if (dt == 1) return ep0_send(k_dev, 18, length);
+        if (dt == 6) return ep0_send(k_qual, 10, length);
+        if (dt == 2 || dt == 7) {
+            uint16_t mps = dt == 2 ? (g_hs ? 512 : 64) : (g_hs ? 64 : 512);
+            g_cfg[1] = dt;
+            g_cfg[65] = g_cfg[72] = mps & 0xFF;
+            g_cfg[66] = g_cfg[73] = mps >> 8;
+            return ep0_send(g_cfg, sizeof g_cfg, length);
+        }
+        if (dt == 3 && idx == 0) { const uint8_t l[4] = {4, 3, 0x09, 0x04}; return ep0_send(l, 4, length); }
+        if (dt == 3 && idx == 1) return string_desc("MOS", length);
+        if (dt == 3 && idx == 2) return string_desc("MOS kernel log (Xperia TX)", length);
+        return ep0_stall();
+    }
+    if (type == 0x00 && req == 5) {              // SET_ADDRESS, applied after the status stage
+        uw(DEVICEADDR, ((uint32_t)value << 25) | (1u << 24));
+        return ep0_status(true);
+    }
+    if (type == 0x00 && req == 9) {              // SET_CONFIGURATION
+        if (value == 1) configure_eps();
+        g_configured = value == 1;
+        ep0_status(true);
+        if (g_configured) LOG("usb", "configured by the host (%s speed)", g_hs ? "high" : "full");
+        return;
+    }
+    if (type == 0x80 && req == 8) { uint8_t c = g_configured; return ep0_send(&c, 1, length); }
+    if (type == 0x80 && req == 0) { const uint8_t st[2] = {0, 0}; return ep0_send(st, 2, length); }
+    if ((type == 0x81 || type == 0x82) && req == 0) { const uint8_t st[2] = {0, 0}; return ep0_send(st, 2, length); }
+    if (type == 0x81 && req == 10) { const uint8_t a = 0; return ep0_send(&a, 1, length); }
+    if ((type == 0x01 && req == 11) || (type == 0x02 && (req == 1 || req == 3)))
+        return ep0_status(true);                 // SET_INTERFACE 0, CLEAR/SET_FEATURE
+    if (type == 0x21 && req == 0x20) {           // CDC SET_LINE_CODING: 7 bytes in
+        prime(0, false, 0, EP0_OFF, 7);
+        if (!ep0_wait()) return;
+        for (int i = 0; i < 7; i++) g_line[i] = g_mem[EP0_OFF + i];
+        return ep0_status(true);
+    }
+    if (type == 0xA1 && req == 0x21) return ep0_send(g_line, 7, length);   // GET_LINE_CODING
+    if (type == 0x21 && (req == 0x22 || req == 0x23)) return ep0_status(true);   // line state, break
+    LOG("usb", "unhandled request %x/%x value %x", type, req, value);
+    ep0_stall();
+}
+
+void bus_reset() {
+    uw(SETUPSTAT, ur(SETUPSTAT));
+    uw(COMPLETE, ur(COMPLETE));
+    for (int t = 0; t < 1000 && ur(PRIME); t++) sched::sleep_ms(1);
+    uw(FLUSH, 0xFFFFFFFF);
+    for (int i = 0; i < 3; i++) td(i)->info = 0;
+    g_configured = false;
+}
+
+uint64_t g_log_pos;
+bool g_tx, g_rx;
+void pump() {
+    if (g_tx && !busy(1)) g_tx = false;
+    if (!g_tx) {
+        char src[TX_MAX / 2];
+        uint64_t next;
+        uint64_t n = kern::log_read(g_log_pos, src, sizeof src, &next);
+        if (n) {
+            uint32_t o = 0;
+            for (uint64_t i = 0; i < n; i++) {   // the terminal wants CR LF
+                if (src[i] == '\n') g_mem[TX_OFF + o++] = '\r';
+                g_mem[TX_OFF + o++] = (uint8_t)src[i];
+            }
+            g_log_pos = next;
+            prime(1, true, 1, TX_OFF, o);
+            g_tx = true;
+        }
+    }
+    if (g_rx && !busy(2)) {
+        g_rx = false;
+        uint32_t n = 512 - left(2);
+        char line[80];
+        uint32_t k = 0;
+        for (uint32_t i = 0; i < n; i++) {
+            char c = (char)g_mem[RX_OFF + i];
+            input::key((uint8_t)c, (uint8_t)c, true);
+            input::key((uint8_t)c, (uint8_t)c, false);
+            if (k < sizeof line - 1) line[k++] = c >= ' ' && c < 127 ? c : '.';
+        }
+        line[k] = 0;
+        LOG("usb", "the host sent %u bytes: %s", n, line);
+    }
+    if (!g_rx) { prime(1, false, 2, RX_OFF, 512); g_rx = true; }
+}
+
+void usb_thread(void*) {
+    for (;;) {
+        uint32_t sts = ur(USBSTS);
+        if (sts & (STS_URI | STS_PCI)) uw(USBSTS, sts & (STS_URI | STS_PCI));
+        if (sts & STS_URI) { bus_reset(); g_tx = g_rx = false; }
+        uw(COMPLETE, ur(COMPLETE));
+        if (ur(SETUPSTAT) & 1) setup();
+        if (g_configured) pump();
+        sched::sleep_ms(g_configured ? 5 : 1);
+    }
+}
+
+} // namespace
+
+bool usb_configured() { return g_configured; }
+
+void lt29i_usb() {
+    auto gcc = (volatile uint8_t*)mm::map_mmio(GCC_PHYS, 0x4000);
+    uint32_t hclk = mmio_read32(gcc + 0x2900), md = mmio_read32(gcc + 0x2908),
+             ns = mmio_read32(gcc + 0x290C);
+    LOG("usb", "clocks left by the boot loader: hclk %x md %x ns %x", hclk, md, ns);
+    if (!(hclk & (1u << 4)) || !(ns & (1u << 9))) {
+        // usb_hs1_xcvr_clk 60 MHz (pll8 384 MHz x 5/32, as Linux's clock-8960.c) and the bus clock
+        mmio_write32(gcc + 0x290C, ns & ~((1u << 9) | (1u << 11)));
+        mmio_write32(gcc + 0x2908, 0x000500DF);
+        mmio_write32(gcc + 0x290C, 0x00E40043);
+        mmio_write32(gcc + 0x290C, 0x00E40043 | (1u << 8));
+        mmio_write32(gcc + 0x290C, 0x00E40043 | (1u << 8) | (1u << 11));
+        mmio_write32(gcc + 0x290C, 0x00E40043 | (1u << 8) | (1u << 11) | (1u << 9));
+        mmio_write32(gcc + 0x2900, hclk | (1u << 4));
+        udelay(1000);
+        LOG("usb", "clocks set: hclk %x ns %x", mmio_read32(gcc + 0x2900), mmio_read32(gcc + 0x290C));
+    }
+    g_usb = (volatile uint8_t*)mm::map_mmio(USB_PHYS, 0x1000);
+    LOG("usb", "id %x, cmd %x sts %x portsc %x otgsc %x mode %x", ur(0), ur(USBCMD), ur(USBSTS),
+        ur(PORTSC), ur(OTGSC), ur(USBMODE));
+
+    g_mem_phys = mm::alloc_pages(4);
+    if (!g_mem_phys) { LOG("usb", "no memory"); return; }
+    auto dm = mm::phys_to_virt<uint8_t>(g_mem_phys);   // flush the direct map's lines out
+    for (uint32_t o = 0; o < 16384; o += 32) asm volatile("mcr p15, 0, %0, c7, c14, 1" ::"r"(dm + o));
+    dsb_sy();
+    g_mem = (volatile uint8_t*)mm::map_mmio(g_mem_phys, 16384);
+
+    uw(USBCMD, ur(USBCMD) & ~1u);                // detach: the host sees the boot loader leave
+    sched::sleep_ms(20);
+    uw(USBCMD, 0x00080002);                      // reset the core
+    for (int t = 0; t < 100 && (ur(USBCMD) & 2); t++) sched::sleep_ms(1);
+    uw(PORTSC, 0x80000000);                      // the ULPI PHY
+    uw(SBUSCFG, 0);
+    uw(AHBMODE, 0x08);
+    uw(USBMODE, 0x02);                           // device mode, setup lockout
+    uw(USBINTR, 0);                              // polled
+    qh(0, false)->cfg = (64u << 16) | CFG_IOS | CFG_ZLT;
+    qh(0, true)->cfg = (64u << 16) | CFG_ZLT;
+    qh(0, false)->next = 1;
+    qh(0, true)->next = 1;
+    dsb_sy();
+    uw(EPLISTADDR, (uint32_t)g_mem_phys);
+    uw(FLUSH, 0xFFFFFFFF);
+    uw(USBCMD, ur(USBCMD) | 0x00080001);         // run: the D+ pull-up
+    LOG("usb", "running: portsc %x otgsc %x", ur(PORTSC), ur(OTGSC));
+    sched::start(sched::create_kernel_thread("lt29i-usb", usb_thread, nullptr));
+}

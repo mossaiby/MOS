@@ -86,6 +86,7 @@ documented limitations; **planned** = not implemented.
 | 76 ARMv7 stage 6 (the keys) | A thread polls the LT29i's keys every 20 ms through the PM8921's real-time interrupt status over SSBI (volume down/up on PMIC GPIO 20/21, the power key) and reports them to MOS's input layer as the arrow keys and Enter; MOS sets the key pins up itself, since the bootloader leaves the camera's as outputs | done on the phone; the camera key (GPIO 1/2) reads idle but no press yet (next: touch, eMMC, USB gadget) |
 | 77 ARMv7 stage 6 (touch) | The LT29i's Synaptics ClearPad (RMI4) on I2C address 0x2c: L17 powered at 3.0 V over SSBI, GSBI3's bus and QUP clocks (24 MHz from PLL8) and pins set up, GSBI3 switched to I2C, and a polled QUP I2C driver in FIFO mode (400 kHz); the RMI4 function table read (F34, F01, F11), the sensor's size from F11's control registers, and the first finger polled every 20 ms, shifted by Sony's offset for the tall sensor modules and reported as the absolute pointer | done on the phone (next: eMMC, USB gadget) |
 | 78 ARMv7 stage 6 (the eMMC, read-only) | A polled driver for the LT29i's SDCC1 (Qualcomm's MCI): the bootloader leaves the eMMC selected on an 8-bit bus at 48 MHz, so MOS finds its address with CMD13 and keeps that setup (a full CMD0/CMD1 start at 400 kHz is the fallback, not yet working); size from EXT_CSD, single-block reads (CMD17) by PIO. The block device refuses every write with `EROFS`, so the filesystem automount falls back to read-only: the phone's 14 GPT partitions are found and Android's three ext4 volumes mount read-only under `/mnt` | done on the phone (next: USB gadget) |
+| 79 ARMv7 stage 6 (USB gadget) | A polled device driver for the LT29i's ChipIdea USB controller (USB1_HS, ULPI PHY): Sony's boot loader leaves its clocks on, MOS resets the core into device mode and enumerates at high speed as a CDC-ACM serial port (pid.codes test IDs, no serial number; Windows binds its inbox usbser driver). The kernel log streams out live and bytes from the PC go to the console as key presses, so the phone's log no longer needs a restart into Android | done on the phone (next: the intermittent bugs) |
 
 ## Definition-of-success checklist
 
@@ -110,7 +111,7 @@ documented limitations; **planned** = not implemented.
 
 ## Known limitations (selected)
 
-- ARMv7 (QEMU `virt`; the phone runs the early kernel, its console on the screen, the keys, touch and read-only eMMC only): 32-bit `off_t` and `time_t` (files up to 2 GiB, dates up to
+- ARMv7 (QEMU `virt`; the phone runs the early kernel, its console on the screen, the keys, touch, read-only eMMC and a USB serial log only): 32-bit `off_t` and `time_t` (files up to 2 GiB, dates up to
   2038), no KASLR, no GCC; `db` does not step Thumb code, and a watched access that also loads
   the pc (`ldm` with the pc) is not stepped, so its watchpoints come back at the next trap.
 - Kernel: swap files only on MOSFS; the KASLR slide of the kernel image has about

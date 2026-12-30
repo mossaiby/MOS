@@ -109,7 +109,9 @@ This list is kept up to date as features land; limitations and plans are in
   panel's power, the DSI PHY and PLL, the panel's commands, MDP4 scan-out, the backlight) early
   in the boot, and the framebuffer console shows the splash screen on it, reads its volume and
   power keys through the PMIC, and its ClearPad touchscreen over I2C. It reads the phone's eMMC (strictly read-only) and
-  mounts Android's ext4 partitions read-only under `/mnt`; there is no MOS root partition on
+  mounts Android's ext4 partitions read-only under `/mnt`. Its USB port shows up on the PC as a
+  serial port (CDC-ACM, no driver to install) that carries the kernel log live and types what the
+  PC sends into the console; there is no MOS root partition on
   it, so the boot stops before
   `/bin/init` ([docs/ARMV7.md](docs/ARMV7.md)).
 - SMP (tested with 4 CPUs): LAPIC/IOAPIC, x2APIC, MSI and MSI-X on x86; GICv2 with MSI and MSI-X on `virt`,

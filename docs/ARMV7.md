@@ -203,6 +203,17 @@ RAM above what the direct map covers is left out at first (no highmem).
    `EROFS`, so filesystems mount read-only, and it logs only the CID's manufacturer byte
    (the rest holds the chip's serial number).
 
+   **USB.** The micro-USB port is USB1_HS at 0x12500000, a ChipIdea core with a ULPI PHY.
+   Sony's boot loader ran fastboot on it, so its clocks are still on (GCC 0x2900 bus clock,
+   0x2908/0x290C the 60 MHz transceiver clock; MOS sets them if not). MOS drops the pull-up,
+   resets the core, selects the PHY and device mode, and polls the controller from a kernel
+   thread (no interrupt): the endpoint queue heads, transfer descriptors and buffers sit in
+   one uncached 16 KiB block. It enumerates as one CDC-ACM function behind an interface
+   association (pid.codes' test vendor 1209, product 0001, no serial number string), which
+   Windows binds to its inbox `usbser` driver. The kernel log goes out on bulk endpoint 1
+   (with CR LF line ends) and what the PC sends is fed to the console as key presses. When
+   the port is configured, the bring-up's restart waits 40 s longer.
+
 ## Safety on the phone
 
 `fastboot boot` only loads an image into RAM. MOS never writes to the eMMC until a

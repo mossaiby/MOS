@@ -33,6 +33,9 @@
 #include "sched/sched.h"
 #include "sched/sync.h"
 
+void lt29i_usb();         // lt29i_usb.cpp: the USB port as a serial device
+bool usb_configured();
+
 namespace arch {
 
 volatile uint32_t* g_kpss_count;   // CPU 0's view of the DGT count; null: generic timer
@@ -891,6 +894,7 @@ void report(void*) {
     sched::sleep_ms(2000);           // the tick and the scheduler
     buzzes(3, 200);
     sched::sleep_ms(20000);          // time to look at the screen
+    if (usb_configured()) sched::sleep_ms(40000);   // and to read the log over USB
     display_status("end");
     restart();
 }
@@ -1059,6 +1063,7 @@ void emmc_attach(uint32_t hz) {
 void lt29i_late() {
     if (kern::test_mode()) return;     // the test result reports instead (lt29i_exit)
     touch_power();                     // before the key thread polls the PMIC too
+    lt29i_usb();
     sched::start(sched::create_kernel_thread("lt29i-keys", keys, nullptr));
     sched::start(sched::create_kernel_thread("lt29i-touch", touch, nullptr));
     sched::start(sched::create_kernel_thread("lt29i-report", report, nullptr));
