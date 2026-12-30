@@ -221,8 +221,23 @@ RAM above what the direct map covers is left out at first (no highmem).
    `reboot`, `poweroff` or the power key held for 4 s restart into Android. On a PC, open the
    phone's COM port at any speed and press Enter for the login.
 
+   **The microSD card.** SDCC3 (0x12180000, 4-bit) is the card slot; the boot loader leaves it
+   off. As Linux's board-blue-storage.c, the card is fed by PMIC L6 and the pads by L7 (both
+   2.95 V) behind a load switch on PMIC MPP 4, and card detect is PMIC GPIO 26 (low: a card).
+   MOS power-cycles the slot (a restart keeps the PMIC's supplies on), sets the pads (TLMM 0x20a4),
+   the bus clock and 400 kHz, starts the card (CMD0, CMD8, ACMD41, CMD2, CMD3, the CSD), then
+   selects it at 24 MHz on a 4-bit bus. It logs only the manufacturer byte of the CID. It reads
+   and writes one block per command by PIO as `mmcblk1`; the block layer scans its partitions and
+   `mount_root` takes the first MOSFS one. To install without a card reader, boot once with
+   `make ARCH=armv7 lt29i LT29I_CMDLINE=install-sd`: MOS copies the RAM disk to the card from
+   sector 2048, checks a sample read back and writes a partition table with that one partition
+   last (this erases the card). Later boots, even `LT29I_ROOT=0`, run from the card and keep their
+   changes. At 400 kHz the controller's status lags the card clock, so each command waits until
+   the last is off the wire and its flags are clear, and an R1 reply must carry the command's index.
+
 ## Safety on the phone
 
-`fastboot boot` only loads an image into RAM. MOS never writes to the eMMC until a
+`fastboot boot` only loads an image into RAM. MOS writes only to the microSD card, and
+only its root file system there (or the whole card with `install-sd`). It never writes to the eMMC until a
 driver for it exists, has been tested on QEMU and the user asks for it; the user runs
 every fastboot command.

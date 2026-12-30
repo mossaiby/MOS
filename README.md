@@ -114,7 +114,9 @@ This list is kept up to date as features land; limitations and plans are in
   serial port (CDC-ACM, no driver to install) that is the system console: the kernel log, then a
   text login and shell. The boot image carries MOS's root file system as a RAM disk, so
   `/bin/init` starts the desktop on the screen as on the other platforms (changes are lost at
-  restart); `reboot`, or holding the power key for 4 s, returns to Android
+  restart); `reboot`, or holding the power key for 4 s, returns to Android. It drives the
+  microSD slot (SDCC3, read and write): booted once with `LT29I_CMDLINE=install-sd`, MOS copies
+  its root file system to the card, and from then on `/` is on the card and changes are kept
   ([docs/ARMV7.md](docs/ARMV7.md)).
 - SMP (tested with 4 CPUs): LAPIC/IOAPIC, x2APIC, MSI and MSI-X on x86; GICv2 with MSI and MSI-X on `virt`,
   the BCM2836/BCM2835 interrupt controllers on the Pi.

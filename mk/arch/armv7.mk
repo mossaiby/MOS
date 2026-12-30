@@ -93,7 +93,8 @@ $(OUT)/lt29i/probe-boot.img: $(OUT)/lt29i/probe.bin tools/mksonyelf.py
 
 # MOS on the LT29i: an Android boot image of the kernel for `fastboot boot` (it runs from RAM and
 # writes nothing to the phone; kernel/arch/armv7/lt29i.cpp). LT29I_CMDLINE=test runs the kernel
-# tests instead.
+# tests instead; LT29I_CMDLINE=install-sd copies the root file system to the microSD card
+# (erasing it) and runs from it.
 LT29I_CMDLINE ?= mos
 # LT29I_ROOT=1 (the default) packs the root file system in as the RAM disk: MOS mounts it as /
 # (changes are lost at restart) and starts /bin/init; LT29I_ROOT=0 boots the kernel alone.

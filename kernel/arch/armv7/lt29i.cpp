@@ -642,26 +642,42 @@ constexpr uint64_t SDC1_PHYS = 0x12400000;
 volatile uint8_t* g_sdc;
 volatile uint8_t* g_gcc;
 uint32_t g_rca = 1, g_resp[4], g_sdc_hz = 24000000;
+uint32_t g_gco = 0x2820;                            // the controller's GCC clock registers
+
+// The two controllers MOS drives: SDCC1 (the eMMC) and SDCC3 (the microSD slot). The helpers
+// below work on the current one; use() switches, under g_sdc_lock.
+struct Slot {
+    volatile uint8_t* regs;
+    uint32_t gco, rca, hz;
+    bool hc;                                        // block-addressed (SDHC/SDXC)
+};
+Slot g_s1, g_s3;
+void use(const Slot& s) { g_sdc = s.regs; g_gco = s.gco; g_rca = s.rca; g_sdc_hz = s.hz; }
 
 void sdc_wr(uint32_t off, uint32_t v) {
     wr(g_sdc, off, v);
     for (int i = 0; i < 1000 && (rd(g_sdc, 0x6C) & 1); i++) udelay(1);   // MCLK domain write
 }
 
-void sdc_clock(uint32_t md, uint32_t ns) {          // SDC1's apps clock from PLL8
-    wr(g_gcc, 0x282C, rd(g_gcc, 0x282C) & ~((1u << 9) | (1u << 11)));
-    wr(g_gcc, 0x2828, md);
-    wr(g_gcc, 0x282C, ns);
-    wr(g_gcc, 0x282C, ns | (1u << 8));
-    wr(g_gcc, 0x282C, ns | (1u << 8) | (1u << 11));
-    wr(g_gcc, 0x282C, ns | (1u << 8) | (1u << 11) | (1u << 9));
+void sdc_clock(uint32_t md, uint32_t ns) {          // the controller's apps clock from PLL8
+    uint32_t mdr = g_gco + 8, nsr = g_gco + 0xC;
+    wr(g_gcc, nsr, rd(g_gcc, nsr) & ~((1u << 9) | (1u << 11)));
+    wr(g_gcc, mdr, md);
+    wr(g_gcc, nsr, ns);
+    wr(g_gcc, nsr, ns | (1u << 8));
+    wr(g_gcc, nsr, ns | (1u << 8) | (1u << 11));
+    wr(g_gcc, nsr, ns | (1u << 8) | (1u << 11) | (1u << 9));
     udelay(100);
 }
 
 enum { R_NONE = 0, R_SHORT = 1, R_LONG = 2, R_NOCRC = 4 };
 // Returns 0, or -1 on a timeout or CRC error.
 int sdc_cmd(uint32_t idx, uint32_t arg, int rsp, bool data = false) {
+    // The status register lags the card clock (badly at 400 kHz): let the last command finish
+    // and its flags clear first, or its response would be taken as this one's.
+    for (int t = 0; t < 20000 && (rd(g_sdc, 0x34) & (1u << 11)); t++) udelay(1);   // CMDACTIVE
     sdc_wr(0x38, 0x07FFFFFF);
+    for (int t = 0; t < 2000 && (rd(g_sdc, 0x34) & 0xC5); t++) udelay(1);
     sdc_wr(0x08, arg);
     uint32_t c = idx | (1u << 10);
     if (rsp & (R_SHORT | R_LONG)) c |= 1u << 6;
@@ -670,8 +686,11 @@ int sdc_cmd(uint32_t idx, uint32_t arg, int rsp, bool data = false) {
     sdc_wr(0x0C, c);
     for (int t = 0; t < 100000; t++) {
         uint32_t st = rd(g_sdc, 0x34);
+        if (st & (1u << 11)) { udelay(1); continue; }               // still on the wire
         if (st & (1u << 2)) return -1;                              // timeout
         if ((st & 1) && !(rsp & R_NOCRC)) return -1;                // CRC
+        // R1 replies carry the command's index (R2 and R3 carry 0x3F): a different one is stale
+        if (rsp == R_SHORT && (st & (1u << 6)) && rd(g_sdc, 0x10) != idx) { udelay(1); continue; }
         if (rsp == R_NONE ? (st & (1u << 7)) : (st & ((1u << 6) | 1))) {
             for (int i = 0; i < 4; i++) g_resp[i] = rd(g_sdc, 0x14 + 4 * i);
             sdc_wr(0x38, (1u << 6) | (1u << 7) | 1);
@@ -712,9 +731,31 @@ int sdc_read_block(uint32_t cmd, uint32_t arg, uint32_t* buf) {
     return -1;
 }
 
+// One 512-byte block out to the card (CMD24), then CMD13 until it has written it.
+int sdc_write_block(uint32_t arg, const uint32_t* buf) {
+    sdc_wr(0x24, g_sdc_hz);                         // data timeout: ~1 s
+    sdc_wr(0x28, 512);
+    sdc_wr(0x2C, 1u | (512u << 4));                 // enable, host to card, 512-byte blocks
+    if (sdc_cmd(24, arg, R_SHORT, true) < 0) { sdc_wr(0x2C, 0); return -1; }
+    int n = 0;
+    for (int t = 0; t < 400000; t++) {
+        uint32_t st = rd(g_sdc, 0x34);
+        if (st & ((1u << 1) | (1u << 3) | (1u << 4))) break;      // CRC, timeout, underrun
+        while (n < 128 && !(rd(g_sdc, 0x34) & (1u << 16))) wr(g_sdc, 0x80, buf[n++]);
+        if (n == 128 && (st & (1u << 8))) { sdc_wr(0x38, 0x07FFFFFF); return sdc_ready() ? 0 : -1; }
+        udelay(1);
+    }
+    LOG("sd", "write %u failed: status %x after %d words", arg, rd(g_sdc, 0x34), n);
+    sdc_wr(0x2C, 0);
+    sdc_wr(0x38, 0x07FFFFFF);
+    sdc_ready();
+    return -1;
+}
+
 sched::Mutex g_sdc_lock;
 int emmc_read(dev::BlockDevice*, uint64_t lba, uint32_t count, void* buf) {
     sched::MutexGuard g(g_sdc_lock);
+    use(g_s1);
     alignas(4) static uint32_t blk[128];
     for (uint8_t* p = (uint8_t*)buf; count; count--, lba++, p += 512) {
         if (sdc_read_block(17, (uint32_t)lba, blk) < 0) return -1;
@@ -724,6 +765,7 @@ int emmc_read(dev::BlockDevice*, uint64_t lba, uint32_t count, void* buf) {
 }
 int emmc_write(dev::BlockDevice*, uint64_t, uint32_t, const void*) { return -MOS_EROFS; }   // never
 dev::BlockDevice g_emmc;
+bool g_sd_ok;                                       // a microSD card is attached (mmcblk1)
 
 // The ClearPad touchscreen: a Synaptics RMI4 chip at I2C address 0x2c on GSBI3's QUP, powered
 // from the PMIC's L17 at 3.0 V. MOS polls it (finger 0) and feeds the absolute pointer.
@@ -908,8 +950,8 @@ void report(void*) {
     g_panic_restart = true;          // restart into the installed system: its last_kmsg holds this log
     sched::sleep_ms(2000);           // the tick and the scheduler
     buzzes(3, 200);
-    if (kern::g_bootinfo.ramdisk_size) {   // a root file system: MOS stays up
-        LOG("lt29i", "root file system in RAM: staying up (reboot returns to the installed system)");
+    if (kern::g_bootinfo.ramdisk_size || g_sd_ok) {   // a root file system: MOS stays up
+        LOG("lt29i", "a root file system: staying up (reboot returns to the installed system)");
         return;
     }
     sched::sleep_ms(20000);          // time to look at the screen
@@ -1018,9 +1060,171 @@ void boot_stage(int n) {
     buzz(150, 650);
 }
 
+// The microSD card on SDCC3 (MOS may write to it: it is the user's card, not the phone's
+// storage). One block per command, as the eMMC.
+dev::BlockDevice g_sdcard;
+int sd_read(dev::BlockDevice*, uint64_t lba, uint32_t count, void* buf) {
+    sched::MutexGuard g(g_sdc_lock);
+    use(g_s3);
+    alignas(4) static uint32_t blk[128];
+    for (uint8_t* p = (uint8_t*)buf; count; count--, lba++, p += 512) {
+        if (sdc_read_block(17, g_s3.hc ? (uint32_t)lba : (uint32_t)lba * 512, blk) < 0) return -1;
+        memcpy(p, blk, 512);
+    }
+    return 0;
+}
+int sd_write(dev::BlockDevice*, uint64_t lba, uint32_t count, const void* buf) {
+    sched::MutexGuard g(g_sdc_lock);
+    use(g_s3);
+    alignas(4) static uint32_t blk[128];
+    for (const uint8_t* p = (const uint8_t*)buf; count; count--, lba++, p += 512) {
+        memcpy(blk, p, 512);
+        if (sdc_write_block(g_s3.hc ? (uint32_t)lba : (uint32_t)lba * 512, blk) < 0) return -1;
+    }
+    return 0;
+}
+
+// As Linux's board-blue-storage.c: the slot's supplies are L6 (the card, 2.95 V) and L7 (the
+// pads, 2.95 V) behind a load switch on the PMIC's MPP 4; its pads at TLMM 0x20a4 (8 mA, pull-ups
+// on CMD and DATA); card detect on PMIC GPIO 26 (SD_CARD_DET_N). The boot loader leaves the slot
+// off, so the card is started from scratch: CMD0, CMD8, ACMD41, CMD2/3, the CSD, then 24 MHz and
+// a 4-bit bus. Called with g_sdc_lock held.
+constexpr uint64_t SDC3_PHYS = 0x12180000;
+void sd_init() {
+    uint32_t reg = 0x150u + 26 - 1;                 // GPIO 26: an input with a pull-down
+    static const uint8_t banks[] = {0x05, 0x10, 0x28, 0x30, 0x40, 0x58};
+    for (uint8_t v : banks) ssbi((reg << 8) | 0x80u | v);
+    // A restart keeps the PMIC's supplies on, so a card set up by the last system (or the last
+    // MOS) would still be in its old state: power-cycle it first.
+    ssbi((0x053 << 8) | 0x24);                     // MPP 4 low: the load switch off
+    ssbi((0x0B8 << 8) | 0x40 | 29);                // L6 off (pull-down on)
+    udelay(100000);
+    ssbi((0x0B9 << 8) | 0x80 | (2 << 4) | 0x08);   // L6 bank 2: normal range, no fine step
+    ssbi((0x0B8 << 8) | 0xC0 | 29);                // 1.5 V + 58 x 25 mV = 2.95 V, on
+    ssbi((0x0BB << 8) | 0x80 | (2 << 4) | 0x08);   // L7 likewise
+    ssbi((0x0BA << 8) | 0xC0 | 29);
+    ssbi((0x053 << 8) | 0x25);                     // MPP 4: digital output (S4 level), high
+    auto tl = (volatile uint8_t*)mm::map_mmio(TLMM_PHYS + 0x2000, 0x1000);
+    uint32_t pads = rd(tl, 0xA4);
+    wr(tl, 0xA4, (pads & ~0xDFFFu) | 0x1EDB);
+    udelay(10000);
+    LOG("sd", "card detect %d, pads %x", pm_rt(192 + 26 - 1), pads);
+    g_gco = 0x2860;
+    g_sdc = (volatile uint8_t*)mm::map_mmio(SDC3_PHYS, 0x1000);
+    LOG("sd", "left by the boot loader: hclk %x md %x ns %x, power %x clock %x", rd(g_gcc, 0x2860),
+        rd(g_gcc, 0x2868), rd(g_gcc, 0x286C), rd(g_sdc, 0x00), rd(g_sdc, 0x04));
+    wr(g_gcc, 0x2860, rd(g_gcc, 0x2860) | (1u << 4));        // bus clock
+    wr(g_gcc, 0x2870, rd(g_gcc, 0x2870) & ~1u);              // out of reset
+    sdc_clock(0x0001000F, 0x0010005B);                       // 400 kHz: PLL8 / 4 x 1/240
+    sdc_wr(0x2C, 0);
+    sdc_wr(0x3C, 0);                                         // polled
+    uint32_t clk = (1u << 8) | (1u << 12) | (2u << 14) | (2u << 23);   // on, 1 bit, flow control
+    sdc_wr(0x04, clk);
+    sdc_wr(0x00, 3);                                         // power on
+    udelay(2000);
+    sdc_cmd(0, 0, R_NONE);
+    udelay(1000);
+    bool v2 = sdc_cmd(8, 0x1AA, R_SHORT) == 0 && (g_resp[0] & 0xFFF) == 0x1AA;
+    uint32_t ocr = 0;
+    for (int i = 0; i < 2000 && !(ocr & 0x80000000u); i++) {
+        if (sdc_cmd(55, 0, R_SHORT) == 0 &&
+            sdc_cmd(41, (v2 ? 0x40000000u : 0) | 0x00FF8000u, R_SHORT | R_NOCRC) == 0)
+            ocr = g_resp[0];
+        if (!(ocr & 0x80000000u)) udelay(1000);
+    }
+    if (!(ocr & 0x80000000u)) {
+        LOG("sd", "no card (v2 %d, ocr %x, status %x)", v2, ocr, rd(g_sdc, 0x34));
+        return;
+    }
+    g_s3.hc = v2 && (ocr & 0x40000000u);
+    if (sdc_cmd(2, 0, R_LONG | R_NOCRC) < 0) { LOG("sd", "CMD2 failed"); return; }
+    LOG("sd", "manufacturer %x", g_resp[0] >> 24);   // not the rest of the CID: it holds a serial
+    if (sdc_cmd(3, 0, R_SHORT) < 0) { LOG("sd", "CMD3 failed"); return; }
+    g_rca = g_resp[0] >> 16;
+    if (sdc_cmd(9, g_rca << 16, R_LONG | R_NOCRC) < 0) { LOG("sd", "CSD read failed"); return; }
+    uint64_t sectors;
+    if (g_resp[0] >> 30) {                                   // CSD 2.0: (C_SIZE + 1) x 512 KiB
+        sectors = ((uint64_t)(((g_resp[1] & 0x3F) << 16) | (g_resp[2] >> 16)) + 1) * 1024;
+    } else {                                                 // CSD 1.0
+        uint32_t bl = (g_resp[1] >> 16) & 0xF, cs = ((g_resp[1] & 0x3FF) << 2) | (g_resp[2] >> 30);
+        uint32_t mult = (g_resp[2] >> 15) & 7;
+        sectors = ((uint64_t)(cs + 1) << (mult + 2) << bl) / 512;
+    }
+    sdc_clock(0x000100FB, 0x00FC005B);                       // 24 MHz
+    if (sdc_cmd(7, g_rca << 16, R_SHORT) < 0 || !sdc_ready()) { LOG("sd", "select failed"); return; }
+    bool wide = sdc_cmd(55, g_rca << 16, R_SHORT) == 0 && sdc_cmd(6, 2, R_SHORT) == 0;
+    if (wide) sdc_wr(0x04, clk | (2u << 10));                // 4-bit bus
+    if (!g_s3.hc) sdc_cmd(16, 512, R_SHORT);
+    g_s3.regs = g_sdc; g_s3.gco = g_gco; g_s3.rca = g_rca; g_s3.hz = 24000000;
+    g_sdc_hz = 24000000;
+    alignas(4) static uint32_t b0[128];
+    if (sdc_read_block(17, 0, b0) < 0) { LOG("sd", "the first block does not read"); return; }
+    LOG("sd", "microSD: %s, rca %x, %s bus, 24 MHz, %u MiB", g_s3.hc ? "SDHC/SDXC" : "SDSC",
+        g_rca, wide ? "4-bit" : "1-bit", (uint32_t)(sectors / 2048));
+    kern::ksnprintf(g_sdcard.name, sizeof g_sdcard.name, "mmcblk1");
+    g_sdcard.sectors = sectors;
+    g_sdcard.read = sd_read;
+    g_sdcard.write = sd_write;
+    g_sd_ok = true;
+}
+
+// "install-sd" on the command line (make lt29i LT29I_CMDLINE=install-sd): copy the root file
+// system the boot image carries in RAM to the microSD card, as one MOSFS partition (type 0x4D)
+// from sector 2048, and write a partition table for it. This erases the card. The partition
+// table goes last, so an interrupted copy leaves no MOS partition behind.
+void sd_install() {
+    auto& bi = kern::g_bootinfo;
+    const uint8_t* src = (const uint8_t*)mm::phys_to_virt(bi.ramdisk_addr);
+    uint32_t n = (uint32_t)(bi.ramdisk_size / 512), start = 2048;
+    if (!n || start + n > g_sdcard.sectors) { LOG("install", "no root file system to copy, or no room"); return; }
+    LOG("install", "copying the root file system (%u MiB) to the microSD card", n / 2048);
+    for (uint32_t i = 0; i < n; i += 64) {
+        uint32_t c = n - i < 64 ? n - i : 64;
+        if (sd_write(&g_sdcard, start + i, c, src + (uint64_t)i * 512) < 0) {
+            LOG("install", "writing sector %u failed: the card has no MOS partition", start + i);
+            return;
+        }
+        if (i % (n / 10 / 64 * 64 + 64) == 0) LOG("install", "%u%%", (uint32_t)((uint64_t)i * 100 / n));
+    }
+    alignas(4) static uint8_t blk[512];
+    for (uint32_t i = 0; i < n; i += 997) {                  // check a sample read back
+        if (sd_read(&g_sdcard, start + i, 1, blk) < 0 || memcmp(blk, src + (uint64_t)i * 512, 512)) {
+            LOG("install", "sector %u reads back wrong: the card has no MOS partition", start + i);
+            return;
+        }
+    }
+    memset(blk, 0, sizeof blk);
+    uint8_t* e = blk + 446;                                  // one entry, LBA only (CHS "too big")
+    e[1] = e[2] = e[3] = e[5] = e[6] = e[7] = 0xFE;
+    e[4] = 0x4D;
+    for (int b = 0; b < 4; b++) { e[8 + b] = (uint8_t)(start >> (8 * b)); e[12 + b] = (uint8_t)(n >> (8 * b)); }
+    blk[510] = 0x55; blk[511] = 0xAA;
+    if (sd_write(&g_sdcard, 0, 1, blk) < 0) { LOG("install", "writing the partition table failed"); return; }
+    LOG("install", "done: MOS boots from the microSD card from now on");
+}
+
 void emmc_attach(uint32_t hz);
+void emmc_init();
 
 void lt29i_storage() {
+    emmc_init();
+    {
+        sched::MutexGuard g(g_sdc_lock);
+        sd_init();
+    }
+    bool install = false;                           // the word "install-sd" on the command line
+    for (const char* p = boot_args(); p && *p && !install;) {
+        while (*p == ' ') p++;
+        const char* e = p;
+        while (*e && *e != ' ') e++;
+        install = e - p == 10 && !memcmp(p, "install-sd", 10);
+        p = e;
+    }
+    if (g_sd_ok && install) sd_install();
+    if (g_sd_ok) dev::block_register(&g_sdcard);    // scans its partitions: outside the lock
+}
+
+void emmc_init() {
     g_gcc = (volatile uint8_t*)mm::map_mmio(GCC_PHYS, 0x4000);
     g_sdc = (volatile uint8_t*)mm::map_mmio(SDC1_PHYS, 0x1000);
     LOG("mmc", "left by the bootloader: hclk %x md %x ns %x, power %x clock %x, version %x",
@@ -1067,6 +1271,7 @@ void lt29i_storage() {
 
 void emmc_attach(uint32_t hz) {
     g_sdc_hz = hz;
+    g_s1.regs = g_sdc; g_s1.gco = g_gco; g_s1.rca = g_rca; g_s1.hz = hz;
     alignas(4) static uint32_t ext[128];
     if (sdc_read_block(8, 0, ext) < 0) { LOG("mmc", "EXT_CSD read failed"); return; }
     uint32_t sectors = ext[212 / 4];
