@@ -39,6 +39,17 @@ void lt29i_usb();         // lt29i_usb.cpp: the USB port as a serial device
 bool usb_configured();
 bool usb_host_seen();
 
+// A touch from the PC (tools/mos-input.ps1, over the USB serial port): while it is held, the
+// touch thread takes it in place of the chip's report.
+static volatile bool g_inj_on, g_inj_down;
+static volatile uint32_t g_inj_x, g_inj_y;
+void touch_inject(bool down, uint32_t x, uint32_t y) {
+    g_inj_x = x;
+    g_inj_y = y;
+    g_inj_down = down;
+    g_inj_on = true;
+}
+
 namespace arch {
 
 volatile uint32_t* g_kpss_count;   // CPU 0's view of the DGT count; null: generic timer
@@ -1037,35 +1048,57 @@ void touch(void*) {
     uint32_t off = ymax >= 1336 ? 55 : ymax >= 1332 ? 49 : 0;
     // As a touchpad: a sliding finger moves the pointer by its own movement, and a short tap
     // that hardly moves clicks where the pointer is, so it is easy to aim at small targets.
-    bool was = false;
-    uint32_t lx = 0, ly = 0;
-    int polls = 0, moved = 0, logged = 0;
+    // A touch soon after a tap and near it holds the button down, as on a laptop's touchpad:
+    // sliding then drags (a window by its title bar, a scroll bar), and lifting at once makes
+    // the second click of a double click.
+    bool was = false, drag = false;
+    uint32_t lx = 0, ly = 0, tx = 0, ty = 0;
+    int polls = 0, moved = 0, logged = 0, since_tap = 1000;
     for (;;) {
         sched::sleep_ms(20);
-        uint8_t irq, b[16];
-        if (!tp_read(f01_data + 1, &irq, 1)) continue;
-        if (!tp_read(f11_data, b, sb + 5)) continue;
-        bool down = (b[0] & 3) != 0;
-        uint32_t x = (uint32_t)b[sb] << 4 | (b[sb + 2] & 0xF), y = (uint32_t)b[sb + 1] << 4 | b[sb + 2] >> 4;
-        if (down && off && y + 12 < off) down = false;   // the dead strip
-        y = y > off ? y - off : 0;
-        if (x > 719) x = 719;
-        if (y > 1279) y = 1279;
+        if (since_tap < 1000) since_tap++;
+        bool down;
+        uint32_t x, y;
+        if (g_inj_on) {
+            down = g_inj_down;
+            x = g_inj_x > 719 ? 719 : g_inj_x;
+            y = g_inj_y > 1279 ? 1279 : g_inj_y;
+            if (!down) g_inj_on = false;
+        } else {
+            uint8_t irq, b[16];
+            if (!tp_read(f01_data + 1, &irq, 1)) continue;
+            if (!tp_read(f11_data, b, sb + 5)) continue;
+            down = (b[0] & 3) != 0;
+            x = (uint32_t)b[sb] << 4 | (b[sb + 2] & 0xF);
+            y = (uint32_t)b[sb + 1] << 4 | b[sb + 2] >> 4;
+            if (down && off && y + 12 < off) down = false;   // the dead strip
+            y = y > off ? y - off : 0;
+            if (x > 719) x = 719;
+            if (y > 1279) y = 1279;
+        }
         // Every report also carries the finger's place, so a touch on the window system's
         // on-screen keyboard can press the key under it.
         if (down && !was) {
             polls = moved = 0;
-            if (logged < 5) { LOG("tp", "touch %d,%d", x, y); logged++; }
-            input::touch(0, 0, 0, x, 719, y, 1279, MOS_MOUSE_TOUCH_START);
+            int ax = (int)x - (int)tx, ay = (int)y - (int)ty;
+            drag = since_tap < 20 && (ax < 0 ? -ax : ax) + (ay < 0 ? -ay : ay) < 120;
+            if (logged < 5) { LOG("tp", "touch %d,%d%s", x, y, drag ? " (drag)" : ""); logged++; }
+            input::touch(0, 0, drag, x, 719, y, 1279, MOS_MOUSE_TOUCH_START);
         } else if (down) {
             int dx = (int)x - (int)lx, dy = (int)y - (int)ly;
             polls++;
             moved += (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
-            if (dx || dy) input::touch(dx * 3 / 2, dy * 3 / 2, 0, x, 719, y, 1279, 0);
+            if (dx || dy) input::touch(dx * 3 / 2, dy * 3 / 2, drag, x, 719, y, 1279, 0);
         } else if (was) {
-            if (polls < 12 && moved < 24) {                // a tap: under 1/4 s and still
+            if (drag) {                                    // the button comes up
+                input::touch(0, 0, 0, lx, 719, ly, 1279, 0);
+                since_tap = 1000;
+            } else if (polls < 12 && moved < 24) {         // a tap: under 1/4 s and still
                 input::touch(0, 0, 1, lx, 719, ly, 1279, 0);
                 input::touch(0, 0, 0, lx, 719, ly, 1279, 0);
+                since_tap = 0;
+                tx = lx;
+                ty = ly;
             }
             input::touch(0, 0, 0, lx, 719, ly, 1279, MOS_MOUSE_TOUCH_END);
         }

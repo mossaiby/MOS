@@ -189,6 +189,7 @@ static rect panel_area(int s) {
     for (int i = 0; i < g_nwin; i++) {
         const window* p = g_z[i];
         if (!(p->flags & MOS_WIN_PANEL) || p->x >= a.x1 || p->x + p->w <= a.x0) continue;
+        if (p->minimized || p->w < (g_scr[s].x1 - g_scr[s].x0) / 2) continue;   /* a menu, not a bar */
         if (p->y > (a.y0 + a.y1) / 2 && p->y + p->h >= a.y1 && p->y < a.y1) a.y1 = p->y;
     }
     return a;
@@ -206,6 +207,19 @@ static rect osk_rect(void) {
     rect a = panel_area(0);
     a.y0 = a.y1 - OSK_ROWS * osk_row_h() - 8;
     return a;
+}
+/* A menu (a narrow panel, such as the start menu) open over the keyboard hides it meanwhile:
+ * the keyboard is drawn above every window and would cover the menu. */
+static int osk_under_menu(void) {
+    rect k = osk_rect();
+    for (int i = 0; i < g_nwin; i++) {
+        const window* p = g_z[i];
+        if (!(p->flags & MOS_WIN_PANEL) || p->minimized) continue;
+        if (p->w >= (g_scr[0].x1 - g_scr[0].x0) / 2) continue;   /* a bar */
+        rect r = {p->x, p->y, p->x + p->w, p->y + p->h};
+        if (!rempty(rinter(r, k))) return 1;
+    }
+    return 0;
 }
 static rect osk_button_rect(void) {
     rect a = panel_area(0);
@@ -616,7 +630,7 @@ static int osk_key_rect(int i, rect* out) {
 static int osk_hit(int x, int y) {
     if (!g_osk_enabled) return OSK_NONE;
     if (!g_osk_shown) return rcontains(osk_button_rect(), x, y) ? OSK_BUTTON : OSK_NONE;
-    if (!rcontains(osk_rect(), x, y)) return OSK_NONE;
+    if (!rcontains(osk_rect(), x, y) || osk_under_menu()) return OSK_NONE;
     int n;
     osk_keys(&n);
     rect r;
@@ -673,7 +687,7 @@ static void osk_label(int code, char* buf) {
 }
 
 static void draw_osk(rect clip) {
-    if (!g_osk_enabled) return;
+    if (!g_osk_enabled || (g_osk_shown && osk_under_menu())) return;
     mgui_font* f = osk_font();
     if (!g_osk_shown) {
         rect b = osk_button_rect();
@@ -1490,6 +1504,9 @@ int main(void) {
     printf("\n");
     static uint8_t buf[MOS_PORT_MSG_MAX];
     for (;;) {
+        static int menu_was;
+        int menu = g_osk_shown && osk_under_menu();
+        if (menu != menu_was) { menu_was = menu; damage(osk_rect()); }
         for (int i = 0; i < g_ndamage; i++) compose(g_damage[i]);
         for (int i = 0; i < g_ndamage; i++) present(g_damage[i]);
         if (g_needs_flush && g_ndamage) {

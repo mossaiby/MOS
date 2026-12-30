@@ -192,7 +192,8 @@ RAM above what the direct map covers is left out at first (no highmem).
    F34, F01 and F11 with 10 fingers and a sensor of 720 x 1333; the screen starts 49 rows
    in, as Sony's board file says for that module. A thread reads F01's interrupt status and
    F11's first finger every 20 ms. It acts as a touchpad (the finger's movement moves the
-   pointer, a tap clicks), and each report also carries the finger's place and whether it
+   pointer, a tap clicks; a touch within 0.4 s of a tap and near it holds the button down, so
+   sliding drags a window by its title bar and lifting at once makes a double click), and each report also carries the finger's place and whether it
    starts or ends a touch, so the window system's on-screen keyboard can take touches on it.
    The display reports `MOS_DISPLAY_TOUCH`, so the keyboard shows from the start.
 
@@ -202,6 +203,13 @@ RAM above what the direct map covers is left out at first (no highmem).
    are device memory, where ARMv7 faults on unaligned accesses: the answer is built in normal
    memory and copied a byte at a time. Windows may switch the port off when idle (MOS does not
    handle USB suspend yet); replugging the cable brings it back.
+
+   **Input from the PC.** `tools/mos-input.ps1` sends more such sequences: `ESC [mos:t D X Y]`
+   puts a finger down or lifts it at a screen pixel (the touch thread takes it in place of the
+   chip's report, so it goes through the same tap and drag logic), `ESC [mos:p X Y B]` puts the
+   pointer at a place with buttons held, and `ESC [mos:k CODE CH D]` presses or releases a key.
+   The script offers `click`, `point`, `tap`, `move`, `drag`, `text`, `key` and `combo`, e.g.
+   `tools\mos-input.ps1 "click 360 604; text root; key tab; text root; key enter"` logs in.
 
    **Charging.** The PM8921's charger is a hardware state machine; the boot loader leaves it
    off (`CHG_CNTRL_3` 0x08, the limit at 3.6 V) and the USB input at its own setting. MOS sets

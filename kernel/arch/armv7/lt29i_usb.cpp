@@ -11,11 +11,14 @@
 #include "core/log.h"
 #include "drivers/console.h"
 #include "drivers/display.h"
+#include "drivers/input.h"
 #include "core/time.h"
 #include "mm/mm.h"
 #include "sched/sched.h"
 
 using namespace arch;
+
+void touch_inject(bool down, uint32_t x, uint32_t y);   // lt29i.cpp
 
 namespace {
 
@@ -211,6 +214,7 @@ void bus_reset() {
 // c - 125 times; a pixel is R, G, B. The framebuffer is read as it is sent, so something moving
 // on the screen may tear.
 const char k_shot_req[] = "\x1b[mos:screenshot]";
+bool command(const char* cmd);
 struct Shot {
     bool active, header_sent, done;
     uint32_t w, h, pitch, crc;
@@ -333,19 +337,48 @@ void pump() {
     if (g_rx && !busy(2)) {
         g_rx = false;
         uint32_t n = 512 - left(2);
-        if (n == sizeof k_shot_req - 1) {
-            uint32_t i = 0;
-            while (i < n && g_mem[RX_OFF + i] == (uint8_t)k_shot_req[i]) i++;
-            if (i == n) {
-                LOG("usb", "screenshot requested");
-                if (!g_shot.active) shot_start();
-                n = 0;
-            }
+        if (n > 7 && n < 64 && g_mem[RX_OFF] == 0x1b && g_mem[RX_OFF + n - 1] == ']') {
+            char cmd[64];
+            for (uint32_t i = 0; i < n; i++) cmd[i] = (char)g_mem[RX_OFF + i];   // bytes: device memory
+            cmd[n - 1] = 0;
+            if (command(cmd)) n = 0;
         }
         for (uint32_t i = 0; i < n; i++)       // typed into the console (not the desktop)
             dev::console::input_char((char)g_mem[RX_OFF + i]);
     }
     if (!g_rx) { prime(1, false, 2, RX_OFF, 512); g_rx = true; }
+}
+
+// Taps and keys from the PC (tools/mos-input.ps1), each one write like the screenshot request:
+// "\x1b[mos:t D X Y]" puts a finger down (D 1) or lifts it (D 0) at screen pixel X, Y, and
+// "\x1b[mos:k CODE CH D]" presses (D 1) or releases (D 0) key CODE (MOS_KEY_* or ASCII) that
+// types CH, and "\x1b[mos:p X Y B]" puts the pointer at X, Y with buttons B (bit 0 the left one).
+// Numbers are decimal.
+bool parse_ints(const char* s, uint32_t* v, int n) {
+    for (int i = 0; i < n; i++) {
+        while (*s == ' ') s++;
+        if (*s < '0' || *s > '9') return false;
+        v[i] = 0;
+        while (*s >= '0' && *s <= '9') v[i] = v[i] * 10 + (uint32_t)(*s++ - '0');
+    }
+    return true;
+}
+
+bool command(const char* cmd) {                 // cmd: the write without its closing ']'
+    const char* k = k_shot_req;
+    const char* c = cmd;
+    while (*k && *k != ']' && *c == *k) { k++; c++; }
+    if (*k == ']' && !*c) {
+        LOG("usb", "screenshot requested");
+        if (!g_shot.active) shot_start();
+        return true;
+    }
+    if (cmd[1] != '[' || cmd[2] != 'm' || cmd[3] != 'o' || cmd[4] != 's' || cmd[5] != ':') return false;
+    uint32_t v[3];
+    if (cmd[6] == 't' && parse_ints(cmd + 7, v, 3)) { touch_inject(v[0] != 0, v[1], v[2]); return true; }
+    if (cmd[6] == 'k' && parse_ints(cmd + 7, v, 3)) { input::key(v[0], v[1], v[2] != 0); return true; }
+    if (cmd[6] == 'p' && parse_ints(cmd + 7, v, 3)) { input::pointer(v[0], 719, v[1], 1279, v[2]); return true; }
+    return false;
 }
 
 void usb_thread(void*) {

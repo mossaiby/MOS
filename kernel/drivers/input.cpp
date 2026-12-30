@@ -117,6 +117,10 @@ void mouse_absolute(uint32_t x, uint32_t y, uint32_t max, uint32_t buttons, int 
     if (g_sink) g_sink->mouse(0, 0, 1, x * 65536ull / (max + 1), y * 65536ull / (max + 1), buttons, wheel);
 }
 
+void pointer(uint32_t x, uint32_t xmax, uint32_t y, uint32_t ymax, uint32_t buttons) {
+    if (g_sink) g_sink->mouse(0, 0, 1, x * 65536ull / (xmax + 1), y * 65536ull / (ymax + 1), buttons, 0);
+}
+
 void touch(int dx, int dy, uint32_t buttons, uint32_t x, uint32_t xmax, uint32_t y, uint32_t ymax, uint32_t phase) {
     if (g_sink)
         g_sink->mouse(dx, dy, 2 | (phase & 12), x * 65536ull / (xmax + 1), y * 65536ull / (ymax + 1), buttons, 0);

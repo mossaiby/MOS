@@ -114,7 +114,7 @@ This list is kept up to date as features land; limitations and plans are in
   panel's power, the DSI PHY and PLL, the panel's commands, MDP4 scan-out, the backlight) early
   in the boot, and the framebuffer console shows the splash screen on it, reads its volume and
   power keys through the PMIC, and its ClearPad touchscreen over I2C (as a touchpad: slide to move
-  the pointer, tap to click). It reads the phone's eMMC (strictly read-only) and
+  the pointer, tap to click, tap and then touch again and slide to drag). It reads the phone's eMMC (strictly read-only) and
   mounts Android's ext4 partitions read-only under `/mnt`. Its USB port shows up on the PC as a
   serial port (CDC-ACM, no driver to install) that is the system console: the kernel log, then a
   text login and shell. The boot image carries MOS's root file system as a RAM disk, so
@@ -125,7 +125,8 @@ This list is kept up to date as features land; limitations and plans are in
   (`LT29I_CMDLINE=ram-root` leaves the card out). It charges the battery from USB (the PMIC's
   charger, 525 mA, 4.2 V, with the hardware's temperature cut-off and safety timer). The desktop shows its on-screen keyboard from
   the start, and `tools/mos-screenshot.ps1` takes a screenshot over the USB cable without a
-  login, as adb's `screencap` does ([docs/ARMV7.md](docs/ARMV7.md)).
+  login, as adb's `screencap` does; `tools/mos-input.ps1` taps, clicks, drags and types from the
+  PC, as adb's `input` does ([docs/ARMV7.md](docs/ARMV7.md)).
 - SMP (tested with 4 CPUs): LAPIC/IOAPIC, x2APIC, MSI and MSI-X on x86; GICv2 with MSI and MSI-X on `virt`,
   the BCM2836/BCM2835 interrupt controllers on the Pi.
 - Preemptive priority scheduler with per-CPU run queues, a lock per run queue and load
