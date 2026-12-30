@@ -50,5 +50,8 @@ namespace arch {
 int bcm_dt_irq(const fdt::Node&, const uint32_t*, int) { return -1; }
 void rpi_boot_info(mos_bootinfo*) {}
 bool rpi_set_mode(uint32_t, uint32_t, dev::display::Mode*) { return false; }
-void sdhci_init() {}
+void lt29i_storage();   // lt29i.cpp
+void sdhci_init() {
+    if (g_board == Board::LT29i) lt29i_storage();
+}
 } // namespace arch

@@ -193,6 +193,16 @@ RAM above what the direct map covers is left out at first (no highmem).
    in, as Sony's board file says for that module. A thread reads F01's interrupt status and
    F11's first finger every 20 ms and reports it as the absolute pointer.
 
+   **The eMMC.** SDCC1 is at 0x12400000 (core version 0x18; its apps clock is at GCC
+   0x2828/0x282C, the bus clock at 0x2820). The bootloader leaves the controller at 48 MHz
+   with an 8-bit bus (clock register 0x9D00) and the card selected at RCA 2 in the transfer
+   state, so MOS asks CMD13 for the address and keeps that setup. A full start (CMD0, then
+   CMD1 at 400 kHz) got no answer to CMD1 and remains the untested fallback. Reads are
+   single blocks (CMD17) drained from the FIFO at 0x80; register writes wait for
+   `MCI_STATUS2`'s MCLK write-active bit. The driver never writes: its write hook returns
+   `EROFS`, so filesystems mount read-only, and it logs only the CID's manufacturer byte
+   (the rest holds the chip's serial number).
+
 ## Safety on the phone
 
 `fastboot boot` only loads an image into RAM. MOS never writes to the eMMC until a

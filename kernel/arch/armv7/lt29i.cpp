@@ -24,11 +24,14 @@
 #include "arch/arm/platform.h"
 #include "core/kernel.h"
 #include "core/log.h"
+#include "drivers/block.h"
 #include "drivers/input.h"
 #include <mos/gui.h>
+#include <mos/syscall.h>
 #include "core/time.h"
 #include "mm/mm.h"
 #include "sched/sched.h"
+#include "sched/sync.h"
 
 namespace arch {
 
@@ -623,6 +626,96 @@ void keys(void*) {
     }
 }
 
+// The eMMC on SDCC1 (Qualcomm's MCI, a PL180 relative), polled, one block per command. Strictly
+// read-only: the block device refuses every write, so nothing in MOS can change the phone's
+// storage. The bootloader leaves the eMMC's supplies and pads set up.
+constexpr uint64_t SDC1_PHYS = 0x12400000;
+volatile uint8_t* g_sdc;
+volatile uint8_t* g_gcc;
+uint32_t g_rca = 1, g_resp[4], g_sdc_hz = 24000000;
+
+void sdc_wr(uint32_t off, uint32_t v) {
+    wr(g_sdc, off, v);
+    for (int i = 0; i < 1000 && (rd(g_sdc, 0x6C) & 1); i++) udelay(1);   // MCLK domain write
+}
+
+void sdc_clock(uint32_t md, uint32_t ns) {          // SDC1's apps clock from PLL8
+    wr(g_gcc, 0x282C, rd(g_gcc, 0x282C) & ~((1u << 9) | (1u << 11)));
+    wr(g_gcc, 0x2828, md);
+    wr(g_gcc, 0x282C, ns);
+    wr(g_gcc, 0x282C, ns | (1u << 8));
+    wr(g_gcc, 0x282C, ns | (1u << 8) | (1u << 11));
+    wr(g_gcc, 0x282C, ns | (1u << 8) | (1u << 11) | (1u << 9));
+    udelay(100);
+}
+
+enum { R_NONE = 0, R_SHORT = 1, R_LONG = 2, R_NOCRC = 4 };
+// Returns 0, or -1 on a timeout or CRC error.
+int sdc_cmd(uint32_t idx, uint32_t arg, int rsp, bool data = false) {
+    sdc_wr(0x38, 0x07FFFFFF);
+    sdc_wr(0x08, arg);
+    uint32_t c = idx | (1u << 10);
+    if (rsp & (R_SHORT | R_LONG)) c |= 1u << 6;
+    if (rsp & R_LONG) c |= 1u << 7;
+    if (data) c |= 1u << 12;
+    sdc_wr(0x0C, c);
+    for (int t = 0; t < 100000; t++) {
+        uint32_t st = rd(g_sdc, 0x34);
+        if (st & (1u << 2)) return -1;                              // timeout
+        if ((st & 1) && !(rsp & R_NOCRC)) return -1;                // CRC
+        if (rsp == R_NONE ? (st & (1u << 7)) : (st & ((1u << 6) | 1))) {
+            for (int i = 0; i < 4; i++) g_resp[i] = rd(g_sdc, 0x14 + 4 * i);
+            sdc_wr(0x38, (1u << 6) | (1u << 7) | 1);
+            return 0;
+        }
+        udelay(1);
+    }
+    return -1;
+}
+
+bool sdc_ready() {                                  // CMD13 until "ready for data" in tran
+    for (int i = 0; i < 1000; i++) {
+        if (sdc_cmd(13, g_rca << 16, R_SHORT) == 0 && (g_resp[0] & (1u << 8)) &&
+            ((g_resp[0] >> 9) & 0xF) == 4)
+            return true;
+        udelay(100);
+    }
+    return false;
+}
+
+// One 512-byte block (CMD17, or CMD8's EXT_CSD) into an aligned buffer.
+int sdc_read_block(uint32_t cmd, uint32_t arg, uint32_t* buf) {
+    sdc_wr(0x24, g_sdc_hz);                         // data timeout: ~1 s
+    sdc_wr(0x28, 512);
+    sdc_wr(0x2C, 1u | (1u << 1) | (512u << 4));     // enable, card to host, 512-byte blocks
+    if (sdc_cmd(cmd, arg, R_SHORT, true) < 0) { sdc_wr(0x2C, 0); return -1; }
+    int n = 0;
+    for (int t = 0; t < 200000; t++) {
+        uint32_t st = rd(g_sdc, 0x34);
+        if (st & ((1u << 1) | (1u << 3) | (1u << 5))) break;      // CRC, timeout, overrun
+        while (n < 128 && (rd(g_sdc, 0x34) & (1u << 21))) buf[n++] = rd(g_sdc, 0x80);
+        if (n == 128 && (st & (1u << 8))) { sdc_wr(0x38, 0x07FFFFFF); return 0; }
+        if (n < 128) udelay(1);
+    }
+    LOG("mmc", "read %u failed: status %x after %d words", arg, rd(g_sdc, 0x34), n);
+    sdc_wr(0x2C, 0);
+    sdc_wr(0x38, 0x07FFFFFF);
+    return -1;
+}
+
+sched::Mutex g_sdc_lock;
+int emmc_read(dev::BlockDevice*, uint64_t lba, uint32_t count, void* buf) {
+    sched::MutexGuard g(g_sdc_lock);
+    alignas(4) static uint32_t blk[128];
+    for (uint8_t* p = (uint8_t*)buf; count; count--, lba++, p += 512) {
+        if (sdc_read_block(17, (uint32_t)lba, blk) < 0) return -1;
+        memcpy(p, blk, 512);
+    }
+    return 0;
+}
+int emmc_write(dev::BlockDevice*, uint64_t, uint32_t, const void*) { return -MOS_EROFS; }   // never
+dev::BlockDevice g_emmc;
+
 // The ClearPad touchscreen: a Synaptics RMI4 chip at I2C address 0x2c on GSBI3's QUP, powered
 // from the PMIC's L17 at 3.0 V. MOS polls it (finger 0) and feeds the absolute pointer.
 constexpr uint64_t GCC_PHYS = 0x00900000, GSBI3_PHYS = 0x16200000, QUP3_PHYS = 0x16280000;
@@ -900,6 +993,67 @@ void boot_stage(int n) {
         screen_on();
     }
     buzz(150, 650);
+}
+
+void emmc_attach(uint32_t hz);
+
+void lt29i_storage() {
+    g_gcc = (volatile uint8_t*)mm::map_mmio(GCC_PHYS, 0x4000);
+    g_sdc = (volatile uint8_t*)mm::map_mmio(SDC1_PHYS, 0x1000);
+    LOG("mmc", "left by the bootloader: hclk %x md %x ns %x, power %x clock %x, version %x",
+        rd(g_gcc, 0x2820), rd(g_gcc, 0x2828), rd(g_gcc, 0x282C), rd(g_sdc, 0x00), rd(g_sdc, 0x04),
+        rd(g_sdc, 0x50));
+    // The bootloader leaves the card selected (tran state) on an 8-bit bus at 48 MHz: find its
+    // address with CMD13 and keep that setup.
+    bool keep = false;
+    for (uint32_t r = 1; r <= 4 && !keep; r++) {
+        int rc = sdc_cmd(13, r << 16, R_SHORT);
+        LOG("mmc", "CMD13 rca %u: %d, card status %x", r, rc, rc == 0 ? g_resp[0] : 0);
+        if (rc == 0) {
+            g_rca = r;
+            uint32_t state = (g_resp[0] >> 9) & 0xF;
+            if (state == 3 && sdc_cmd(7, r << 16, R_SHORT) == 0) state = 4;   // stby -> tran
+            keep = state == 4 && sdc_ready();
+        }
+    }
+    if (keep) { emmc_attach(48000000); return; }
+    wr(g_gcc, 0x2820, rd(g_gcc, 0x2820) | (1u << 4));        // bus clock
+    wr(g_gcc, 0x2830, rd(g_gcc, 0x2830) & ~1u);
+    sdc_clock(0x0001000F, 0x0010005B);                       // 400 kHz: PLL8 / 4 x 1/240
+    sdc_wr(0x2C, 0);
+    sdc_wr(0x3C, 0);                                         // polled
+    sdc_wr(0x04, (1u << 8) | (1u << 12) | (2u << 14) | (2u << 23));   // on, 1 bit, flow control
+    sdc_wr(0x00, 3 | (1u << 6));                             // power on, open drain
+    udelay(1000);
+    sdc_cmd(0, 0, R_NONE);
+    udelay(1000);
+    uint32_t ocr = 0;
+    for (int i = 0; i < 1000 && !(ocr & 0x80000000u); i++) {
+        if (sdc_cmd(1, 0x40FF8080, R_SHORT | R_NOCRC) == 0) ocr = g_resp[0];
+        if (!(ocr & 0x80000000u)) udelay(1000);
+    }
+    if (!(ocr & 0x80000000u)) { LOG("mmc", "no eMMC (ocr %x, status %x)", ocr, rd(g_sdc, 0x34)); return; }
+    if (sdc_cmd(2, 0, R_LONG | R_NOCRC) < 0) { LOG("mmc", "CMD2 failed"); return; }
+    LOG("mmc", "manufacturer %x", g_resp[0] >> 24);   // not the rest of the CID: it holds a serial
+    if (sdc_cmd(3, g_rca << 16, R_SHORT) < 0) { LOG("mmc", "CMD3 failed"); return; }
+    sdc_wr(0x00, 3);                                         // push-pull
+    sdc_clock(0x000100FB, 0x00FC005B);                       // 24 MHz (legacy timing, 1 bit)
+    if (sdc_cmd(7, g_rca << 16, R_SHORT) < 0 || !sdc_ready()) { LOG("mmc", "select failed"); return; }
+    emmc_attach(24000000);
+}
+
+void emmc_attach(uint32_t hz) {
+    g_sdc_hz = hz;
+    alignas(4) static uint32_t ext[128];
+    if (sdc_read_block(8, 0, ext) < 0) { LOG("mmc", "EXT_CSD read failed"); return; }
+    uint32_t sectors = ext[212 / 4];
+    LOG("mmc", "eMMC: rca %u, %u MHz, EXT_CSD rev %d, %u sectors (%u MiB)", g_rca, hz / 1000000,
+        ((uint8_t*)ext)[192], sectors, sectors / 2048);
+    kern::ksnprintf(g_emmc.name, sizeof g_emmc.name, "mmcblk0");
+    g_emmc.sectors = sectors;
+    g_emmc.read = emmc_read;
+    g_emmc.write = emmc_write;
+    dev::block_register(&g_emmc);
 }
 
 void lt29i_late() {
