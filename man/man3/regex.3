@@ -1,0 +1,53 @@
+NAME
+       regex, regcomp, regexec, regerror, regfree - POSIX regular
+       expressions
+
+SYNOPSIS
+       #include <regex.h>
+
+       int regcomp(regex_t* re, const char* pattern, int cflags);
+       int regexec(const regex_t* re, const char* s, size_t n,
+                   regmatch_t m[], int eflags);
+       size_t regerror(int err, const regex_t* re, char* buf, size_t size);
+       void regfree(regex_t* re);
+
+DESCRIPTION
+       regcomp compiles pattern, a basic expression (BRE), or an extended
+       one (ERE) with REG_EXTENDED, into re; re->re_nsub is the number of
+       groups. Other cflags: REG_ICASE (ignore case), REG_NOSUB (regexec
+       reports only whether it matched), REG_NEWLINE (. and [^...] do
+       not match a newline; ^ and $ also match after and before one).
+
+       Both kinds have . [...] (with ranges, [:alpha:] and the other
+       classes, [.c.] and [=c=]) * ^ $, intervals {m,n} (\{m,n\} in a
+       BRE) up to 255, groups ( ) (\( \) in a BRE) and back-references
+       \1 to \9. ERE adds + ? and |; a BRE has them as \+ \? and \|.
+       Both take the GNU escapes \w \W \s \S \b \B \< \>.
+
+       regexec finds the leftmost match in s and, of those, the longest.
+       m[0] gets its offsets (rm_so, rm_eo), m[1] .. m[n-1] those of the
+       groups, -1 for a group that did not take part. eflags: REG_NOTBOL
+       (s does not start a line), REG_NOTEOL.
+
+       regexec returns 0 or REG_NOMATCH; regcomp returns 0 or an error
+       (REG_BADPAT, REG_ECOLLATE, REG_ECTYPE, REG_EESCAPE, REG_ESUBREG,
+       REG_EBRACK, REG_EPAREN, REG_EBRACE, REG_BADBR, REG_ERANGE,
+       REG_ESPACE, REG_BADRPT). regerror writes the message for err.
+       regfree frees what regcomp allocated.
+
+NOTES
+       Matching backtracks, so it handles back-references, but some
+       patterns take time exponential in the input; regexec gives up
+       with REG_ESPACE after about 20 million steps. Bytes are matched,
+       not UTF-8 characters.
+
+EXAMPLE
+       regex_t re;
+       regmatch_t m[2];
+       regcomp(&re, "id=([0-9]+)", REG_EXTENDED);
+       if (regexec(&re, line, 2, m, 0) == 0)
+           printf("%.*s\n", (int)(m[1].rm_eo - m[1].rm_so), line + m[1].rm_so);
+       regfree(&re);
+
+SEE ALSO
+       glob(3), string(3)

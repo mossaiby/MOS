@@ -1,0 +1,51 @@
+NAME
+       getopt, getopt_long, getopt_long_only, optarg, optind, opterr,
+       optopt - parse command-line options
+
+SYNOPSIS
+       #include <unistd.h>
+       #include <getopt.h>
+
+       extern char* optarg;
+       extern int optind, opterr, optopt;
+       int getopt(int argc, char* const argv[], const char* optstring);
+       int getopt_long(int argc, char* const argv[], const char* optstring,
+                       const struct option* longopts, int* longindex);
+       int getopt_long_only(int argc, char* const argv[],
+                            const char* optstring,
+                            const struct option* longopts, int* longindex);
+
+DESCRIPTION
+       Each call returns the next option character of argv, starting at
+       argv[optind]. A letter followed by : in optstring takes an
+       argument (the rest of the word, or the next word), returned in
+       optarg; :: makes it optional (only the rest of the word). Several
+       letters can share one word: -ab. An unknown letter returns '?'
+       with optopt set, a missing argument '?' too, or ':' if optstring
+       starts with ':'. Messages go to stderr unless opterr is 0 or
+       optstring starts with ':'.
+
+       Scanning stops at the first word that is not an option, at a lone
+       -, or after --: -1 is returned and optind indexes the first
+       operand. Options are not moved past operands. Setting optind to 0
+       (or 1) starts again.
+
+       getopt_long also takes --name, --name=value and --name value.
+       struct option is { const char* name; int has_arg; int* flag;
+       int val; } with has_arg no_argument, required_argument or
+       optional_argument; the array ends with a zero entry. A unique
+       prefix of a name is accepted. If flag is null the call returns
+       val, else it stores val in *flag and returns 0. *longindex, if
+       not null, gets the entry's index. getopt_long_only also takes
+       long names after a single -.
+
+EXAMPLE
+       int c;
+       while ((c = getopt(argc, argv, "vo:")) != -1)
+           if (c == 'v') verbose = 1;
+           else if (c == 'o') out = optarg;
+           else return 2;
+       /* argv[optind] .. are the operands */
+
+SEE ALSO
+       sh(1), stdlib(3)

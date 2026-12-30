@@ -37,7 +37,8 @@ struct Tty {
     Ring in;                       // characters ready for read() on the terminal side
     char line[512];                // cooked-mode line being edited
     size_t line_len;
-    bool raw;
+    bool raw;                      // no line editing (termios ~ICANON)
+    bool noecho, nosig;            // termios ~ECHO, ~ISIG
     int sid, fg_pgid;              // session it controls and foreground process group (0: none)
     uint16_t rows, cols;           // window size (0: not known)
     sched::WaitQueue readers;
@@ -76,7 +77,7 @@ void set_output_hook(void (*hook)(const char*, size_t)) { g_output_hook = hook; 
 
 static void tty_input(Tty* t, char c) {
     uint64_t f = sched::lock();
-    if (!t->raw && (c == 3 || c == 26 || c == 28)) { // ^C ^Z ^\\: signal the foreground group
+    if (!t->nosig && (c == 3 || c == 26 || c == 28)) { // ^C ^Z ^\\: signal the foreground group
         t->line_len = 0;
         proc::signal_group_locked(t->fg_pgid, c == 3 ? MOS_SIGINT : c == 26 ? MOS_SIGTSTP : MOS_SIGQUIT);
         sched::unlock(f);
@@ -119,7 +120,7 @@ static void tty_input(Tty* t, char c) {
         en = 1;
     }
     sched::unlock(f);
-    if (en) tty_output(t, echo, en);
+    if (en && !t->noecho) tty_output(t, echo, en);
 }
 
 void input_char(char c) { tty_input(&g_console, c); }
@@ -188,7 +189,8 @@ static int64_t tty_write(fs::File* f, const void* buf, size_t n) {
 
 static int tty_ioctl(fs::File* f, uint64_t req, uint64_t arg) {
     Tty* t = (Tty*)f->priv;
-    if (req == IOCTL_TTY_SET_FG || req == IOCTL_TTY_SET_CTTY || req == fs::IOCTL_TTY_SET_RAW) {
+    if (req == IOCTL_TTY_SET_FG || req == IOCTL_TTY_SET_CTTY || req == fs::IOCTL_TTY_SET_RAW ||
+        req == IOCTL_TTY_SET_MODE) {
         proc::Process* p = proc::current();
         int r = 0;
         uint64_t fl = sched::lock();
@@ -197,16 +199,20 @@ static int tty_ioctl(fs::File* f, uint64_t req, uint64_t arg) {
         } else if (req == IOCTL_TTY_SET_FG && p->sid != t->sid) {
             r = -MOS_ENOTTY; // not this process's controlling terminal
         } else if ((r = proc::tty_background_locked(t->sid, t->fg_pgid, MOS_SIGTTOU)) == 0) {
-            if (req == fs::IOCTL_TTY_SET_RAW) {
+            if (req == fs::IOCTL_TTY_SET_RAW || req == IOCTL_TTY_SET_MODE) {
+                uint64_t mode = req == IOCTL_TTY_SET_MODE ? arg : arg ? 0 : TTY_MODE_ALL;
+                bool raw = !(mode & TTY_MODE_ICANON);
                 // A line typed ahead in cooked mode, not yet ended, goes ahead of the characters
                 // that come after it (a shell going raw for its next prompt, say).
-                if (arg && !t->raw && t->line_len) {
+                if (raw && !t->raw && t->line_len) {
                     for (size_t i = 0; i < t->line_len; i++) t->in.push(t->line[i]);
                     t->line_len = 0;
                     sched::wake_all_locked(&t->readers);
                     t->seq++, fs::poll_notify_locked();
                 }
-                t->raw = arg != 0;
+                t->raw = raw;
+                t->noecho = !(mode & TTY_MODE_ECHO);
+                t->nosig = !(mode & TTY_MODE_ISIG);
             }
             else if (proc::group_in_session_locked((int)arg, t->sid)) t->fg_pgid = (int)arg;
             else r = -MOS_EPERM;
@@ -217,6 +223,8 @@ static int tty_ioctl(fs::File* f, uint64_t req, uint64_t arg) {
     switch (req) {
     case IOCTL_TTY_GET_WINSZ: case IOCTL_TTY_SET_WINSZ: return winsz_ioctl(t, req, arg);
     case fs::IOCTL_TTY_GET_RAW: return t->raw ? 1 : 0;
+    case IOCTL_TTY_GET_MODE:
+        return (t->raw ? 0 : TTY_MODE_ICANON) | (t->noecho ? 0 : TTY_MODE_ECHO) | (t->nosig ? 0 : TTY_MODE_ISIG);
     case IOCTL_TTY_GET_FG: return t->sid && t->sid == proc::current()->sid ? t->fg_pgid : -MOS_ENOTTY;
     case IOCTL_TTY_GET_SID: return t->sid ? t->sid : -MOS_ENOTTY;
     }
@@ -290,7 +298,7 @@ void session_ended_locked(int sid) {
         proc::signal_group_locked(t->fg_pgid, MOS_SIGHUP);
         proc::signal_group_locked(t->fg_pgid, MOS_SIGCONT);
         t->sid = t->fg_pgid = 0;
-        t->raw = false;
+        t->raw = t->noecho = t->nosig = false;
         t->line_len = 0;
     });
 }

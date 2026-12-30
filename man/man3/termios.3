@@ -1,0 +1,63 @@
+NAME
+       termios, tcgetattr, tcsetattr, cfmakeraw, cfgetispeed, cfgetospeed,
+       cfsetispeed, cfsetospeed, cfsetspeed, tcdrain, tcflow, tcflush,
+       tcsendbreak, tcgetsid - terminal modes
+
+SYNOPSIS
+       #include <termios.h>
+
+       int tcgetattr(int fd, struct termios* t);
+       int tcsetattr(int fd, int when, const struct termios* t);
+       void cfmakeraw(struct termios* t);
+       speed_t cfgetispeed(const struct termios* t);
+       speed_t cfgetospeed(const struct termios* t);
+       int cfsetispeed(struct termios* t, speed_t s);
+       int cfsetospeed(struct termios* t, speed_t s);
+       int cfsetspeed(struct termios* t, speed_t s);
+       int tcdrain(int fd);
+       int tcflow(int fd, int action);
+       int tcflush(int fd, int queue);
+       int tcsendbreak(int fd, int duration);
+       pid_t tcgetsid(int fd);
+
+DESCRIPTION
+       fd must be a terminal: the console or the slave side of a
+       pseudo-terminal; anything else fails with ENOTTY. struct termios
+       and the flag values are those of Linux.
+
+       Three c_lflag bits act:
+
+       ICANON   line mode: input is edited (backspace, ^U) and read a
+                line at a time. Without it each byte is read as it comes.
+       ECHO     typed characters are echoed.
+       ISIG     ^C sends SIGINT, ^Z SIGTSTP and ^\ SIGQUIT to the
+                foreground process group.
+
+       tcgetattr reports these and the fixed behaviour of the terminal:
+       ICRNL in line mode, IUTF8, OPOST|ONLCR, CS8|CREAD and B38400, and
+       the usual c_cc characters. tcsetattr sets the three bits; all
+       when values (TCSANOW, TCSADRAIN, TCSAFLUSH) act at once, and
+       leaving line mode drops a typed-ahead partial line. cfmakeraw
+       clears ICANON, ECHO and ISIG among the usual bits.
+
+       The speeds are stored in the struct and have no other effect.
+       tcdrain, tcflow, tcflush and tcsendbreak succeed and do nothing.
+       tcgetsid returns the session that owns the terminal.
+
+NOTES
+       VMIN and VTIME are not used: a read without ICANON returns as
+       soon as at least one byte is there (or fails with EAGAIN under
+       O_NONBLOCK). A session that ends resets its terminal to line mode
+       with ECHO and ISIG.
+
+EXAMPLE
+       struct termios old, t;
+       tcgetattr(0, &old);
+       t = old;
+       t.c_lflag &= ~ECHO;          /* read a password */
+       tcsetattr(0, TCSANOW, &t);
+       fgets(pw, sizeof pw, stdin);
+       tcsetattr(0, TCSANOW, &old);
+
+SEE ALSO
+       io(3), ioctl(3), mos(3)

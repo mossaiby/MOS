@@ -28,6 +28,12 @@ DESCRIPTION
        io(3)        descriptors: open, read, write, pipe, fcntl
        fs(3)        files and directories: stat, mkdir, opendir, mmap
        glob(3)      wildcard patterns: glob, fnmatch
+       regex(3)     POSIX regular expressions
+       getopt(3)    command-line options
+       iconv(3)     converting between character encodings
+       termios(3)   terminal modes
+       fenv(3)      the floating-point environment
+       uname(3)     the system's name
        process(3)   fork, exec, wait, process groups, sleep
        users(3)     user and group ids, passwd and group files
        signal(3)    POSIX signals
@@ -44,13 +50,14 @@ DESCRIPTION
 
 HEADERS
        <assert.h> <ctype.h> <dirent.h> <errno.h> <fcntl.h> <grp.h>
+       <fenv.h> <getopt.h> <iconv.h> <regex.h> <termios.h>
        <inttypes.h> <limits.h> <math.h> <netdb.h> <poll.h> <pthread.h>
        <pwd.h> <sched.h> <semaphore.h> <setjmp.h> <shadow.h> <signal.h>
        <stdint.h> <stdio.h> <stdlib.h> <string.h> <strings.h> <time.h>
        <unistd.h> <crypt.h> <arpa/inet.h> <netinet/in.h> <sys/epoll.h>
        <sys/mman.h> <sys/random.h> <sys/select.h> <sys/socket.h>
        <sys/stat.h> <sys/time.h> <sys/types.h> <sys/uio.h> <sys/un.h>
-       <sys/wait.h> <mos/mos.h> <mos/crypt.h> <mos/syscall.h>
+       <sys/utsname.h> <sys/wait.h> <mos/mos.h> <mos/crypt.h> <mos/syscall.h>
        <mos/usys.h> <mos/mosgui.h>
 
        The compiler supplies <stdarg.h>, <stddef.h>, <stdbool.h> and
@@ -63,8 +70,7 @@ PROGRAM START
 
 NOT AVAILABLE
        Shared libraries and dlopen, locales other than "C" (which uses
-       UTF-8, see locale(3) and wchar(3)), termios (use the MOS_TTY_*
-       ioctls, mos(3)), and file-system links.
+       UTF-8, see locale(3) and wchar(3)), and file-system links.
 
 SEE ALSO
        tcc(1), sdk(7), mos(7)

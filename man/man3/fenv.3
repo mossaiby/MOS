@@ -1,0 +1,43 @@
+NAME
+       fenv, feclearexcept, feraiseexcept, fetestexcept, fegetexceptflag,
+       fesetexceptflag, fegetround, fesetround, fegetenv, fesetenv,
+       feholdexcept, feupdateenv - floating-point environment
+
+SYNOPSIS
+       #include <fenv.h>
+
+       int feclearexcept(int excepts);
+       int feraiseexcept(int excepts);
+       int fetestexcept(int excepts);
+       int fegetexceptflag(fexcept_t* f, int excepts);
+       int fesetexceptflag(const fexcept_t* f, int excepts);
+       int fegetround(void);
+       int fesetround(int mode);
+       int fegetenv(fenv_t* e);
+       int fesetenv(const fenv_t* e);
+       int feholdexcept(fenv_t* e);
+       int feupdateenv(const fenv_t* e);
+
+DESCRIPTION
+       The exception flags are FE_INVALID, FE_DIVBYZERO, FE_OVERFLOW,
+       FE_UNDERFLOW and FE_INEXACT (together FE_ALL_EXCEPT); the
+       rounding modes FE_TONEAREST, FE_UPWARD, FE_DOWNWARD and
+       FE_TOWARDZERO. FE_DFL_ENV is the environment a program starts
+       with: round to nearest, no flags set, no traps.
+
+       On x86_64 the functions act on both the x87 unit and SSE (MXCSR),
+       and fetestexcept reports a flag set in either. On aarch64 they use
+       FPCR and FPSR, on armv7 FPSCR.
+
+       feholdexcept saves the environment in *e and clears the flags;
+       feupdateenv restores *e and raises the flags that were set in
+       between. All return 0 (fetestexcept the flags that are set;
+       fesetround returns nonzero for an unknown mode).
+
+NOTES
+       Exceptions never trap: MOS starts every thread with them masked.
+       Compile code that tests flags without optimizations that move
+       floating-point operations across the calls (use volatile).
+
+SEE ALSO
+       math(3)

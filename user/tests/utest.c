@@ -18,6 +18,13 @@
 #include <locale.h>
 #include <langinfo.h>
 #include <link.h>
+#include <getopt.h>
+#include <sys/utsname.h>
+#include <sys/wait.h>
+#include <termios.h>
+#include <fenv.h>
+#include <iconv.h>
+#include <regex.h>
 
 static int g_fail;
 
@@ -97,6 +104,271 @@ static void* ponger(void* arg) {
 }
 
 static int cmp_int(const void* a, const void* b) { return *(const int*)a - *(const int*)b; }
+
+/* getopt, uname, termios, fenv, iconv, regex and fcntl record locks */
+static int re_match(const char* pat, int cf, const char* s, int ef, int so, int eo) {
+    regex_t re;
+    regmatch_t m[1];
+    if (regcomp(&re, pat, cf)) return 0;
+    int r = regexec(&re, s, 1, m, ef);
+    regfree(&re);
+    if (so < 0) return r == REG_NOMATCH;
+    return r == 0 && m[0].rm_so == so && m[0].rm_eo == eo;
+}
+static int re_err(const char* pat, int cf) {
+    regex_t re;
+    int r = regcomp(&re, pat, cf);
+    if (!r) regfree(&re);
+    return r;
+}
+static int conv(const char* to, const char* from, const char* in, size_t n, char* out, size_t cap, size_t* outn, size_t* ret) {
+    iconv_t cd = iconv_open(to, from);
+    if (cd == (iconv_t)-1) return -1;
+    char* ip = (char*)in;
+    char* op = out;
+    size_t il = n, ol = cap;
+    *ret = iconv(cd, &ip, &il, &op, &ol);
+    int e = *ret == (size_t)-1 ? errno : 0;
+    *outn = cap - ol;
+    iconv_close(cd);
+    return e;
+}
+static int lk(int fd, int cmd, int type, long start, long len) {
+    struct flock fl = {(short)type, SEEK_SET, start, len, 0};
+    return fcntl(fd, cmd, &fl);
+}
+static int lk_test(int fd, int type, long start, long len, struct flock* out) {
+    struct flock fl = {(short)type, SEEK_SET, start, len, 0};
+    int r = fcntl(fd, F_GETLK, &fl);
+    *out = fl;
+    return r;
+}
+
+static void libc_extras(void) {
+    {
+        char* av[] = {"prog", "-ab", "-c", "val", "-dfoo", "--", "-x", 0};
+        int ok = getopt(7, av, "abc:d:") == 'a' && getopt(7, av, "abc:d:") == 'b' &&
+                 getopt(7, av, "abc:d:") == 'c' && !strcmp(optarg, "val") &&
+                 getopt(7, av, "abc:d:") == 'd' && !strcmp(optarg, "foo") &&
+                 getopt(7, av, "abc:d:") == -1 && optind == 6;
+        char* av2[] = {"prog", "-z", "-c", 0};
+        optind = 1; opterr = 0;
+        ok = ok && getopt(3, av2, ":c:") == '?' && optopt == 'z' && getopt(3, av2, ":c:") == ':' && optopt == 'c';
+        int flag = 0, idx = -1;
+        struct option lo[] = {{"verbose", no_argument, 0, 'v'}, {"name", required_argument, 0, 'n'},
+                              {"size", required_argument, &flag, 7}, {0, 0, 0, 0}};
+        char* av3[] = {"prog", "--verbose", "--name=x", "--size", "5", "--verb", "-v", "file", 0};
+        optind = 0;
+        ok = ok && getopt_long(8, av3, "v", lo, &idx) == 'v' && idx == 0 &&
+             getopt_long(8, av3, "v", lo, &idx) == 'n' && !strcmp(optarg, "x") &&
+             getopt_long(8, av3, "v", lo, &idx) == 0 && flag == 7 && !strcmp(optarg, "5") && idx == 2 &&
+             getopt_long(8, av3, "v", lo, &idx) == 'v' && getopt_long(8, av3, "v", lo, &idx) == 'v' &&
+             getopt_long(8, av3, "v", lo, &idx) == -1 && optind == 7;
+        optind = 1; opterr = 1;
+        CHECK("getopt", ok);
+    }
+    {
+        struct utsname u;
+        CHECK("uname_posix", uname(&u) == 0 && !strcmp(u.sysname, "MOS") && !strcmp(u.nodename, "mos") &&
+                             u.machine[0] && u.release[0]);
+    }
+    {
+        int fds[2], ok = mos_pty_open(fds) == 0;
+        struct termios t, saved;
+        char b[16];
+        ok = ok && tcgetattr(fds[1], &t) == 0 && (t.c_lflag & (ICANON | ECHO | ISIG)) == (ICANON | ECHO | ISIG);
+        saved = t;
+        fcntl(fds[0], F_SETFL, O_NONBLOCK);
+        t.c_lflag &= ~ECHO;                       /* a password prompt: lines, no echo */
+        ok = ok && tcsetattr(fds[1], TCSANOW, &t) == 0 && write(fds[0], "pw\n", 3) == 3 &&
+             read(fds[1], b, sizeof b) == 3 && !memcmp(b, "pw\n", 3) && read(fds[0], b, sizeof b) < 0 && errno == EAGAIN;
+        ok = ok && tcsetattr(fds[1], TCSANOW, &saved) == 0 && write(fds[0], "x\n", 2) == 2 &&
+             read(fds[1], b, sizeof b) == 2 && read(fds[0], b, sizeof b) > 0;    /* echoed again */
+        t = saved;
+        cfmakeraw(&t);
+        ok = ok && tcsetattr(fds[1], TCSAFLUSH, &t) == 0 && tcgetattr(fds[1], &t) == 0 &&
+             !(t.c_lflag & (ICANON | ECHO | ISIG)) && write(fds[0], "\003", 1) == 1 &&
+             read(fds[1], b, sizeof b) == 1 && b[0] == 3;
+        ok = ok && tcsetattr(fds[1], TCSANOW, &saved) == 0 && cfgetospeed(&saved) == B38400 &&
+             cfsetspeed(&t, B9600) == 0 && cfgetispeed(&t) == B9600;
+        close(fds[0]); close(fds[1]);
+        int fd = open("/tmp/ut_tty", O_CREAT | O_RDWR, 0644);
+        ok = ok && fd >= 0 && tcgetattr(fd, &t) < 0 && errno == ENOTTY;
+        close(fd);
+        unlink("/tmp/ut_tty");
+        CHECK("termios", ok);
+    }
+    {
+        volatile double one = 1, zero = 0, three = 3, big = 1e308;
+        volatile double x;
+        feclearexcept(FE_ALL_EXCEPT);
+        x = one / zero;
+        int ok = 1, step = 0;
+        ok = fetestexcept(FE_DIVBYZERO) && !fetestexcept(FE_INVALID | FE_OVERFLOW);
+        if (!ok && !step) step = 1;
+        feclearexcept(FE_ALL_EXCEPT);
+        x = one / three;
+        ok = ok && fetestexcept(FE_ALL_EXCEPT) == FE_INEXACT;
+        if (!ok && !step) step = 2;
+        x = big * big;
+        ok = ok && fetestexcept(FE_OVERFLOW);
+        if (!ok && !step) step = 3;
+        ok = ok && fegetround() == FE_TONEAREST && fesetround(FE_UPWARD) == 0;
+        if (!ok && !step) step = 4;
+        volatile double up = one / three;   /* volatile: not moved past fesetround */
+        fesetround(FE_DOWNWARD);
+        volatile double down = one / three;
+        ok = ok && up > down && fegetround() == FE_DOWNWARD;
+        if (!ok && !step) step = 5;
+        fesetround(FE_TOWARDZERO);
+        ok = ok && fegetround() == FE_TOWARDZERO;
+        if (!ok && !step) step = 6;
+        fesetround(FE_TONEAREST);
+        fenv_t env;
+        feclearexcept(FE_ALL_EXCEPT);
+        ok = ok && feholdexcept(&env) == 0;
+        if (!ok && !step) step = 7;
+        x = one / zero;
+        ok = ok && fetestexcept(FE_DIVBYZERO) && feupdateenv(&env) == 0 && fetestexcept(FE_DIVBYZERO);
+        if (!ok && !step) step = 8;
+        fexcept_t fx;
+        fegetexceptflag(&fx, FE_ALL_EXCEPT);
+        feclearexcept(FE_ALL_EXCEPT);
+        ok = ok && !fetestexcept(FE_ALL_EXCEPT) && fesetexceptflag(&fx, FE_DIVBYZERO) == 0 &&
+             fetestexcept(FE_ALL_EXCEPT) == FE_DIVBYZERO && feraiseexcept(FE_UNDERFLOW) == 0 &&
+             fetestexcept(FE_UNDERFLOW);
+        fegetenv(&env);
+        fesetround(FE_UPWARD);
+        ok = ok && fesetenv(FE_DFL_ENV) == 0 && fegetround() == FE_TONEAREST && !fetestexcept(FE_ALL_EXCEPT) &&
+             fesetenv(&env) == 0 && fetestexcept(FE_UNDERFLOW);
+        feclearexcept(FE_ALL_EXCEPT);
+        (void)x;
+        if (!ok) printf("utest: fenv step %d\n", step);
+        CHECK("fenv", ok);
+    }
+    {
+        const char* u = "a\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80";
+        char out[64], back[64];
+        size_t n, n2, ret;
+        int ok = conv("UTF-16LE", "UTF-8", u, strlen(u), out, sizeof out, &n, &ret) == 0 && n == 10 &&
+                 !memcmp(out, "a\0\xe9\0\xac\x20\x3d\xd8\x00\xde", 10) &&
+                 conv("UTF-8", "UTF-16LE", out, n, back, sizeof back, &n2, &ret) == 0 && n2 == strlen(u) &&
+                 !memcmp(back, u, n2);
+        ok = ok && conv("UTF-16", "UTF-8", "A", 1, out, sizeof out, &n, &ret) == 0 && n == 4 &&
+             !memcmp(out, "\xfe\xff\0A", 4) &&
+             conv("UTF-8", "UTF-16", "\xff\xfe\x41\x00", 4, out, sizeof out, &n, &ret) == 0 && n == 1 && out[0] == 'A';
+        ok = ok && conv("ISO-8859-1", "UTF-8", "a\xc3\xa9", 3, out, sizeof out, &n, &ret) == 0 && n == 2 &&
+             !memcmp(out, "a\xe9", 2) &&
+             conv("latin1", "UTF-8", "\xe2\x82\xac", 3, out, sizeof out, &n, &ret) == EILSEQ &&
+             conv("ASCII//TRANSLIT", "UTF-8", "x\xe2\x82\xacy", 5, out, sizeof out, &n, &ret) == 0 && ret == 1 &&
+             n == 3 && !memcmp(out, "x?y", 3) &&
+             conv("ASCII//IGNORE", "UTF-8", "x\xe2\x82\xacy", 5, out, sizeof out, &n, &ret) == 0 && n == 2;
+        ok = ok && conv("UTF-32BE", "ISO-8859-1", "\xe9", 1, out, sizeof out, &n, &ret) == 0 && n == 4 &&
+             !memcmp(out, "\0\0\0\xe9", 4) &&
+             conv("UTF-16LE", "UTF-8", "abc", 3, out, 4, &n, &ret) == E2BIG && n == 4 &&
+             conv("UTF-16LE", "UTF-8", "a\xe2\x82", 3, out, sizeof out, &n, &ret) == EINVAL && n == 2 &&
+             iconv_open("NOPE", "UTF-8") == (iconv_t)-1 && errno == EINVAL;
+        CHECK("iconv", ok);
+    }
+    {
+        regex_t re;
+        regmatch_t m[3];
+        int ok = regcomp(&re, "^([a-z]+)@([a-z]+)\\.com$", REG_EXTENDED) == 0 && re.re_nsub == 2 &&
+                 regexec(&re, "user@host.com", 3, m, 0) == 0 && m[1].rm_so == 0 && m[1].rm_eo == 4 &&
+                 m[2].rm_so == 5 && m[2].rm_eo == 9 && regexec(&re, "user@host.org", 0, 0, 0) == REG_NOMATCH;
+        regfree(&re);
+        ok = ok && regcomp(&re, "\\(ab\\)*c", 0) == 0 && regexec(&re, "xababcd", 2, m, 0) == 0 &&
+             m[0].rm_so == 1 && m[0].rm_eo == 6 && m[1].rm_so == 3 && m[1].rm_eo == 5;
+        regfree(&re);
+        CHECK("regex_groups", ok);
+        ok = re_match("a|ab|abc", REG_EXTENDED, "xabcd", 0, 1, 4) &&           /* leftmost-longest */
+             re_match("HeLLo", REG_ICASE, "say hello", 0, 4, 9) &&
+             re_match("\\(a*\\)b\\1", 0, "aabaa", 0, 0, 5) &&
+             re_match("[[:digit:]]+", REG_EXTENDED, "ab123c", 0, 2, 5) &&
+             re_match("[^a-c]", REG_EXTENDED, "abcd", 0, 3, 4) &&
+             re_match("[]x]+", REG_EXTENDED, "a]x]b", 0, 1, 4) &&
+             re_match("a{2,3}", REG_EXTENDED, "aaaa", 0, 0, 3) &&
+             re_match("a\\{2\\}", 0, "aaaa", 0, 0, 2) &&
+             re_match("^b", REG_NEWLINE, "a\nb", 0, 2, 3) && re_match("^b", 0, "a\nb", 0, -1, -1) &&
+             re_match("a$", REG_NEWLINE, "xa\nb", 0, 1, 2) &&
+             re_match("^a", 0, "a", REG_NOTBOL, -1, -1) &&
+             re_match("\\bcat\\b", REG_EXTENDED, "concat cat", 0, 7, 10) &&
+             re_match("\\<c", 0, "a cb", 0, 2, 3) &&
+             re_match("(a*)*b", REG_EXTENDED, "aaab", 0, 0, 4) &&
+             re_match("(a|b)*c", REG_EXTENDED, "abbac", 0, 0, 5) &&
+             re_match("*a", 0, "x*a", 0, 1, 3) && re_match("a+", 0, "aa+", 0, 1, 3) &&
+             re_match("a\\+", 0, "baa", 0, 1, 3) && re_match("x(y)?z", REG_EXTENDED, "xz", 0, 0, 2) &&
+             re_match("", 0, "abc", 0, 0, 0) && re_match(".", REG_NEWLINE, "\n", 0, -1, -1);
+        CHECK("regex_match", ok);
+        char eb[64];
+        ok = re_err("a[", 0) == REG_EBRACK && re_err("(a", REG_EXTENDED) == REG_EPAREN &&
+             re_err("a\\)", 0) == REG_EPAREN && re_err("a{2,1}", REG_EXTENDED) == REG_BADBR &&
+             re_err("\\1", 0) == REG_ESUBREG && re_err("[[:nope:]]", 0) == REG_ECTYPE &&
+             re_err("a\\", 0) == REG_EESCAPE && re_err("[z-a]", 0) == REG_ERANGE &&
+             regerror(REG_EBRACK, 0, eb, sizeof eb) > 1 && eb[0];
+        CHECK("regex_errors", ok);
+    }
+    {
+        const char* path = "/tmp/ut_lock";
+        int fd = open(path, O_CREAT | O_RDWR | O_TRUNC, 0644);
+        char buf[100];
+        memset(buf, 'x', sizeof buf);
+        int ok = fd >= 0 && write(fd, buf, sizeof buf) == 100 && lk(fd, F_SETLK, F_WRLCK, 0, 100) == 0 &&
+                 lk(fd, F_SETLK, F_UNLCK, 40, 20) == 0;          /* split into [0,40) and [60,100) */
+        int sync[2], back[2];
+        pipe(sync);
+        pipe(back);
+        pid_t me = getpid(), c = fork();
+        if (c == 0) {
+            int f2 = open(path, O_RDWR);
+            struct flock g;
+            int r = 0;
+            if (lk(f2, F_SETLK, F_WRLCK, 10, 10) == 0 || errno != EAGAIN) r |= 1;
+            if (lk_test(f2, F_WRLCK, 45, 5, &g) || g.l_type != F_UNLCK) r |= 2;
+            if (lk_test(f2, F_RDLCK, 30, 5, &g) || g.l_type != F_WRLCK || g.l_pid != me || g.l_start != 0 || g.l_len != 40) r |= 4;
+            if (lk_test(f2, F_WRLCK, 70, 0, &g) || g.l_start != 60 || g.l_len != 40) r |= 8;
+            if (lk(f2, F_SETLK, F_WRLCK, 41, 10) != 0) r |= 16;   /* the gap is free */
+            write(back[1], "1", 1);
+            char ch;
+            read(sync[0], &ch, 1);                                 /* the parent now waits for [45,46) */
+            mos_sleep_ms(100);
+            lk(f2, F_SETLK, F_UNLCK, 0, 0);
+            if (lk(f2, F_SETLKW, F_WRLCK, 0, 1) != 0) {            /* waits until the parent closes */
+                printf("utest: lock child SETLKW errno %d\n", errno);
+                r |= 32;
+            }
+            _exit(r);
+        }
+        char ch = 0;
+        ok = ok && c > 0 && read(back[0], &ch, 1) == 1;
+        write(sync[1], "1", 1);
+        ok = ok && lk(fd, F_SETLKW, F_WRLCK, 45, 1) == 0;          /* after the child unlocks */
+        int d = dup(fd);
+        close(d);                                                   /* closing any descriptor drops them */
+        int st = 0;
+        ok = ok && waitpid(c, &st, 0) == c && WIFEXITED(st) && WEXITSTATUS(st) == 0;
+        if (!ok || WEXITSTATUS(st)) printf("utest: lock child status %d\n", WEXITSTATUS(st));
+        /* a deadlock: the child holds [1,2) and waits for [0,1); the parent asks for [1,2) */
+        ok = ok && lk(fd, F_SETLK, F_WRLCK, 0, 1) == 0;
+        c = fork();
+        if (c == 0) {
+            int f2 = open(path, O_RDWR);
+            lk(f2, F_SETLK, F_WRLCK, 1, 1);
+            write(back[1], "2", 1);
+            _exit(lk(f2, F_SETLKW, F_WRLCK, 0, 1) == 0 ? 0 : 1);
+        }
+        ok = ok && read(back[0], &ch, 1) == 1;
+        mos_sleep_ms(100);
+        ok = ok && lk(fd, F_SETLKW, F_WRLCK, 1, 1) < 0 && errno == EDEADLK;
+        lk(fd, F_SETLK, F_UNLCK, 0, 1);
+        ok = ok && waitpid(c, &st, 0) == c && WIFEXITED(st) && WEXITSTATUS(st) == 0;
+        ok = ok && lockf(fd, F_TLOCK, 0) == 0 && lockf(fd, F_TEST, 0) == 0 && lockf(fd, F_ULOCK, 0) == 0;
+        close(fd);
+        close(sync[0]); close(sync[1]); close(back[0]); close(back[1]);
+        unlink(path);
+        CHECK("fcntl_locks", ok);
+    }
+}
 
 int main(int argc, char** argv) {
     printf("utest: pid %d, argc %d, argv[0] %s\n", getpid(), argc, argc ? argv[0] : "?");
@@ -374,6 +646,8 @@ int main(int argc, char** argv) {
              !strcmp(localeconv()->decimal_point, ".") && !strcmp(nl_langinfo(CODESET), "UTF-8") && setlocale(LC_ALL, "");
         CHECK("locale", ok);
     }
+
+    libc_extras();
 
     printf("UTEST-DONE fail=%d\n", g_fail);
     return g_fail ? 1 : 0;

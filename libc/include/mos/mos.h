@@ -95,6 +95,11 @@ int mos_net_info6(mos_netinfo6* out);
 #define MOS_TTY_GET_SID 0x5406
 #define MOS_TTY_GET_WINSZ 0x5407 /* -> rows << 16 | columns (0: not known) */
 #define MOS_TTY_SET_WINSZ 0x5408 /* arg: rows << 16 | columns */
+#define MOS_TTY_SET_MODE 0x5409  /* arg: MOS_TTY_ICANON | MOS_TTY_ECHO | MOS_TTY_ISIG */
+#define MOS_TTY_GET_MODE 0x540A
+#define MOS_TTY_ICANON 1
+#define MOS_TTY_ECHO   2
+#define MOS_TTY_ISIG   4
 
 extern char** environ;
 

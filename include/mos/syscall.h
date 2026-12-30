@@ -188,7 +188,9 @@
 #define MOS_EROFS    30
 #define MOS_EPIPE    32
 #define MOS_ERANGE   34
+#define MOS_EDEADLK  35
 #define MOS_ENAMETOOLONG 36
+#define MOS_ENOLCK   37
 #define MOS_ENOSYS   38
 #define MOS_ENOTEMPTY 39
 #define MOS_ENOTSOCK 88
@@ -231,6 +233,17 @@
 #define MOS_F_GETFL  3
 #define MOS_F_SETFL  4           /* changes MOS_O_NONBLOCK and MOS_O_APPEND only */
 #define MOS_F_DUPFD_CLOEXEC 1030
+#define MOS_F_GETLK  5           /* record locks: arg is a mos_flock* */
+#define MOS_F_SETLK  6
+#define MOS_F_SETLKW 7
+#define MOS_F_RDLCK  0
+#define MOS_F_WRLCK  1
+#define MOS_F_UNLCK  2
+typedef struct {
+    int16_t type, whence;    /* MOS_F_*LCK; 0 start, 1 current offset, 2 end of file */
+    int32_t pid;             /* F_GETLK: the holder of a conflicting lock */
+    int64_t start, len;      /* len 0: to the end of the file, however long; < 0: before start */
+} mos_flock;
 #define MOS_FD_CLOEXEC 1
 
 /* poll */

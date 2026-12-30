@@ -4,6 +4,7 @@
 #include "proc/process.h"
 #include "fs/file.h"
 #include "fs/vfs.h"
+#include "fs/flock.h"
 #include "mm/mm.h"
 #include "core/time.h"
 #include "mos_common.h"
@@ -72,6 +73,7 @@ static int64_t sys_dup2(uint64_t oldfd, uint64_t newfd, uint64_t, uint64_t, uint
         p->fds[newfd] = f;
         p->fd_cloexec &= ~(1ull << newfd);
     }
+    fs::locks_file_closed(p->pid, old);
     fs::file_unref(old);
     return (int64_t)newfd;
 }
@@ -105,6 +107,13 @@ static int64_t sys_fcntl(uint64_t fd, uint64_t cmd, uint64_t arg, uint64_t, uint
         constexpr uint32_t CHANGEABLE = MOS_O_NONBLOCK | MOS_O_APPEND;
         r.f->flags = (r.f->flags & ~CHANGEABLE) | ((uint32_t)arg & CHANGEABLE);
         return 0;
+    }
+    case MOS_F_GETLK: case MOS_F_SETLK: case MOS_F_SETLKW: {
+        mos_flock fl;
+        if (copy_from_user(&fl, (const void*)arg, sizeof fl)) return -MOS_EFAULT;
+        int e = fs::record_lock(r.f, (int)cmd, &fl);
+        if (!e && cmd == MOS_F_GETLK && copy_to_user((void*)arg, &fl, sizeof fl)) return -MOS_EFAULT;
+        return e;
     }
     }
     return -MOS_EINVAL;

@@ -1,7 +1,7 @@
 NAME
        io, open, close, read, write, lseek, dup, dup2, pipe, pipe2, fcntl,
        pread, pwrite, readv, writev, fsync, fdatasync, sync, truncate,
-       isatty - file descriptor input and output
+       isatty, lockf - file descriptor input and output
 
 SYNOPSIS
        #include <fcntl.h>
@@ -60,7 +60,26 @@ DESCRIPTION
 
        fcntl commands: F_DUPFD and F_DUPFD_CLOEXEC (lowest descriptor
        >= arg), F_GETFD and F_SETFD (FD_CLOEXEC), F_GETFL and F_SETFL
-       (only O_NONBLOCK and O_APPEND can change).
+       (only O_NONBLOCK and O_APPEND can change), and the record locks
+       F_GETLK, F_SETLK and F_SETLKW (arg is a struct flock*).
+
+       A record lock covers l_len bytes from l_start (relative to
+       l_whence; l_len 0 means to the end of the file, and grows with
+       it; a negative l_len covers the bytes before l_start). F_RDLCK
+       locks are shared, F_WRLCK exclusive (the descriptor must be open
+       for reading or writing respectively); F_UNLCK removes. A
+       process's own locks never conflict with each other: a new lock
+       replaces, merges or splits them. F_SETLK fails with EAGAIN on a
+       conflict, F_SETLKW waits for it (EINTR on a signal, EDEADLK if
+       the wait would close a cycle of waiting processes). F_GETLK
+       reports the first conflicting lock in *arg, with its l_pid, or
+       sets l_type to F_UNLCK. Locks are advisory, belong to the
+       process, are not inherited by fork, and are all dropped when the
+       process closes any descriptor of the file or exits.
+
+       lockf(fd, cmd, len) is a write lock from the current offset:
+       F_LOCK waits, F_TLOCK fails with EAGAIN, F_ULOCK unlocks and
+       F_TEST fails with EACCES if another process holds it.
 
        readv and writev transfer several buffers in one call.
 

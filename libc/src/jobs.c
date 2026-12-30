@@ -63,9 +63,40 @@ int killpg(pid_t pgid, int sig) {
 int fcntl(int fd, int cmd, ...) {
     va_list ap;
     va_start(ap, cmd);
+    if (cmd == F_GETLK || cmd == F_SETLK || cmd == F_SETLKW) {
+        struct flock* fl = va_arg(ap, struct flock*);
+        va_end(ap);
+        mos_flock m = {fl->l_type, fl->l_whence, 0, fl->l_start, fl->l_len};
+        int r = (int)R(mos_syscall3(SYS_FCNTL, fd, cmd, &m));
+        if (r == 0 && cmd == F_GETLK) {
+            fl->l_type = m.type;
+            fl->l_whence = m.whence;
+            fl->l_start = (off_t)m.start;
+            fl->l_len = (off_t)m.len;
+            fl->l_pid = m.pid;
+        }
+        return r;
+    }
     long arg = cmd == F_GETFD || cmd == F_GETFL ? 0 : va_arg(ap, int);
     va_end(ap);
     return (int)R(mos_syscall3(SYS_FCNTL, fd, cmd, arg));
+}
+
+int lockf(int fd, int cmd, off_t len) {
+    struct flock fl = {F_WRLCK, SEEK_CUR, 0, len, 0};
+    switch (cmd) {
+    case F_ULOCK: fl.l_type = F_UNLCK; return fcntl(fd, F_SETLK, &fl);
+    case F_LOCK: return fcntl(fd, F_SETLKW, &fl);
+    case F_TLOCK: return fcntl(fd, F_SETLK, &fl);
+    case F_TEST:
+        fl.l_type = F_WRLCK;
+        if (fcntl(fd, F_GETLK, &fl) < 0) return -1;
+        if (fl.l_type == F_UNLCK || fl.l_pid == getpid()) return 0;
+        errno = EACCES;
+        return -1;
+    }
+    errno = EINVAL;
+    return -1;
 }
 int dup(int fd) { return fcntl(fd, F_DUPFD, 0); }
 int pipe2(int fds[2], int flags) { return (int)R(mos_syscall2(SYS_PIPE2, fds, flags)); }

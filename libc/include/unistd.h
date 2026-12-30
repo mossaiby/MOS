@@ -86,6 +86,16 @@ int execlp(const char* file, const char* arg0, ...);
 int execle(const char* path, const char* arg0, ...);
 int pause(void);
 int isatty(int fd);
+/* lockf: fcntl write locks from the current offset over len bytes (0: to the end) */
+#define F_ULOCK 0
+#define F_LOCK  1
+#define F_TLOCK 2
+#define F_TEST  3
+int lockf(int fd, int cmd, off_t len);
+/* getopt (more in <getopt.h>) */
+extern char* optarg;
+extern int optind, opterr, optopt;
+int getopt(int argc, char* const argv[], const char* optstring);
 int access(const char* path, int mode);
 #ifdef __cplusplus
 }

@@ -1,0 +1,38 @@
+NAME
+       iconv, iconv_open, iconv_close - convert between character
+       encodings
+
+SYNOPSIS
+       #include <iconv.h>
+
+       iconv_t iconv_open(const char* to, const char* from);
+       size_t iconv(iconv_t cd, char** in, size_t* inleft, char** out,
+                    size_t* outleft);
+       int iconv_close(iconv_t cd);
+
+DESCRIPTION
+       Encodings: ASCII (US-ASCII), ISO-8859-1 (LATIN1), UTF-8, UTF-16,
+       UTF-16LE, UTF-16BE, UCS-2, UTF-32, UTF-32LE, UTF-32BE, UCS-4 (big
+       endian) and WCHAR_T (wchar_t, UTF-32 in host order). Case, - and
+       _ in names are ignored. iconv_open fails with EINVAL for an
+       unknown name.
+
+       Appending //TRANSLIT to the target writes ? for a character it
+       cannot hold; //IGNORE drops it. Either way iconv counts such
+       characters in its return value.
+
+       iconv converts from *in to *out, advancing both and lowering the
+       counts. It returns the number of characters converted inexactly,
+       or (size_t)-1 with errno:
+
+       EILSEQ   an invalid input sequence, or a character the target
+                cannot hold; *in points at it
+       EINVAL   the input ends inside a character
+       E2BIG    *out is full
+
+       UTF-16 and UTF-32 input honours a byte-order mark (big endian
+       without one); as output they start with a big-endian mark. A call
+       with in or *in null resets the state.
+
+SEE ALSO
+       wchar(3), locale(3)

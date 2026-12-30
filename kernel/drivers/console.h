@@ -12,6 +12,9 @@ constexpr uint64_t IOCTL_TTY_SET_CTTY = 0x5405;  // session leader: make this it
 constexpr uint64_t IOCTL_TTY_GET_SID = 0x5406;   // -> session of the terminal
 constexpr uint64_t IOCTL_TTY_GET_WINSZ = 0x5407; // -> rows << 16 | columns (0: not known)
 constexpr uint64_t IOCTL_TTY_SET_WINSZ = 0x5408; // arg: rows << 16 | columns; SIGWINCH to the foreground
+constexpr uint64_t IOCTL_TTY_SET_MODE = 0x5409;  // arg: TTY_MODE_* (SET_RAW 1 is mode 0, SET_RAW 0 all of them)
+constexpr uint64_t IOCTL_TTY_GET_MODE = 0x540A;  // -> TTY_MODE_*
+constexpr uint64_t TTY_MODE_ICANON = 1, TTY_MODE_ECHO = 2, TTY_MODE_ISIG = 4, TTY_MODE_ALL = 7;
 void init();
 fs::File* open();
 void input_char(char c);

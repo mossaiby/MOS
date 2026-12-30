@@ -144,7 +144,9 @@ DESCRIPTION
        int mos_ioctl(int fd, unsigned long req, unsigned long arg);
               Terminal requests: MOS_TTY_SET_RAW (arg 1 raw, 0 cooked),
               MOS_TTY_GET_RAW (returns the mode; fails if fd is not a
-              terminal), MOS_TTY_SET_FG and MOS_TTY_GET_FG (foreground
+              terminal), MOS_TTY_SET_MODE and MOS_TTY_GET_MODE (the bits
+              MOS_TTY_ICANON, MOS_TTY_ECHO, MOS_TTY_ISIG; termios(3) is
+              the portable form), MOS_TTY_SET_FG and MOS_TTY_GET_FG (foreground
               process group), MOS_TTY_SET_CTTY (take as controlling
               terminal), MOS_TTY_GET_SID.
        int mos_pty_open(int fds[2]);

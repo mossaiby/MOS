@@ -3,6 +3,7 @@
 #include "fs/file.h"
 #include "fs/vfs.h"
 #include "fs/pcache.h"
+#include "fs/flock.h"
 #include "drivers/console.h"
 #include "ipc/ipc.h"
 #include "arch/arch.h"
@@ -472,6 +473,7 @@ void on_thread_exit(sched::Thread* t) {
     sched::unlock(f);
     filemap_release_all(p); // shared file pages go back to their files while the space lives
     vma_release_all(p);
+    fs::locks_process_exit(p->pid);
     for (int i = 0; i < MAX_FDS; i++) {
         if (p->fds[i]) {
             fs::file_unref(p->fds[i]);
@@ -845,6 +847,7 @@ int fd_close(Process* p, int fd) {
         p->fd_cloexec &= ~(1ull << fd);
     }
     if (!f) return -MOS_EBADF;
+    fs::locks_file_closed(p->pid, f);
     fs::file_unref(f);
     return 0;
 }

@@ -91,7 +91,11 @@ program in `/bin` or a `SYS_*` call has no page; the test suite runs it on every
 | signal.h | sigaction (SA_SIGINFO, SA_NODEFER, SA_RESETHAND), signal, kill, raise, sigprocmask, pthread_sigmask, sigpending, sigsuspend, sigset operations |
 | unistd.h, sys/wait.h (jobs) | setpgid, getpgid, getpgrp, setsid, getsid, tcsetpgrp, tcgetpgrp, killpg; WUNTRACED, WCONTINUED |
 | sys/ioctl.h | `ioctl`: `TIOCGWINSZ`/`TIOCSWINSZ` (`struct winsize`; a change sends `SIGWINCH` to the foreground job), `TIOCGPGRP`/`TIOCSPGRP`, `TIOCSCTTY`; other requests go to `mos_ioctl` |
-| fcntl.h, poll.h, sys/select.h, sys/time.h | fcntl (F_DUPFD, F_GETFD/SETFD, F_GETFL/SETFL), dup, pipe2, O_CLOEXEC; poll, select; alarm, setitimer, getitimer (ITIMER_REAL) |
+| fcntl.h, poll.h, sys/select.h, sys/time.h | fcntl (F_DUPFD, F_GETFD/SETFD, F_GETFL/SETFL, record locks F_GETLK/F_SETLK/F_SETLKW with deadlock detection), lockf, dup, pipe2, O_CLOEXEC; poll, select; alarm, setitimer, getitimer (ITIMER_REAL) |
+| termios.h | tcgetattr/tcsetattr (ICANON, ECHO and ISIG act; VMIN/VTIME do not), cfmakeraw, cf*speed, tcgetsid |
+| regex.h | regcomp/regexec/regerror/regfree: BRE and ERE, leftmost-longest, back-references, classes, REG_ICASE/NOSUB/NEWLINE |
+| getopt.h, sys/utsname.h | getopt, getopt_long, getopt_long_only (no argument permutation); uname |
+| iconv.h, fenv.h | iconv between ASCII, Latin-1, UTF-8, UTF-16 and UTF-32 (//TRANSLIT, //IGNORE); the C99 floating-point environment on x86_64, aarch64 and armv7 |
 | setjmp.h, errno.h, assert.h, limits.h, stdint.h, inttypes.h | setjmp/longjmp, sigsetjmp/siglongjmp |
 | sched.h, sys/random.h | sched_yield, sched_getcpu; getrandom |
 | pwd.h, grp.h, shadow.h, crypt.h | getpwnam/getpwuid/getpwent, getgrnam/getgrgid, getgrouplist, initgroups, setgroups, getspnam; `crypt()` with `$pbkdf2-sha256$` hashes, `mos/crypt.h`: SHA-256, HMAC-SHA256, PBKDF2 |

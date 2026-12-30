@@ -1,0 +1,15 @@
+NAME
+       uname - the system's name and version
+
+SYNOPSIS
+       #include <sys/utsname.h>
+
+       int uname(struct utsname* u);
+
+DESCRIPTION
+       Fills u->sysname ("MOS"), nodename ("mos"), release, version and
+       machine (x86_64, aarch64 or armv7), each a string of at most 64
+       bytes. Returns 0.
+
+SEE ALSO
+       uname(1), mos(3)
