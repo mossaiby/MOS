@@ -43,6 +43,12 @@ void platform_detect() {
         g_board = Board::RaspberryPi3;
     else if (root_compatible("linux,dummy-virt"))
         g_board = Board::QemuVirt;
+#if defined(__arm__)
+    else if (root_compatible("sony,lt29i")) {
+        g_board = Board::LT29i;
+        lt29i_early();
+    }
+#endif
 
     fdt::Node n;
     bool have = stdout_node(&n);

@@ -169,7 +169,11 @@ static void handle_irq(InterruptFrame* f) {
     if (!g_irqchip) return;
     uint32_t ack = g_irqchip->ack();
     int irq = g_irqchip->irq_of(ack);
-    if (irq < 0) return;
+    if (irq < 0) {
+        static int spurious;
+        if (++spurious <= 3) kern::kprintf("[irq] spurious acknowledge %x\n", ack);
+        return;
+    }
     // EOI first: handlers may context-switch away (interrupts stay masked meanwhile).
     g_irqchip->eoi(ack);
     if (irq < MAX_IRQS && g_handlers[irq]) g_handlers[irq](f);
@@ -254,7 +258,13 @@ static void timer_start_cpu() {
     irq_enable(IRQ_VTIMER);
 }
 
+bool kpss_timer_start(uint32_t hz, InterruptHandler h);   // lt29i.cpp
+
 void timer_start_periodic(uint32_t hz, InterruptHandler h) {
+    if (g_kpss_count) {
+        if (!kpss_timer_start(hz, h)) kern::panic("timer: the KPSS timer did not start");
+        return;
+    }
     g_timer_interval = (uint32_t)(cntfrq() / hz);
     g_timer_handler = h;
     set_handler(IRQ_VTIMER, timer_irq);
@@ -442,6 +452,7 @@ void reboot() {
 
 // QEMU semihosting SYS_EXIT_EXTENDED (needs -semihosting); the exit status is code.
 void debug_exit(uint32_t code) {
+    if (g_board == Board::LT29i) lt29i_exit(code);   // no semihosting off QEMU
     static uint32_t block[2];
     block[0] = 0x20026;   // ADP_Stopped_ApplicationExit
     block[1] = code;

@@ -58,10 +58,17 @@ static inline uint64_t cntvct() {
     asm volatile("mrrc p15, 1, %0, %1, c14" : "=r"(lo), "=r"(hi)::"memory");
     return ((uint64_t)hi << 32) | lo;
 }
-// Busy-wait (generic timer).
+// The system counter: the generic timer's, or on a CPU without one (the LT29i's Krait) the
+// KPSS debug timer, a 32-bit 6.75 MHz count widened to 64 bits (arch/armv7/lt29i.cpp).
+extern volatile uint32_t* g_kpss_count;
+uint64_t kpss_counter();
+constexpr uint64_t KPSS_DGT_HZ = 6750000;
+static inline uint64_t counter() { return g_kpss_count ? kpss_counter() : cntvct(); }
+static inline uint64_t counter_hz() { return g_kpss_count ? KPSS_DGT_HZ : cntfrq(); }
+// Busy-wait.
 static inline void udelay(uint64_t us) {
-    uint64_t end = cntvct() + cntfrq() * us / 1000000;
-    while (cntvct() < end) pause();
+    uint64_t end = counter() + counter_hz() * us / 1000000;
+    while (counter() < end) pause();
 }
 
 // Device register access, ordered against normal-memory accesses (DMA descriptors) like
@@ -263,7 +270,7 @@ void cpu_init_bsp();
 void platform_init();
 
 // ---- misc
-inline uint64_t cycle_counter() { return cntvct(); }
+inline uint64_t cycle_counter() { return counter(); }
 bool hw_random(uint64_t* out);
 void cpu_brand(char vendor[16], char brand[49]);
 void power_off();

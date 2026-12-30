@@ -103,8 +103,9 @@ RAM above what the direct map covers is left out at first (no highmem).
    **What s1boot boots.** `fastboot boot` accepts only an Android boot image (raw sends of
    the Sony ELF fail with "Not an android image"; fastboot.exe wraps an ELF itself at
    `0x10008000`, outside s1boot's allowed `0x80208000`-`0x8dcfffff`). An Android v0 image
-   with the kernel at `0x80208000` and the ramdisk at `0x81900000` boots, in SVC mode with
-   the MMU off.
+   with the kernel at `0x80208000` and the ramdisk at `0x81900000` boots, in System mode
+   (not SVC: MOS's own log showed `CPSR` `0x1f`) with the MMU off. The boot loader passes an
+   ATAG list, not a device tree, in r2.
 
    The first image is a probe, not MOS (`make ARCH=armv7 lt29i-probe`, then
    `fastboot boot build/armv7-debug/lt29i/probe-boot.img`). With no screen it reports with
@@ -125,6 +126,31 @@ RAM above what the direct map covers is left out at first (no highmem).
    access flag is `AP[0]` (`SCTLR.AFE`); there is no PXN in this format. `make ARCH=armv7
    SHORT_PT=1` forces the short format on QEMU's Cortex-A15, and the armv7-virt suite passes
    in both formats (710 tests).
+
+   **The early kernel boots on the phone.** `make ARCH=armv7 lt29i` builds
+   `build/armv7-debug/lt29i/mos-boot.img`, which runs through kmain, turns interrupts on,
+   runs the scheduler and restarts the phone into fastboot. What it took:
+   - *Entry.* The ATAG list gives the command line and the initrd; memory comes from a
+     device tree built into the kernel (`tools/mkdtb.py lt29i`), because the loader's
+     banks include carve-outs Linux removes (the tree has Linux's `/proc/iomem` RAM).
+     The entry switches from System to SVC mode: exceptions build their frame on the SVC
+     stack, which was never set up in System mode, so the first interrupt hung.
+   - *Time.* The KPSS debug timer (27 MHz / 4) is the counter, read until two reads agree
+     as Linux does for the MSM8960 (its count can be caught mid-update); the general-purpose
+     timer (32 kHz, PPI 18, rising edge) gives the tick, which also pets watchdog 0.
+   - *Restart and crash logs*, as in LineageOS's `hayabusa` kernel: the PM8921 set to restart
+     rather than power off, a restart reason in IMEM (`0x77665500` stays in fastboot), then
+     `PS_HOLD` dropped. MOS mirrors its log into Linux's RAM console at `0xbffe0000`
+     (persistent_ram format with its Reed-Solomon parity), and a panic restarts into the
+     installed Android, so `/proc/last_kmsg` there shows MOS's log. That is how the first
+     boots were debugged: `tools/mkdtb.py` wrote empty properties (`ranges`) as the value 1,
+     so the GIC was not found, and then the System-mode entry above.
+   - *Progress without a screen.* One short buzz per kmain stage (kmain, memory, page tables
+     and heap, platform drivers, interrupts on); a passing run then gives three short buzzes,
+     a failure two long ones.
+   - *Sending the image.* fastboot.exe stalls on larger images with s1boot;
+     `tools/win-fastboot-raw.ps1` sends the image in 16 KiB pieces, waiting for the phone to
+     enter fastboot mode first.
 
 ## Safety on the phone
 

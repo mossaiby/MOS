@@ -29,7 +29,11 @@ bool virtio_mmio_window(int i, uint64_t* phys, int* irq) {
 
 // Platform devices; the portable drivers probe in drivers/devices.cpp.
 void probe_storage() { sdhci_init(); }  // Raspberry Pi SD card (no-op elsewhere)
-void probe_late() {}
+void probe_late() {
+#if defined(__arm__)
+    if (g_board == Board::LT29i) lt29i_late();
+#endif
+}
 void probe_network() {}
 void devices_shutdown() {}
 

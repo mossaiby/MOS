@@ -46,6 +46,14 @@ endif
 $(OUT)/kernel/arch/arm/platform.o: $(UEFI_DIR)/uefi_font.h
 $(OUT)/kernel/arch/arm/platform.o: KCXXFLAGS += -I$(UEFI_DIR)
 
+# built-in LT29i device tree: its bootloader passes ATAGs (kernel/arch/armv7/start.cpp)
+$(OUT)/lt29i.dtb: tools/mkdtb.py
+	@mkdir -p $(dir $@)
+	$(PY) tools/mkdtb.py lt29i $@
+$(OUT)/kernel/arch/armv7/lt29i_dtb.S.o: kernel/arch/armv7/lt29i_dtb.S $(OUT)/lt29i.dtb
+	@mkdir -p $(dir $@)
+	$(CC) -DLT29I_DTB='"$(OUT)/lt29i.dtb"' -c -o $@ $<
+
 # kernel link: ELF for debugging, and a flat image in the Linux zImage format (header in
 # boot.S) that QEMU -kernel and Android boot images load. No KASLR on ARMv7 yet.
 KERNEL_LD_CMD    = $(LD) -nostdlib -static
@@ -82,3 +90,13 @@ $(OUT)/lt29i/probe.elf: $(OUT)/lt29i/probe.bin tools/mksonyelf.py
 	$(PY) tools/mksonyelf.py -o $@ --kernel $< --rpm-from $(LT29I_KERNEL) --cmdline "mos-probe"
 $(OUT)/lt29i/probe-boot.img: $(OUT)/lt29i/probe.bin tools/mksonyelf.py
 	$(PY) tools/mksonyelf.py -o $@ --format android --kernel $< --cmdline "mos-probe"
+
+# MOS on the LT29i: an Android boot image of the kernel for `fastboot boot` (it runs from RAM and
+# writes nothing to the phone). No screen yet: the kernel reports with the vibrator
+# (kernel/arch/armv7/lt29i.cpp). LT29I_CMDLINE=test runs the kernel tests instead.
+LT29I_CMDLINE ?= mos
+.PHONY: lt29i $(OUT)/lt29i/mos-boot.img   # always remade: the command line may change
+lt29i: $(OUT)/lt29i/mos-boot.img
+$(OUT)/lt29i/mos-boot.img: $(KERNEL_IMG) tools/mksonyelf.py
+	@mkdir -p $(@D)
+	$(PY) tools/mksonyelf.py -o $@ --format android --kernel $(KERNEL_IMG) --cmdline "$(LT29I_CMDLINE)"

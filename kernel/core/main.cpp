@@ -35,6 +35,9 @@ static const char* e820_name(uint32_t t) {
     }
 }
 
+// A board without a console may report boot progress another way (the LT29i: a short buzz)
+namespace arch { [[gnu::weak]] void boot_stage(int) {} }
+
 extern "C" [[noreturn]] void kmain(uint64_t bootinfo_phys) {
     using namespace kern;
     log_init();
@@ -61,6 +64,7 @@ extern "C" [[noreturn]] void kmain(uint64_t bootinfo_phys) {
     if (bi->font_addr) memcpy(g_font, reinterpret_cast<void*>(bi->font_addr), sizeof g_font);
 
     run_global_ctors();
+    arch::boot_stage(1);
 
     LOG("boot", "%s boot, kernel phys %lx-%lx, flags %x", g_bootinfo.firmware == MOS_FIRMWARE_UEFI ? "UEFI"
                                               : g_bootinfo.firmware == MOS_FIRMWARE_DT ? "device-tree" : "BIOS",
@@ -72,8 +76,10 @@ extern "C" [[noreturn]] void kmain(uint64_t bootinfo_phys) {
     // Memory
     mm::kaslr_regions_init();
     mm::pmm_init();
+    arch::boot_stage(2);
     mm::vmm_init();
     mm::heap_init();
+    arch::boot_stage(3);
 
     // CPU tables and interrupts
     arch::cpu_init_bsp();
@@ -84,9 +90,11 @@ extern "C" [[noreturn]] void kmain(uint64_t bootinfo_phys) {
             g_bootinfo.fb_height, g_bootinfo.fb_pitch, g_bootinfo.fb_bpp);
 
     arch::platform_init();
+    arch::boot_stage(4);
     gui::fbcon_progress(20, 35);
     time_init();
     arch::sti();
+    arch::boot_stage(5);
     LOG("boot", "interrupts enabled");
 
     if (test_mode() && ktest_run_all("early") != 0) panic("early kernel tests failed");

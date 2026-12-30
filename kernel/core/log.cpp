@@ -8,6 +8,7 @@ namespace kern {
 static IrqSpinlock g_log_lock;
 static void (*g_sink)(char) = nullptr;
 static void (*g_sink_flush)() = nullptr;
+static void (*g_mirror)(char) = nullptr;
 static volatile bool g_panicking = false;
 
 // Everything written to the log or console is also kept in a ring, so that output produced
@@ -24,6 +25,13 @@ void log_set_sink(void (*sink)(char)) {
     g_sink = sink;
 }
 void log_set_sink_flush(void (*fn)()) { g_sink_flush = fn; }
+
+void log_set_mirror(void (*sink)(char)) {
+    IrqLockGuard g(g_log_lock);
+    uint64_t p = g_ring_pos > RING ? g_ring_pos - RING : 0;
+    for (; p < g_ring_pos; p++) sink(g_ring[p & (RING - 1)]);
+    g_mirror = sink;
+}
 static void flush_sink() {
     if (g_sink && g_sink_flush) g_sink_flush();
 }
@@ -32,6 +40,7 @@ static void out_char(char c, void*) {
     dev::serial::putc(c);
     g_ring[g_ring_pos++ & (RING - 1)] = c;
     if (g_sink) g_sink(c);
+    if (g_mirror) g_mirror(c);
 }
 
 static void (*g_panic_hook)();

@@ -16,7 +16,7 @@ int g_lines;
 
 enum : uint32_t {
     GICD_CTLR = 0x000, GICD_TYPER = 0x004, GICD_ISENABLER = 0x100, GICD_ICENABLER = 0x180,
-    GICD_ICPENDR = 0x280, GICD_IPRIORITYR = 0x400, GICD_ITARGETSR = 0x800, GICD_ICFGR = 0xC00,
+    GICD_ISPENDR = 0x200, GICD_ICPENDR = 0x280, GICD_IPRIORITYR = 0x400, GICD_ITARGETSR = 0x800, GICD_ICFGR = 0xC00,
     GICD_SGIR = 0xF00,
     GICC_CTLR = 0x000, GICC_PMR = 0x004, GICC_BPR = 0x008, GICC_IAR = 0x00C, GICC_EOIR = 0x010,
 };
@@ -65,10 +65,15 @@ const IrqChip k_gic = {"GICv2", gic_init_cpu, gic_ack, gic_irq_of, gic_eoi, gic_
 } // namespace
 
 void gic_set_edge(int irq, bool edge) {
-    if (!g_gicd || irq < 32 || irq >= g_lines) return;
+    if (!g_gicd || irq < 16 || irq >= g_lines) return;   // PPIs: programmable on some GICs (QGIC)
     uint32_t off = GICD_ICFGR + (irq / 16) * 4, bit = 2u << ((irq % 16) * 2);
     uint32_t v = rd(g_gicd, off);
     wr(g_gicd, off, edge ? v | bit : v & ~bit);
+}
+
+bool gic_pending(int irq) {
+    if (!g_gicd || irq < 0 || irq >= g_lines) return false;
+    return rd(g_gicd, GICD_ISPENDR + (irq / 32) * 4) & (1u << (irq % 32));
 }
 
 // GICv2m MSI frame ("arm,gic-v2m-frame", QEMU virt): a device's MSI write of an SPI number to

@@ -9,6 +9,8 @@ namespace kern {
 void log_init();
 // Optional extra sink (e.g. the graphical console); called for every character.
 void log_set_sink(void (*sink)(char c));
+// A second sink for a board's crash log (the LT29i's RAM console); fed the whole ring first.
+void log_set_mirror(void (*sink)(char c));
 // Called after each write to the sink (displays that need changed pixels pushed out).
 void log_set_sink_flush(void (*fn)());
 // Attach a sink after feeding it the last max_lines lines of the log ring (atomically, so no

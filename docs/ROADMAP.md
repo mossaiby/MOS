@@ -80,6 +80,7 @@ documented limitations; **planned** = not implemented.
 | 70 ARMv7 stage 4 | armv7-virt in `make test-all`; its test image also boots on the PCIe device sets of aarch64-virt (AHCI, NVMe, e1000/e1000e, xHCI/EHCI/UHCI, USB audio, virtio-gpu, bochs-display) with the boot counter carried across. Three kernel log calls passed a 32-bit value to `%lu`, which the kernel formats as 64 bits | done (next: the Xperia TX, stage 5) |
 | 71 ARMv7 stage 5 | Sony Xperia TX (LT29i) first light: a bare probe (`boot/lt29i`, `make ARCH=armv7 lt29i-probe`) started from RAM with `fastboot boot` as an Android boot image; it reports through the PM8921 vibrator over SSBI and restarts the phone with the Krait watchdog. It ran on the phone and found no LPAE and the MMU off at entry; the display is off in fastboot mode. `tools/win-fastboot-winusb.ps1` binds Windows' WinUSB driver to the bootloader's fastboot device. Findings in [ARMV7.md](ARMV7.md) | probe done (next: short-descriptor page tables, the panel) |
 | 72 ARMv7 stage 6 (first part) | Short-descriptor page tables for ARMv7 CPUs without LPAE (the LT29i's Krait): a hardware copy of the LPAE-format tables in the short format, chosen at boot from `ID_MMFR0` (`make SHORT_PT=1` forces it on QEMU); short fault status codes translated. The armv7-virt suite passes in both formats (710 tests). The `vmm_map_translate` self-test used a 64-bit address that a 32-bit pointer cut to 0 | done on QEMU (next: KPSS timer, ATAG memory map, the panel) |
+| 73 ARMv7 stage 6 (early kernel on the phone) | MOS's early kernel boots on the Sony Xperia TX from RAM (`make ARCH=armv7 lt29i`, then `tools/win-fastboot-raw.ps1`, which sends the image in pieces s1boot accepts): the ATAG list and a built-in device tree with Linux's RAM map, entry switched from System to SVC mode, the KPSS debug timer as the counter (read until stable) and its general-purpose timer as the tick, the GIC, the scheduler; restarts through the PM8921 and `PS_HOLD` as LineageOS's kernel does, and MOS's log mirrored into the RAM console so Android shows it as `/proc/last_kmsg` after a panic. `tools/mkdtb.py` wrote empty properties as the value 1 (the rpi3 tree had two) | done on the phone (next: the MDP4/DSI panel, input, eMMC, USB gadget) |
 
 ## Definition-of-success checklist
 
@@ -104,7 +105,7 @@ documented limitations; **planned** = not implemented.
 
 ## Known limitations (selected)
 
-- ARMv7 (QEMU `virt` only so far): 32-bit `off_t` and `time_t` (files up to 2 GiB, dates up to
+- ARMv7 (QEMU `virt`; the phone runs the early kernel only): 32-bit `off_t` and `time_t` (files up to 2 GiB, dates up to
   2038), no KASLR, no GCC; `db` does not step Thumb code, and a watched access that also loads
   the pc (`ldm` with the pc) is not stepped, so its watchpoints come back at the next trap.
 - Kernel: swap files only on MOSFS; the KASLR slide of the kernel image has about

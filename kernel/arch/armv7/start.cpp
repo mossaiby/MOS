@@ -1,5 +1,7 @@
 // ARMv7 boot: turn the device tree into the MOS boot info (memory map, RAM disk, flags),
-// set up the early console, then enter the generic kmain. Runs on the boot page tables:
+// set up the early console, then enter the generic kmain. A loader that passes ATAGs instead
+// (the LT29i's) gets the built-in tree of that board for the devices, and the ATAGs give the
+// memory map, the command line and the RAM disk. Runs on the boot page tables:
 // only the 1 GiB of RAM holding the kernel is mapped (direct map), plus the kernel image. RAM
 // outside that GiB is left out of the memory map (the kernel has no highmem).
 #include <mos/bootinfo.h>
@@ -25,6 +27,7 @@ void early_sd_block(uint32_t va, uint64_t phys) {
 }
 } // namespace
 extern "C" [[noreturn]] void kmain(uint64_t bootinfo);
+extern "C" const uint8_t mos_lt29i_dtb[];
 
 namespace arch {
 
@@ -97,6 +100,40 @@ bool has_word(const char* s, const char* w) {
     return false;
 }
 
+// ATAGs (Linux Documentation/arm/Booting): a list of {size in words, tag, data} after ATAG_CORE
+constexpr uint32_t ATAG_CORE = 0x54410001, ATAG_INITRD2 = 0x54420005,
+                   ATAG_CMDLINE = 0x54410009;
+bool g_atags;                 // the loader passed ATAGs
+char g_cmdline[1024];         // their command line
+uint64_t g_initrd_start, g_initrd_size;
+
+bool is_atag_list(uint64_t phys) {
+    if (phys < mm::g_direct_phys || phys + 8 > mm::boot_map_end()) return false;
+    const uint32_t* p = (const uint32_t*)mm::boot_phys_to_virt(phys);
+    return p[1] == ATAG_CORE && (p[0] == 2 || p[0] == 5);
+}
+
+void scan_atags(uint64_t phys) {
+    for (int n = 0; n < 64; n++) {
+        if (phys + 8 > mm::boot_map_end()) break;
+        const uint32_t* p = (const uint32_t*)mm::boot_phys_to_virt(phys);
+        uint32_t words = p[0], tag = p[1];
+        if (words < 2 || words > 4096 || phys + words * 4ull > mm::boot_map_end()) break;   // ATAG_NONE ends it
+        if (tag == ATAG_INITRD2 && words >= 4) {
+            g_initrd_start = p[2];
+            g_initrd_size = p[3];
+        } else if (tag == ATAG_CMDLINE) {
+            size_t len = (words - 2) * 4;
+            if (len >= sizeof g_cmdline) len = sizeof g_cmdline - 1;
+            memcpy(g_cmdline, p + 2, len);
+            g_cmdline[len] = 0;
+        }
+        phys += words * 4ull;
+    }
+}   // ATAG_MEM is not used: the loader's banks can include the carve-outs Linux removes (firmware
+    // and TrustZone memory, which reset the chip when touched); the built-in tree lists only the RAM
+    // Linux itself runs in (its /proc/iomem), and scan_memory takes that
+
 void scan_memory() {
     fdt::for_each_node(
         [](const fdt::Node& n, void*) {
@@ -167,6 +204,7 @@ uint64_t platform_steal(uint64_t size, uint64_t align) {
 }
 
 const char* boot_args() {
+    if (g_atags) return g_cmdline;
     fdt::Node chosen;
     if (!fdt::find_path("/chosen", &chosen)) return "";
     const char* a = (const char*)fdt::prop(chosen, "bootargs");
@@ -179,7 +217,17 @@ extern "C" [[noreturn]] void arm_start(uint64_t dtb_phys) {
     using namespace arch;
     const void* dtb = nullptr;
     if (dtb_phys >= mm::g_direct_phys && dtb_phys + 64 <= mm::boot_map_end()) dtb = mm::boot_phys_to_virt(dtb_phys);
-    if (!fdt::init(dtb)) halt_forever();   // no device tree in the kernel's GiB: nothing to go on
+    if (!fdt::init(dtb)) {
+        // ATAGs: the LT29i's bootloader, the only such board MOS knows. With neither, its
+        // built-in tree (and memory node) is still the best guess.
+        if (is_atag_list(dtb_phys)) {
+            g_atags = true;
+            scan_atags(dtb_phys);
+        }
+        dtb = mos_lt29i_dtb;
+        dtb_phys = mm::kernel_virt_to_phys(mos_lt29i_dtb);
+        if (!fdt::init(dtb)) halt_forever();
+    }
     g_dtb_phys = dtb_phys;
     platform_detect();                        // which board; the early console
     scan_memory();
@@ -204,9 +252,19 @@ extern "C" [[noreturn]] void arm_start(uint64_t dtb_phys) {
         }
         // set by the MOS UEFI loader (and the Linux EFI stub): started from UEFI firmware
         if (fdt::prop(chosen, "linux,uefi-system-table")) g_bi.firmware = MOS_FIRMWARE_UEFI;
-        const char* args = (const char*)fdt::prop(chosen, "bootargs");
+        const char* args = boot_args();
         if (args && has_word(args, "test")) g_bi.flags |= MOS_BOOT_FLAG_TEST;
         if (args && has_word(args, "splash=0")) g_bi.flags |= MOS_BOOT_FLAG_NOSPLASH;
+    }
+    // a MOSFS image as the RAM disk; a gzip one is a Linux initramfs (the boot image needs one)
+    if (g_atags && g_initrd_size >= 512 && g_initrd_start >= mm::g_direct_phys &&
+        g_initrd_start + g_initrd_size <= mm::direct_map_end_phys()) {
+        const uint8_t* m = (const uint8_t*)mm::boot_phys_to_virt(g_initrd_start);
+        if (m[0] != 0x1F || m[1] != 0x8B) {
+            g_bi.ramdisk_addr = g_initrd_start;
+            g_bi.ramdisk_size = g_initrd_size;
+        }
+        add_resv(g_initrd_start, g_initrd_start + g_initrd_size);
     }
     platform_boot_info(&g_bi);                // framebuffer, reserved firmware memory
     build_map();

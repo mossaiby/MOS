@@ -204,12 +204,18 @@ park:
     b       park
 
 // Leave HYP mode (virtualization extensions, entered by some loaders) for SVC; returns to
-// the caller in SVC mode with interrupts masked. Clobbers r12.
+// the caller in SVC mode with interrupts masked. Other modes (Sony's s1boot enters in System
+// mode) switch to SVC directly: the exception entry builds its frame on the SVC stack.
+// Clobbers r12 (lr is banked, so the return address goes through r12).
 hyp_to_svc:
     mrs     r12, cpsr
     and     r12, r12, #0x1F
     cmp     r12, #0x1A
-    bxne    lr
+    beq     1f
+    mov     r12, lr
+    cpsid   aif, #0x13
+    bx      r12
+1:
     mov     r12, #0
     mcr     p15, 4, r12, c1, c1, 0  // HCR: no traps, stage 2 off
     mcr     p15, 4, r12, c1, c1, 3  // HSTR
