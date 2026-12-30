@@ -53,6 +53,15 @@ KERNEL_LINK_ELF  = $(KERNEL_LD_CMD) -T $(KERNEL_LD) -o $@ $(KERNEL_OBJ)
 KERNEL_IMG_DEPS  = $(KERNEL_OBJ) $(KERNEL_LD) $(OUT)/kernel.elf
 KERNEL_LINK_IMG  = $(LD) -nostdlib -static --oformat binary -T $(KERNEL_LD) -o $@ $(KERNEL_OBJ)
 
+# SHORT_PT=1: boot.S picks the short-descriptor page tables, as on a CPU without LPAE (the LT29i's
+# Krait), so QEMU's Cortex-A15 tests them. The last value is kept in $(OUT)/short_pt.
+SHORT_PT ?= 0
+$(shell mkdir -p $(OUT); [ "`cat $(OUT)/short_pt 2>/dev/null`" = "$(SHORT_PT)" ] || echo $(SHORT_PT) > $(OUT)/short_pt)
+$(OUT)/kernel/arch/armv7/boot.S.o: $(OUT)/short_pt
+ifeq ($(SHORT_PT),1)
+$(OUT)/kernel/arch/armv7/boot.S.o: CC += -DARMV7_FORCE_SHORT_PT
+endif
+
 # LT29i first-light probe (boot/lt29i, docs/ARMV7.md stage 5): a bare program in the Sony ELF
 # format for `fastboot boot`, and an Android boot image of it in case the bootloader takes only
 # that. The ELF's RPM firmware segment is copied from the phone's own Kernel partition

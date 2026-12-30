@@ -90,7 +90,11 @@ KTEST("early", pmm_exhaustion) {
 }
 
 KTEST("early", vmm_map_translate) {
+#if defined(__arm__)
+    uint64_t va = KERNEL_STACKS_BASE - REGION_ALIGN;   // the top of the MMIO region, past its slide window
+#else
     uint64_t va = 0xFFFFD80000000000ull;
+#endif
     uint64_t pa = alloc_page();
     KEXPECT(map_page(kernel_space(), va, pa, PTE_WRITE | PTE_NX));
     KEXPECT(translate(kernel_space(), va + 0x123) == pa + 0x123);

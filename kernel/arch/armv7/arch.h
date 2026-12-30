@@ -195,8 +195,22 @@ inline void frame_rewind_syscall(InterruptFrame* f, int64_t nr) {
 // ---- faults
 enum class FaultKind { Segv, Bus, Fpe, Ill, Trap };
 constexpr uint64_t PF_PRESENT = 1, PF_WRITE = 2, PF_USER = 4, PF_FETCH = 16;
-// Long-descriptor fault status: translation (0b0001LL), access flag (0b0010LL), permission (0b0011LL)
-inline uint32_t fsr_status(const InterruptFrame* f) { return f->fsr & 0x3F; }
+// Long-descriptor fault status: translation (0b0001LL), access flag (0b0010LL), permission (0b0011LL).
+// A short-descriptor status (FSR.LPAE clear: no LPAE, vmm.cpp) is converted to that form.
+inline uint32_t fsr_status(const InterruptFrame* f) {
+    if (f->fsr & (1u << 9)) return f->fsr & 0x3F;
+    switch ((f->fsr & 0xF) | ((f->fsr >> 6) & 0x10)) {
+    case 0x5: return 0x05;   // translation, section
+    case 0x7: return 0x07;   // translation, page
+    case 0x3: return 0x09;   // access flag, section
+    case 0x6: return 0x0B;   // access flag, page
+    case 0xD: return 0x0D;   // permission, section
+    case 0xF: return 0x0F;   // permission, page
+    case 0x1: return 0x21;   // alignment
+    case 0x2: return 0x22;   // debug
+    default: return 0x10;    // external abort and the rest
+    }
+}
 inline bool frame_is_page_fault(const InterruptFrame* f) {
     if (f->kind != FRAME_DABT && f->kind != FRAME_PABT) return false;
     uint32_t st = fsr_status(f) >> 2;

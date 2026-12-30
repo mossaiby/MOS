@@ -17,7 +17,7 @@ extern "C" const uint32_t user_copy_fixup_table[];
 extern "C" uint64_t g_secondary_ttbr1, g_secondary_stack, g_secondary_idx;
 extern "C" void arm_semihost(uint32_t op, void* arg);
 
-namespace mm { bool arm_dirty_fault(uint64_t va); bool arm_access_fault(uint64_t va); }
+namespace mm { bool arm_dirty_fault(uint64_t va); bool arm_access_fault(uint64_t va); uint64_t arm_ttbr1(); bool arm_short_pt(); }
 
 namespace arch {
 
@@ -281,7 +281,8 @@ static void cpu_setup(int idx) {
     if (idx == 0) {
         uint32_t mvfr0;
         asm volatile(".fpu neon\n vmrs %0, mvfr0" : "=r"(mvfr0));
-        LOG("cpu", "MIDR %08x, LPAE, PXN on, VFP %s", MOS_CP15_READ(c0, c0, 0),
+        LOG("cpu", "MIDR %08x, %s, VFP %s", MOS_CP15_READ(c0, c0, 0),
+            mm::arm_short_pt() ? "short descriptors (no LPAE)" : "LPAE, PXN on",
             (mvfr0 & 0xF) == 2 ? "d32" : (mvfr0 & 0xF) == 1 ? "d16" : "none");
     }
 }
@@ -331,14 +332,11 @@ int64_t psci_call(uint64_t fn, uint64_t a0, uint64_t a1, uint64_t a2) {
 
 static volatile int g_online = 1;
 
-static void write_ttbr0(uint64_t root) {
-    asm volatile("mcrr p15, 0, %0, %1, c2; isb" ::"r"((uint32_t)root), "r"((uint32_t)(root >> 32)) : "memory");
-}
 
 extern "C" [[noreturn]] void arm_secondary_main(int idx) {
     cpu_setup(idx);
     Cpu* c = &g_cpus[idx];
-    write_ttbr0(mm::kernel_space()->pml4_phys);   // drop the identity map
+    mm::switch_space(mm::kernel_space());          // drop the identity map
     flush_tlb_local();
     if (g_irqchip) g_irqchip->init_cpu(idx);
     sys::init();
@@ -380,7 +378,7 @@ void smp_init() {
         if (ctx.ids[i] == me) continue;
         Cpu* c = &g_cpus[idx];
         c->kernel_rsp = mm::alloc_kernel_stack(4);
-        g_secondary_ttbr1 = mm::kernel_space()->pml4_phys + 16;   // level-1 entries 2 and 3
+        g_secondary_ttbr1 = mm::arm_ttbr1();
         g_secondary_stack = c->kernel_rsp;
         g_secondary_idx = (uint64_t)idx;
         clean_dcache(&g_secondary_ttbr1, 8);

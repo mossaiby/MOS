@@ -97,7 +97,8 @@ This list is kept up to date as features land; limitations and plans are in
 **Kernel**
 - Modular monolithic C++ kernel with an architecture layer (`kernel/arch/x86_64`,
   `kernel/arch/aarch64`, `kernel/arch/armv7`, and `kernel/arch/arm` shared by the two ARM ones).
-- In progress: 32-bit ARMv7-A (LPAE) on QEMU `virt` (Cortex-A15). The kernel, libc, libc++,
+- In progress: 32-bit ARMv7-A on QEMU `virt` (Cortex-A15), with LPAE or short-descriptor page
+  tables (for CPUs without LPAE, such as the phone's Krait; `make SHORT_PT=1` tests them). The kernel, libc, libc++,
   the system programs, the desktop, TinyCC (an ARM EABI hard-float back end) and `db` (with
   hardware watchpoints) run on 2 and 4 CPUs, with virtio-mmio devices and, on PCIe, the
   AHCI, NVMe, e1000/e1000e, xHCI/EHCI/UHCI, USB audio and virtio-gpu drivers; armv7-virt is

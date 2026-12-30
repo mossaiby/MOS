@@ -11,6 +11,19 @@
 
 extern "C" char __kernel_start[], __kernel_end[];
 extern "C" uint64_t boot_l2_k[512];
+extern "C" uint32_t boot_l1_sd[4096];
+extern "C" uint32_t g_short_pt;
+
+namespace {
+// Without LPAE the hardware walks boot_l1_sd: map the 2 MiB block as two device sections there too.
+void early_sd_block(uint32_t va, uint64_t phys) {
+    if (!g_short_pt) return;
+    constexpr uint32_t SECT_DEVICE = 0x416;   // AP[0] | XN | B | section
+    uint32_t pa = (uint32_t)phys & ~0x1FFFFFu;
+    __atomic_store_n(&boot_l1_sd[va >> 20], pa | SECT_DEVICE, __ATOMIC_RELAXED);
+    __atomic_store_n(&boot_l1_sd[(va >> 20) + 1], (pa + 0x100000) | SECT_DEVICE, __ATOMIC_RELAXED);
+}
+} // namespace
 extern "C" [[noreturn]] void kmain(uint64_t bootinfo);
 
 namespace arch {
@@ -115,6 +128,7 @@ void scan_memory() {
 uint64_t early_device_map(uint64_t phys) {
     constexpr uint64_t BLOCK_DEVICE = 0x0060000000000405ull;  // XN | PXN | AF | idx 1 | block
     __atomic_store_n(&boot_l2_k[511], (phys & ~0x1FFFFFull) | BLOCK_DEVICE, __ATOMIC_RELAXED);
+    early_sd_block(0xFFE00000u, phys);
     asm volatile("dsb ishst; mcr p15, 0, %0, c8, c7, 0; dsb nsh; isb" ::"r"(0) : "memory");
     return 0xFFE00000ull + (phys & 0x1FFFFF);
 }
@@ -124,6 +138,7 @@ uint64_t early_device_map(uint64_t phys) {
 uint64_t early_scratch_map(uint64_t phys) {
     constexpr uint64_t BLOCK_DEVICE = 0x0060000000000405ull;
     __atomic_store_n(&boot_l2_k[510], (phys & ~0x1FFFFFull) | BLOCK_DEVICE, __ATOMIC_RELAXED);
+    early_sd_block(0xFFC00000u, phys);
     asm volatile("dsb ishst; mcr p15, 0, %0, c8, c7, 0; dsb nsh; isb" ::"r"(0) : "memory");
     return 0xFFC00000ull + (phys & 0x1FFFFF);
 }

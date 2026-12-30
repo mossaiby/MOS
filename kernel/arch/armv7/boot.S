@@ -10,6 +10,12 @@
 //        console block (slot 511) and the boot-info scratch block (slot 510)
 //   [pa >> 30] identity block for the image's GiB when it lies below 2 GiB, so the MMU can be
 //        switched on under our feet (at 2-3 GiB the direct map is the identity).
+//
+// Without LPAE (the Krait of the Sony LT29i; ID_MMFR0.VMSA < 5) the same layout is built in the
+// short-descriptor format instead (g_short_pt = 1): boot_l1_sd holds 1 MiB sections for the
+// direct map and the identity GiB, and boot_l2_sd the image in 4 KiB pages (L1 0xF00..0xF0F).
+// TTBCR.N = 1 splits it the same way: TTBR0 below 2 GiB, TTBR1 above. ARMV7_FORCE_SHORT_PT
+// (make SHORT_PT=1) selects it on an LPAE CPU, to test it on QEMU.
     .syntax unified
     .arm
     .arch armv7-a
@@ -25,6 +31,10 @@
 // EAE | SH1 inner | ORGN1/IRGN1 WB WA | T1SZ 1 | SH0 inner | ORGN0/IRGN0 WB WA | T0SZ 1
 #define TTBCR_VALUE     0xB5013501
 #define PSR_SVC_MASKED  0x1D3       // SVC mode, A, I and F masked
+// short descriptors (TEX remap off, SCTLR.AFE = 1 so AP[0] is the access flag)
+#define SD_SECT_NORMAL  0x1140E     // S | AP[0] | TEX 001 | C | B | section
+#define SD_PAGE_NORMAL  0x45E       // S | AP[0] | TEX 001 | C | B | small page
+#define SD_TTB_FLAGS    0x6A        // IRGN WBWA | S | NOS | RGN WBWA
 
     .section .text.entry, "ax"
     .globl _start
@@ -70,6 +80,24 @@ primary_entry:
     ldr     r0, =g_direct_phys
     add     r0, r0, r8
     str     r11, [r0]
+#ifdef ARMV7_FORCE_SHORT_PT
+    mov     r0, #0
+#else
+    mrc     p15, 0, r0, c0, c1, 4   // ID_MMFR0: VMSA support 5 = LPAE
+    and     r0, r0, #0xF
+#endif
+    cmp     r0, #5
+    bhs     long_tables
+    ldr     r1, =g_short_pt
+    add     r1, r1, r8
+    mov     r0, #1
+    str     r0, [r1]
+    ldr     r0, =__kernel_end
+    ldr     r1, =__kernel_start
+    sub     r3, r0, r1              // image size
+    bl      short_tables
+    b       tables_done
+long_tables:
     // boot_root
     ldr     r4, =boot_root
     add     r4, r4, r8
@@ -104,6 +132,8 @@ primary_entry:
     add     r2, r2, #0x1000
     cmp     r2, r3
     blo     4b
+    add     r5, r4, #16             // TTBR1 (r4: TTBR0)
+tables_done:
     // The tables were written with the caches off: no stale line may shadow them.
     ldr     r0, =boot_tables_start
     ldr     r1, =boot_tables_end
@@ -114,10 +144,51 @@ primary_entry:
     cmp     r0, r1
     blo     5b
     dsb     sy
-    mov     r0, r4                  // TTBR0
-    add     r1, r4, #16             // TTBR1
+    mov     r0, r4
+    mov     r1, r5
     bl      mmu_enable
     ldr     pc, =virt_entry
+
+// Short-descriptor boot tables (r10 = image physical base, r11 = its GiB, r3 = image size,
+// r8 = physical - link). Returns r4 = r5 = boot_l1_sd with the walk attributes (TTBR0, TTBR1).
+// Clobbers r0-r6.
+short_tables:
+    ldr     r4, =boot_l1_sd
+    add     r4, r4, r8
+    ldr     r5, =SD_SECT_NORMAL
+    lsr     r6, r11, #30
+    mov     r2, #0
+1:  add     r0, r11, r2, lsl #20
+    orr     r0, r0, r5
+    add     r1, r2, #2048
+    str     r0, [r4, r1, lsl #2]    // direct map: L1 2048..3071
+    cmp     r6, #2
+    addlo   r1, r2, r11, lsr #20
+    strlo   r0, [r4, r1, lsl #2]    // identity map below 2 GiB
+    add     r2, r2, #1
+    cmp     r2, #1024
+    blo     1b
+    ldr     r6, =boot_l2_sd
+    add     r6, r6, r8
+    mov     r2, #0
+2:  add     r0, r6, r2, lsl #10
+    orr     r0, r0, #1              // coarse page table
+    add     r1, r2, #0xF00
+    str     r0, [r4, r1, lsl #2]
+    add     r2, r2, #1
+    cmp     r2, #16
+    blo     2b
+    ldr     r5, =SD_PAGE_NORMAL
+    mov     r2, #0
+3:  add     r0, r10, r2
+    orr     r0, r0, r5
+    str     r0, [r6, r2, lsr #10]   // the 16 tables are contiguous: entry (offset / 4096) * 4
+    add     r2, r2, #0x1000
+    cmp     r2, r3
+    blo     3b
+    orr     r4, r4, #SD_TTB_FLAGS
+    mov     r5, r4
+    bx      lr
 
 virt_entry:
     ldr     sp, =boot_stack_top
@@ -176,9 +247,26 @@ cpu_basic_setup:
     vmsr    fpexc, r0
     bx      lr
 
-// r0 = TTBR0, r1 = TTBR1 (physical). Clobbers r0-r3.
+// r0 = TTBR0, r1 = TTBR1 (physical), r8 = physical - link. Clobbers r0-r3.
 mmu_enable:
-    ldr     r2, =MAIR0_VALUE
+    ldr     r2, =g_short_pt
+    add     r2, r2, r8
+    ldr     r2, [r2]
+    cmp     r2, #0
+    beq     1f
+    ldr     r2, =0x55555555
+    mcr     p15, 0, r2, c3, c0, 0   // DACR: every domain a client
+    mov     r2, #1
+    mcr     p15, 0, r2, c2, c0, 2   // TTBCR: N = 1, short descriptors
+    mcr     p15, 0, r0, c2, c0, 0   // TTBR0
+    mcr     p15, 0, r1, c2, c0, 1   // TTBR1
+    mov     r3, #0
+    mcr     p15, 0, r3, c13, c0, 1  // CONTEXTIDR: ASID 0
+    mrc     p15, 0, r2, c1, c0, 0
+    orr     r2, r2, #(1 << 29)      // AFE: AP[0] is the access flag
+    mcr     p15, 0, r2, c1, c0, 0
+    b       2f
+1:  ldr     r2, =MAIR0_VALUE
     mcr     p15, 0, r2, c10, c2, 0  // MAIR0
     mov     r2, #0
     mcr     p15, 0, r2, c10, c2, 1  // MAIR1
@@ -187,7 +275,7 @@ mmu_enable:
     mov     r3, #0
     mcrr    p15, 0, r0, r3, c2      // TTBR0 (ASID 0)
     mcrr    p15, 1, r1, r3, c2      // TTBR1
-    isb
+2:  isb
     mcr     p15, 0, r3, c8, c7, 0   // TLBIALL
     mcr     p15, 0, r3, c7, c5, 0   // ICIALLU
     mcr     p15, 0, r3, c7, c5, 6   // BPIALL
@@ -214,6 +302,11 @@ secondary_entry:
     ldr     r1, =1f
     sub     r8, r0, r1
 1:  ldr     r0, =boot_root
+    ldr     r1, =g_short_pt
+    add     r1, r1, r8
+    ldr     r1, [r1]
+    cmp     r1, #0
+    ldrne   r0, =boot_l1_sd + SD_TTB_FLAGS
     add     r0, r0, r8              // TTBR0: the boot tables' identity map
     ldr     r1, =g_secondary_ttbr1
     add     r1, r1, r8
@@ -235,7 +328,8 @@ secondary_virt:
 
     .data
     .balign 8
-    .globl g_secondary_ttbr1, g_secondary_stack, g_secondary_idx
+    .globl g_secondary_ttbr1, g_secondary_stack, g_secondary_idx, g_short_pt
+g_short_pt:        .word 0, 0          // 1: no LPAE, short-descriptor tables (vmm.cpp)
 g_secondary_ttbr1: .quad 0
 g_secondary_stack: .quad 0
 g_secondary_idx:   .quad 0
@@ -248,6 +342,10 @@ boot_root:  .space 4096
     .globl boot_l2_k
 boot_l2_k:  .space 4096
 boot_l3_k:  .space 8 * 4096
+    .balign 16384
+    .globl boot_l1_sd
+boot_l1_sd: .space 16384
+boot_l2_sd: .space 16 * 1024
 boot_tables_end:
     .balign 16
     .globl boot_stack_top

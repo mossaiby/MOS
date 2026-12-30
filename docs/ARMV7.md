@@ -117,6 +117,15 @@ RAM above what the direct map covers is left out at first (no highmem).
    ATAG memory map, the MDP4/DSI panel bring-up for a screen console. Keyboard-less input (the touch screen over I2C, the power and
    volume keys), the eMMC (SDCC), a USB gadget (serial console over USB, later networking).
 
+   Done so far: short-descriptor page tables. The LPAE-format tables stay the kernel's
+   master copy; without LPAE (`ID_MMFR0[3:0]` below 5) a hardware copy in the short format
+   follows every change. The kernel half is one 16 KiB L1 behind TTBR1, each address space has
+   an 8 KiB user L1 behind TTBR0 (`TTBCR.N` = 1), each level-3 table gets one page holding its
+   two 1 KiB L2 tables, and the direct map's 2 MiB blocks become pairs of 1 MiB sections. The
+   access flag is `AP[0]` (`SCTLR.AFE`); there is no PXN in this format. `make ARCH=armv7
+   SHORT_PT=1` forces the short format on QEMU's Cortex-A15, and the armv7-virt suite passes
+   in both formats (710 tests).
+
 ## Safety on the phone
 
 `fastboot boot` only loads an image into RAM. MOS never writes to the eMMC until a

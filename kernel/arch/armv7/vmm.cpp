@@ -7,6 +7,13 @@
 // Callers see the logical x86-style PTE_* flags of mm.h; this file converts them to and from
 // descriptors. There is no hardware dirty bit, so writable user pages start read-only with
 // SW_WRITE set, and the first write fault (arm_dirty_fault) makes them writable and dirty.
+//
+// Without LPAE (g_short_pt, set by boot.S) these tables stay the software tables, and the hardware
+// walks a short-descriptor copy: a 16 KiB L1 for the kernel half (TTBR1, g_sd_kl1), an 8 KiB L1 per
+// space for the user half (TTBR0, TTBCR.N = 1; its address in the root's slot 511), and for every
+// level-3 table one page holding the two 1 KiB L2 tables of its 2 MiB. Every change to a leaf is
+// copied by sd_sync; the direct map's 2 MiB blocks become pairs of 1 MiB sections. The short format
+// has no PXN on pages, so user pages are not execute-never for the kernel there.
 #include "mm/mm.h"
 #include "arch/arch.h"
 #include "core/log.h"
@@ -17,6 +24,8 @@
 
 extern "C" char __kernel_start[], __kernel_end[];
 extern "C" uint64_t boot_l2_k[512];
+extern "C" uint32_t boot_l1_sd[4096];
+extern "C" uint32_t g_short_pt;
 
 namespace mm {
 
@@ -25,6 +34,7 @@ uint64_t g_direct_phys;    // set by boot.S: physical base of the direct map
 uint64_t g_kernel_slide;   // no KASLR: always 0
 
 void pmm_relocate_bitmap();
+uint64_t arm_ttbr1();
 
 namespace {
 
@@ -44,6 +54,94 @@ uint64_t g_mmio_next; // 0 until the first mapping: then g_mmio_base (KASLR)
 
 inline uint64_t* table(uint64_t d) { return phys_to_virt<uint64_t>(d & D_ADDR); }
 inline bool is_user_va(uint64_t va) { return va < USER_END; }
+
+// ---- short descriptors
+constexpr uint32_t SD_TTB = 0x6A;               // TTBR walk attributes: IRGN WBWA | S | NOS | RGN WBWA
+constexpr int SD_SLOT_L1 = 511, SD_SLOT_ALLOC = 510; // root slots no 32-bit address indexes
+alignas(16384) uint32_t g_sd_kl1[4096];
+uint64_t g_sd_root[8];                          // per CPU (MPIDR Aff0): the software root behind TTBR0
+
+inline bool sd() { return g_short_pt != 0; }
+inline int cpu_slot() {
+    uint32_t m;
+    asm volatile("mrc p15, 0, %0, c0, c0, 5" : "=r"(m));
+    return m & 7;
+}
+inline uint32_t* sd_l1(uint64_t root, uint64_t va) {
+    return is_user_va(va) ? phys_to_virt<uint32_t>(table(root)[SD_SLOT_L1]) : g_sd_kl1;
+}
+
+// Common attributes of a leaf in the short format, at the bit positions of a small page.
+uint32_t sd_attrs(uint64_t d) {
+    uint32_t e = 0;
+    bool user = d & D_AP_EL0;
+    if (user ? (d & D_UXN) : (d & D_PXN)) e |= 1;           // XN
+    uint64_t a = d & D_ATTR_MASK;
+    if (a == D_ATTR_DEVICE) e |= 0x4;                       // shareable device (B)
+    else e |= (a == D_ATTR_NC ? 0x40 : 0x4C) | 0x400;       // TEX 001 (+ C B: write-back), S
+    if (d & D_AF) e |= 0x10;                                // AP[0]: access flag (SCTLR.AFE)
+    if (user) e |= 0x20;                                    // AP[1]
+    if (d & D_AP_RO) e |= 0x200;                            // AP[2]
+    if (d & D_NG) e |= 0x800;
+    return e;
+}
+uint32_t sd_page(uint64_t d) {
+    if (!(d & D_VALID)) return 0;                           // swap entries too
+    return ((uint32_t)d & 0xFFFFF000u) | 2 | sd_attrs(d);
+}
+uint32_t sd_section(uint64_t d, uint32_t pa) {
+    uint32_t a = sd_attrs(d), e = (pa & 0xFFF00000u) | 2;
+    e |= (a & 1) << 4 | (a & 0xC) | (a & 0x1C0) << 6 | (a & 0x30) << 6 | (a & 0x200) << 6 | (a & 0xC00) << 6;
+    return e;                                               // XN, C B, TEX, AP[1:0], AP[2], S nG
+}
+
+// Copy the leaf at pte (for va in the space rooted at root) into the hardware table. Rereads the
+// leaf until it holds still, so racing updates (the lock-free fault paths) leave the last one.
+void sd_sync(uint64_t root, uint64_t va, const uint64_t* pte) {
+    if (!sd()) return;
+    uint32_t l1e = sd_l1(root, va)[(uint32_t)va >> 20];
+    if ((l1e & 3) != 1) return;
+    uint32_t* h = phys_to_virt<uint32_t>(l1e & ~0x3FFu) + (((uint32_t)va >> 12) & 0xFF);
+    uint64_t d = __atomic_load_n(pte, __ATOMIC_RELAXED);
+    for (;;) {
+        __atomic_store_n(h, sd_page(d), __ATOMIC_RELAXED);
+        asm volatile("dmb ish" ::: "memory");
+        uint64_t n = __atomic_load_n(pte, __ATOMIC_RELAXED);
+        if (n == d) break;
+        d = n;
+    }
+}
+
+// A new level-3 table covers 2 MiB: give it the page of its two hardware L2 tables.
+bool sd_add_l2(uint64_t root, uint64_t va) {
+    if (!sd()) return true;
+    uint64_t hp = alloc_page();
+    if (!hp) return false;
+    uint32_t* l1 = sd_l1(root, va);
+    uint32_t i = ((uint32_t)va >> 20) & ~1u;
+    asm volatile("dsb ishst" ::: "memory");
+    l1[i] = (uint32_t)hp | 1;
+    l1[i + 1] = ((uint32_t)hp + 0x400) | 1;
+    return true;
+}
+
+// The user-half L1 of a space: 8 KiB, 8 KiB aligned (from a run of 3 pages).
+bool sd_alloc_l1(uint64_t root) {
+    if (!sd()) return true;
+    uint64_t base = alloc_pages(3);
+    if (!base) return false;
+    table(root)[SD_SLOT_L1] = align_up(base, 0x2000);
+    table(root)[SD_SLOT_ALLOC] = base;
+    return true;
+}
+
+void sd_free_l1(uint64_t root) {
+    if (!sd()) return;
+    uint32_t* l1 = phys_to_virt<uint32_t>(table(root)[SD_SLOT_L1]);
+    for (int i = 0; i < 2048; i += 2)
+        if ((l1[i] & 3) == 1) free_page(l1[i] & ~0xFFFu);
+    free_pages(table(root)[SD_SLOT_ALLOC], 3);
+}
 
 // Logical flags -> leaf descriptor (page: level 3; block: level 1 or 2).
 uint64_t to_hw(uint64_t pa, uint64_t fl, bool page) {
@@ -104,6 +202,10 @@ uint64_t* walk(uint64_t root, uint64_t va, bool create) {
             if (!create) return nullptr;
             uint64_t np = alloc_page();
             if (!np) return nullptr;
+            if (level == 2 && !sd_add_l2(root, va)) {
+                free_page(np);
+                return nullptr;
+            }
             barrier_pte();     // the zeroed table must be visible before the walker can see it
             t[idx] = np | D_VALID | D_TABLE;
             e = t[idx];
@@ -127,17 +229,20 @@ uint64_t hole_size(uint64_t root, uint64_t va) {
 }
 
 // Store a leaf descriptor, using break-before-make when a live mapping changes its frame.
-void set_pte(uint64_t* pte, uint64_t d, uint64_t va) {
+void set_pte(uint64_t root, uint64_t* pte, uint64_t d, uint64_t va) {
     uint64_t old = *pte;
     if ((old & D_VALID) && (d & D_VALID) && (old & D_ADDR) != (d & D_ADDR)) {
         __atomic_store_n(pte, 0, __ATOMIC_RELAXED);
+        sd_sync(root, va, pte);
         arch::invlpg(va);
     }
     __atomic_store_n(pte, d, __ATOMIC_RELAXED);
+    sd_sync(root, va, pte);
     arch::invlpg(va);
 }
 
 uint64_t read_ttbr0() {
+    if (sd()) return g_sd_root[cpu_slot()];
     uint32_t lo, hi;
     asm volatile("mrrc p15, 0, %0, %1, c2" : "=r"(lo), "=r"(hi)::"memory");
     return (((uint64_t)hi << 32) | lo) & D_ADDR;
@@ -145,6 +250,14 @@ uint64_t read_ttbr0() {
 
 // ASID 0 throughout: user entries are non-global, so TLBIASID 0 drops them and keeps the kernel's.
 void write_ttbr0(uint64_t root) {
+    if (sd()) {
+        g_sd_root[cpu_slot()] = root;
+        asm volatile("mcr p15, 0, %0, c2, c0, 0; isb; mcr p15, 0, %1, c8, c7, 2; dsb nsh; isb" ::"r"(
+                         (uint32_t)table(root)[SD_SLOT_L1] | SD_TTB),
+                     "r"(0)
+                     : "memory");
+        return;
+    }
     asm volatile("mcrr p15, 0, %0, %1, c2; isb; mcr p15, 0, %2, c8, c7, 2; dsb nsh; isb" ::"r"((uint32_t)root),
                  "r"((uint32_t)(root >> 32)), "r"(0)
                  : "memory");
@@ -155,7 +268,7 @@ kern::IrqSpinlock& lock_for(AddressSpace* as, uint64_t va) { return is_user_va(v
 bool map_locked(AddressSpace* as, uint64_t va, uint64_t pa, uint64_t flags) {
     uint64_t* pte = walk(as->pml4_phys, va, true);
     if (!pte) return false;
-    set_pte(pte, to_hw(pa, flags, true), va);
+    set_pte(as->pml4_phys, pte, to_hw(pa, flags, true), va);
     return true;
 }
 
@@ -164,12 +277,14 @@ uint64_t unmap_locked(AddressSpace* as, uint64_t va, uint64_t* flags_out = nullp
     if (pte && is_swap_entry(*pte)) { // a swapped-out page: its slot goes
         swap_put(swap_slot(*pte));
         __atomic_store_n(pte, 0, __ATOMIC_RELAXED);
+        sd_sync(as->pml4_phys, va, pte);
         return 0;
     }
     if (!pte || !(*pte & D_VALID)) return 0;
     uint64_t e = to_logical(*pte, 3);
     if (flags_out) *flags_out = e & ~PTE_ADDR_MASK;
     __atomic_store_n(pte, 0, __ATOMIC_RELAXED);
+    sd_sync(as->pml4_phys, va, pte);
     arch::invlpg(va);
     return e & PTE_ADDR_MASK;
 }
@@ -195,12 +310,21 @@ void direct_map_range(uint64_t root, uint64_t pa, uint64_t end) {
                 t = table(e);
             }
             uint64_t& l2 = t[(va >> 21) & 0x1FF];
-            if (!(l2 & D_VALID)) l2 = to_hw(pa, PTE_WRITE | PTE_GLOBAL | PTE_NX, false);
+            if (!(l2 & D_VALID)) {
+                l2 = to_hw(pa, PTE_WRITE | PTE_GLOBAL | PTE_NX, false);
+                if (sd()) {
+                    g_sd_kl1[va >> 20] = sd_section(l2, (uint32_t)pa);
+                    g_sd_kl1[(va >> 20) + 1] = sd_section(l2, (uint32_t)pa + 0x100000);
+                }
+            }
             pa += 0x200000;
             continue;
         }
         uint64_t* pte = walk(root, va, true);
-        if (pte && !(*pte & D_VALID)) *pte = to_hw(pa, PTE_WRITE | PTE_GLOBAL | PTE_NX, true);
+        if (pte && !(*pte & D_VALID)) {
+            *pte = to_hw(pa, PTE_WRITE | PTE_GLOBAL | PTE_NX, true);
+            sd_sync(root, va, pte);
+        }
         pa += PAGE_SIZE;
     }
 }
@@ -230,11 +354,27 @@ void vmm_init() {
         uint64_t* pte = walk(root, KERNEL_VMA + off, true);
         if (!pte) kern::panic("vmm: out of memory");
         *pte = to_hw(g_kernel_phys + off, PTE_WRITE | PTE_GLOBAL, true);
+        sd_sync(root, KERNEL_VMA + off, pte);
     }
     // The early console's device block (start.cpp) keeps its address.
     uint64_t* l2k = table(l0[3]);
-    if (boot_l2_k[511] & D_VALID) l2k[511] = boot_l2_k[511];
+    if (boot_l2_k[511] & D_VALID) {
+        l2k[511] = boot_l2_k[511];
+        g_sd_kl1[0xFFE] = boot_l1_sd[0xFFE];
+        g_sd_kl1[0xFFF] = boot_l1_sd[0xFFF];
+    }
     g_kernel_space.pml4_phys = root;
+    if (sd()) {
+        if (!sd_alloc_l1(root)) kern::panic("vmm: out of memory");
+        g_sd_root[cpu_slot()] = root;
+        asm volatile("dsb ishst; mcr p15, 0, %0, c2, c0, 1; mcr p15, 0, %1, c2, c0, 0; isb; "
+                     "mcr p15, 0, %2, c8, c7, 0; dsb nsh; isb" ::"r"((uint32_t)arm_ttbr1()),
+                     "r"((uint32_t)table(root)[SD_SLOT_L1] | SD_TTB), "r"(0)
+                     : "memory");
+        pmm_relocate_bitmap();
+        LOG("vmm", "kernel page tables active (short descriptors), direct map %lu MiB", mapped >> 20);
+        return;
+    }
     uint64_t t1 = root + 16;   // level-1 entries 2 and 3
     asm volatile("dsb ishst; mcrr p15, 1, %0, %1, c2; mcrr p15, 0, %2, %1, c2; isb; mcr p15, 0, %1, c8, c7, 0; "
                  "dsb nsh; isb" ::"r"((uint32_t)t1),
@@ -248,11 +388,23 @@ void vmm_init() {
 
 AddressSpace* kernel_space() { return &g_kernel_space; }
 
+// TTBR1 for secondary CPUs: the kernel half of the final tables.
+uint64_t arm_ttbr1() {
+    if (sd()) return kernel_virt_to_phys(g_sd_kl1) | SD_TTB;
+    return g_kernel_space.pml4_phys + 16;   // level-1 entries 2 and 3
+}
+bool arm_short_pt() { return sd(); }
+
 AddressSpace* create_address_space() {
     auto* as = static_cast<AddressSpace*>(kcalloc(1, sizeof(AddressSpace)));
     if (!as) return nullptr;
     as->pml4_phys = alloc_page();
     if (!as->pml4_phys) {
+        kfree(as);
+        return nullptr;
+    }
+    if (!sd_alloc_l1(as->pml4_phys)) {
+        free_page(as->pml4_phys);
         kfree(as);
         return nullptr;
     }
@@ -285,6 +437,7 @@ void destroy_address_space(AddressSpace* as) {
     uint64_t* l0 = table(as->pml4_phys);
     for (int i = 0; i < 2; i++)
         if (l0[i] & D_VALID) free_level(l0[i] & D_ADDR, 2);
+    sd_free_l1(as->pml4_phys);
     free_page(as->pml4_phys);
     kfree(as);
 }
@@ -391,6 +544,7 @@ static void* map_device(uint64_t phys, uint64_t len, uint64_t cache) {
         uint64_t* pte = walk(g_kernel_space.pml4_phys, base + i * PAGE_SIZE, true);
         if (!pte) kern::panic("vmm: out of memory mapping a device");
         *pte = to_hw(align_down(phys, PAGE_SIZE) + i * PAGE_SIZE, PTE_WRITE | PTE_NX | PTE_GLOBAL | cache, true);
+        sd_sync(g_kernel_space.pml4_phys, base + i * PAGE_SIZE, pte);
     }
     asm volatile("dsb ishst; isb" ::: "memory");
     return reinterpret_cast<void*>(base + off);
@@ -424,6 +578,7 @@ AddressSpace* clone_address_space(AddressSpace* src) {
                             return nullptr;
                         }
                         *cpte = d;
+                        sd_sync(as->pml4_phys, va, cpte);
                         continue;
                     }
                     if (!(d & D_VALID) || (d & D_SW_SHARED)) continue;
@@ -436,8 +591,12 @@ AddressSpace* clone_address_space(AddressSpace* src) {
                         destroy_address_space(as);
                         return nullptr;
                     }
-                    if (!(d & D_SW_PCACHE)) __atomic_store_n(&l3[i3], cd, __ATOMIC_RELAXED); // TLB flushed by the caller
+                    if (!(d & D_SW_PCACHE)) {
+                        __atomic_store_n(&l3[i3], cd, __ATOMIC_RELAXED); // TLB flushed by the caller
+                        sd_sync(src->pml4_phys, va, &l3[i3]);
+                    }
                     *cpte = cd;
+                    sd_sync(as->pml4_phys, va, cpte);
                 }
             }
         }
@@ -458,13 +617,13 @@ bool cow_fault(AddressSpace* as, uint64_t va, uint64_t* old_frame) {
     uint64_t pa = d & D_ADDR;
     uint64_t nd = (d & ~(D_SW_COW | D_AP_RO | D_ADDR)) | D_SW_WRITE | D_SW_DIRTY;
     if (page_owners(pa) == 1) {
-        set_pte(pte, nd | pa, va);
+        set_pte(as->pml4_phys, pte, nd | pa, va);
     } else {
         uint64_t np = alloc_user_page();
         if (!np) return false;
         memcpy(phys_to_virt(np), phys_to_virt(pa), PAGE_SIZE);
         if (!(d & D_UXN)) arch::sync_icache((uintptr_t)phys_to_virt(np), PAGE_SIZE);
-        set_pte(pte, nd | np, va);
+        set_pte(as->pml4_phys, pte, nd | np, va);
         if (old_frame) *old_frame = pa;
         else free_page(pa);
     }
@@ -483,7 +642,7 @@ bool unshare_page(AddressSpace* as, uint64_t va, uint64_t* old_frame) {
     if (!np) return false;
     memcpy(phys_to_virt(np), phys_to_virt(pa), PAGE_SIZE);
     if (!(d & D_UXN)) arch::sync_icache((uintptr_t)phys_to_virt(np), PAGE_SIZE);
-    set_pte(pte, (d & ~D_ADDR) | np, va); // a copy-on-write page stays so (now its only owner)
+    set_pte(as->pml4_phys, pte, (d & ~D_ADDR) | np, va); // a copy-on-write page stays so (now its only owner)
     *old_frame = pa;
     return true;
 }
@@ -558,6 +717,7 @@ bool test_and_clear_dirty(AddressSpace* as, uint64_t va, uint64_t* pa) {
         uint64_t nd = (d & ~D_SW_DIRTY) | D_AP_RO;
         if (__atomic_compare_exchange_n(pte, &d, nd, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) break;
     }
+    sd_sync(as->pml4_phys, va, pte);
     arch::invlpg(va);
     return true;
 }
@@ -586,7 +746,8 @@ void set_dirty(AddressSpace* as, uint64_t va) {
 // can run from any exception context.
 bool arm_dirty_fault(uint64_t va) {
     if (!is_user_va(va)) return false;
-    uint64_t* pte = walk(read_ttbr0(), va, false);
+    uint64_t root = read_ttbr0();
+    uint64_t* pte = walk(root, va, false);
     if (!pte) return false;
     uint64_t d = __atomic_load_n(pte, __ATOMIC_RELAXED);
     for (;;) {
@@ -595,6 +756,7 @@ bool arm_dirty_fault(uint64_t va) {
         uint64_t nd = (d & ~D_AP_RO) | D_SW_DIRTY;
         if (__atomic_compare_exchange_n(pte, &d, nd, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) break;
     }
+    sd_sync(root, va, pte);
     arch::invlpg(align_down(va, PAGE_SIZE));
     return true;
 }
@@ -603,7 +765,8 @@ bool arm_dirty_fault(uint64_t va) {
 // set it again. Lock-free like arm_dirty_fault.
 bool arm_access_fault(uint64_t va) {
     if (!is_user_va(va)) return false;
-    uint64_t* pte = walk(read_ttbr0(), va, false);
+    uint64_t root = read_ttbr0();
+    uint64_t* pte = walk(root, va, false);
     if (!pte) return false;
     uint64_t d = __atomic_load_n(pte, __ATOMIC_RELAXED);
     for (;;) {
@@ -611,6 +774,7 @@ bool arm_access_fault(uint64_t va) {
         if (d & D_AF) break;
         if (__atomic_compare_exchange_n(pte, &d, d | D_AF, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) break;
     }
+    sd_sync(root, va, pte);
     arch::invlpg(align_down(va, PAGE_SIZE));
     return true;
 }
@@ -632,6 +796,7 @@ int swap_out_page(AddressSpace* as, uint64_t va, uint64_t slot, bool age, uint64
     if (!(d & D_VALID) || (d & (D_SW_SHARED | D_SW_PCACHE))) return 0;
     if (age && (d & D_AF)) { // second chance: the next access faults and sets the flag again
         __atomic_fetch_and(pte, ~D_AF, __ATOMIC_RELAXED);
+        sd_sync(as->pml4_phys, va, pte);
         arch::invlpg(va);
         return 2;
     }
@@ -640,6 +805,7 @@ int swap_out_page(AddressSpace* as, uint64_t va, uint64_t slot, bool age, uint64
     uint64_t e = make_swap_entry(slot, to_logical(d, 3));
     // exchange: arm_dirty_fault/arm_access_fault on other CPUs use compare-and-swap
     __atomic_exchange_n(pte, e, __ATOMIC_RELAXED);
+    sd_sync(as->pml4_phys, va, pte);
     arch::invlpg(va);
     *entry = e;
     *pa = f;
@@ -651,7 +817,7 @@ bool swap_in_page(AddressSpace* as, uint64_t va, uint64_t entry, uint64_t pa) {
     uint64_t* pte = walk(as->pml4_phys, va, false);
     if (!pte || *pte != entry) return false;
     barrier_pte(); // the frame's contents first
-    set_pte(pte, to_hw(pa, (entry & SWAP_KEEP) | PTE_ACCESSED, true), va);
+    set_pte(as->pml4_phys, pte, to_hw(pa, (entry & SWAP_KEEP) | PTE_ACCESSED, true), va);
     return true;
 }
 
@@ -677,7 +843,7 @@ void protect_user_range(AddressSpace* as, uint64_t va, uint64_t len, bool access
         uint64_t pa = *pte & D_ADDR;
         uint64_t fl = protect_entry(to_logical(*pte, 3) & ~PTE_ADDR_MASK, access, write, exec);
         if (access && exec && (*pte & D_UXN)) arch::sync_icache((uintptr_t)phys_to_virt(pa), PAGE_SIZE); // written as data
-        set_pte(pte, to_hw(pa, fl, true), p);
+        set_pte(as->pml4_phys, pte, to_hw(pa, fl, true), p);
     }
 }
 
