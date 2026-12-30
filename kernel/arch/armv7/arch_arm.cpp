@@ -15,6 +15,8 @@ extern "C" void uthread_trampoline();
 extern "C" void secondary_entry();
 extern "C" const uint32_t user_copy_fixup_table[];
 extern "C" uint64_t g_secondary_ttbr1, g_secondary_stack, g_secondary_idx;
+extern "C" uint32_t g_short_pt;   // boot.S
+extern "C" volatile uint32_t g_cpu_start_step;   // boot.S: 1 running, 2 MMU on; 3.. below
 extern "C" void arm_semihost(uint32_t op, void* arg);
 
 namespace mm { bool arm_dirty_fault(uint64_t va); bool arm_access_fault(uint64_t va); uint64_t arm_ttbr1(); bool arm_short_pt(); }
@@ -251,7 +253,13 @@ static void timer_irq(InterruptFrame* f) {
     if (g_timer_handler) g_timer_handler(f);
 }
 
+void kpss_timer_start_cpu();   // lt29i.cpp
+
 static void timer_start_cpu() {
+    if (g_kpss_count) {
+        kpss_timer_start_cpu();
+        return;
+    }
     MOS_CP15_WRITE(c14, c3, 0, g_timer_interval);
     MOS_CP15_WRITE(c14, c3, 1, 1);                  // CNTV_CTL: enabled, not masked
     isb();
@@ -344,13 +352,17 @@ static volatile int g_online = 1;
 
 
 extern "C" [[noreturn]] void arm_secondary_main(int idx) {
+    g_cpu_start_step = 3;
     cpu_setup(idx);
+    g_cpu_start_step = 4;
     Cpu* c = &g_cpus[idx];
     mm::switch_space(mm::kernel_space());          // drop the identity map
     flush_tlb_local();
     if (g_irqchip) g_irqchip->init_cpu(idx);
     sys::init();
+    g_cpu_start_step = 5;
     sched::init_ap(idx, c->kernel_rsp);
+    g_cpu_start_step = 6;
     timer_start_cpu();
     c->online = true;
     __atomic_add_fetch(&g_online, 1, __ATOMIC_SEQ_CST);
@@ -363,11 +375,21 @@ static void clean_dcache(const void* p, size_t n) {
     asm volatile("dsb sy" ::: "memory");
 }
 
+bool lt29i_cpu_on(uint64_t mpidr, uint32_t entry_phys);   // lt29i.cpp
+extern "C" void lt29i_secondary_entry();
+
 void smp_init() {
-    if (!psci_available()) return;
-    fdt::Node cpus;
-    if (!fdt::find_path("/cpus", &cpus)) return;
+    bool phone = g_kpss_count != nullptr;   // the LT29i: no PSCI, its secure monitor's calls
+    if (!phone && !psci_available()) return;
     struct Ctx { uint64_t ids[MAX_CPUS * 2]; int n; uint32_t cpus_off; } ctx{};
+    fdt::Node cpus;
+    if (phone) {
+        ctx.ids[0] = 0;
+        ctx.ids[1] = 1;
+        ctx.n = 2;
+    } else if (!fdt::find_path("/cpus", &cpus)) {
+        return;
+    } else {
     ctx.cpus_off = cpus.off;
     fdt::for_each_node(
         [](const fdt::Node& n, void* p) {
@@ -381,8 +403,10 @@ void smp_init() {
             return true;
         },
         &ctx);
+    }
     uint64_t me = g_cpus[0].mpidr;
-    uint64_t entry = mm::kernel_virt_to_phys((const void*)secondary_entry);
+    uint64_t entry = mm::kernel_virt_to_phys(phone ? (const void*)lt29i_secondary_entry : (const void*)secondary_entry);
+    clean_dcache(&g_short_pt, 8);
     int idx = 1;
     for (int i = 0; i < ctx.n && idx < MAX_CPUS; i++) {
         if (ctx.ids[i] == me) continue;
@@ -395,14 +419,18 @@ void smp_init() {
         clean_dcache(&g_secondary_stack, 8);
         clean_dcache(&g_secondary_idx, 8);
         int before = g_online;
-        int64_t r = psci_call(0x84000003, ctx.ids[i], entry, (uint64_t)idx);   // CPU_ON
+        g_cpu_start_step = 0;
+        clean_dcache((const void*)&g_cpu_start_step, 4);
+        int64_t r = phone ? (lt29i_cpu_on(ctx.ids[i], (uint32_t)entry) ? 0 : -1)
+                          : psci_call(0x84000003, ctx.ids[i], entry, (uint64_t)idx);   // CPU_ON
         if (r != 0) {
-            kern::kprintf("[smp] PSCI CPU_ON %lx failed: %ld\n", ctx.ids[i], r);
+            kern::kprintf("[smp] CPU_ON %lx failed: %ld\n", ctx.ids[i], r);
             continue;
         }
         for (int w = 0; w < 10000 && g_online == before; w++) udelay(100);
         if (g_online == before) {
-            kern::kprintf("[smp] CPU %lx did not come up\n", ctx.ids[i]);
+            asm volatile("mcr p15, 0, %0, c7, c14, 1; dsb sy" ::"r"((uintptr_t)&g_cpu_start_step & ~63u) : "memory");
+            kern::kprintf("[smp] CPU %lx did not come up (step %u)\n", ctx.ids[i], g_cpu_start_step);
             break;   // its stack and the shared start-up words may still be in use
         }
         idx++;

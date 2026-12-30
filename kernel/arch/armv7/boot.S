@@ -297,6 +297,21 @@ mmu_enable:
     isb
     bx      lr
 
+// The LT29i's second core, started by the secure monitor (MMU off, r0 not set): the CPU index
+// is the MPIDR's core number.
+    .globl lt29i_secondary_entry
+lt29i_secondary_entry:
+    adr     r1, 3f
+    ldr     r2, =3f
+    sub     r1, r1, r2              // physical - link
+    ldr     r2, =g_cpu_start_step
+    add     r2, r2, r1
+    mov     r3, #1
+    str     r3, [r2]                // step 1: the core runs (MMU off)
+    dsb     sy
+3:  mrc     p15, 0, r0, c0, c0, 5
+    and     r0, r0, #15
+
 // Secondary CPUs (PSCI CPU_ON entry: MMU off, r0 = CPU index).
     .globl secondary_entry
 secondary_entry:
@@ -317,9 +332,31 @@ secondary_entry:
     ldr     r1, =g_secondary_ttbr1
     add     r1, r1, r8
     ldr     r1, [r1]                // TTBR1: the kernel tables (vmm.cpp)
+    ldr     r2, =g_short_pt
+    add     r2, r2, r8
+    ldr     r2, [r2]
+    cmp     r2, #0
+    movne   r1, r0                  // short descriptors: the boot tables in both halves, as the
+                                    // boot CPU had (RAM above 2 GiB is reached by their direct map)
     bl      mmu_enable
     ldr     pc, =secondary_virt
 secondary_virt:
+    ldr     r0, =g_cpu_start_step
+    mov     r1, #2
+    str     r1, [r0]                // step 2: the MMU is on
+    ldr     r0, =g_short_pt
+    ldr     r0, [r0]
+    cmp     r0, #0
+    beq     4f
+    ldr     r1, =g_secondary_ttbr1
+    ldr     r1, [r1]
+    mcr     p15, 0, r1, c2, c0, 1   // TTBR1: now the kernel tables
+    isb
+    mov     r0, #0
+    mcr     p15, 0, r0, c8, c7, 0   // TLBIALL
+    dsb     sy
+    isb
+4:
     ldr     r0, =g_secondary_stack
     ldr     sp, [r0]
     ldr     r0, =exception_vectors
@@ -339,6 +376,8 @@ g_short_pt:        .word 0, 0          // 1: no LPAE, short-descriptor tables (v
 g_secondary_ttbr1: .quad 0
 g_secondary_stack: .quad 0
 g_secondary_idx:   .quad 0
+    .globl g_cpu_start_step
+g_cpu_start_step:  .word 0, 0         // how far a starting CPU got (a bring-up aid)
 
     .bss
     .balign 4096

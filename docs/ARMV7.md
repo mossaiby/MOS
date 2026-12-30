@@ -73,8 +73,16 @@ RAM above what the direct map covers is left out at first (no highmem).
    - Machine: a board file kernel ("BLUE CDB"), no device tree: the bootloader passes
      ATAGs (`r2`). RAM: `0x80200000`-`0x88dfffff`, `0x90000000`-`0x9fdfffff`,
      `0xa0000000`-`0xa3ffffff`, `0xa4100000`-`0xbe8fffff`, `0xbff00000`-`0xbfffffff`.
-   - CPU: Krait, 2 cores (VFPv4, NEON, IDIV). The second core starts through the SCM
-     and the KPSS power registers, so first light runs on one CPU.
+   - CPU: Krait, 2 cores (VFPv4, NEON, IDIV). No PSCI: the second core starts as Linux 3.4's
+     `platsmp.c` does. An SCM call (service 1, command 1, flag 1: `SCM_FLAG_COLDBOOT_CPU1`) gives
+     TrustZone the start address; then core 1's SAW2 at `0x02099000` turns its rail on (`VCTL`
+     `+0x14` = `0xA4`, wait 512 us) and its ACC at `0x02098000` takes it out of reset (`+4`:
+     `0x109`, `0x101`, `0x121`, `0x120`, `0x100`, `0x180` with the delays of
+     `krait_release_secondary`). The core starts with the MMU off in TrustZone's choice of
+     mode; MOS's entry reads `MPIDR` for its number. It must turn the MMU on with the boot
+     tables in both TTBRs (as the boot CPU did) and only then load the kernel's TTBR1: with the
+     kernel's tables at once it faults, as they do not map its start-up code. Each core has its
+     own banked view of the KPSS timer, so each programs its GP timer and enables PPI 18.
    - No ARM generic timer. The KPSS timer at `0x0200a000`: on Krait the GP timer starts
      at `+0x04` (32768 Hz, PPI 18) and the debug timer at `+0x24` (27 MHz / 4 = 6.75 MHz,
      PPI 17); per timer `MATCH` `+0`, `COUNT` `+4`, `ENABLE` `+8`, `CLEAR` `+0xc`;

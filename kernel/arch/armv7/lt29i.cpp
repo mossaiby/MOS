@@ -152,7 +152,7 @@ void spin(uint32_t n) {
 
 void kpss_irq(InterruptFrame* f) {
     kpss_counter();                              // keeps the 64-bit count current
-    if (++g_ticks % kern::TIMER_HZ == 0 && g_pet) wr(g_kpss0, WDT0_RST, 1);
+    if (arch::this_cpu()->id == 0 && ++g_ticks % kern::TIMER_HZ == 0 && g_pet) wr(g_kpss0, WDT0_RST, 1);
     if (g_tick) g_tick(f);
 }
 
@@ -1204,6 +1204,94 @@ bool kpss_timer_start(uint32_t hz, InterruptHandler h) {
     if (rd(g_kpss, GPT_COUNT) == c0) buzzes(1, 200);
     else if (!gic_pending(IRQ_GPT)) buzzes(2, 200);
     LOG("timer", "KPSS GPT %u Hz, tick every %u counts", SLEEP_HZ, period);
+    return true;
+}
+
+// The second core's tick: its own (banked) GPT and private interrupt, set up as CPU 0's.
+void kpss_timer_start_cpu() {
+    uint32_t period = (SLEEP_HZ + kern::TIMER_HZ / 2) / kern::TIMER_HZ;
+    gic_set_edge(IRQ_GPT, true);
+    wr(g_kpss, GPT_EN, 0);
+    wr(g_kpss, GPT_CLEAR, 0);
+    wr(g_kpss, GPT_MATCH, period - 1);
+    wr(g_kpss, GPT_EN, TIMER_EN | TIMER_CLR_ON_MATCH);
+    irq_enable(IRQ_GPT);
+}
+
+// Starting the second Krait core (Linux 3.4 arch/arm/mach-msm: platsmp.c, scm.c, scm-boot.c,
+// spm_devices.c). The secure monitor (TrustZone) is told where the core starts, then the core's
+// power rail (its SAW) is turned on and the core is taken out of reset through its ACC.
+namespace {
+constexpr uint64_t ACC0_PHYS = 0x02088000, SAW0_PHYS = 0x02089000, CORE_STRIDE = 0x10000;
+constexpr uint32_t SCM_SVC_BOOT = 1, SCM_BOOT_ADDR = 1, SCM_FLAG_COLDBOOT_CPU1 = 1, SCM_INTERRUPTED = 1;
+
+void dcache_op(const void* p, size_t n, bool clean) {
+    for (uintptr_t a = (uintptr_t)p & ~63u; a < (uintptr_t)p + n; a += 64) {
+        if (clean) asm volatile("mcr p15, 0, %0, c7, c14, 1" ::"r"(a) : "memory");   // DCCIMVAC
+        else asm volatile("mcr p15, 0, %0, c7, c6, 1" ::"r"(a) : "memory");          // DCIMVAC
+    }
+    asm volatile("dsb sy" ::: "memory");
+}
+
+// One SCM command: a header, the command words, a response header (scm.c's layout).
+int scm_call(uint32_t svc, uint32_t cmd, const uint32_t* args, int nargs) {
+    alignas(64) static uint32_t buf[16];
+    int len = 16 + nargs * 4 + 12;
+    memset(buf, 0, sizeof buf);
+    buf[0] = (uint32_t)len;                  // total length
+    buf[1] = 16;                             // command words
+    buf[2] = 16 + nargs * 4;                 // response header
+    buf[3] = (svc << 10) | cmd;
+    for (int i = 0; i < nargs; i++) buf[4 + i] = args[i];
+    dcache_op(buf, sizeof buf, true);
+    uint32_t phys = (uint32_t)mm::kernel_virt_to_phys(buf);
+    int context = 0;
+    register uint32_t r0 asm("r0");
+    do {
+        r0 = 1;
+        register uint32_t r1 asm("r1") = (uint32_t)(uintptr_t)&context;
+        register uint32_t r2 asm("r2") = phys;
+        asm volatile(".arch_extension sec\n smc #0" : "+r"(r0) : "r"(r1), "r"(r2) : "r3", "memory");
+    } while (r0 == SCM_INTERRUPTED);
+    if (r0) return (int)r0;
+    volatile uint32_t* done = &buf[buf[2] / 4 + 2];
+    for (int i = 0; i < 100000; i++) {
+        dcache_op((const void*)done, 4, false);
+        if (*done) return 0;
+        udelay(10);
+    }
+    return -100;                             // no response
+}
+}  // namespace
+
+bool lt29i_cpu_on(uint64_t mpidr, uint32_t entry_phys) {
+    if (!g_kpss || mpidr != 1) return false;
+    uint32_t args[2] = {SCM_FLAG_COLDBOOT_CPU1, entry_phys};
+    int r = scm_call(SCM_SVC_BOOT, SCM_BOOT_ADDR, args, 2);
+    if (r) {
+        kern::kprintf("[smp] the secure monitor refused the start address: %d\n", r);
+        return false;
+    }
+    volatile uint8_t* saw = (volatile uint8_t*)mm::map_mmio(SAW0_PHYS + CORE_STRIDE, 0x1000);
+    volatile uint8_t* acc = (volatile uint8_t*)mm::map_mmio(ACC0_PHYS + CORE_STRIDE, 0x1000);
+    wr(saw, 0x14, 0xA4);                     // SAW2 VCTL: the core's rail on
+    dsb_sy();
+    udelay(512);
+    wr(acc, 0x04, 0x109);                    // ACC: clamps, then out of reset (platsmp.c)
+    wr(acc, 0x04, 0x101);
+    dsb_sy();
+    udelay(1);
+    wr(acc, 0x04, 0x121);
+    dsb_sy();
+    udelay(2);
+    wr(acc, 0x04, 0x120);
+    dsb_sy();
+    udelay(2);
+    wr(acc, 0x04, 0x100);
+    dsb_sy();
+    udelay(100);
+    wr(acc, 0x04, 0x180);
+    dsb_sy();
     return true;
 }
 

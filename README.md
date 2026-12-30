@@ -109,7 +109,8 @@ This list is kept up to date as features land; limitations and plans are in
   AHCI, NVMe, e1000/e1000e, xHCI/EHCI/UHCI, USB audio and virtio-gpu drivers; armv7-virt is
   part of `make test-all`. No GCC port. On the Sony Xperia TX phone (Krait, no LPAE) MOS's early
   kernel boots from RAM through `fastboot boot`: memory, short-descriptor page tables, the GIC,
-  the KPSS timer, interrupts and the scheduler. It reports with the vibrator and leaves its log
+  the KPSS timer, interrupts and the scheduler on both Krait cores (the second started through
+  the secure monitor and its power controller). It reports with the vibrator and leaves its log
   in the RAM console that Android shows as `/proc/last_kmsg`. It lights the screen itself (the
   panel's power, the DSI PHY and PLL, the panel's commands, MDP4 scan-out, the backlight) early
   in the boot, and the framebuffer console shows the splash screen on it, reads its volume and
