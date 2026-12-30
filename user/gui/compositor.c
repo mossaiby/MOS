@@ -227,10 +227,11 @@ static rect osk_button_rect(void) {
     return b;
 }
 
-/* The part of monitor s that a maximised window fills: without the task bar and the keyboard. */
+/* The part of monitor s that a maximised window fills: without the task bar and the keyboard
+ * (while a menu hides the keyboard, its room is given back). */
 static rect work_area(int s) {
     rect a = panel_area(s);
-    if (g_osk_shown && s == 0) a.y1 = osk_rect().y0;
+    if (g_osk_shown && s == 0 && !osk_under_menu()) a.y1 = osk_rect().y0;
     return a;
 }
 
@@ -862,6 +863,18 @@ static void handle_key(const mos_kmsg_key* in);
 
 static void osk_damage(void) { damage(g_osk_shown ? osk_rect() : osk_button_rect()); }
 
+/* Maximised windows on the first monitor fill its work area (after the keyboard comes or goes). */
+static void fit_maximized(void) {
+    for (int i = 0; i < g_nwin; i++) {
+        window* w = g_z[i];
+        if (!w->maximized || (w->flags & (MOS_WIN_DESKTOP | MOS_WIN_PANEL))) continue;
+        if (screen_of(w->x + w->w / 2, w->y + w->h / 2) != 0) continue;
+        rect a = work_area(0);
+        damage(extent(w));
+        send_resize(w, a.x1 - a.x0 - 2 * BORDER, a.y1 - a.y0 - TITLE - 2 * BORDER);
+    }
+}
+
 /* Show or hide the keyboard; maximised windows on the first monitor make room for it. */
 static void osk_show(int on) {
     g_osk_enabled = 1;
@@ -871,14 +884,7 @@ static void osk_show(int on) {
     g_osk_hot = OSK_NONE;
     damage(old);
     osk_damage();
-    for (int i = 0; i < g_nwin; i++) {
-        window* w = g_z[i];
-        if (!w->maximized || (w->flags & (MOS_WIN_DESKTOP | MOS_WIN_PANEL))) continue;
-        if (screen_of(w->x + w->w / 2, w->y + w->h / 2) != 0) continue;
-        rect a = work_area(0);
-        damage(extent(w));
-        send_resize(w, a.x1 - a.x0 - 2 * BORDER, a.y1 - a.y0 - TITLE - 2 * BORDER);
-    }
+    fit_maximized();
 }
 
 static void osk_send(uint32_t key, uint32_t ch, uint32_t mods) {
@@ -1506,7 +1512,11 @@ int main(void) {
     for (;;) {
         static int menu_was;
         int menu = g_osk_shown && osk_under_menu();
-        if (menu != menu_was) { menu_was = menu; damage(osk_rect()); }
+        if (menu != menu_was) {
+            menu_was = menu;
+            damage(osk_rect());
+            fit_maximized();   /* the keyboard's room goes to them while the menu is open */
+        }
         for (int i = 0; i < g_ndamage; i++) compose(g_damage[i]);
         for (int i = 0; i < g_ndamage; i++) present(g_damage[i]);
         if (g_needs_flush && g_ndamage) {
