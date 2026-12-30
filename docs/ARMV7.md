@@ -173,6 +173,12 @@ RAM above what the direct map covers is left out at first (no highmem).
    720x1280 xRGB8888 frame buffer through the boot info (DMA_P reads 32-bit words), so the
    phone shows MOS's splash screen, then the boot stops at `/bin/init`: there is no storage yet.
 
+   **The keys.** Volume down and up are PM8921 GPIO 20 and 21, the camera's focus and shutter
+   keys GPIO 1 and 2 (active low), plus the PMIC's power key. Their levels are the PMIC's
+   real-time interrupt status bits (block select 0x1C0, status 0x1C3; GPIO n is interrupt
+   192 + n - 1, the power key's press block 6 bit 3). A thread polls them every 20 ms and
+   reports volume up/down as the arrow keys, power and the shutter as Enter, focus as Space.
+
 ## Safety on the phone
 
 `fastboot boot` only loads an image into RAM. MOS never writes to the eMMC until a

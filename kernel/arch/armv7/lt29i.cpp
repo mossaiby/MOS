@@ -24,6 +24,8 @@
 #include "arch/arm/platform.h"
 #include "core/kernel.h"
 #include "core/log.h"
+#include "drivers/input.h"
+#include <mos/gui.h>
 #include "core/time.h"
 #include "mm/mm.h"
 #include "sched/sched.h"
@@ -564,6 +566,48 @@ void screen_on() {
     if (ok) LOG("bl", "backlight %s", backlight_on() ? "on" : "FAILED");
 }
 
+// The keys (board-blue_hayabusa-pmic.c): volume down and up on PM8921 GPIO 20 and 21, the
+// camera's focus and shutter keys on GPIO 1 and 2 (all active low, with pull-ups), and the
+// power key. Their levels are the PMIC's real-time interrupt status bits (pm8xxx-irq.c:
+// block select at 0x1C0, status at 0x1C3); GPIO n is interrupt 192 + n - 1, the power key's
+// press interrupt is block 6, bit 3.
+int pm_rt(int irq) {
+    if (ssbi((0x1C0u << 8) | (uint32_t)(irq >> 3)) < 0) return -1;
+    int v = ssbi((1u << 24) | (0x1C3u << 8));
+    return v < 0 ? -1 : (v >> (irq & 7)) & 1;
+}
+
+struct Key { const char* name; int irq; bool active_low; uint32_t code; uint32_t ch; };
+const Key g_keys[] = {
+    {"volume up", 192 + 20, true, MOS_KEY_UP, 0},
+    {"volume down", 192 + 19, true, MOS_KEY_DOWN, 0},
+    {"power", 6 * 8 + 3, false, MOS_KEY_ENTER, '\n'},
+    {"camera focus", 192 + 0, true, ' ', ' '},
+    {"camera", 192 + 1, true, MOS_KEY_ENTER, '\n'},
+};
+
+void keys(void*) {
+    constexpr int N = sizeof(g_keys) / sizeof(g_keys[0]);
+    bool down[N] = {};
+    for (int i = 0; i < N; i++) {
+        int v = pm_rt(g_keys[i].irq);
+        LOG("key", "%s: level %d", g_keys[i].name, v);
+        down[i] = v >= 0 && (v == 0) == g_keys[i].active_low;
+    }
+    for (;;) {
+        sched::sleep_ms(20);
+        for (int i = 0; i < N; i++) {
+            int v = pm_rt(g_keys[i].irq);
+            if (v < 0) continue;
+            bool d = (v == 0) == g_keys[i].active_low;
+            if (d == down[i]) continue;
+            down[i] = d;
+            LOG("key", "%s %s", g_keys[i].name, d ? "down" : "up");
+            input::key(g_keys[i].code, g_keys[i].ch, d);
+        }
+    }
+}
+
 void report(void*) {
     g_panic_restart = true;          // restart into the installed system: its last_kmsg holds this log
     sched::sleep_ms(2000);           // the tick and the scheduler
@@ -675,6 +719,7 @@ void boot_stage(int n) {
 
 void lt29i_late() {
     if (kern::test_mode()) return;     // the test result reports instead (lt29i_exit)
+    sched::start(sched::create_kernel_thread("lt29i-keys", keys, nullptr));
     sched::start(sched::create_kernel_thread("lt29i-report", report, nullptr));
 }
 

@@ -107,8 +107,9 @@ This list is kept up to date as features land; limitations and plans are in
   the KPSS timer, interrupts and the scheduler. It reports with the vibrator and leaves its log
   in the RAM console that Android shows as `/proc/last_kmsg`. It lights the screen itself (the
   panel's power, the DSI PHY and PLL, the panel's commands, MDP4 scan-out, the backlight) early
-  in the boot, and the framebuffer console shows the splash screen on it; no input or storage
-  yet, so the boot stops before `/bin/init` ([docs/ARMV7.md](docs/ARMV7.md)).
+  in the boot, and the framebuffer console shows the splash screen on it, and reads its keys
+  (volume, power, camera) through the PMIC; no touch or storage yet, so the boot stops before
+  `/bin/init` ([docs/ARMV7.md](docs/ARMV7.md)).
 - SMP (tested with 4 CPUs): LAPIC/IOAPIC, x2APIC, MSI and MSI-X on x86; GICv2 with MSI and MSI-X on `virt`,
   the BCM2836/BCM2835 interrupt controllers on the Pi.
 - Preemptive priority scheduler with per-CPU run queues, a lock per run queue and load
