@@ -155,7 +155,10 @@
 #define SYS_FUTIME        139  /* (fd, const uint64_t times[2] or 0): SYS_UTIME of an open file */
 #define SYS_PREAD         140  /* (fd, buf, n, off): read at off without moving the file offset */
 #define SYS_PWRITE        141  /* (fd, buf, n, off): write at off (O_APPEND ignored), offset kept */
-#define SYS_COUNT         142
+#define SYS_DISPLAY_READ  142  /* (uint32_t* buf, len, uint32_t wh[2]): root; copy the screen's pixels
+                                  (0x00RRGGBB, rows of width) into buf; wh gets width and height;
+                                  -ERANGE if len is short */
+#define SYS_COUNT         143
 
 /* error codes (returned negated) */
 #define MOS_EPERM    1

@@ -110,11 +110,16 @@ void set1_key(uint8_t code, bool ext, bool pressed) {
 }
 
 void mouse_relative(int dx, int dy, uint32_t buttons, int wheel) {
-    if (g_sink) g_sink->mouse(dx, dy, false, 0, 0, buttons, wheel);
+    if (g_sink) g_sink->mouse(dx, dy, 0, 0, 0, buttons, wheel);
 }
 
 void mouse_absolute(uint32_t x, uint32_t y, uint32_t max, uint32_t buttons, int wheel) {
-    if (g_sink) g_sink->mouse(0, 0, true, x * 65536ull / (max + 1), y * 65536ull / (max + 1), buttons, wheel);
+    if (g_sink) g_sink->mouse(0, 0, 1, x * 65536ull / (max + 1), y * 65536ull / (max + 1), buttons, wheel);
+}
+
+void touch(int dx, int dy, uint32_t buttons, uint32_t x, uint32_t xmax, uint32_t y, uint32_t ymax, uint32_t phase) {
+    if (g_sink)
+        g_sink->mouse(dx, dy, 2 | (phase & 12), x * 65536ull / (xmax + 1), y * 65536ull / (ymax + 1), buttons, 0);
 }
 
 } // namespace input

@@ -191,7 +191,17 @@ RAM above what the direct map covers is left out at first (no highmem).
    the function table starts at 0xE9 and runs down in 6-byte entries. The phone's chip has
    F34, F01 and F11 with 10 fingers and a sensor of 720 x 1333; the screen starts 49 rows
    in, as Sony's board file says for that module. A thread reads F01's interrupt status and
-   F11's first finger every 20 ms and reports it as the absolute pointer.
+   F11's first finger every 20 ms. It acts as a touchpad (the finger's movement moves the
+   pointer, a tap clicks), and each report also carries the finger's place and whether it
+   starts or ends a touch, so the window system's on-screen keyboard can take touches on it.
+   The display reports `MOS_DISPLAY_TOUCH`, so the keyboard shows from the start.
+
+   **Screenshots.** `tools/mos-screenshot.ps1` sends `ESC [mos:screenshot]` on the USB serial
+   port; the kernel's USB thread answers with the screen (format in `lt29i_usb.cpp`), with the
+   log paused meanwhile, and drops the answer if the PC stops reading for 3 s. The USB buffers
+   are device memory, where ARMv7 faults on unaligned accesses: the answer is built in normal
+   memory and copied a byte at a time. Windows may switch the port off when idle (MOS does not
+   handle USB suspend yet); replugging the cable brings it back.
 
    **The eMMC.** SDCC1 is at 0x12400000 (core version 0x18; its apps clock is at GCC
    0x2828/0x282C, the bus clock at 0x2820). The bootloader leaves the controller at 48 MHz
@@ -232,7 +242,7 @@ RAM above what the direct map covers is left out at first (no highmem).
    `make ARCH=armv7 lt29i LT29I_CMDLINE=install-sd`: MOS copies the RAM disk to the card from
    sector 2048, checks a sample read back and writes a partition table with that one partition
    last (this erases the card). Later boots, even `LT29I_ROOT=0`, run from the card and keep their
-   changes. At 400 kHz the controller's status lags the card clock, so each command waits until
+   changes; `LT29I_CMDLINE=ram-root` leaves the card out and runs the image's own root file system. At 400 kHz the controller's status lags the card clock, so each command waits until
    the last is off the wire and its flags are clear, and an R1 reply must carry the command's index.
 
 ## Safety on the phone

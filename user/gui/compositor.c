@@ -93,6 +93,16 @@ static int g_drag_dx, g_drag_dy, g_resize_w, g_resize_h;
 static window* g_capture;
 static uint32_t g_mods;
 
+/* The on-screen keyboard: drawn by the compositor along the bottom of the first monitor, above
+ * the task bar, so it also types into the login screen. A touch screen shows it at its first
+ * touch, Ctrl+Alt+K shows or hides it on any machine, and a small button brings it back once
+ * hidden. A click on a key, or a touch that starts on one, sends that key to the focused
+ * window. */
+enum { OSK_NONE = -1, OSK_BUTTON = 1000 };
+static int g_osk_enabled, g_osk_shown, g_osk_sym, g_osk_shift, g_osk_ctrl;
+static int g_osk_hot = OSK_NONE;   /* the key being pressed */
+static int g_osk_touch;            /* the current touch began on the keyboard */
+
 /* ---------------------------------------------------------------- helpers */
 #define BLUR_R 3                   /* box radius; three passes reach 3 * BLUR_R pixels */
 #define BLUR_REACH (3 * BLUR_R)
@@ -173,14 +183,40 @@ static int screen_of(int x, int y) {
     return 0;
 }
 
-/* The part of monitor s that a maximised window fills: without a task bar along its bottom. */
-static rect work_area(int s) {
+/* Monitor s without a task bar along its bottom. */
+static rect panel_area(int s) {
     rect a = g_scr[s];
     for (int i = 0; i < g_nwin; i++) {
         const window* p = g_z[i];
         if (!(p->flags & MOS_WIN_PANEL) || p->x >= a.x1 || p->x + p->w <= a.x0) continue;
         if (p->y > (a.y0 + a.y1) / 2 && p->y + p->h >= a.y1 && p->y < a.y1) a.y1 = p->y;
     }
+    return a;
+}
+
+/* The keyboard: rows of keys as tall as a tenth of the monitor's width allows. */
+static int osk_row_h(void) {
+    rect a = panel_area(0);
+    int h = (a.x1 - a.x0) / 10, m = (a.y1 - a.y0) / 16;
+    if (h > m) h = m;
+    return h < 28 ? 28 : h;
+}
+#define OSK_ROWS 5
+static rect osk_rect(void) {
+    rect a = panel_area(0);
+    a.y0 = a.y1 - OSK_ROWS * osk_row_h() - 8;
+    return a;
+}
+static rect osk_button_rect(void) {
+    rect a = panel_area(0);
+    rect b = {a.x1 - 64, a.y1 - 36, a.x1 - 8, a.y1 - 8};
+    return b;
+}
+
+/* The part of monitor s that a maximised window fills: without the task bar and the keyboard. */
+static rect work_area(int s) {
+    rect a = panel_area(s);
+    if (g_osk_shown && s == 0) a.y1 = osk_rect().y0;
     return a;
 }
 
@@ -529,6 +565,159 @@ static void blur_below(rect b, int top) {
     free(line);
 }
 
+/* Keys: a printable character, a MOS_KEY_* code, or one of the keyboard's own. */
+enum { OSK_SHIFT = 0x200, OSK_CTRL, OSK_SYM, OSK_HIDE };
+typedef struct { uint16_t code; uint8_t w; } oskey;   /* w: width in half keys */
+static const oskey k_osk_abc[] = {
+    {'1', 2}, {'2', 2}, {'3', 2}, {'4', 2}, {'5', 2}, {'6', 2}, {'7', 2}, {'8', 2}, {'9', 2}, {'0', 2}, {0, 0},
+    {'q', 2}, {'w', 2}, {'e', 2}, {'r', 2}, {'t', 2}, {'y', 2}, {'u', 2}, {'i', 2}, {'o', 2}, {'p', 2},
+    {MOS_KEY_BACKSPACE, 3}, {0, 0},
+    {'a', 2}, {'s', 2}, {'d', 2}, {'f', 2}, {'g', 2}, {'h', 2}, {'j', 2}, {'k', 2}, {'l', 2},
+    {MOS_KEY_ENTER, 4}, {0, 0},
+    {OSK_SHIFT, 3}, {'z', 2}, {'x', 2}, {'c', 2}, {'v', 2}, {'b', 2}, {'n', 2}, {'m', 2}, {',', 2}, {'.', 2},
+    {'/', 2}, {0, 0},
+    {OSK_CTRL, 3}, {OSK_SYM, 3}, {' ', 8}, {MOS_KEY_LEFT, 2}, {MOS_KEY_DOWN, 2}, {MOS_KEY_UP, 2},
+    {MOS_KEY_RIGHT, 2}, {OSK_HIDE, 3}, {0, 0},
+};
+static const oskey k_osk_sym[] = {
+    {'!', 2}, {'@', 2}, {'#', 2}, {'$', 2}, {'%', 2}, {'^', 2}, {'&', 2}, {'*', 2}, {'(', 2}, {')', 2}, {0, 0},
+    {'-', 2}, {'_', 2}, {'=', 2}, {'+', 2}, {'[', 2}, {']', 2}, {'{', 2}, {'}', 2}, {'\\', 2}, {'|', 2},
+    {MOS_KEY_BACKSPACE, 3}, {0, 0},
+    {';', 2}, {':', 2}, {'\'', 2}, {'"', 2}, {'`', 2}, {'~', 2}, {'<', 2}, {'>', 2}, {'?', 2},
+    {MOS_KEY_ENTER, 4}, {0, 0},
+    {MOS_KEY_TAB, 3}, {MOS_KEY_ESC, 3}, {MOS_KEY_HOME, 3}, {MOS_KEY_END, 3}, {MOS_KEY_PGUP, 3},
+    {MOS_KEY_PGDN, 3}, {MOS_KEY_DELETE, 3}, {0, 0},
+    {OSK_CTRL, 3}, {OSK_SYM, 3}, {' ', 8}, {MOS_KEY_LEFT, 2}, {MOS_KEY_DOWN, 2}, {MOS_KEY_UP, 2},
+    {MOS_KEY_RIGHT, 2}, {OSK_HIDE, 3}, {0, 0},
+};
+static const oskey* osk_keys(int* n) {
+    *n = g_osk_sym ? (int)(sizeof k_osk_sym / sizeof *k_osk_sym) : (int)(sizeof k_osk_abc / sizeof *k_osk_abc);
+    return g_osk_sym ? k_osk_sym : k_osk_abc;
+}
+
+/* Where key i is (false for a row end). Each row is spread over the whole width. */
+static int osk_key_rect(int i, rect* out) {
+    int n;
+    const oskey* k = osk_keys(&n);
+    if (i < 0 || i >= n || !k[i].w) return 0;
+    rect a = osk_rect();
+    int rh = osk_row_h(), row = 0, start = 0;
+    for (int j = 0; j < i; j++) if (!k[j].w) { row++; start = j + 1; }
+    int total = 0, before = 0;
+    for (int j = start; j < n && k[j].w; j++) { if (j < i) before += k[j].w; total += k[j].w; }
+    int width = a.x1 - a.x0 - 8;
+    out->x0 = a.x0 + 4 + width * before / total + 2;
+    out->x1 = a.x0 + 4 + width * (before + k[i].w) / total - 2;
+    out->y0 = a.y0 + 4 + row * rh + 2;
+    out->y1 = out->y0 + rh - 4;
+    return 1;
+}
+
+static int osk_hit(int x, int y) {
+    if (!g_osk_enabled) return OSK_NONE;
+    if (!g_osk_shown) return rcontains(osk_button_rect(), x, y) ? OSK_BUTTON : OSK_NONE;
+    if (!rcontains(osk_rect(), x, y)) return OSK_NONE;
+    int n;
+    osk_keys(&n);
+    rect r;
+    for (int i = 0; i < n; i++)
+        if (osk_key_rect(i, &r) && rcontains(rgrow(r, 2), x, y)) return i;
+    return OSK_BUTTON + 1;   /* between keys: taken, but nothing pressed */
+}
+
+static const char k_osk_plain[] = "`1234567890-=[]\\;',./";
+static const char k_osk_shifted[] = "~!@#$%^&*()_+{}|:\"<>?";
+static int osk_char(int c) {   /* what a character key types now */
+    if (!g_osk_shift) return c;
+    if (c >= 'a' && c <= 'z') return c - 32;
+    const char* p = strchr(k_osk_plain, c);
+    return p && c ? k_osk_shifted[p - k_osk_plain] : c;
+}
+
+static mgui_font* osk_font(void) {
+    static mgui_font* f;
+    static int px;
+    int want = osk_row_h() * 2 / 5;
+    if (want != px) {
+        px = want;
+        f = mgui_font_open(MGUI_FONT_SANS, px);
+    }
+    return f ? f : mgui_font_ui();
+}
+
+static void osk_label(int code, char* buf) {
+    const char* s = 0;
+    switch (code) {
+    case MOS_KEY_BACKSPACE: s = "\u232B"; break;
+    case MOS_KEY_ENTER: s = "\u23CE"; break;
+    case MOS_KEY_TAB: s = "Tab"; break;
+    case MOS_KEY_ESC: s = "Esc"; break;
+    case MOS_KEY_LEFT: s = "\u2190"; break;
+    case MOS_KEY_RIGHT: s = "\u2192"; break;
+    case MOS_KEY_UP: s = "\u2191"; break;
+    case MOS_KEY_DOWN: s = "\u2193"; break;
+    case MOS_KEY_HOME: s = "Home"; break;
+    case MOS_KEY_END: s = "End"; break;
+    case MOS_KEY_PGUP: s = "PgUp"; break;
+    case MOS_KEY_PGDN: s = "PgDn"; break;
+    case MOS_KEY_DELETE: s = "Del"; break;
+    case OSK_SHIFT: s = "\u21E7"; break;
+    case OSK_CTRL: s = "Ctrl"; break;
+    case OSK_SYM: s = g_osk_sym ? "abc" : "?123"; break;
+    case OSK_HIDE: s = "\u25BC"; break;
+    case ' ': s = ""; break;
+    }
+    if (s) { strcpy(buf, s); return; }
+    buf[0] = (char)osk_char(code);
+    buf[1] = 0;
+}
+
+static void draw_osk(rect clip) {
+    if (!g_osk_enabled) return;
+    mgui_font* f = osk_font();
+    if (!g_osk_shown) {
+        rect b = osk_button_rect();
+        if (rempty(rinter(b, clip))) return;
+        fill(clip, b, g_osk_hot == OSK_BUTTON ? 0x5A92E0 : 0x34404E);
+        rect t = {b.x0, b.y0, b.x1, b.y0 + 1};
+        fill(clip, t, 0x56647A);
+        mgui_canvas c = back_canvas(rinter(clip, b));   /* a small keyboard: three rows of dots */
+        (void)c;
+        for (int r = 0; r < 3; r++)
+            for (int k = 0; k < 6 - (r == 2) * 2; k++) {
+                int x = b.x0 + 9 + k * 7 + (r == 2) * 7, y = b.y0 + 6 + r * 6;
+                rect d = {x, y, x + 4, y + 4};
+                if (r == 2) { d.x1 = b.x1 - 16; k = 9; }
+                fill(clip, d, 0xD8DCE4);
+            }
+        return;
+    }
+    rect a = osk_rect();
+    if (rempty(rinter(a, clip))) return;
+    fill(clip, a, 0x1A222C);
+    rect t = {a.x0, a.y0, a.x1, a.y0 + 1};
+    fill(clip, t, 0x3A72C0);
+    int n;
+    const oskey* k = osk_keys(&n);
+    mgui_canvas c = back_canvas(rinter(clip, a));
+    int fh = f ? mgui_font_height(f) : 0;
+    for (int i = 0; i < n; i++) {
+        rect r;
+        if (!osk_key_rect(i, &r) || rempty(rinter(r, clip))) continue;
+        int code = k[i].code, special = !(code >= 0x20 && code < 0x7F);
+        int on = (code == OSK_SHIFT && g_osk_shift) || (code == OSK_CTRL && g_osk_ctrl);
+        uint32_t col = i == g_osk_hot ? 0x5A92E0 : on ? 0x3A72C0 : special ? 0x2A3442 : 0x3C4858;
+        fill(clip, r, col);
+        rect hl = {r.x0, r.y0, r.x1, r.y0 + 1};
+        fill(clip, hl, i == g_osk_hot ? 0x8AB8F0 : 0x56647A);
+        char lab[8];
+        osk_label(code, lab);
+        if (!lab[0] || !f) continue;
+        int tw = mgui_text_width(f, lab);
+        mgui_draw_text(&c, f, (r.x0 + r.x1 - tw) / 2, (r.y0 + r.y1 - fh) / 2, lab, special ? 0xB8C4D4 : 0xFFFFFF);
+    }
+}
+
 /* Compose one rectangle into the back buffer, bottom to top. Drawing starts at the topmost
  * opaque window whose client area covers the whole rectangle; translucent windows, shadows
  * and per-pixel alpha blend with what is below them. */
@@ -541,6 +730,7 @@ static void compose(rect r) {
         rect c = {o.x0, o.y0, o.x0 + 1, o.y1}, d = {o.x1 - 1, o.y0, o.x1, o.y1};
         fill(r, a, 0xFFFFFF); fill(r, b, 0xFFFFFF); fill(r, c, 0xFFFFFF); fill(r, d, 0xFFFFFF);
     }
+    draw_osk(r);
     draw_cursor(r);
 }
 
@@ -654,10 +844,93 @@ static void mouse_event_to(window* w, uint32_t type, int wheel) {
     push_event(w, e);
 }
 
+static void handle_key(const mos_kmsg_key* in);
+
+static void osk_damage(void) { damage(g_osk_shown ? osk_rect() : osk_button_rect()); }
+
+/* Show or hide the keyboard; maximised windows on the first monitor make room for it. */
+static void osk_show(int on) {
+    g_osk_enabled = 1;
+    osk_damage();
+    rect old = osk_rect();
+    g_osk_shown = on;
+    g_osk_hot = OSK_NONE;
+    damage(old);
+    osk_damage();
+    for (int i = 0; i < g_nwin; i++) {
+        window* w = g_z[i];
+        if (!w->maximized || (w->flags & (MOS_WIN_DESKTOP | MOS_WIN_PANEL))) continue;
+        if (screen_of(w->x + w->w / 2, w->y + w->h / 2) != 0) continue;
+        rect a = work_area(0);
+        damage(extent(w));
+        send_resize(w, a.x1 - a.x0 - 2 * BORDER, a.y1 - a.y0 - TITLE - 2 * BORDER);
+    }
+}
+
+static void osk_send(uint32_t key, uint32_t ch, uint32_t mods) {
+    mos_kmsg_key k = {MOS_KMSG_KEY, key, ch, mods, 1};
+    handle_key(&k);
+    k.pressed = 0;
+    handle_key(&k);
+}
+
+static void osk_press(int i) {
+    if (i == OSK_BUTTON) { osk_show(1); return; }
+    int n;
+    const oskey* k = osk_keys(&n);
+    if (i < 0 || i >= n || !k[i].w) return;
+    int code = k[i].code;
+    osk_damage();
+    switch (code) {
+    case OSK_SHIFT: g_osk_shift = !g_osk_shift; return;
+    case OSK_CTRL: g_osk_ctrl = !g_osk_ctrl; return;
+    case OSK_SYM: g_osk_sym = !g_osk_sym; g_osk_shift = 0; return;
+    case OSK_HIDE: osk_show(0); return;
+    }
+    uint32_t mods = (g_osk_shift ? MOS_MOD_SHIFT : 0) | (g_osk_ctrl ? MOS_MOD_CTRL : 0);
+    if (code >= 0x20 && code < 0x7F) {
+        int c = osk_char(code);
+        uint32_t key = (uint32_t)(c >= 'A' && c <= 'Z' ? c + 32 : c), ch = (uint32_t)c;
+        if (g_osk_ctrl && (c | 32) >= 'a' && (c | 32) <= 'z') ch = (uint32_t)((c | 32) - 'a' + 1);
+        osk_send(key, ch, mods);
+    } else {
+        uint32_t ch = code == MOS_KEY_ENTER ? '\n' : code < 0x20 ? (uint32_t)code : 0;
+        osk_send((uint32_t)code, ch, mods);
+    }
+    g_osk_shift = g_osk_ctrl = 0;   /* one key each */
+}
+
+static void osk_set_hot(int i) {
+    if (i == g_osk_hot) return;
+    osk_damage();
+    g_osk_hot = i;
+}
+
+/* A touch that starts on the keyboard presses the key under the finger when it lifts and
+ * leaves the pointer alone. Returns 1 if the report was the keyboard's. */
+static int osk_touch(const mos_kmsg_mouse* in) {
+    int x = (int)((uint64_t)in->ax * (uint64_t)g_w / 65536), y = (int)((uint64_t)in->ay * (uint64_t)g_h / 65536);
+    if (in->absolute & MOS_MOUSE_TOUCH_START) {
+        if (!g_osk_enabled) { osk_show(1); g_osk_touch = 1; return 1; }   /* the first touch shows it */
+        int k = osk_hit(x, y);
+        g_osk_touch = k != OSK_NONE;
+        if (g_osk_touch) osk_set_hot(k);
+    }
+    if (!g_osk_touch) return 0;
+    if (in->absolute & MOS_MOUSE_TOUCH_END) {
+        int k = g_osk_hot;
+        osk_set_hot(OSK_NONE);
+        g_osk_touch = 0;
+        osk_press(k);
+    }
+    return 1;
+}
+
 static void handle_mouse(const mos_kmsg_mouse* in) {
+    if ((in->absolute & MOS_MOUSE_TOUCH) && osk_touch(in)) return;
     int ox = g_mx, oy = g_my;
     rect old_cursor = cursor_rect();
-    if (in->absolute) {
+    if (in->absolute & MOS_MOUSE_ABSOLUTE) {
         g_mx = (int)((uint64_t)in->ax * (uint64_t)g_w / 65536);
         g_my = (int)((uint64_t)in->ay * (uint64_t)g_h / 65536);
     } else {
@@ -673,6 +946,20 @@ static void handle_mouse(const mos_kmsg_mouse* in) {
     if (moved) { damage(old_cursor); damage(cursor_rect()); g_cursor_moved = 1; }
     uint32_t pressed = in->buttons & ~g_buttons, released = g_buttons & ~in->buttons;
     g_buttons = in->buttons;
+    static int osk_down;   /* a button went down on the keyboard: it has the release too */
+    if (pressed && !osk_down && g_drag == DRAG_NONE && !g_capture) {
+        int k = osk_hit(g_mx, g_my);
+        if (k != OSK_NONE) { osk_down = 1; osk_set_hot(k); pressed = 0; }
+    }
+    if (osk_down) {
+        if (!g_buttons) {
+            int k = g_osk_hot;
+            osk_down = 0;
+            osk_set_hot(OSK_NONE);
+            osk_press(k);
+        }
+        pressed = released = 0;
+    }
     int hit;
     if (moved) {
         if (g_drag == DRAG_MOVE && g_drag_win) {
@@ -762,6 +1049,10 @@ static void cycle_focus(void) { /* Alt+Tab: bring the bottom-most normal window 
 static void handle_key(const mos_kmsg_key* in) {
     g_mods = in->mods;
     if (in->pressed && (in->mods & MOS_MOD_ALT) && in->key == MOS_KEY_TAB) { cycle_focus(); return; }
+    if (in->pressed && (in->mods & (MOS_MOD_ALT | MOS_MOD_CTRL)) == (MOS_MOD_ALT | MOS_MOD_CTRL) && in->key == 'k') {
+        osk_show(!g_osk_shown);
+        return;
+    }
     if (in->pressed && (in->mods & MOS_MOD_ALT) && in->key == MOS_KEY_F1 + 3 && g_focus) {
         send_simple(g_focus, MOS_EV_CLOSE);
         return;
@@ -1188,6 +1479,7 @@ int main(void) {
     if (mos_display_get_info(&di) == 0) {
         g_needs_flush = (di.flags & MOS_DISPLAY_FLUSH) != 0;
         if (di.flags & MOS_DISPLAY_HW_CURSOR) hwcursor_init();
+        if (di.flags & MOS_DISPLAY_TOUCH) g_osk_enabled = g_osk_shown = 1;   /* a phone */
     }
     load_screens();
     rect all = {0, 0, g_w, g_h};

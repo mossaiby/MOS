@@ -53,7 +53,8 @@ DESCRIPTION
        premultiplied 0xAARRGGBB instead (each colour already multiplied
        by the alpha, so 0 is transparent). Nothing is visible until
        mgui_present (or _rect for a part) copies it to the screen, so a
-       half-drawn frame never shows.
+       half-drawn frame never shows. A window larger than the screen is
+       made as large as the screen: read its size from win->w and win->h.
 
    Events
        int mgui_next_event(mgui_window* win, mos_event* ev,

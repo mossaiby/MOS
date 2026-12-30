@@ -1,0 +1,27 @@
+NAME
+       screenshot - save what the screen shows
+
+SYNOPSIS
+       screenshot FILE.png
+
+DESCRIPTION
+       screenshot reads the screen's pixels (mos_display_read(3), root
+       only) and writes them to FILE.png as an 8-bit RGB PNG, not
+       compressed (a 1024x768 screen gives about 2.4 MB). The mouse
+       pointer is left out where the display draws it as a hardware
+       plane.
+
+       On the Sony Xperia TX a PC can take a screenshot over the USB
+       cable without logging in, as with adb's screencap:
+
+         powershell -File tools\mos-screenshot.ps1 shot.png
+
+       The script sends an escape sequence on the phone's USB serial
+       port, which the kernel answers with the picture (see the
+       comment in kernel/arch/armv7/lt29i_usb.cpp for the format).
+
+EXAMPLES
+       screenshot /tmp/desktop.png
+
+SEE ALSO
+       display(1), gui(1), mos(3)

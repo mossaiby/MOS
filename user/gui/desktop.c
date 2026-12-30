@@ -365,7 +365,7 @@ static int icon_at(int x, int y) {
 }
 
 /* ---------------------------------------------------------------- panel */
-#define START_W 64
+#define START_W 84
 static mos_win_entry g_wins[32];
 static int g_nwins;
 static int g_btn_x[32], g_btn_w;

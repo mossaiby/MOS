@@ -87,10 +87,13 @@ bool present() { return g_driver && g_mode.kernel; }
 const Mode& mode() { return g_mode; }
 const char* driver_name() { return g_driver ? g_driver->name : "none"; }
 
+static bool g_touch;
+void set_touch() { g_touch = true; }
+
 uint32_t flags() {
     if (!g_driver) return 0;
     return (g_driver->cursor_image ? MOS_DISPLAY_HW_CURSOR : 0u) | (g_driver->flush ? MOS_DISPLAY_FLUSH : 0u) |
-           (g_driver->set_mode ? MOS_DISPLAY_MODESET : 0u);
+           (g_driver->set_mode ? MOS_DISPLAY_MODESET : 0u) | (g_touch ? MOS_DISPLAY_TOUCH : 0u);
 }
 
 int modes(mos_display_mode* out, int max) {

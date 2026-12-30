@@ -337,6 +337,14 @@ int main(int argc, char** argv) {
         g_cw = mgui_text_width(g_font, "M");
         g_ch = mgui_font_height(g_font);
     }
+    mos_screen_info si;   /* fit the first monitor (a phone's screen is narrower than 80 columns) */
+    if (mgui_screen(&si) == 0) {
+        int sw = si.nscreens ? (int)si.screens[0].w : (int)si.width;
+        int sh = si.nscreens ? (int)si.screens[0].h : (int)si.height;
+        int maxc = (sw - 2 * PAD - 16) / g_cw, maxr = (sh - 2 * PAD - 80) / g_ch;
+        if (g_cols > maxc) g_cols = maxc < 10 ? 10 : maxc;
+        if (g_rows > maxr) g_rows = maxr < 3 ? 3 : maxr;
+    }
     g_win = mgui_create("Terminal", -1, -1, g_cols * g_cw + 2 * PAD, g_rows * g_ch + 2 * PAD,
                         MOS_WIN_DECORATED | MOS_WIN_RESIZABLE);
     if (!g_win) { fprintf(stderr, "terminal: cannot create window\n"); return 1; }

@@ -23,6 +23,11 @@ one tree, all built, run and tested with the same commands
 <p align="center">
   <img src="docs/images/splash.png" width="49%" alt="MOS boot splash screen: logo and progress bar">
 </p>
+<p align="center">
+  <img src="docs/images/phone-login.png" width="24%" alt="MOS login screen with the on-screen keyboard on the Sony Xperia TX phone">
+  <img src="docs/images/phone-terminal.png" width="24%" alt="A terminal on MOS on the Sony Xperia TX phone">
+  <img src="docs/images/phone-sysinfo.png" width="24%" alt="uname -a and System Information on MOS on the Sony Xperia TX phone">
+</p>
 
 ## Quick start (WSL / Linux)
 
@@ -117,7 +122,9 @@ This list is kept up to date as features land; limitations and plans are in
   restart); `reboot`, or holding the power key for 4 s, returns to Android. It drives the
   microSD slot (SDCC3, read and write): booted once with `LT29I_CMDLINE=install-sd`, MOS copies
   its root file system to the card, and from then on `/` is on the card and changes are kept
-  ([docs/ARMV7.md](docs/ARMV7.md)).
+  (`LT29I_CMDLINE=ram-root` leaves the card out). The desktop shows its on-screen keyboard from
+  the start, and `tools/mos-screenshot.ps1` takes a screenshot over the USB cable without a
+  login, as adb's `screencap` does ([docs/ARMV7.md](docs/ARMV7.md)).
 - SMP (tested with 4 CPUs): LAPIC/IOAPIC, x2APIC, MSI and MSI-X on x86; GICv2 with MSI and MSI-X on `virt`,
   the BCM2836/BCM2835 interrupt controllers on the Pi.
 - Preemptive priority scheduler with per-CPU run queues, a lock per run queue and load
@@ -206,6 +213,10 @@ This list is kept up to date as features land; limitations and plans are in
   window surfaces, double-buffered drawing (no flicker) and occlusion culling; alpha
   blending (per-pixel alpha surfaces, window opacity), background blur behind translucent
   windows (frosted task bar and menu) and soft drop shadows.
+- An on-screen keyboard for touch screens (letters, a symbol layer with Tab, Esc and the
+  navigation keys, Shift and Ctrl): shown from the start on a phone, or with Ctrl+Alt+K;
+  maximised windows make room for it. Windows larger than the screen are made to fit it.
+- `screenshot FILE.png` saves the screen (root only).
 - Decorated windows that can be moved, resized, minimised and maximised; a task bar with a
   menu and clock; desktop icons and wallpapers (PNG, JPEG, BMP, PPM), configured in
   `/etc/desktop.conf` and each user's `~/.desktop.conf`.

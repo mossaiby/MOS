@@ -11,6 +11,7 @@
 #include "mos_common.h"
 #include "drivers/display.h"
 #include "sched/sync.h"
+#include "syscall/uaccess.h"
 
 namespace ipc {
 
@@ -77,6 +78,21 @@ uint32_t screen_pixel(uint32_t x, uint32_t y) {
     auto& m = dev::display::mode();
     if (!dev::display::present() || x >= m.width || y >= m.height) return 0;
     return m.kernel[y * (m.pitch / 4) + x] & 0xFFFFFF;
+}
+
+// A screenshot: the framebuffer's pixels, row by row, copied to a user buffer (root only).
+int screen_read(proc::Process* p, uint32_t* ubuf, uint64_t len, uint32_t* w, uint32_t* h) {
+    if (!proc::capable(&p->cred, MOS_CAP_SYS_ADMIN)) return -MOS_EPERM;
+    if (!dev::display::present()) return -MOS_ENODEV;
+    sched::MutexGuard ml(g_mode_lock);
+    auto& m = dev::display::mode();
+    *w = m.width;
+    *h = m.height;
+    if (len < (uint64_t)m.width * m.height * 4) return -MOS_ERANGE;
+    for (uint32_t y = 0; y < m.height; y++)
+        if (sys::copy_to_user(ubuf + (uint64_t)y * m.width, m.kernel + (uint64_t)y * (m.pitch / 4), m.width * 4) < 0)
+            return -MOS_EFAULT;
+    return 0;
 }
 
 int display_owner() { return g_fb_owner; }
@@ -185,8 +201,8 @@ static void sink_key(uint32_t key, uint32_t ch, bool pressed, uint32_t mods) {
     if (g_input_port) port_send(g_input_port, 0, &m, sizeof m);
 }
 
-static void sink_mouse(int dx, int dy, bool absolute, uint32_t ax, uint32_t ay, uint32_t buttons, int wheel) {
-    mos_kmsg_mouse m = {MOS_KMSG_MOUSE, dx, dy, absolute ? 1u : 0u, ax, ay, buttons, wheel, input::modifiers()};
+static void sink_mouse(int dx, int dy, uint32_t flags, uint32_t ax, uint32_t ay, uint32_t buttons, int wheel) {
+    mos_kmsg_mouse m = {MOS_KMSG_MOUSE, dx, dy, flags, ax, ay, buttons, wheel, input::modifiers()};
     if (g_input_port) port_send(g_input_port, 0, &m, sizeof m);
 }
 

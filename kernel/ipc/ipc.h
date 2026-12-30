@@ -34,6 +34,7 @@ int input_attach(proc::Process* p, int port);
 int proc_watch(proc::Process* p, int port);
 void screen_size(uint32_t* w, uint32_t* h);
 uint32_t screen_pixel(uint32_t x, uint32_t y);   // tests: read the framebuffer
+int screen_read(proc::Process* p, uint32_t* ubuf, uint64_t len, uint32_t* w, uint32_t* h); // SYS_DISPLAY_READ
 int display_owner();                             // pid owning the framebuffer, 0 = none
 int display_set_mode(proc::Process* p, uint32_t w, uint32_t h, mos_map_info* out);
 int display_flush(proc::Process* p, const mos_rect* r, int n);

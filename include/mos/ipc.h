@@ -48,12 +48,20 @@ typedef struct {
 typedef struct {
     uint32_t type;           /* MOS_KMSG_MOUSE */
     int32_t dx, dy;          /* relative motion */
-    uint32_t absolute;       /* 1: ax/ay are positions on a 0..65535 scale */
+    uint32_t absolute;       /* MOS_MOUSE_* flags; ABSOLUTE: ax/ay are the pointer's position */
     uint32_t ax, ay;
     uint32_t buttons;        /* MOS_BTN_* held */
     int32_t wheel;
     uint32_t mods;
 } mos_kmsg_mouse;
+/* mos_kmsg_mouse.absolute bits. A touch screen used as a touchpad moves the pointer by dx/dy
+ * and taps to click; its reports also carry MOS_MOUSE_TOUCH with the finger's position on the
+ * screen in ax/ay (0..65535), and mark where each touch starts and ends, so the window system
+ * can let a touch that starts on its on-screen keyboard press a key instead. */
+#define MOS_MOUSE_ABSOLUTE    1u
+#define MOS_MOUSE_TOUCH       2u
+#define MOS_MOUSE_TOUCH_START 4u   /* a finger came down (dx = dy = 0, no buttons) */
+#define MOS_MOUSE_TOUCH_END   8u   /* it lifted; follows the tap's click, if any */
 
 typedef struct {
     uint32_t type;           /* MOS_KMSG_PROC_EXIT */
@@ -71,6 +79,7 @@ typedef struct {
 #define MOS_DISPLAY_HW_CURSOR 1u   /* the hardware draws the mouse pointer (SYS_DISPLAY_CURSOR) */
 #define MOS_DISPLAY_FLUSH     2u   /* changed pixels reach the screen only through SYS_DISPLAY_FLUSH */
 #define MOS_DISPLAY_MODESET   4u   /* the resolution can be changed */
+#define MOS_DISPLAY_TOUCH     8u   /* the screen has a touch panel (the on-screen keyboard shows) */
 #define MOS_CURSOR_SIZE 64         /* hardware cursor images: 64x64 ARGB, alpha in the top byte */
 #define MOS_CURSOR_SET  0          /* SYS_DISPLAY_CURSOR(op, const uint32_t* image, hot_x, hot_y) */
 #define MOS_CURSOR_MOVE 1          /* (op, x, y) */

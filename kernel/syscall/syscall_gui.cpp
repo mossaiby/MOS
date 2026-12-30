@@ -142,6 +142,13 @@ static int64_t sys_display_cursor(uint64_t op, uint64_t a, uint64_t b, uint64_t 
     return ipc::display_cursor(proc::current(), (int)op, nullptr, (int)a, (int)b);
 }
 
+static int64_t sys_display_read(uint64_t ubuf, uint64_t len, uint64_t uwh, uint64_t, uint64_t, uint64_t) {
+    uint32_t wh[2] = {0, 0};
+    int r = ipc::screen_read(proc::current(), (uint32_t*)ubuf, len, &wh[0], &wh[1]);
+    if (uwh && (r == 0 || r == -MOS_ERANGE) && copy_to_user((void*)uwh, wh, sizeof wh) < 0) return -MOS_EFAULT;
+    return r;
+}
+
 static int64_t sys_input_attach(uint64_t port, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
     return ipc::input_attach(proc::current(), (int)port);
 }
@@ -191,6 +198,7 @@ void register_gui_syscalls() {
     register_syscall(SYS_DISPLAY_SET_MODE, sys_display_set_mode);
     register_syscall(SYS_DISPLAY_FLUSH, sys_display_flush);
     register_syscall(SYS_DISPLAY_CURSOR, sys_display_cursor);
+    register_syscall(SYS_DISPLAY_READ, sys_display_read);
     register_syscall(SYS_PROC_WATCH, sys_proc_watch);
 }
 

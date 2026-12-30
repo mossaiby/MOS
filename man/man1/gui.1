@@ -21,6 +21,11 @@ DESCRIPTION
               live in shared memory. Programs talk to it through the port
               "compositor", normally with libmosgui, see mosgui(3). init
               starts it first (/etc/init.conf).
+              It draws an on-screen keyboard at the bottom of the
+              screen: shown from the start when the display has a touch
+              panel (a phone), else toggled with Ctrl+Alt+K or its button
+              at the bottom right. ?123 switches to symbols, Tab, Esc and
+              the navigation keys; Shift and Ctrl apply to the next key.
 
        greeter
               The graphical login, started by init as root. After a

@@ -209,6 +209,8 @@ SYSTEM CALLS
                         on displays with MOS_DISPLAY_FLUSH
       128  DISPLAY_CURSOR (MOS_CURSOR_SET|MOVE|HIDE, a, b, c): the
                         hardware pointer (SET: 64x64 ARGB image, hot x, y)
+      142  DISPLAY_READ (uint32_t* buf, len, uint32_t wh[2]): root only;
+                        a screenshot, -ERANGE if len < width*height*4
 
    System
        27  UPTIME_MS    () -> milliseconds since boot

@@ -25,8 +25,10 @@
 #include "core/kernel.h"
 #include "core/log.h"
 #include "drivers/block.h"
+#include "drivers/display.h"
 #include "drivers/input.h"
 #include <mos/gui.h>
+#include <mos/ipc.h>
 #include <mos/syscall.h>
 #include "core/time.h"
 #include "mm/mm.h"
@@ -929,17 +931,23 @@ void touch(void*) {
         y = y > off ? y - off : 0;
         if (x > 719) x = 719;
         if (y > 1279) y = 1279;
+        // Every report also carries the finger's place, so a touch on the window system's
+        // on-screen keyboard can press the key under it.
         if (down && !was) {
             polls = moved = 0;
             if (logged < 5) { LOG("tp", "touch %d,%d", x, y); logged++; }
+            input::touch(0, 0, 0, x, 719, y, 1279, MOS_MOUSE_TOUCH_START);
         } else if (down) {
             int dx = (int)x - (int)lx, dy = (int)y - (int)ly;
             polls++;
             moved += (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
-            if (dx || dy) input::mouse_relative(dx * 3 / 2, dy * 3 / 2, 0, 0);
-        } else if (was && polls < 12 && moved < 24) {   // a tap: under 1/4 s and still
-            input::mouse_relative(0, 0, 1, 0);
-            input::mouse_relative(0, 0, 0, 0);
+            if (dx || dy) input::touch(dx * 3 / 2, dy * 3 / 2, 0, x, 719, y, 1279, 0);
+        } else if (was) {
+            if (polls < 12 && moved < 24) {                // a tap: under 1/4 s and still
+                input::touch(0, 0, 1, lx, 719, ly, 1279, 0);
+                input::touch(0, 0, 0, lx, 719, ly, 1279, 0);
+            }
+            input::touch(0, 0, 0, lx, 719, ly, 1279, MOS_MOUSE_TOUCH_END);
         }
         if (down) { lx = x; ly = y; }
         was = down;
@@ -1168,6 +1176,18 @@ void sd_init() {
     g_sd_ok = true;
 }
 
+static bool boot_word(const char* w) {               // is w a word of the command line?
+    size_t n = strlen(w);
+    for (const char* p = boot_args(); p && *p;) {
+        while (*p == ' ') p++;
+        const char* e = p;
+        while (*e && *e != ' ') e++;
+        if ((size_t)(e - p) == n && !memcmp(p, w, n)) return true;
+        p = e;
+    }
+    return false;
+}
+
 // "install-sd" on the command line (make lt29i LT29I_CMDLINE=install-sd): copy the root file
 // system the boot image carries in RAM to the microSD card, as one MOSFS partition (type 0x4D)
 // from sector 2048, and write a partition table for it. This erases the card. The partition
@@ -1212,15 +1232,10 @@ void lt29i_storage() {
         sched::MutexGuard g(g_sdc_lock);
         sd_init();
     }
-    bool install = false;                           // the word "install-sd" on the command line
-    for (const char* p = boot_args(); p && *p && !install;) {
-        while (*p == ' ') p++;
-        const char* e = p;
-        while (*e && *e != ' ') e++;
-        install = e - p == 10 && !memcmp(p, "install-sd", 10);
-        p = e;
-    }
-    if (g_sd_ok && install) sd_install();
+    // "install-sd" on the command line copies the RAM disk to the card; "ram-root" leaves the
+    // card out, so a new build runs from the root file system it carries.
+    if (g_sd_ok && boot_word("install-sd")) sd_install();
+    if (g_sd_ok && boot_word("ram-root")) { LOG("sd", "ram-root: the card is not used"); return; }
     if (g_sd_ok) dev::block_register(&g_sdcard);    // scans its partitions: outside the lock
 }
 
@@ -1290,6 +1305,7 @@ void lt29i_late() {
     lt29i_usb();
     sched::start(sched::create_kernel_thread("lt29i-keys", keys, nullptr));
     sched::start(sched::create_kernel_thread("lt29i-touch", touch, nullptr));
+    dev::display::set_touch();         // the window system shows its on-screen keyboard
     sched::start(sched::create_kernel_thread("lt29i-report", report, nullptr));
 }
 

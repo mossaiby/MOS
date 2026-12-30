@@ -1,5 +1,6 @@
 // The LT29i's USB port as a device: a CDC-ACM serial port that carries the kernel log to the
-// PC (inbox drivers on Windows, Linux and macOS) and logs what the PC sends back.
+// PC (inbox drivers on Windows, Linux and macOS) and types what the PC sends into the console.
+// It also answers a screenshot request (tools/mos-screenshot.ps1), as adb's screencap would.
 //
 // The controller is MSM8960's USB1_HS, a ChipIdea core with an EHCI-style device interface and
 // a ULPI PHY. Sony's boot loader runs fastboot on it, so its clocks are on when MOS starts;
@@ -9,6 +10,8 @@
 #include "core/kernel.h"
 #include "core/log.h"
 #include "drivers/console.h"
+#include "drivers/display.h"
+#include "core/time.h"
 #include "mm/mm.h"
 #include "sched/sched.h"
 
@@ -199,10 +202,118 @@ void bus_reset() {
     g_configured = false;
 }
 
-uint64_t g_log_pos;
+// A screenshot over the serial port. The PC sends k_shot_req (an escape sequence nobody types)
+// as one write; MOS answers, with the log paused, "\r\nMOS-SCREENSHOT W H\r\n" and then chunks:
+// a 16-bit little-endian length and that many bytes, ending with a 0 length and the CRC-32 of
+// the chunks' bytes (little-endian). The bytes are the pixels, left to right and top to bottom,
+// run-length coded: a byte c < 128 is followed by c + 1 pixels, c >= 128 by one pixel repeated
+// c - 125 times; a pixel is R, G, B. The framebuffer is read as it is sent, so something moving
+// on the screen may tear.
+const char k_shot_req[] = "\x1b[mos:screenshot]";
+struct Shot {
+    bool active, header_sent, done;
+    uint32_t w, h, pitch, crc;
+    uint64_t pos;               // the next pixel
+    const uint32_t* fb;
+} g_shot;
+
+uint32_t g_crc_table[256];
+uint32_t crc32(uint32_t c, const uint8_t* p, uint32_t n) {
+    if (!g_crc_table[1])
+        for (uint32_t i = 0; i < 256; i++) {
+            uint32_t v = i;
+            for (int k = 0; k < 8; k++) v = v & 1 ? 0xEDB88320u ^ (v >> 1) : v >> 1;
+            g_crc_table[i] = v;
+        }
+    c = ~c;
+    while (n--) c = g_crc_table[(c ^ *p++) & 0xFF] ^ (c >> 8);
+    return ~c;
+}
+
+void shot_start() {
+    if (!dev::display::present()) { LOG("usb", "screenshot: no display"); return; }
+    auto& m = dev::display::mode();
+    g_shot = {};
+    g_shot.active = true;
+    g_shot.w = m.width;
+    g_shot.h = m.height;
+    g_shot.pitch = m.pitch / 4;
+    g_shot.fb = m.kernel;
+}
+
+uint32_t shot_px(uint64_t i) {
+    return g_shot.fb[(i / g_shot.w) * g_shot.pitch + i % g_shot.w] & 0xFFFFFF;
+}
+
+// The next piece of the answer into out; its length. It is built in normal memory and copied
+// to the transmit buffer a byte at a time: g_mem is device memory, where ARMv7 faults on the
+// unaligned accesses that the compiler or ksnprintf may make.
+uint8_t g_shot_buf[TX_MAX];
+uint32_t shot_fill() {
+    uint8_t* out = g_shot_buf;
+    if (!g_shot.header_sent) {
+        g_shot.header_sent = true;
+        return (uint32_t)kern::ksnprintf((char*)out, 64, "\r\nMOS-SCREENSHOT %u %u\r\n", g_shot.w, g_shot.h);
+    }
+    uint64_t n = (uint64_t)g_shot.w * g_shot.h;
+    if (g_shot.pos >= n) {
+        uint32_t c = g_shot.crc;
+        out[0] = out[1] = 0;
+        out[2] = (uint8_t)c; out[3] = (uint8_t)(c >> 8); out[4] = (uint8_t)(c >> 16); out[5] = (uint8_t)(c >> 24);
+        g_shot.active = false;
+        return 6;
+    }
+    uint32_t o = 2;
+    while (g_shot.pos < n && o + 1 + 128 * 3 <= TX_MAX) {
+        uint64_t i = g_shot.pos;
+        uint32_t p = shot_px(i), run = 1;
+        while (i + run < n && run < 130 && shot_px(i + run) == p) run++;
+        if (run >= 3) {
+            out[o++] = (uint8_t)(run + 125);
+            out[o++] = (uint8_t)(p >> 16); out[o++] = (uint8_t)(p >> 8); out[o++] = (uint8_t)p;
+            g_shot.pos += run;
+            continue;
+        }
+        uint32_t lit = 0;                    // pixels as they are, up to the next run of 3
+        while (i + lit < n && lit < 128) {
+            uint32_t q = shot_px(i + lit);
+            if (i + lit + 2 < n && shot_px(i + lit + 1) == q && shot_px(i + lit + 2) == q) break;
+            lit++;
+        }
+        out[o++] = (uint8_t)(lit - 1);
+        for (uint32_t k = 0; k < lit; k++) {
+            uint32_t q = shot_px(i + k);
+            out[o++] = (uint8_t)(q >> 16); out[o++] = (uint8_t)(q >> 8); out[o++] = (uint8_t)q;
+        }
+        g_shot.pos += lit;
+    }
+    out[0] = (uint8_t)(o - 2);
+    out[1] = (uint8_t)((o - 2) >> 8);
+    g_shot.crc = crc32(g_shot.crc, out + 2, o - 2);
+    return o;
+}
+
+uint64_t g_log_pos, g_tx_start;
 bool g_tx, g_rx;
 void pump() {
     if (g_tx && !busy(1)) g_tx = false;
+    if (g_tx && g_shot.active && kern::uptime_ms() - g_tx_start > 3000) {
+        // The PC stopped reading (the script was stopped): drop the screenshot, so the log and
+        // the console carry on.
+        uw(FLUSH, bit(1, true));
+        for (int t = 0; t < 100 && (ur(FLUSH) & bit(1, true)); t++) sched::sleep_ms(1);
+        td(1)->info = 0;
+        g_tx = false;
+        g_shot.active = false;
+        LOG("usb", "screenshot: the PC stopped reading; dropped");
+    }
+    if (!g_tx && g_shot.active) {
+        uint32_t n = shot_fill();
+        for (uint32_t i = 0; i < n; i++) g_mem[TX_OFF + i] = g_shot_buf[i];
+        prime(1, true, 1, TX_OFF, n);
+        g_tx = true;
+        g_tx_start = kern::uptime_ms();
+    }
     if (!g_tx) {
         char src[TX_MAX / 2];
         uint64_t next;
@@ -221,6 +332,15 @@ void pump() {
     if (g_rx && !busy(2)) {
         g_rx = false;
         uint32_t n = 512 - left(2);
+        if (n == sizeof k_shot_req - 1) {
+            uint32_t i = 0;
+            while (i < n && g_mem[RX_OFF + i] == (uint8_t)k_shot_req[i]) i++;
+            if (i == n) {
+                LOG("usb", "screenshot requested");
+                if (!g_shot.active) shot_start();
+                n = 0;
+            }
+        }
         for (uint32_t i = 0; i < n; i++)       // typed into the console (not the desktop)
             dev::console::input_char((char)g_mem[RX_OFF + i]);
     }
@@ -235,7 +355,7 @@ void usb_thread(void*) {
         uw(COMPLETE, ur(COMPLETE));
         if (ur(SETUPSTAT) & 1) setup();
         if (g_configured) pump();
-        sched::sleep_ms(g_configured ? 5 : 1);
+        if (g_shot.active && g_configured) sched::sleep_ms(1); else sched::sleep_ms(g_configured ? 5 : 1);
     }
 }
 

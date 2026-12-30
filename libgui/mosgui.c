@@ -316,7 +316,9 @@ static void publish(mgui_window* win, int x, int y, int w, int h) {
 mgui_window* mgui_create(const char* title, int x, int y, int w, int h, unsigned flags) {
     if (connect_server()) return 0;
     if (flags & MOS_WIN_DESKTOP) { w = (int)g_screen.width; h = (int)g_screen.height; }
-    if (w <= 0 || h <= 0 || w > (int)g_screen.width || h > (int)g_screen.height) return 0;
+    if (w <= 0 || h <= 0) return 0;
+    if (w > (int)g_screen.width) w = (int)g_screen.width;     /* a small screen (a phone): the */
+    if (h > (int)g_screen.height) h = (int)g_screen.height;   /* largest window that fits */
     int shm;
     uint32_t* back = (uint32_t*)malloc((size_t)w * h * 4);
     uint32_t* px = back ? new_surface(w, h, &shm) : 0;

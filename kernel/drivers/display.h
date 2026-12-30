@@ -38,6 +38,7 @@ bool present();
 const Mode& mode();
 const char* driver_name();
 uint32_t flags();           // MOS_DISPLAY_*
+void set_touch();           // the screen has a touch panel (MOS_DISPLAY_TOUCH)
 int modes(mos_display_mode* out, int max);
 void preferred(uint32_t* w, uint32_t* h);
 void info(mos_display_info* out);
