@@ -153,6 +153,10 @@ static int64_t sys_input_attach(uint64_t port, uint64_t, uint64_t, uint64_t, uin
     return ipc::input_attach(proc::current(), (int)port);
 }
 
+static int64_t sys_display_brightness(uint64_t level, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+    return ipc::display_brightness((int)(int64_t)level);
+}
+
 static int64_t sys_proc_watch(uint64_t port, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
     return ipc::proc_watch(proc::current(), (int)port);
 }
@@ -199,6 +203,7 @@ void register_gui_syscalls() {
     register_syscall(SYS_DISPLAY_FLUSH, sys_display_flush);
     register_syscall(SYS_DISPLAY_CURSOR, sys_display_cursor);
     register_syscall(SYS_DISPLAY_READ, sys_display_read);
+    register_syscall(SYS_DISPLAY_BRIGHTNESS, sys_display_brightness);
     register_syscall(SYS_PROC_WATCH, sys_proc_watch);
 }
 

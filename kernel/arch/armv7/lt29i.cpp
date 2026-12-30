@@ -4,15 +4,14 @@
 // timer 0 at 32768 Hz, clearing on match, PPI 18: the event timer Linux's qcom-timer uses). Watchdog 0 restarts the phone if MOS stops ticking, and the PMIC's
 // vibrator reports how far the boot got (docs/ARMV7.md, stage 6):
 //
-//   no buzz, restart after ~30 s     hung before the KPSS timer was set up
+//   restart after ~30 s              hung (the watchdog; the screen's log tells where)
 //   3 long buzzes, restart           the KPSS debug timer does not count
-//   1 long buzz                      the kernel runs (ATAGs read, timer counting)
-//   then 1 short                     the tick timer does not count (boot goes on)
-//   then 2 short                     it counts, but the GIC never sees its interrupt
-//   then 3 short buzzes, restart     timer interrupts and the scheduler work (normal boot)
-//   then nothing, restart after ~30 s   hung before the scheduler ran a thread
+//   1 short buzz                     the tick timer does not count (boot goes on)
+//   2 short buzzes                   it counts, but the GIC never sees its interrupt
 //   2 long buzzes, restart           kernel panic (or failed kernel tests)
 //   3 short buzzes, restart          the kernel tests passed (the "test" command line)
+//
+// A normal boot is silent (it used to buzz at each stage, before the phone had a screen).
 //
 // Once the tick runs, a restart asks the boot loader for fastboot (as "reboot bootloader").
 //
@@ -27,6 +26,7 @@
 #include "drivers/block.h"
 #include "drivers/display.h"
 #include "drivers/input.h"
+#include "ipc/ipc.h"
 #include <mos/gui.h>
 #include <mos/ipc.h>
 #include <mos/syscall.h>
@@ -552,6 +552,35 @@ bool bl_modify(uint8_t reg, uint8_t mask, uint8_t set) {
     return v >= 0 && bl_write(reg, (uint8_t)((v & ~mask) | set));
 }
 
+// Brightness: 1..100 % of 19.95 mA (133 x 150 uA, the most the board data allows), on a square
+// law so that the low end has fine steps. MOS starts at 60 % (about 7 mA).
+int g_bl_level = 60;
+bool g_backlight_ok;             // the AS3676 answers
+sched::Mutex g_bl_lock;          // the pins of the bus (the charge LED is on the same chip)
+uint8_t bl_reg(int level) { return (uint8_t)(2 + 131 * level * level / 10000); }
+
+int backlight_level(int level) {
+    sched::MutexGuard g(g_bl_lock);
+    if (level > 0 && level != g_bl_level) {
+        uint8_t r = bl_reg(level);
+        if (!bl_write(0x09, r) || !bl_write(0x0a, r)) return -MOS_EIO;
+        g_bl_level = level;
+    }
+    return g_bl_level;
+}
+
+// The charge LED: red, green and blue on the AS3676's curr41..43 (0x13..0x15, 150 uA steps;
+// the board allows 2, 3.3 and 2 mA), fed by its charge pump (CP_mode_Switch2 bits 2..4, as
+// leds-as3676.c sets for on_charge_pump LEDs), each switched on in curr4_control (0x04).
+bool charge_led(uint8_t r, uint8_t g, uint8_t b) {
+    sched::MutexGuard lk(g_bl_lock);
+    static bool ready;
+    if (!ready && !bl_modify(0x25, 0x1c, 0x1c)) return false;
+    ready = true;
+    uint8_t on = (uint8_t)((r ? 1 : 0) | (g ? 1 : 0) << 2 | (b ? 1 : 0) << 4);
+    return bl_write(0x13, r) && bl_write(0x14, g) && bl_write(0x15, b) && bl_modify(0x04, 0x3f, on);
+}
+
 bool backlight_on() {
     g_gpio = (volatile uint8_t*)mm::map_mmio(TLMM_PHYS + 0x1000, 0x1000);
     pin(SCL, true);
@@ -570,7 +599,7 @@ bool backlight_on() {
         && bl_modify(0x00, 0x08, 0x08);             // the step-up converter on
     udelay(15000);
     ok = ok && bl_modify(0x01, 0x0f, 0x05)          // curr1 and curr2 on
-        && bl_write(0x09, 133) && bl_write(0x0a, 133)   // 133 x 150 uA = 19.95 mA
+        && bl_write(0x09, bl_reg(g_bl_level)) && bl_write(0x0a, bl_reg(g_bl_level))
         && bl_modify(0x21, 0x06, 0x02);             // feedback from curr1
     LOG("bl", "control %x curr12 %x dcdc %x %x currents %x %x", bl_read(0x00), bl_read(0x01),
         bl_read(0x21), bl_read(0x22), bl_read(0x09), bl_read(0x0a));
@@ -583,7 +612,13 @@ void screen_on() {
     panel_power_on();
     bool ok = display_on();
     LOG("dsp", "display %s", ok ? "on" : "FAILED");
-    if (ok) LOG("bl", "backlight %s", backlight_on() ? "on" : "FAILED");
+    if (ok && backlight_on()) {
+        LOG("bl", "backlight on, %d %%", g_bl_level);
+        g_backlight_ok = true;
+        ipc::g_backlight = backlight_level;
+    } else if (ok) {
+        LOG("bl", "backlight FAILED");
+    }
 }
 
 // The keys (board-blue_hayabusa-pmic.c): volume down and up on PM8921 GPIO 20 and 21, the
@@ -729,6 +764,10 @@ void charger_poll() {
     int s = chg_fsm();
     if (s == last_state) return;
     last_state = s;
+    // the LED: red while charging, green once charged, off on the battery
+    bool charging = s == 2 || s == 7 || s == 8 || s == 18;
+    bool charged = usbin && s == 10;
+    if (g_backlight_ok) charge_led(charging ? 13 : 0, charged ? 20 : 0, 0);
     int b2 = pm_rt_block(2), b3 = pm_rt_block(3);
     LOG("charger", "%s (state %d); USB %s, input %d mA%s%s", chg_fsm_name(s), s,
         usbin ? "in" : "out", ma,
@@ -1110,7 +1149,6 @@ void touch(void*) {
 void report(void*) {
     g_panic_restart = true;          // restart into the installed system: its last_kmsg holds this log
     sched::sleep_ms(2000);           // the tick and the scheduler
-    buzzes(3, 200);
     if (kern::g_bootinfo.ramdisk_size || g_sd_ok) {   // a root file system: MOS stays up
         LOG("lt29i", "a root file system: staying up (reboot returns to the installed system)");
         return;
@@ -1182,7 +1220,6 @@ void lt29i_early() {
         restart();
     }
     g_kpss_count = (volatile uint32_t*)(g_kpss0 + DGT_COUNT);
-    buzz(1000, 800);
 }
 
 // After vmm_init (the scratch window is gone): the PMIC gets a lasting mapping, the tick starts.
@@ -1295,8 +1332,8 @@ bool lt29i_cpu_on(uint64_t mpidr, uint32_t entry_phys) {
     return true;
 }
 
-// kmain's progress: one short buzz per stage (1 kmain, 2 pmm, 3 vmm and heap, 4 platform,
-// 5 interrupts on). After vmm_init the PMIC needs a lasting mapping (the scratch window is gone).
+// kmain's progress (1 kmain, 2 pmm, 3 vmm and heap, 4 platform, 5 interrupts on). After
+// vmm_init the PMIC needs a lasting mapping (the scratch window is gone); the screen comes on.
 void boot_stage(int n) {
     if (!g_kpss) return;                       // not the LT29i
     if (n == 3) {
@@ -1306,7 +1343,6 @@ void boot_stage(int n) {
         ramcon_attach();
         screen_on();
     }
-    buzz(150, 650);
 }
 
 // The microSD card on SDCC3 (MOS may write to it: it is the user's card, not the phone's

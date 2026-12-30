@@ -370,6 +370,28 @@ static mos_win_entry g_wins[32];
 static int g_nwins;
 static int g_btn_x[32], g_btn_w;
 
+/* The brightness button beside the clock, where the display has a backlight control: a tap
+   steps down through the levels, from the lowest back to full. */
+static int g_bright = -1, g_bright_x0, g_bright_x1;
+static const int g_levels[] = {100, 80, 60, 40, 25, 10};
+
+static void next_brightness(void) {
+    int n = (int)(sizeof g_levels / sizeof g_levels[0]), next = g_levels[0];
+    for (int i = 0; i < n; i++)
+        if (g_levels[i] < g_bright) { next = g_levels[i]; break; }
+    int r = mos_display_brightness(next);
+    if (r > 0) g_bright = r;
+}
+
+static void draw_sun(mgui_canvas* c, int cx, int cy, int r, uint32_t col) {
+    for (int y = -r; y <= r; y++)
+        for (int x = -r; x <= r; x++)
+            if (x * x + y * y <= r * r) mgui_fill_rect(c, cx + x, cy + y, 1, 1, col);
+    static const int d[8][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
+    for (int k = 0; k < 8; k++)
+        for (int t = r + 3; t <= r + (k < 4 ? 6 : 5); t++) mgui_fill_rect(c, cx + d[k][0] * t, cy + d[k][1] * t, 2, 2, col);
+}
+
 static void draw_panel(void) {
     mgui_canvas c = mgui_canvas_of(g_panel);
     mgui_clear(&c, cfg.panel_color);
@@ -404,7 +426,19 @@ static void draw_panel(void) {
     char clock[32];
     time_t now = time(0);
     strftime(clock, sizeof clock, "%a %H:%M", localtime(&now));
-    mgui_draw_text(&c, UI, c.w - mgui_text_width(UI, clock) - 12, (c.h - mgui_font_height(UI)) / 2, clock, cfg.panel_text);
+    int cx = c.w - mgui_text_width(UI, clock) - 12;
+    mgui_draw_text(&c, UI, cx, (c.h - mgui_font_height(UI)) / 2, clock, cfg.panel_text);
+    if (g_bright > 0) {
+        char pct[8];
+        snprintf(pct, sizeof pct, "%d%%", g_bright);
+        int tw = mgui_text_width(UI, pct), r = c.h / 7;
+        g_bright_x1 = cx - 10;
+        g_bright_x0 = g_bright_x1 - tw - 2 * r - 34;
+        mgui_fill_rect(&c, g_bright_x0, 4, g_bright_x1 - g_bright_x0, c.h - 8, 0x30343E);
+        mgui_rect(&c, g_bright_x0, 4, g_bright_x1 - g_bright_x0, c.h - 8, 0x5A6478);
+        draw_sun(&c, g_bright_x0 + 10 + r, c.h / 2, r, 0xFFD060);
+        mgui_draw_text(&c, UI, g_bright_x1 - tw - 6, (c.h - mgui_font_height(UI)) / 2, pct, cfg.panel_text);
+    }
     mgui_present(g_panel);
 }
 
@@ -468,6 +502,7 @@ int main(void) {
     if (g_panel) mgui_set_opacity(g_panel, 210);   /* the wallpaper shows through, blurred */
     if (!g_desk || !g_panel) return 1;
     load_wallpaper();
+    g_bright = mos_display_brightness(-1);
     draw_desktop();
     draw_panel();
     for (int i = 0; i < cfg.nauto; i++) launch(cfg.autostart[i]);
@@ -532,7 +567,11 @@ int main(void) {
             if (ev.type == MOS_EV_WINLIST) {
                 draw_panel();
             } else if (ev.type == MOS_EV_MOUSE_DOWN) {
-                if (ev.x < START_W + 8) {
+                if (g_bright > 0 && ev.x >= g_bright_x0 && ev.x < g_bright_x1) {
+                    close_menu();
+                    next_brightness();
+                    draw_panel();
+                } else if (ev.x < START_W + 8) {
                     if (g_menu) close_menu();
                     else open_menu();
                     draw_panel();

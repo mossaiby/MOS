@@ -47,6 +47,7 @@ int mos_display_set_mode(unsigned w, unsigned h, mos_map_info* info);
 int mos_display_flush(const mos_rect* rects, int n);
 int mos_display_cursor(int op, long a, long b, long c);
 int mos_display_read(uint32_t* buf, unsigned long len, uint32_t wh[2]); /* root: a screenshot, 0x00RRGGBB */
+int mos_display_brightness(int level); /* the backlight, 1..100 %; -1 reads it; -1/ENODEV without one */
 /* Access control lists (MOS_ACL_* in mos/syscall.h): entries, or -1 with errno (ENOTSUP off MOSFS). */
 int mos_acl_get(const char* path, mos_acl_entry* out, int max);
 int mos_acl_set(const char* path, const mos_acl_entry* e, int n);

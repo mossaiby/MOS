@@ -231,6 +231,7 @@ int mos_display_set_mode(unsigned w, unsigned h, mos_map_info* info) { return (i
 int mos_display_flush(const mos_rect* rects, int n) { return (int)R(mos_syscall2(SYS_DISPLAY_FLUSH, rects, n)); }
 int mos_display_cursor(int op, long a, long b, long c) { return (int)R(mos_syscall4(SYS_DISPLAY_CURSOR, op, a, b, c)); }
 int mos_display_read(uint32_t* buf, unsigned long len, uint32_t wh[2]) { return (int)R(mos_syscall3(SYS_DISPLAY_READ, (long)buf, (long)len, (long)wh)); }
+int mos_display_brightness(int level) { return (int)R(mos_syscall1(SYS_DISPLAY_BRIGHTNESS, level)); }
 int mos_acl_get(const char* path, mos_acl_entry* out, int max) { return (int)R(mos_syscall3(SYS_ACL_GET, path, out, max)); }
 int mos_acl_set(const char* path, const mos_acl_entry* e, int n) { return (int)R(mos_syscall3(SYS_ACL_SET, path, e, n)); }
 int mos_quotactl(int op, const char* path, mos_quota* q, int n) { return (int)R(mos_syscall4(SYS_QUOTACTL, op, path, q, n)); }

@@ -25,6 +25,13 @@ static int g_input_port, g_input_owner;
 static constexpr int MAX_WATCH = 4;
 static int g_watch_port[MAX_WATCH], g_watch_owner[MAX_WATCH];
 static sched::Mutex g_mode_lock;   // mode changes and the owner's mapping
+int (*g_backlight)(int level);
+
+int display_brightness(int level) {
+    if (!g_backlight) return -MOS_ENODEV;
+    if (level != -1 && (level < 1 || level > 100)) return -MOS_EINVAL;
+    return g_backlight(level);
+}
 
 static uint64_t mode_bytes() {
     auto& m = dev::display::mode();

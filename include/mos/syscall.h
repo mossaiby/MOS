@@ -158,7 +158,9 @@
 #define SYS_DISPLAY_READ  142  /* (uint32_t* buf, len, uint32_t wh[2]): root; copy the screen's pixels
                                   (0x00RRGGBB, rows of width) into buf; wh gets width and height;
                                   -ERANGE if len is short */
-#define SYS_COUNT         143
+#define SYS_DISPLAY_BRIGHTNESS 143 /* (level): the backlight in percent (1..100); -1 only reads it.
+                                  Returns the level; -ENODEV without a backlight control */
+#define SYS_COUNT         144
 
 /* error codes (returned negated) */
 #define MOS_EPERM    1

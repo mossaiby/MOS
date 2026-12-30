@@ -403,6 +403,13 @@ static int setquota_cmd(int argc, char** argv) {
     return 0;
 }
 
+static int brightness_cmd(int argc, char** argv) {
+    int r = mos_display_brightness(argc > 1 ? atoi(argv[1]) : -1);
+    if (r < 0) { perror("brightness"); return 1; }
+    printf("%d%%\n", r);
+    return 0;
+}
+
 int main(int argc, char** argv) {
     const char* n = strrchr(argv[0], '/');
     n = n ? n + 1 : argv[0];
@@ -417,6 +424,7 @@ int main(int argc, char** argv) {
     if (!strcmp(n, "caps")) return caps_cmd(argc, argv);
     if (!strcmp(n, "quota")) return quota_cmd(argc, argv);
     if (!strcmp(n, "setquota")) return setquota_cmd(argc, argv);
+    if (!strcmp(n, "brightness")) return brightness_cmd(argc, argv);
     if (!strcmp(n, "dmesg")) return dmesg();
     if (!strcmp(n, "stty")) return stty(argc, argv);
     if (!strcmp(n, "env")) { for (char** e = environ; *e; e++) puts(*e); return 0; }

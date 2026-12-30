@@ -153,9 +153,10 @@ RAM above what the direct map covers is left out at first (no highmem).
      installed Android, so `/proc/last_kmsg` there shows MOS's log. That is how the first
      boots were debugged: `tools/mkdtb.py` wrote empty properties (`ranges`) as the value 1,
      so the GIC was not found, and then the System-mode entry above.
-   - *Progress without a screen.* One short buzz per kmain stage (kmain, memory, page tables
-     and heap, platform drivers, interrupts on); a passing run then gives three short buzzes,
-     a failure two long ones.
+   - *Progress without a screen.* The first boots buzzed once per kmain stage (kmain, memory,
+     page tables and heap, platform drivers, interrupts on). Now that the screen comes on
+     early, a normal boot is silent; the vibrator still reports a timer that does not count,
+     a panic (two long buzzes) and the result of the kernel tests.
    - *Sending the image.* fastboot.exe stalls on larger images with s1boot;
      `tools/win-fastboot-raw.ps1` sends the image in 16 KiB pieces, waiting for the phone to
      enter fastboot mode first.
@@ -175,6 +176,11 @@ RAM above what the direct map covers is left out at first (no highmem).
    turnaround of every read time out), and DSI must enter video mode before the MDP timing
    generator starts, as Linux orders it; the other way round the panel stays dark with its
    backlight on.
+
+   The backlight's level is curr1 and curr2 in 150 uA steps, set on a square law from 2 to
+   133 (19.95 mA) so that the task bar's percentages look evenly spaced; it starts at 60 %.
+   The same chip drives the charge LED (curr41..43, on its charge pump): red while charging,
+   green when the charger reports the battery full.
 
    The screen comes up at kmain's stage 3, after the heap and before the framebuffer console
    starts (the waits are busy ones; there is no scheduler yet). MOS hands the console a
