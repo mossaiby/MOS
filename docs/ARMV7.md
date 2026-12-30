@@ -182,6 +182,17 @@ RAM above what the direct map covers is left out at first (no highmem).
    bootloader leaves GPIO 1 and 2 as outputs with a pull-down. Volume and power work on the
    phone; the camera key reads idle but no press has shown up yet.
 
+   **Touch.** The ClearPad is a Synaptics RMI4 chip at I2C address 0x2c on GSBI3 (QUP at
+   0x16280000, pins GPIO 16/17 function 1, attention line GPIO 11), powered from L17 at
+   3.0 V (PMIC 0x0CE). MOS enables GSBI3's bus clock and the QUP's 24 MHz clock (PLL8 / 4,
+   M/N 1/4: MD 0x000100FB, NS 0x00FC005B, then the M/N, root and branch enables), writes
+   I2C (2 << 4) to the GSBI's control register, and drives the QUP in FIFO mode with packed
+   tags (start, data, stop, receive), polling for completion. RMI4's page register is 0xFF;
+   the function table starts at 0xE9 and runs down in 6-byte entries. The phone's chip has
+   F34, F01 and F11 with 10 fingers and a sensor of 720 x 1333; the screen starts 49 rows
+   in, as Sony's board file says for that module. A thread reads F01's interrupt status and
+   F11's first finger every 20 ms and reports it as the absolute pointer.
+
 ## Safety on the phone
 
 `fastboot boot` only loads an image into RAM. MOS never writes to the eMMC until a

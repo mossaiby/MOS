@@ -623,6 +623,176 @@ void keys(void*) {
     }
 }
 
+// The ClearPad touchscreen: a Synaptics RMI4 chip at I2C address 0x2c on GSBI3's QUP, powered
+// from the PMIC's L17 at 3.0 V. MOS polls it (finger 0) and feeds the absolute pointer.
+constexpr uint64_t GCC_PHYS = 0x00900000, GSBI3_PHYS = 0x16200000, QUP3_PHYS = 0x16280000;
+constexpr uint32_t TP_ADDR = 0x2c;
+volatile uint8_t* g_qup;
+
+void touch_power() {
+    ssbi((0x0CF << 8) | 0x80 | (2 << 4) | 0x08);   // L17 bank 2: normal range, no fine step
+    ssbi((0x0CE << 8) | 0xC0 | 30);                // 1.5 V + 30 x 50 mV = 3.0 V, on, high power
+}
+
+bool qup_state(uint32_t want, bool gen = false) {
+    for (int i = 0; i < 20000; i++) {
+        uint32_t s = rd(g_qup, 0x4);
+        if (s & 4) {
+            if (gen ? (s & 0x10) != 0 : (s & 3) == want) return true;
+        }
+        if (i > 1000) udelay(10);
+    }
+    return false;
+}
+
+bool qup_go(uint32_t st) {
+    int i = 0;
+    while (!(rd(g_qup, 0x4) & 4)) if (++i > 20000) return false; else if (i > 1000) udelay(10);
+    wr(g_qup, 0x4, st);
+    return qup_state(st);
+}
+
+// One transaction: write wlen bytes (with a stop), or read rlen bytes. Returns false on a NACK or
+// a timeout; g_qerr keeps the status for the log.
+uint32_t g_qerr;
+bool qup_xfer(const uint8_t* w, int wlen, uint8_t* r, int rlen) {
+    wr(g_qup, 0xC, 1);                             // software reset
+    if (!qup_state(0)) { g_qerr = 0xdead0001; return false; }
+    wr(g_qup, 0x0, 0);
+    wr(g_qup, 0x18, 0xFF0);
+    wr(g_qup, 0x20, 0x7C);
+    wr(g_qup, 0x0, (2u << 8) | 0xF);               // I2C mini core, 8-bit words
+    wr(g_qup, 0x400, 0);
+    wr(g_qup, 0x404, 0xFFFFFC);
+    if (!qup_state(0, true)) { g_qerr = 0xdead0002; return false; }
+    wr(g_qup, 0x8, (1u << 15) | (1u << 14));       // FIFO mode, packing
+    if (rlen) wr(g_qup, 0x208, (uint32_t)rlen);
+    if (!qup_go(1)) { g_qerr = 0xdead0003; return false; }
+    wr(g_qup, 0x400, (3u << 8) | 27);              // 24 MHz / (2 x 30) = 400 kHz
+    if (!qup_go(3)) { g_qerr = 0xdead0004; return false; }
+    uint16_t tags[24];
+    int n = 0;
+    if (rlen) {
+        tags[n++] = (uint16_t)((1u << 8) | (TP_ADDR << 1) | 1);
+        tags[n++] = (uint16_t)((4u << 8) | (uint32_t)rlen);
+    } else {
+        tags[n++] = (uint16_t)((1u << 8) | (TP_ADDR << 1));
+        for (int i = 0; i < wlen; i++)
+            tags[n++] = (uint16_t)(((i == wlen - 1 ? 3u : 2u) << 8) | w[i]);
+    }
+    if (n & 1) tags[n++] = 0;                      // a NOP fills the last word
+    for (int i = 0; i < n; i += 2) wr(g_qup, 0x110, tags[i] | ((uint32_t)tags[i + 1] << 16));
+    if (!qup_go(1)) { g_qerr = 0xdead0005; return false; }
+    int got = 0;
+    uint32_t word = 0;
+    for (int t = 0; t < 20000; t++) {
+        uint32_t st = rd(g_qup, 0x404);
+        if (st & 0x38000FC) { g_qerr = st; wr(g_qup, 0xC, 1); return false; }
+        if (rlen) {
+            while (got < rlen && (rd(g_qup, 0x18) & 0x20)) {
+                word = rd(g_qup, 0x218);
+                r[got++] = (uint8_t)word;
+                if (got < rlen) r[got++] = (uint8_t)(word >> 16);
+            }
+            if (got >= rlen) { wr(g_qup, 0xC, 1); return true; }
+        } else if (!(rd(g_qup, 0x18) & 0x10) && !(st & (1u << 8))) {
+            wr(g_qup, 0xC, 1);
+            return true;
+        }
+        udelay(10);
+    }
+    g_qerr = 0xdead0006 ^ rd(g_qup, 0x404);
+    wr(g_qup, 0xC, 1);
+    return false;
+}
+
+int g_tp_page = -1;
+bool tp_read(uint32_t reg, uint8_t* buf, int len) {
+    if ((int)(reg >> 8) != g_tp_page) {
+        uint8_t ps[2] = {0xFF, (uint8_t)(reg >> 8)};
+        if (!qup_xfer(ps, 2, nullptr, 0)) return false;
+        g_tp_page = (int)(reg >> 8);
+    }
+    uint8_t a = (uint8_t)reg;
+    return qup_xfer(&a, 1, nullptr, 0) && qup_xfer(nullptr, 0, buf, len);
+}
+
+bool qup_init() {
+    auto gcc = (volatile uint8_t*)mm::map_mmio(GCC_PHYS, 0x4000);
+    auto tl = (volatile uint8_t*)mm::map_mmio(TLMM_PHYS + 0x1000, 0x1000);
+    auto gsbi = (volatile uint8_t*)mm::map_mmio(GSBI3_PHYS, 0x1000);
+    g_qup = (volatile uint8_t*)mm::map_mmio(QUP3_PHYS, 0x1000);
+    wr(tl, 0x100, (1u << 2) | (1u << 6));          // GPIO 16, 17: I2C data and clock, 4 mA, no pull
+    wr(tl, 0x110, (1u << 2) | (1u << 6));
+    wr(tl, 0x0B0, 0);                              // GPIO 11: the attention line, an input
+    LOG("tp", "clocks: hclk %x md %x ns %x reset %x", rd(gcc, 0x2A00), rd(gcc, 0x2A08),
+        rd(gcc, 0x2A0C), rd(gcc, 0x2A1C));
+    wr(gcc, 0x2A00, rd(gcc, 0x2A00) | (1u << 4));  // GSBI3 bus clock
+    wr(gcc, 0x2A08, 0x000100FB);                   // QUP clock: PLL8 / 4 x 1/4 = 24 MHz
+    wr(gcc, 0x2A0C, 0x00FC005B);
+    wr(gcc, 0x2A0C, 0x00FC005B | (1u << 8));
+    wr(gcc, 0x2A0C, 0x00FC005B | (1u << 8) | (1u << 11));
+    wr(gcc, 0x2A0C, 0x00FC005B | (1u << 8) | (1u << 11) | (1u << 9));
+    wr(gcc, 0x2A1C, rd(gcc, 0x2A1C) & ~1u);
+    udelay(100);
+    wr(gsbi, 0, 2u << 4);                          // GSBI3 protocol: I2C
+    udelay(10);
+    LOG("tp", "qup state %x io_mode %x i2c status %x", rd(g_qup, 0x4), rd(g_qup, 0x8),
+        rd(g_qup, 0x404));
+    return true;
+}
+
+void touch(void*) {
+    sched::sleep_ms(300);                          // L17 settles and the chip boots
+    qup_init();
+    uint8_t f11_data = 0, f01_data = 0, f11_ctrl = 0, f11_query = 0;
+    bool any = false;
+    for (uint32_t a = 0xE9; a >= 0x0A && a <= 0xE9; a -= 6) {
+        uint8_t d[6];
+        if (!tp_read(a, d, 6)) { LOG("tp", "pdt read at %x failed: %x", a, g_qerr); return; }
+        LOG("tp", "pdt %x: F%02x query %x cmd %x ctrl %x data %x irqs %d", a, d[5], d[0], d[1],
+            d[2], d[3], d[4] & 7);
+        if (!d[5]) break;
+        any = true;
+        if (d[5] == 0x01) f01_data = d[3];
+        if (d[5] == 0x11) { f11_data = d[3]; f11_ctrl = d[2]; f11_query = d[0]; }
+    }
+    if (!any || !f11_data) { LOG("tp", "no 2D sensor"); return; }
+    uint8_t c[4] = {}, q = 0;
+    tp_read(f11_ctrl + 6, c, 4);
+    tp_read(f11_query + 1, &q, 1);
+    uint32_t xmax = c[0] | (c[1] & 0xF) << 8, ymax = c[2] | (c[3] & 0xF) << 8;
+    static const int nf_tab[] = {1, 2, 3, 4, 5, 10, 0, 0};
+    int nf = nf_tab[q & 7], sb = nf / 4 + (nf % 4 ? 1 : 0);
+    LOG("tp", "ClearPad: %d fingers, x 0..%d, y 0..%d", nf, xmax, ymax);
+    if (!xmax || !ymax || !nf || sb + 5 > 16) return;
+    // Sony's board data: the tall modules (y to 1332 or 1336) start the screen 49 or 55 rows in,
+    // above a dead strip; screen pixels are 720 x 1280.
+    uint32_t off = ymax >= 1336 ? 55 : ymax >= 1332 ? 49 : 0;
+    bool was = false;
+    uint32_t lx = 0, ly = 0;
+    int logged = 0;
+    for (;;) {
+        sched::sleep_ms(20);
+        uint8_t irq, b[16];
+        if (!tp_read(f01_data + 1, &irq, 1)) continue;
+        if (!tp_read(f11_data, b, sb + 5)) continue;
+        bool down = (b[0] & 3) != 0;
+        uint32_t x = (uint32_t)b[sb] << 4 | (b[sb + 2] & 0xF), y = (uint32_t)b[sb + 1] << 4 | b[sb + 2] >> 4;
+        if (down && off && y + 12 < off) down = false;   // the dead strip
+        y = y > off ? y - off : 0;
+        if (x > 719) x = 719;
+        if (y > 1279) y = 1279;
+        if (down != was || (down && (x != lx || y != ly))) {
+            if (down != was || logged < 200) { LOG("tp", "%s %d,%d", down ? "touch" : "lift", x, y); logged++; }
+            uint32_t sx = (down ? x : lx) * 4095 / 719, sy = (down ? y : ly) * 4095 / 1279;
+            input::mouse_absolute(sx, sy, 4095, down ? 1 : 0, 0);
+            if (down) { lx = x; ly = y; }
+            was = down;
+        }
+    }
+}
+
 void report(void*) {
     g_panic_restart = true;          // restart into the installed system: its last_kmsg holds this log
     sched::sleep_ms(2000);           // the tick and the scheduler
@@ -734,7 +904,9 @@ void boot_stage(int n) {
 
 void lt29i_late() {
     if (kern::test_mode()) return;     // the test result reports instead (lt29i_exit)
+    touch_power();                     // before the key thread polls the PMIC too
     sched::start(sched::create_kernel_thread("lt29i-keys", keys, nullptr));
+    sched::start(sched::create_kernel_thread("lt29i-touch", touch, nullptr));
     sched::start(sched::create_kernel_thread("lt29i-report", report, nullptr));
 }
 

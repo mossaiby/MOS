@@ -84,6 +84,7 @@ documented limitations; **planned** = not implemented.
 | 74 ARMv7 stage 6 (the panel) | MOS lights the LT29i's screen from RAM: the panel's power written to the PM8921 LDOs over SSBI, the MDP core clock and footswitch, the DSI PHY, PLL (431 MHz) and host as Linux's `msm_dss_io_8960.c` with the data of the phone's panel variant (TMD MDW30 "id_1e", Renesas R63306), the panel's commands and ID read over DSI, MDP4 DMA_P scan-out of colour bars through the DSI video engine, and the AS3676 backlight over bit-banged I2C. DSI must be in video mode before the MDP timing generator starts, as Linux orders it, or the panel stays dark | done on the phone (next: a console on the screen, input, eMMC, USB gadget) |
 | 75 ARMv7 stage 6 (the console on the screen) | The LT29i's screen comes up at kmain's stage 3 (busy waits, no scheduler yet) with a 720x1280 xRGB8888 frame buffer, handed to the framebuffer console through the boot info, so the phone shows MOS's splash screen; the frame buffer's lines are cleaned out of the cache before the console draws through its non-cacheable mapping | done on the phone (next: input, eMMC, USB gadget) |
 | 76 ARMv7 stage 6 (the keys) | A thread polls the LT29i's keys every 20 ms through the PM8921's real-time interrupt status over SSBI (volume down/up on PMIC GPIO 20/21, the power key) and reports them to MOS's input layer as the arrow keys and Enter; MOS sets the key pins up itself, since the bootloader leaves the camera's as outputs | done on the phone; the camera key (GPIO 1/2) reads idle but no press yet (next: touch, eMMC, USB gadget) |
+| 77 ARMv7 stage 6 (touch) | The LT29i's Synaptics ClearPad (RMI4) on I2C address 0x2c: L17 powered at 3.0 V over SSBI, GSBI3's bus and QUP clocks (24 MHz from PLL8) and pins set up, GSBI3 switched to I2C, and a polled QUP I2C driver in FIFO mode (400 kHz); the RMI4 function table read (F34, F01, F11), the sensor's size from F11's control registers, and the first finger polled every 20 ms, shifted by Sony's offset for the tall sensor modules and reported as the absolute pointer | done on the phone (next: eMMC, USB gadget) |
 
 ## Definition-of-success checklist
 
@@ -108,7 +109,7 @@ documented limitations; **planned** = not implemented.
 
 ## Known limitations (selected)
 
-- ARMv7 (QEMU `virt`; the phone runs the early kernel and its console on the screen only): 32-bit `off_t` and `time_t` (files up to 2 GiB, dates up to
+- ARMv7 (QEMU `virt`; the phone runs the early kernel, its console on the screen, the keys and touch only): 32-bit `off_t` and `time_t` (files up to 2 GiB, dates up to
   2038), no KASLR, no GCC; `db` does not step Thumb code, and a watched access that also loads
   the pc (`ldm` with the pc) is not stepped, so its watchpoints come back at the next trap.
 - Kernel: swap files only on MOSFS; the KASLR slide of the kernel image has about
