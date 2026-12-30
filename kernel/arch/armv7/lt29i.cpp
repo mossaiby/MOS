@@ -1301,6 +1301,24 @@ int scm_call(uint32_t svc, uint32_t cmd, const uint32_t* args, int nargs) {
 }
 }  // namespace
 
+// The PM8921's real-time clock (rtc-pm8xxx.c, base 0x11D): a 32-bit seconds count read from
+// 0x123..0x126, little endian; byte 0 is read again to catch a carry between the reads.
+bool lt29i_rtc(uint32_t* secs) {
+    for (int tries = 0; tries < 3; tries++) {
+        int b[4];
+        for (int i = 0; i < 4; i++)
+            if ((b[i] = ssbi((1u << 24) | ((0x123u + i) << 8))) < 0) return false;
+        int again = ssbi((1u << 24) | (0x123u << 8));
+        if (again < 0) return false;
+        if (again != b[0]) continue;
+        *secs = (uint32_t)b[0] | (uint32_t)b[1] << 8 | (uint32_t)b[2] << 16 | (uint32_t)b[3] << 24;
+        int ctrl = ssbi((1u << 24) | (0x11Du << 8));
+        return ctrl >= 0 && (ctrl & 0x80);       // RTC_ENABLE
+    }
+    return false;
+}
+
+
 bool lt29i_cpu_on(uint64_t mpidr, uint32_t entry_phys) {
     if (!g_kpss || mpidr != 1) return false;
     uint32_t args[2] = {SCM_FLAG_COLDBOOT_CPU1, entry_phys};

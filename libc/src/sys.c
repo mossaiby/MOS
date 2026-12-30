@@ -162,6 +162,10 @@ time_t time(time_t* t) {
     if (t) *t = v;
     return v;
 }
+int clock_settime(int clk, const struct timespec* ts) {
+    if (clk != CLOCK_REALTIME) { errno = EINVAL; return -1; }
+    return (int)R(mos_syscall1(SYS_CLOCK_SET, (long)ts->tv_sec));
+}
 int clock_gettime(int clk, struct timespec* ts) {
     if (clk == CLOCK_REALTIME) {
         ts->tv_sec = (time_t)mos_syscall0(SYS_CLOCK_REALTIME);

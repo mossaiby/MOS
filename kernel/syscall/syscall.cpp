@@ -733,8 +733,16 @@ static int64_t sys_clock_realtime(uint64_t, uint64_t, uint64_t, uint64_t, uint64
     return (int64_t)dev::rtc::now();
 }
 
+static int64_t sys_clock_set(uint64_t secs, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) {
+    if (!proc::capable(proc::current_cred(), MOS_CAP_SYS_ADMIN)) return -MOS_EPERM;
+    if (secs < 86400 || secs >> 40) return -MOS_EINVAL;
+    dev::rtc::set(secs);
+    return 0;
+}
+
 void register_process_syscalls() {
     register_syscall(SYS_CLOCK_REALTIME, sys_clock_realtime);
+    register_syscall(SYS_CLOCK_SET, sys_clock_set);
     register_syscall(SYS_SET_TLS, sys_set_tls);
     register_syscall(SYS_EXIT, sys_exit);
     register_syscall(SYS_REBOOT, sys_reboot);

@@ -182,6 +182,10 @@ RAM above what the direct map covers is left out at first (no highmem).
    The same chip drives the charge LED (curr41..43, on its charge pump): red while charging,
    green when the charger reports the battery full.
 
+   The wall clock is the PM8921's real-time clock (base 0x11D: a 32-bit seconds count at
+   0x123..0x126). Android writes it when it knows the time; after a battery pull it restarts
+   from the LineageOS build date until the time is set, in Android or with `date -s`.
+
    The screen comes up at kmain's stage 3, after the heap and before the framebuffer console
    starts (the waits are busy ones; there is no scheduler yet). MOS hands the console a
    720x1280 xRGB8888 frame buffer through the boot info (DMA_P reads 32-bit words), so the

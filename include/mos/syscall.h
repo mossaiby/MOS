@@ -160,7 +160,9 @@
                                   -ERANGE if len is short */
 #define SYS_DISPLAY_BRIGHTNESS 143 /* (level): the backlight in percent (1..100); -1 only reads it.
                                   Returns the level; -ENODEV without a backlight control */
-#define SYS_COUNT         144
+#define SYS_CLOCK_SET     144 /* (seconds since the epoch): sets the wall clock; needs SYS_ADMIN.
+                                  The hardware clock is left alone */
+#define SYS_COUNT         145
 
 /* error codes (returned negated) */
 #define MOS_EPERM    1

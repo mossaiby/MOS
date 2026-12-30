@@ -46,4 +46,6 @@ void init() {
 
 uint64_t now() { return g_boot_epoch + kern::uptime_ms() / 1000; }
 
+void set(uint64_t secs) { g_boot_epoch = secs - kern::uptime_ms() / 1000; }
+
 } // namespace dev::rtc

@@ -2,6 +2,7 @@
 // the epoch there until the network sets it.
 #include "drivers/rtc.h"
 #include "arch/arm/fdt.h"
+#include "arch/arm/platform.h"
 #include "core/log.h"
 #include "core/time.h"
 #include "mm/mm.h"
@@ -11,6 +12,14 @@ namespace dev::rtc {
 static uint64_t g_boot_epoch;
 
 void init() {
+#if defined(__arm__)
+    uint32_t s;
+    if (arch::g_board == arch::Board::LT29i && arch::lt29i_rtc(&s)) {
+        g_boot_epoch = s - kern::uptime_ms() / 1000;
+        LOG("rtc", "PM8921: %u seconds since the epoch", s);
+        return;
+    }
+#endif
     fdt::Node n;
     uint64_t base, size;
     if (!fdt::find_compatible("arm,pl031", 0, &n) || !fdt::reg(n, 0, &base, &size)) {
@@ -24,5 +33,7 @@ void init() {
 }
 
 uint64_t now() { return g_boot_epoch + kern::uptime_ms() / 1000; }
+
+void set(uint64_t secs) { g_boot_epoch = secs - kern::uptime_ms() / 1000; }
 
 } // namespace dev::rtc

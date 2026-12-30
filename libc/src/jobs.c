@@ -131,6 +131,12 @@ unsigned alarm(unsigned seconds) {
     return (unsigned)((o.value_us + 999999u) / 1000000u);
 }
 
+int settimeofday(const struct timeval* tv, const void* tz) {
+    (void)tz;
+    struct timespec ts = { tv->tv_sec, 0 };
+    return clock_settime(CLOCK_REALTIME, &ts);
+}
+
 int gettimeofday(struct timeval* tv, void* tz) {
     (void)tz;
     tv->tv_sec = time(0);

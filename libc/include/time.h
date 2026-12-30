@@ -17,6 +17,7 @@ extern "C" {
 clock_t clock(void);
 time_t time(time_t* t);
 int clock_gettime(int clk, struct timespec* ts);
+int clock_settime(int clk, const struct timespec* ts);   /* CLOCK_REALTIME, whole seconds */
 int nanosleep(const struct timespec* req, struct timespec* rem);
 struct tm* gmtime(const time_t* t);
 struct tm* localtime(const time_t* t);

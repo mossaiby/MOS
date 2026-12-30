@@ -12,6 +12,7 @@
 #include <mos/mos.h>
 #include <pwd.h>
 #include <grp.h>
+#include <time.h>
 
 static int ps(int jobs) {
     mos_procinfo p[128];
@@ -410,6 +411,40 @@ static int brightness_cmd(int argc, char** argv) {
     return 0;
 }
 
+// date [-u] [+FORMAT] | date -s @SECONDS | date -s "YYYY-MM-DD HH:MM[:SS]" (local time)
+static int date_cmd(int argc, char** argv) {
+    int utc = 0;
+    const char* fmt = "%a %b %d %H:%M:%S %Z %Y";
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "-u")) utc = 1;
+        else if (argv[i][0] == '+') fmt = argv[i] + 1;
+        else if (!strcmp(argv[i], "-s") && i + 1 < argc) {
+            const char* v = argv[++i];
+            struct timespec ts = { 0, 0 };
+            if (v[0] == '@') ts.tv_sec = (time_t)strtoll(v + 1, 0, 10);
+            else {
+                struct tm tm;
+                memset(&tm, 0, sizeof tm);
+                int n = sscanf(v, "%d-%d-%d %d:%d:%d", &tm.tm_year, &tm.tm_mon, &tm.tm_mday,
+                               &tm.tm_hour, &tm.tm_min, &tm.tm_sec);
+                if (n < 5) { fprintf(stderr, "date: use @SECONDS or \"YYYY-MM-DD HH:MM[:SS]\"\n"); return 1; }
+                tm.tm_year -= 1900;
+                tm.tm_mon -= 1;
+                tm.tm_isdst = -1;
+                ts.tv_sec = utc ? timegm(&tm) : mktime(&tm);
+            }
+            if (clock_settime(CLOCK_REALTIME, &ts) < 0) { perror("date"); return 1; }
+        } else { fprintf(stderr, "usage: date [-u] [+FORMAT] [-s @SECONDS | -s \"YYYY-MM-DD HH:MM[:SS]\"]\n"); return 1; }
+    }
+    time_t t = time(0);
+    struct tm tm;
+    char buf[128];
+    if (utc) gmtime_r(&t, &tm); else localtime_r(&t, &tm);
+    strftime(buf, sizeof buf, utc && !strcmp(fmt, "%a %b %d %H:%M:%S %Z %Y") ? "%a %b %d %H:%M:%S UTC %Y" : fmt, &tm);
+    puts(buf);
+    return 0;
+}
+
 int main(int argc, char** argv) {
     const char* n = strrchr(argv[0], '/');
     n = n ? n + 1 : argv[0];
@@ -425,6 +460,7 @@ int main(int argc, char** argv) {
     if (!strcmp(n, "quota")) return quota_cmd(argc, argv);
     if (!strcmp(n, "setquota")) return setquota_cmd(argc, argv);
     if (!strcmp(n, "brightness")) return brightness_cmd(argc, argv);
+    if (!strcmp(n, "date")) return date_cmd(argc, argv);
     if (!strcmp(n, "dmesg")) return dmesg();
     if (!strcmp(n, "stty")) return stty(argc, argv);
     if (!strcmp(n, "env")) { for (char** e = environ; *e; e++) puts(*e); return 0; }

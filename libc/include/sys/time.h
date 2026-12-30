@@ -16,6 +16,7 @@ extern "C" {
 int setitimer(int which, const struct itimerval* set, struct itimerval* old);
 int getitimer(int which, struct itimerval* cur);
 int gettimeofday(struct timeval* tv, void* tz);   /* whole seconds (CMOS clock) */
+int settimeofday(const struct timeval* tv, const void* tz);   /* needs SYS_ADMIN */
 /* access and modification times (tv null: now); microseconds are dropped */
 int utimes(const char* path, const struct timeval tv[2]);
 int futimes(int fd, const struct timeval tv[2]);
