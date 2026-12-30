@@ -152,6 +152,22 @@ RAM above what the direct map covers is left out at first (no highmem).
      `tools/win-fastboot-raw.ps1` sends the image in 16 KiB pieces, waiting for the phone to
      enter fastboot mode first.
 
+   **The panel.** Under `fastboot boot` the screen is dark: s1boot leaves the MDP core clock
+   off and the DSI controller disabled, so MOS brings the panel up itself
+   (`kernel/arch/armv7/lt29i.cpp`). This phone's panel is a TMD MDW30, variant "id_1e" (ID
+   bytes 12 56 81 72 1e; 720x1280 video mode, Renesas R63306, 4 lanes, RGB888, 60 Hz), whose
+   data is in LineageOS's `mipi_r63306_panels/mipi_tmd_mdw30.c` (not the older
+   `mipi_tmd_video_wxga_mdw30.c`); the backlight is an AS3676 on I2C bus 10 at 0x40. The steps:
+   the panel's power, written straight to the PM8921 over SSBI (L8 2.85 V, L29 1.8 V, the reset
+   pin PM GPIO 43, L2 1.2 V for the DSI PLL, LCD_PWR_EN on GPIO 36); the MDP core clock and
+   footswitch; the DSI PHY, a 431 MHz PLL and the host as `msm_dss_io_8960.c`; the panel's
+   commands in low power (address mode 0x50, MCAP, an ID read, exit sleep, display on); DMA_P
+   scan-out through the DSI video engine; the backlight, bit-banged on GPIO 73/74. It shows
+   colour bars. Two things mattered: the escape clock must stay at /2 (Linux's /4 made the bus
+   turnaround of every read time out), and DSI must enter video mode before the MDP timing
+   generator starts, as Linux orders it; the other way round the panel stays dark with its
+   backlight on.
+
 ## Safety on the phone
 
 `fastboot boot` only loads an image into RAM. MOS never writes to the eMMC until a

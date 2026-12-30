@@ -219,10 +219,349 @@ void ramcon_attach() {
     kern::log_set_mirror(ramcon_putc);
 }
 
+// The panel's power-on, as Linux's board-blue-display.c: L8 2.85 V (VCI), L29 1.8 V (VDDIO), the
+// pins set up (LCD_PWR_EN low, MLCD_RESET_N a CMOS output from S4), 10 ms, a reset pulse, 10 ms,
+// L2 1.2 V (the DSI PLL), then LCD_PWR_EN high and 50 ms. Returns the vendor pin (GPIO 66:
+// 1 Samsung, 0 Renesas). The LDO control: bit 7 on, bit 6 pull-down, bits 4:0 the coarse step.
+int panel_power_on() {
+    ssbi((0x0BD << 8) | 0x80 | (2 << 4) | 0x08);   // L8 bank 2: normal range, no fine step
+    ssbi((0x0BC << 8) | 0xC0 | 27);                // 1.5 V + 54 x 25 mV = 2.85 V, on
+    ssbi((0x0E7 << 8) | 0x80 | (2 << 4) | 0x08);
+    ssbi((0x0E6 << 8) | 0xC0 | 6);                 // 1.5 V + 12 x 25 mV = 1.8 V, on
+    auto tl = (volatile uint8_t*)mm::map_mmio(TLMM_PHYS + 0x1000, 0x1000);
+    wr(tl, 0x244, 0);                              // GPIO 36 low, an output
+    wr(tl, 0x240, 0x200);
+    static const uint8_t g43[] = {0x85, 0x98, 0xAA, 0xBC, 0xC0, 0xD8};
+    for (uint8_t b : g43) ssbi((0x17A << 8) | b);
+    udelay(10000);
+    ssbi((0x17A << 8) | 0x98);                     // reset: low, then high
+    ssbi((0x17A << 8) | 0x99);
+    udelay(10000);
+    ssbi((0x0B0 << 8) | 0xC0 | 0x12);              // L2: 0.75 V + 36 x 12.5 mV = 1.2 V, on
+    wr(tl, 0x244, 2);                              // LCD_PWR_EN high
+    udelay(50000);
+    LOG("pwr", "gpio66 cfg %x", rd(tl, 0x420));     // as the boot loader left it (an input)
+    return (int)(rd(tl, 0x424) & 1);
+}
+
+// ---- the display: MDP 4.2 DMA_P -> the DSI video engine -> DSI 1 (4 lanes) -> the TMD MDW30
+// (Renesas R63306, 720x1280 RGB888 video mode). As Linux's msm_dss_io_8960.c, mipi_dsi_host.c and
+// mdp4_overlay_dsi_video.c with the data of the panel's "id_1e" variant (mipi_tmd_mdw30.c).
+constexpr uint64_t MMCC_PHYS = 0x04000000, DSI_PHYS = 0x04700000, MDP_PHYS = 0x05100000;
+constexpr uint64_t SFPB_PHYS = 0x05700000;
+constexpr uint32_t FB_W = 720, FB_H = 1280;
+constexpr uint32_t HBP = 45, HFP = 156, HPW = 3, VBP = 3, VFP = 9, VPW = 4;
+volatile uint8_t *g_mmcc, *g_dsi, *g_mdp;
+volatile uint32_t* g_cmd;
+uint64_t g_cmd_phys;
+
+void dcache_clean(const volatile void* p, size_t n) {
+    for (uintptr_t a = (uintptr_t)p & ~63u; a < (uintptr_t)p + n; a += 64)
+        asm volatile("mcr p15, 0, %0, c7, c14, 1" ::"r"(a) : "memory");   // DCCIMVAC
+    asm volatile("dsb sy" ::: "memory");
+}
+
+// One short packet by command DMA (the header word; the last packet of the transfer).
+bool dsi_tx(uint32_t hdr) {
+    g_cmd[0] = hdr | (1u << 31);
+    dcache_clean(g_cmd, 4);
+    wr(g_dsi, 0x10c, rd(g_dsi, 0x10c) | 1);        // clear a stale CMD_DMA_DONE
+    wr(g_dsi, 0x044, (uint32_t)g_cmd_phys);
+    wr(g_dsi, 0x048, 4);
+    asm volatile("dsb sy" ::: "memory");
+    wr(g_dsi, 0x08c, 1);                           // trigger
+    for (int i = 0; i < 20000; i++) {
+        if (rd(g_dsi, 0x10c) & 1) {
+            wr(g_dsi, 0x10c, rd(g_dsi, 0x10c) | 1);
+            return true;
+        }
+        udelay(10);
+    }
+    LOG("dsp", "dma timeout hdr %x status %x ack %x", hdr, rd(g_dsi, 0x004), rd(g_dsi, 0x064));
+    return false;
+}
+uint32_t gen_write2(uint8_t a, uint8_t b) { return (0x23u << 16) | ((uint32_t)b << 8) | a; }
+uint32_t dcs_write(uint8_t c) { return (0x05u << 16) | c; }
+
+void display_status(const char* when) {
+    LOG("dsp", "%s: dsi ctrl %x status %x fifo %x intr %x ack %x timeout %x dln0 %x", when,
+        rd(g_dsi, 0x000), rd(g_dsi, 0x004), rd(g_dsi, 0x008), rd(g_dsi, 0x10c), rd(g_dsi, 0x064),
+        rd(g_dsi, 0x0bc), rd(g_dsi, 0x0b0));
+    LOG("dsp", "%s: mdp status %x intr %x dma_p %x video_en %x", when, rd(g_mdp, 0x18),
+        rd(g_mdp, 0x54), rd(g_mdp, 0x90000), rd(g_mdp, 0xe0000));
+}
+
+bool display_on() {
+    auto& m = g_mmcc;
+    m = (volatile uint8_t*)mm::map_mmio(MMCC_PHYS, 0x1000);
+    g_dsi = (volatile uint8_t*)mm::map_mmio(DSI_PHYS, 0x1000);
+    g_mdp = (volatile uint8_t*)mm::map_mmio(MDP_PHYS, 0x100000);
+    auto sfpb = (volatile uint8_t*)mm::map_mmio(SFPB_PHYS, 0x1000);
+    LOG("dsp", "ahb %x maxi %x gfs %x mdp cc %x ns %x", rd(m, 0x008), rd(m, 0x018), rd(m, 0x190),
+        rd(m, 0x0c0), rd(m, 0x0d0));
+
+    // MDP core clock: 128 MHz, PLL8 / 3 (M/N 1/3, dual edge), the same in both banks; the LUT clock.
+    wr(m, 0x0c4, 0x1fc);
+    wr(m, 0x0c8, 0x1fc);
+    wr(m, 0x0d0, 0x3f7f4012);
+    wr(m, 0x0c0, (rd(m, 0x0c0) & 0x80000000u) | 0x5a5);
+    wr(m, 0x16c, rd(m, 0x16c) | 1);
+    // The MDP power rail (footswitch): on, then unclamped, the core held in reset meanwhile.
+    uint32_t gfs = rd(m, 0x190);
+    if ((gfs & 0x120) != 0x100) {
+        wr(m, 0x210, rd(m, 0x210) | (1u << 21));
+        udelay(10);
+        wr(m, 0x190, gfs | 0x100);
+        udelay(10);
+        wr(m, 0x190, (gfs | 0x100) & ~0x20u);
+        udelay(10);
+        wr(m, 0x210, rd(m, 0x210) & ~(1u << 21));
+        udelay(10);
+    }
+    LOG("dsp", "mdp clock cc %x gfs %x; hw rev %x", rd(m, 0x0c0), rd(m, 0x190), rd(g_mdp, 0));
+
+    // DSI PHY (as mipi_dsi_phy_init), the phy_db of the MDW30 with the 12 56 81 72 ID (mipi_tmd_mdw30.c).
+    static const uint8_t timing[12] = {0x7b, 0x1b, 0x12, 0x00, 0x40, 0x49, 0x17, 0x1e, 0x1e, 0x03, 0x04, 0xa0};
+    static const uint8_t ctrl[4] = {0x5f, 0x00, 0x00, 0x10};
+    static const uint8_t strength[3] = {0xff, 0x00, 0x06};
+    static const uint8_t reg[5] = {0x03, 0x0a, 0x04, 0x00, 0x20};
+    static const uint8_t pll[20] = {0x00, 0x9e, 0x31, 0xd9, 0x00, 0x50, 0x48, 0x63, 0x41, 0x0f,
+                                    0x03, 0x00, 0x14, 0x03, 0x00, 0x02, 0x00, 0x20, 0x00, 0x01};
+    auto d = g_dsi;
+    wr(sfpb, 0x058, rd(sfpb, 0x058) | 0x1800);     // MMSS AHB arbiter: masters 0 and 1
+    wr(d, 0x214, 0x050);                           // PLL ctrl 5: on
+    wr(d, 0x128, 1);                               // PHY software reset
+    wr(d, 0x128, 0);
+    static const uint32_t reg0[5] = {3, 1, 1, 0, 0x100};
+    for (int i = 0; i < 5; i++) wr(d, 0x500 + 4 * i, reg0[i]);
+    wr(d, 0x4b0, 4);                               // LDO
+    for (int i = 0; i < 3; i++) wr(d, 0x480 + 4 * i, strength[i]);
+    for (int i = 0; i < 4; i++) wr(d, 0x470 + 4 * i, ctrl[i]);
+    for (int i = 0; i < 5; i++) wr(d, 0x500 + 4 * i, reg[i]);
+    wr(d, 0x518, 3);                               // calibration
+    wr(d, 0x534, 0);
+    wr(d, 0x53c, 0x5a);
+    wr(d, 0x544, 0x10);
+    wr(d, 0x548, 1);
+    wr(d, 0x538, 1);
+    wr(d, 0x528, 1);
+    udelay(5000);
+    wr(d, 0x528, 0);
+    int cal = 0;
+    while ((rd(d, 0x550) & 0x10) && cal < 5000) { udelay(1); cal++; }
+    for (int i = 0; i < 4; i++) {                  // data lanes
+        uint32_t o = 0x300 + 0x40 * i;
+        wr(d, o, 0x80); wr(d, o + 4, 0x45); wr(d, o + 8, 0); wr(d, o + 0xc, 0);
+        wr(d, o + 0x14, 1); wr(d, o + 0x18, 0x66);
+    }
+    wr(d, 0x400, 0x40); wr(d, 0x404, 0x67); wr(d, 0x408, 0); wr(d, 0x40c, 0);   // clock lane
+    wr(d, 0x414, 1); wr(d, 0x418, 0x88);
+    wr(d, 0x49c, 0x0f); wr(d, 0x490, 3); wr(d, 0x48c, 3); wr(d, 0x49c, 0);       // BIST
+    for (int i = 1; i < 20; i++) wr(d, 0x200 + 4 * i, pll[i]);
+    // 431 MHz bit clock: VCO 862 MHz from 27 MHz (ref div 27, feedback 862), bit / 2, byte / 16,
+    // the DSI core clock / 4 (215.5 MHz), the pixel clock that / 3 (71.8 MHz).
+    wr(d, 0x204, 0xae);
+    wr(d, 0x208, (rd(d, 0x208) & ~7u) | 1);
+    wr(d, 0x20c, (rd(d, 0x20c) & ~0x3fu) | 26);
+    wr(d, 0x220, (rd(d, 0x220) & ~0xfu) | 1);
+    wr(d, 0x224, 15);
+    wr(d, 0x228, 3);
+    wr(d, 0x200, pll[0]);
+    for (int i = 0; i < 12; i++) wr(d, 0x440 + 4 * i, timing[i]);
+    wr(d, 0x200, rd(d, 0x200) | 1);                // the PLL on
+    int lock = 0;
+    while (!(rd(d, 0x280) & 1) && lock < 100000) { udelay(1); lock++; }
+    LOG("dsp", "phy cal %d busy %x; pll %s after %d us", cal, rd(d, 0x550) & 0x10,
+        (rd(d, 0x280) & 1) ? "locked" : "NOT locked", lock);
+    if (!(rd(d, 0x280) & 1)) return false;
+    // The clocks from the PLL: pixel (/3), DSI core (/1), byte (/1), escape (/2).
+    wr(m, 0x138, 0x2003); wr(m, 0x130, 5);
+    wr(m, 0x054, 0x0003); wr(m, 0x04c, 5);
+    wr(m, 0x0b0, 0x0001); wr(m, 0x090, 5);
+    wr(m, 0x11c, 0x1000); wr(m, 0x0cc, 5);
+    wr(d, 0x114, 1);                               // DSI soft reset
+    wr(d, 0x114, 0);
+    // Video timing (MDP 4.1 and later: the totals less one).
+    wr(d, 0x020, ((HPW + HBP + FB_W) << 16) | (HPW + HBP));
+    wr(d, 0x024, ((VPW + VBP + FB_H) << 16) | (VPW + VBP));
+    wr(d, 0x028, ((VPW + VBP + FB_H + VFP - 1) << 16) | (HPW + HBP + FB_W + HFP - 1));
+    wr(d, 0x02c, HPW << 16);
+    wr(d, 0x030, 0);
+    wr(d, 0x034, VPW << 16);
+    // Host (mipi_dsi_host_init): pulse mode, BLLP/EOF power stop, non-burst sync events, RGB888.
+    wr(d, 0x00c, (1u << 28) | (1u << 15) | (1u << 12) | (1u << 8) | (3u << 4));
+    wr(d, 0x01c, 0);                               // RGB order (MDP 4.2)
+    wr(d, 0x038, 0x14000000);                      // command DMA: embedded, low power
+    wr(d, 0x080, 0x44);                            // software triggers, stream 0
+    wr(d, 0x0ac, 0);                               // no lane swap
+    wr(d, 0x0c0, (0x04 << 8) | 0x1b);              // t_clk_post, t_clk_pre
+    wr(d, 0x0c8, 1);                               // append EOT
+    wr(d, 0x108, 0x13ff37e0);
+    wr(d, 0x10c, (1u << 25) | (1u << 9) | (1u << 1));
+    wr(d, 0x118, 0x23f);                           // DSI clocks
+    wr(d, 0x000, 0x1f5);                           // 4 lanes, command mode, on
+    display_status("host");
+    // As Linux, the panel's reset after the host is up, so the panel starts with the lanes at LP-11.
+    ssbi((0x17A << 8) | 0x98);
+    udelay(1000);
+    ssbi((0x17A << 8) | 0x99);
+    sched::sleep_ms(20);
+
+    // The panel (command mode): address mode, MCAP, the ID (expect 12 56 81 72 ..), sleep out, on.
+    g_cmd_phys = mm::alloc_page();
+    g_cmd = mm::phys_to_virt<volatile uint32_t>(g_cmd_phys);
+    bool ok = dsi_tx((0x15u << 16) | (0x50u << 8) | 0x36) && dsi_tx(gen_write2(0xb0, 0x00));
+    if (ok) {
+        dsi_tx((0x37u << 16) | 4);                 // maximum return packet size 4
+        dsi_tx((1u << 29) | (0x06u << 16) | 0xa1); // DCS read 0xA1, then a bus turnaround
+        udelay(5000);
+        LOG("dsp", "id read: ack %x rdbk %x %x %x %x", rd(d, 0x064), rd(d, 0x068), rd(d, 0x06c),
+            rd(d, 0x070), rd(d, 0x074));
+        ok = dsi_tx(dcs_write(0x11));
+        sched::sleep_ms(120);
+        ok = ok && dsi_tx(dcs_write(0x29));
+    }
+    display_status("panel");
+
+    // The frame: colour bars (red, green, blue, white; bytes R, G, B) for DMA_P to read.
+    size_t fb_bytes = (size_t)FB_W * FB_H * 3;
+    uint64_t fb = mm::alloc_pages((fb_bytes + 4095) / 4096);
+    if (!fb) { LOG("dsp", "no frame buffer"); return false; }
+    auto px = mm::phys_to_virt<uint8_t>(fb);
+    static const uint8_t bar[4][3] = {{255, 0, 0}, {0, 255, 0}, {0, 0, 255}, {255, 255, 255}};
+    for (uint32_t y = 0; y < FB_H; y++)
+        for (uint32_t x = 0; x < FB_W; x++) {
+            const uint8_t* c = bar[y * 4 / FB_H];
+            uint8_t* p = px + ((size_t)y * FB_W + x) * 3;
+            p[0] = c[0]; p[1] = c[1]; p[2] = c[2];
+        }
+    dcache_clean(px, fb_bytes);
+    // MDP (as LK's mdp_dsi_video_config): AXI, the primary interface = DSI video, DMA_P, timing.
+    auto g = g_mdp;
+    wr(g, 0x00028, 0x00290000);
+    wr(g, 0x00030, 0x00000004);
+    wr(g, 0x0004c, 0x00007777);
+    wr(g, 0x00038, 0x00000049);
+    wr(g, 0x10004, 0x0000000b);
+    wr(g, 0x90008, (uint32_t)fb);
+    wr(g, 0x90004, (FB_H << 16) | FB_W);
+    wr(g, 0x9000c, FB_W * 3);
+    wr(g, 0x90010, 0);
+    wr(g, 0x90000, (1u << 24) | (1u << 20) | 0x2100 | 0x3f);   // dither, LCDC out, RGB, 888
+    uint32_t hp = HPW + HBP + FB_W + HFP, vp = (VPW + VBP + FB_H + VFP) * hp;
+    wr(g, 0xe0004, (hp << 16) | HPW);
+    wr(g, 0xe0008, vp);
+    wr(g, 0xe000c, VPW * hp);
+    wr(g, 0xe0010, ((hp - HFP - 1) << 16) | (HPW + HBP));
+    wr(g, 0xe0014, (VPW + VBP) * hp);
+    wr(g, 0xe0018, vp - VFP * hp - 1);
+    for (uint32_t o = 0xe001c; o <= 0xe0030; o += 4) wr(g, o, 0);
+    wr(g, 0xe002c, 0x800000ff);                    // underflow: blue, with recovery (as Linux)
+    wr(g, 0xe0038, 0);
+    // As Linux does: DSI goes to video mode first, then the MDP timing generator starts.
+    wr(d, 0x10c, (1u << 17) | (1u << 1));
+    wr(d, 0x000, (rd(d, 0x000) & ~7u) | 3);        // DSI video mode
+    wr(g, 0xe0000, 1);                             // the timing generator on
+    sched::sleep_ms(100);
+    display_status("video");
+    return ok;
+}
+
+// ---- the backlight: the AS3676 at 0x40 on the peripheral I2C bus (GSBI 10: GPIO 73 SDA, 74 SCL),
+// driven here by the pins themselves (open drain: an output low or an input; the bus has pull-ups).
+// Its set-up is that of Linux's leds-as3676.c with the hayabusa board data.
+volatile uint8_t* g_gpio;
+constexpr uint32_t SDA = 73, SCL = 74;
+void pin(uint32_t n, bool high) {
+    wr(g_gpio, 0x10 * n + 4, 0);
+    wr(g_gpio, 0x10 * n, high ? 0 : 0x200);
+    udelay(5);
+}
+bool pin_in(uint32_t n) { return rd(g_gpio, 0x10 * n + 4) & 1; }
+void i2c_start() { pin(SDA, true); pin(SCL, true); pin(SDA, false); pin(SCL, false); }
+void i2c_stop() { pin(SDA, false); pin(SCL, true); pin(SDA, true); }
+bool i2c_byte(uint8_t b) {                          // true on an ACK
+    for (int i = 7; i >= 0; i--) {
+        pin(SDA, (b >> i) & 1);
+        pin(SCL, true);
+        for (int t = 0; t < 1000 && !pin_in(SCL); t++) udelay(1);   // clock stretching
+        pin(SCL, false);
+    }
+    pin(SDA, true);
+    pin(SCL, true);
+    bool ack = !pin_in(SDA);
+    pin(SCL, false);
+    return ack;
+}
+uint8_t i2c_read_byte() {
+    uint8_t b = 0;
+    pin(SDA, true);
+    for (int i = 0; i < 8; i++) {
+        pin(SCL, true);
+        b = (uint8_t)(b << 1 | pin_in(SDA));
+        pin(SCL, false);
+    }
+    pin(SDA, true);                                 // NACK: the last byte
+    pin(SCL, true);
+    pin(SCL, false);
+    return b;
+}
+constexpr uint8_t BL_ADDR = 0x40;
+bool bl_write(uint8_t reg, uint8_t v) {
+    i2c_start();
+    bool ok = i2c_byte(BL_ADDR << 1) && i2c_byte(reg) && i2c_byte(v);
+    i2c_stop();
+    return ok;
+}
+int bl_read(uint8_t reg) {
+    i2c_start();
+    bool ok = i2c_byte(BL_ADDR << 1) && i2c_byte(reg);
+    i2c_start();
+    ok = ok && i2c_byte(BL_ADDR << 1 | 1);
+    int v = ok ? i2c_read_byte() : -1;
+    i2c_stop();
+    return v;
+}
+bool bl_modify(uint8_t reg, uint8_t mask, uint8_t set) {
+    int v = bl_read(reg);
+    return v >= 0 && bl_write(reg, (uint8_t)((v & ~mask) | set));
+}
+
+bool backlight_on() {
+    g_gpio = (volatile uint8_t*)mm::map_mmio(TLMM_PHYS + 0x1000, 0x1000);
+    pin(SCL, true);
+    pin(SDA, true);
+    LOG("bl", "bus idle: scl %d sda %d", pin_in(SCL), pin_in(SDA));
+    for (int i = 0; i < 9 && !pin_in(SDA); i++) { pin(SCL, false); pin(SCL, true); }   // unstick
+    i2c_stop();
+    int id1 = bl_read(0x3e), id2 = bl_read(0x3f);
+    LOG("bl", "as3676 id %x %x (expect ae 5x)", id1, id2);
+    if (id1 < 0) return false;
+    bool ok = bl_write(0x00, 0x00)                  // all off
+        && bl_write(0x23, 0x10)                     // charge pump control (board data)
+        && bl_modify(0x21, 0xf8, 20 << 3)           // step-up tuning 20 uA
+        && bl_modify(0x22, 0x88, 0x88)              // auto feedback, low current
+        && bl_modify(0x21, 0x06, 0x00)              // voltage feedback while starting
+        && bl_modify(0x00, 0x08, 0x08);             // the step-up converter on
+    udelay(15000);
+    ok = ok && bl_modify(0x01, 0x0f, 0x05)          // curr1 and curr2 on
+        && bl_write(0x09, 133) && bl_write(0x0a, 133)   // 133 x 150 uA = 19.95 mA
+        && bl_modify(0x21, 0x06, 0x02);             // feedback from curr1
+    LOG("bl", "control %x curr12 %x dcdc %x %x currents %x %x", bl_read(0x00), bl_read(0x01),
+        bl_read(0x21), bl_read(0x22), bl_read(0x09), bl_read(0x0a));
+    return ok;
+}
+
 void report(void*) {
+    panel_power_on();
+    bool ok = display_on();
+    LOG("dsp", "display %s", ok ? "on" : "FAILED");
+    LOG("bl", "backlight %s", backlight_on() ? "on" : "FAILED");
+    g_panic_restart = true;          // restart into the installed system: its last_kmsg holds this log
     sched::sleep_ms(2000);           // the tick and the scheduler
     buzzes(3, 200);
-    sched::sleep_ms(2000);
+    sched::sleep_ms(10000);          // time to look at the panel
+    display_status("end");
     restart();
 }
 
