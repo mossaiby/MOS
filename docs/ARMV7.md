@@ -168,6 +168,11 @@ RAM above what the direct map covers is left out at first (no highmem).
    generator starts, as Linux orders it; the other way round the panel stays dark with its
    backlight on.
 
+   The screen comes up at kmain's stage 3, after the heap and before the framebuffer console
+   starts (the waits are busy ones; there is no scheduler yet). MOS hands the console a
+   720x1280 xRGB8888 frame buffer through the boot info (DMA_P reads 32-bit words), so the
+   phone shows MOS's splash screen, then the boot stops at `/bin/init`: there is no storage yet.
+
 ## Safety on the phone
 
 `fastboot boot` only loads an image into RAM. MOS never writes to the eMMC until a

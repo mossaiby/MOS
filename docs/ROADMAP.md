@@ -82,6 +82,7 @@ documented limitations; **planned** = not implemented.
 | 72 ARMv7 stage 6 (first part) | Short-descriptor page tables for ARMv7 CPUs without LPAE (the LT29i's Krait): a hardware copy of the LPAE-format tables in the short format, chosen at boot from `ID_MMFR0` (`make SHORT_PT=1` forces it on QEMU); short fault status codes translated. The armv7-virt suite passes in both formats (710 tests). The `vmm_map_translate` self-test used a 64-bit address that a 32-bit pointer cut to 0 | done on QEMU (next: KPSS timer, ATAG memory map, the panel) |
 | 73 ARMv7 stage 6 (early kernel on the phone) | MOS's early kernel boots on the Sony Xperia TX from RAM (`make ARCH=armv7 lt29i`, then `tools/win-fastboot-raw.ps1`, which sends the image in pieces s1boot accepts): the ATAG list and a built-in device tree with Linux's RAM map, entry switched from System to SVC mode, the KPSS debug timer as the counter (read until stable) and its general-purpose timer as the tick, the GIC, the scheduler; restarts through the PM8921 and `PS_HOLD` as LineageOS's kernel does, and MOS's log mirrored into the RAM console so Android shows it as `/proc/last_kmsg` after a panic. `tools/mkdtb.py` wrote empty properties as the value 1 (the rpi3 tree had two) | done on the phone (next: the MDP4/DSI panel, input, eMMC, USB gadget) |
 | 74 ARMv7 stage 6 (the panel) | MOS lights the LT29i's screen from RAM: the panel's power written to the PM8921 LDOs over SSBI, the MDP core clock and footswitch, the DSI PHY, PLL (431 MHz) and host as Linux's `msm_dss_io_8960.c` with the data of the phone's panel variant (TMD MDW30 "id_1e", Renesas R63306), the panel's commands and ID read over DSI, MDP4 DMA_P scan-out of colour bars through the DSI video engine, and the AS3676 backlight over bit-banged I2C. DSI must be in video mode before the MDP timing generator starts, as Linux orders it, or the panel stays dark | done on the phone (next: a console on the screen, input, eMMC, USB gadget) |
+| 75 ARMv7 stage 6 (the console on the screen) | The LT29i's screen comes up at kmain's stage 3 (busy waits, no scheduler yet) with a 720x1280 xRGB8888 frame buffer, handed to the framebuffer console through the boot info, so the phone shows MOS's splash screen; the frame buffer's lines are cleaned out of the cache before the console draws through its non-cacheable mapping | done on the phone (next: input, eMMC, USB gadget) |
 
 ## Definition-of-success checklist
 
@@ -106,7 +107,7 @@ documented limitations; **planned** = not implemented.
 
 ## Known limitations (selected)
 
-- ARMv7 (QEMU `virt`; the phone runs the early kernel and lights its screen only): 32-bit `off_t` and `time_t` (files up to 2 GiB, dates up to
+- ARMv7 (QEMU `virt`; the phone runs the early kernel and its console on the screen only): 32-bit `off_t` and `time_t` (files up to 2 GiB, dates up to
   2038), no KASLR, no GCC; `db` does not step Thumb code, and a watched access that also loads
   the pc (`ldm` with the pc) is not stepped, so its watchpoints come back at the next trap.
 - Kernel: swap files only on MOSFS; the KASLR slide of the kernel image has about

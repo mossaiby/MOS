@@ -405,7 +405,7 @@ bool display_on() {
     ssbi((0x17A << 8) | 0x98);
     udelay(1000);
     ssbi((0x17A << 8) | 0x99);
-    sched::sleep_ms(20);
+    udelay(20000);
 
     // The panel (command mode): address mode, MCAP, the ID (expect 12 56 81 72 ..), sleep out, on.
     g_cmd_phys = mm::alloc_page();
@@ -418,23 +418,18 @@ bool display_on() {
         LOG("dsp", "id read: ack %x rdbk %x %x %x %x", rd(d, 0x064), rd(d, 0x068), rd(d, 0x06c),
             rd(d, 0x070), rd(d, 0x074));
         ok = dsi_tx(dcs_write(0x11));
-        sched::sleep_ms(120);
+        udelay(120000);
         ok = ok && dsi_tx(dcs_write(0x29));
     }
     display_status("panel");
 
-    // The frame: colour bars (red, green, blue, white; bytes R, G, B) for DMA_P to read.
-    size_t fb_bytes = (size_t)FB_W * FB_H * 3;
+    // The frame buffer: 0x00RRGGBB words, black; MOS's console draws on it through a
+    // non-cacheable mapping, so the direct map's lines for it are cleaned out first.
+    size_t fb_bytes = (size_t)FB_W * FB_H * 4;
     uint64_t fb = mm::alloc_pages((fb_bytes + 4095) / 4096);
     if (!fb) { LOG("dsp", "no frame buffer"); return false; }
-    auto px = mm::phys_to_virt<uint8_t>(fb);
-    static const uint8_t bar[4][3] = {{255, 0, 0}, {0, 255, 0}, {0, 0, 255}, {255, 255, 255}};
-    for (uint32_t y = 0; y < FB_H; y++)
-        for (uint32_t x = 0; x < FB_W; x++) {
-            const uint8_t* c = bar[y * 4 / FB_H];
-            uint8_t* p = px + ((size_t)y * FB_W + x) * 3;
-            p[0] = c[0]; p[1] = c[1]; p[2] = c[2];
-        }
+    auto px = mm::phys_to_virt<uint32_t>(fb);
+    for (size_t i = 0; i < (size_t)FB_W * FB_H; i++) px[i] = 0;
     dcache_clean(px, fb_bytes);
     // MDP (as LK's mdp_dsi_video_config): AXI, the primary interface = DSI video, DMA_P, timing.
     auto g = g_mdp;
@@ -445,9 +440,9 @@ bool display_on() {
     wr(g, 0x10004, 0x0000000b);
     wr(g, 0x90008, (uint32_t)fb);
     wr(g, 0x90004, (FB_H << 16) | FB_W);
-    wr(g, 0x9000c, FB_W * 3);
+    wr(g, 0x9000c, FB_W * 4);
     wr(g, 0x90010, 0);
-    wr(g, 0x90000, (1u << 24) | (1u << 20) | 0x2100 | 0x3f);   // dither, LCDC out, RGB, 888
+    wr(g, 0x90000, (1u << 26) | (1u << 24) | (1u << 20) | 0x2100 | 0x3f);   // xRGB, dither, LCDC out, RGB, 888
     uint32_t hp = HPW + HBP + FB_W + HFP, vp = (VPW + VBP + FB_H + VFP) * hp;
     wr(g, 0xe0004, (hp << 16) | HPW);
     wr(g, 0xe0008, vp);
@@ -462,8 +457,16 @@ bool display_on() {
     wr(d, 0x10c, (1u << 17) | (1u << 1));
     wr(d, 0x000, (rd(d, 0x000) & ~7u) | 3);        // DSI video mode
     wr(g, 0xe0000, 1);                             // the timing generator on
-    sched::sleep_ms(100);
+    udelay(100000);
     display_status("video");
+    if (ok) {                                      // the console's screen (fbcon_init takes it)
+        auto& bi = kern::g_bootinfo;
+        bi.fb_addr = fb;
+        bi.fb_width = FB_W;
+        bi.fb_height = FB_H;
+        bi.fb_pitch = FB_W * 4;
+        bi.fb_bpp = 32;
+    }
     return ok;
 }
 
@@ -552,15 +555,20 @@ bool backlight_on() {
     return ok;
 }
 
-void report(void*) {
+// The screen, before the console starts (kmain's stage 3: memory and the heap are up, no
+// scheduler yet, so the waits are busy ones).
+void screen_on() {
     panel_power_on();
     bool ok = display_on();
     LOG("dsp", "display %s", ok ? "on" : "FAILED");
-    LOG("bl", "backlight %s", backlight_on() ? "on" : "FAILED");
+    if (ok) LOG("bl", "backlight %s", backlight_on() ? "on" : "FAILED");
+}
+
+void report(void*) {
     g_panic_restart = true;          // restart into the installed system: its last_kmsg holds this log
     sched::sleep_ms(2000);           // the tick and the scheduler
     buzzes(3, 200);
-    sched::sleep_ms(10000);          // time to look at the panel
+    sched::sleep_ms(20000);          // time to look at the screen
     display_status("end");
     restart();
 }
@@ -660,6 +668,7 @@ void boot_stage(int n) {
         g_tlmm = (volatile uint8_t*)mm::map_mmio(TLMM_PHYS, 0x1000);
         g_imem = (volatile uint8_t*)mm::map_mmio(IMEM_PHYS, 0x1000);
         ramcon_attach();
+        screen_on();
     }
     buzz(150, 650);
 }
