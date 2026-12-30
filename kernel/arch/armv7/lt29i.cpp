@@ -586,8 +586,23 @@ const Key g_keys[] = {
     {"camera", 192 + 1, true, MOS_KEY_ENTER, '\n'},
 };
 
+// The keys' pins as Linux sets them (debugfs gpio: banks 0x05 0x10 0x20 0x30 0x40 0x58: VIN S4,
+// on; input; pull-up 30 uA; no drive; normal function), written to the pin's register at
+// 0x150 + gpio - 1 with the write bit. The bootloader leaves the camera's pins as outputs
+// with a pull-down, which reads as held.
+void key_pins() {
+    static const uint8_t pins[] = {1, 2, 20, 21};
+    static const uint8_t banks[] = {0x05, 0x10, 0x20, 0x30, 0x40, 0x58};
+    for (uint8_t g : pins) {
+        uint32_t reg = 0x150u + g - 1;
+        for (uint8_t v : banks) ssbi((reg << 8) | 0x80u | v);
+    }
+}
+
 void keys(void*) {
     constexpr int N = sizeof(g_keys) / sizeof(g_keys[0]);
+    key_pins();
+    sched::sleep_ms(5);
     bool down[N] = {};
     for (int i = 0; i < N; i++) {
         int v = pm_rt(g_keys[i].irq);

@@ -178,6 +178,9 @@ RAM above what the direct map covers is left out at first (no highmem).
    real-time interrupt status bits (block select 0x1C0, status 0x1C3; GPIO n is interrupt
    192 + n - 1, the power key's press block 6 bit 3). A thread polls them every 20 ms and
    reports volume up/down as the arrow keys, power and the shutter as Enter, focus as Space.
+   MOS writes the pins' setup itself (Linux's values: input, 30 uA pull-up), because the
+   bootloader leaves GPIO 1 and 2 as outputs with a pull-down. Volume and power work on the
+   phone; the camera key reads idle but no press has shown up yet.
 
 ## Safety on the phone
 
