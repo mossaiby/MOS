@@ -1058,12 +1058,13 @@ bool qup_init() {
     return true;
 }
 
-// ---- screen rotation. Held sideways, the screen is 1280x720: the window system draws into a
-// cached shadow buffer and each flush turns the changed part onto the panel (DMA_P cannot
-// rotate). g_rot is what the panel shows: 0 upright, 90 the phone's top to the left, 180
-// upside down, 270 the top to the right; touches are turned to match. Until the first turn
-// the window system draws on the panel itself (g_direct); after it, upright also goes
-// through the shadow, so that upright <-> upside down needs no new mapping.
+// ---- screen rotation. The window system draws into a cached shadow buffer, 720x1280 or,
+// held sideways, 1280x720. Upright, DMA_P shows the shadow itself and a flush only writes the
+// changed lines back to memory; turned, each flush turns the changed part onto the panel's
+// own buffer (DMA_P cannot rotate), with the MDP's rotator or else the CPU. g_rot is what the
+// panel shows: 0 upright, 90 the phone's top to the left, 180 upside down, 270 the top to the
+// right; touches are turned to match. Until the window system takes the shadow, it and the
+// console draw on the panel's buffer (g_direct).
 volatile int g_rot;
 volatile bool g_direct = true;
 int g_next = 90;                 // the side the next mode takes
@@ -1090,6 +1091,183 @@ void rot_copy(int r, uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
             for (uint32_t i = 0; i < w; i++, d -= FB_W) *d = s[i];
         }
     }
+}
+
+// The MDP rotator (msm_rotator.c, RGB): a rectangle of the shadow, turned, into the panel's
+// buffer; it runs from PLL8 / 4 = 96 MHz in its own power domain. The first jobs of each side
+// are checked against the CPU's picture: on a mismatch the CPU does the turning from then on.
+constexpr uint64_t ROT_PHYS = 0x04E00000;
+volatile uint8_t* g_rotr;        // null: the CPU turns the picture
+int g_rot_checks[4] = {3, 3, 3, 3};
+uint64_t g_src;                  // what DMA_P shows
+
+void rot_init() {
+    auto m = g_mmcc;
+    wr(m, 0x008, rd(m, 0x008) | (1u << 12));       // rot_p_clk (AHB)
+    wr(m, 0x020, rd(m, 0x020) | (1u << 24));       // rot_axi_clk
+    wr(m, 0x0e8, (3u << 26) | (3u << 22) | (2u << 19) | (2u << 16));   // PLL8 / 4, both banks
+    wr(m, 0x0e0, (rd(m, 0x0e0) & 0x80000000u) | (1u << 2) | 1u);
+    uint32_t gfs = rd(m, 0x18c);                   // the power rail, as for the MDP
+    if ((gfs & 0x120) != 0x100) {
+        wr(m, 0x210, rd(m, 0x210) | (1u << 2));
+        wr(m, 0x208, rd(m, 0x208) | (1u << 6));
+        wr(m, 0x20c, rd(m, 0x20c) | (1u << 2));
+        udelay(10);
+        wr(m, 0x18c, gfs | 0x100);
+        udelay(10);
+        wr(m, 0x18c, (gfs | 0x100) & ~0x20u);
+        udelay(10);
+        wr(m, 0x210, rd(m, 0x210) & ~(1u << 2));
+        wr(m, 0x208, rd(m, 0x208) & ~(1u << 6));
+        wr(m, 0x20c, rd(m, 0x20c) & ~(1u << 2));
+        udelay(10);
+    }
+    auto r = (volatile uint8_t*)mm::map_mmio(ROT_PHYS, 0x2000);
+    uint32_t v = rd(r, 0x70);
+    LOG("dsp", "rotator: version %x, gfs %x cc %x", v, rd(m, 0x18c), rd(m, 0x0e0));
+    if (v == 0 || v == 0xffffffffu) return;
+    wr(r, 0x20, 0);
+    wr(r, 0x28, 3);
+    g_rotr = r;
+}
+
+// The panel's place of the shadow's (x, y, w, h) when turned by r.
+void rot_dest(int r, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t* dx, uint32_t* dy) {
+    if (r == 90) *dx = FB_W - y - h, *dy = x;
+    else if (r == 180) *dx = FB_W - x - w, *dy = FB_H - y - h;
+    else *dx = y, *dy = FB_H - x - w;
+}
+
+// One rotator job: bits are its turn (1 = 90 degrees clockwise, 2 = mirrored left-right,
+// 4 = upside down). False on a bus error or when it does not finish.
+bool rot_job(int r, uint32_t bits, uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    auto R = g_rotr;
+    bool side = r == 90 || r == 270;
+    uint32_t sw = side ? FB_H : FB_W, sh = side ? FB_W : FB_H, dx, dy;
+    rot_dest(r, x, y, w, h, &dx, &dy);
+    constexpr uint32_t PACK = (3u << 24) | (2u << 16) | (0u << 8) | 1u;   // A R G B
+    wr(R, 0x110c, (uint32_t)g_shadow_phys);
+    wr(R, 0x1168, (uint32_t)(g_panel_phys + ((uint64_t)dy * FB_W + dx) * 4));
+    wr(R, 0x111c, sw * 4);
+    wr(R, 0x1178, FB_W * 4);
+    wr(R, 0x1138, (bits << 9) | (1u << 8));        // RGB, the turn, ROT_EN, no downscale
+    wr(R, 0x1128, PACK);
+    wr(R, 0x1154, PACK);
+    // linear, 64x64 tiles, interleaved, tight, 4 components of 8 bits, 4 bytes, alpha
+    wr(R, 0x1124, (1u << 22) | (1u << 17) | (3u << 13) | (3u << 9) | (1u << 8) | (3u << 6) |
+                      (3u << 4) | (3u << 2) | 3u);
+    wr(R, 0x1108, (h << 16) | w);
+    wr(R, 0x1200, (y << 16) | x);
+    wr(R, 0x1208, (sh << 16) | sw);
+    wr(R, 0x28, 3);
+    wr(R, 0x20, 3);
+    wr(R, 0x30, 1);
+    uint32_t st = 0;
+    for (int i = 0; i < 20000 && !((st = rd(R, 0x24)) & 3); i++) udelay(5);
+    wr(R, 0x20, 0);
+    wr(R, 0x28, 3);
+    if ((st & 3) == 1) return true;
+    wr(R, 0x74, 1);                                // a bus error or a hang: reset it
+    LOG("dsp", "rotator: job %dx%d at %d,%d status %x", w, h, x, y, st);
+    return false;
+}
+
+// Pixels of (x, y, w, h) that the panel shows wrongly for r (at most 1000 counted).
+uint32_t rot_wrong(int r, uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    uint32_t pitch = r == 90 || r == 270 ? FB_H : FB_W, bad = 0;
+    for (uint32_t ly = y; ly < y + h && bad < 1000; ly++)
+        for (uint32_t lx = x; lx < x + w; lx++) {
+            uint32_t px = r == 90 ? FB_W - 1 - ly : r == 180 ? FB_W - 1 - lx : ly;
+            uint32_t py = r == 90 ? lx : r == 180 ? FB_H - 1 - ly : FB_H - 1 - lx;
+            if (((g_panel[(size_t)py * FB_W + px] ^ g_shadow[(size_t)ly * pitch + lx]) & 0xffffff) &&
+                ++bad >= 1000)
+                break;
+        }
+    return bad;
+}
+
+const uint32_t g_rot_bits[4] = {0, 1, 6, 7};   // 0, 90, 180, 270
+
+// The rotator turns (x, y, w, h); false: the CPU must. g_rot_lock held, the lines written back.
+bool rot_hw(int r, uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    if (!g_rotr || !w || !h) return false;
+    int k = r / 90;
+    if (!rot_job(r, g_rot_bits[k], x, y, w, h)) { g_rotr = nullptr; return false; }
+    if (g_rot_checks[k] <= 0) return true;
+    uint32_t bad = rot_wrong(r, x, y, w, h);
+    if (!bad) { g_rot_checks[k]--; return true; }
+    LOG("dsp", "rotator: %d degrees with bits %d: %d pixels wrong", r, g_rot_bits[k], bad);
+    g_rotr = nullptr;
+    return false;
+}
+
+// Writes the shadow's lines of (x, y, w, h) back to memory, for DMA_P or the rotator.
+void shadow_clean(int r, uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    uint32_t pitch = r == 90 || r == 270 ? FB_H : FB_W;
+    if (x == 0 && w == pitch) {
+        dcache_clean(g_shadow + (size_t)y * pitch, (size_t)h * pitch * 4);
+        return;
+    }
+    for (uint32_t ly = y; ly < y + h; ly++) dcache_clean(g_shadow + (size_t)ly * pitch + x, (size_t)w * 4);
+}
+
+// Puts the shadow's (x, y, w, h) on the screen as g_rot says. g_rot_lock held.
+void present(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    int r = g_rot;
+    if (r == 0 || g_rotr) shadow_clean(r, x, y, w, h);
+    if (r != 0 && !rot_hw(r, x, y, w, h)) rot_copy(r, x, y, w, h);
+    uint64_t src = r == 0 ? g_shadow_phys : g_panel_phys;
+    if (src != g_src) {                            // shown from the next frame on
+        g_src = src;
+        wr(g_mdp, 0x90008, (uint32_t)src);
+    }
+}
+
+// ---- the MDP's hardware pointer on DMA_P (mdp_cursor.c): up to 64x64 ARGB pixels blended
+// over the picture at a place on the panel. The window system's image and place are kept, the
+// image turned and cut at the panel's edges as the screen is turned; two buffers take turns,
+// so that the one being shown is not rewritten.
+uint32_t g_cur_img[MOS_CURSOR_SIZE * MOS_CURSOR_SIZE];
+uint32_t* g_cur_buf[2];
+uint64_t g_cur_phys[2];
+int g_cur_which, g_cur_x, g_cur_y, g_cur_hx, g_cur_hy;
+bool g_cur_vis;
+
+void cursor_show() {           // g_rot_lock held
+    constexpr int S = MOS_CURSOR_SIZE;
+    if (!g_cur_buf[0] || !g_cur_vis) {
+        wr(g_mdp, 0x90060, rd(g_mdp, 0x90060) & ~1u);
+        return;
+    }
+    int r = g_direct ? 0 : g_rot, lx = g_cur_x - g_cur_hx, ly = g_cur_y - g_cur_hy, px, py;
+    if (r == 90) px = FB_W - S - ly, py = lx;
+    else if (r == 180) px = FB_W - S - lx, py = FB_H - S - ly;
+    else if (r == 270) px = ly, py = FB_H - S - lx;
+    else px = lx, py = ly;
+    int x0 = px < 0 ? -px : 0, y0 = py < 0 ? -py : 0;
+    int x1 = px + S > (int)FB_W ? (int)FB_W - px : S, y1 = py + S > (int)FB_H ? (int)FB_H - py : S;
+    if (x1 <= x0 || y1 <= y0) {
+        wr(g_mdp, 0x90060, rd(g_mdp, 0x90060) & ~1u);
+        return;
+    }
+    int w = x1 - x0, h = y1 - y0;
+    g_cur_which ^= 1;
+    uint32_t* b = g_cur_buf[g_cur_which];
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            int bx = x0 + x, by = y0 + y, sx, sy;   // the box on the panel <- the image
+            if (r == 90) sx = by, sy = S - 1 - bx;
+            else if (r == 180) sx = S - 1 - bx, sy = S - 1 - by;
+            else if (r == 270) sx = S - 1 - by, sy = bx;
+            else sx = bx, sy = by;
+            b[y * w + x] = g_cur_img[sy * S + sx];
+        }
+    dcache_clean(b, (size_t)w * h * 4);
+    wr(g_mdp, 0x90044, ((uint32_t)h << 16) | (uint32_t)w);
+    wr(g_mdp, 0x90048, (uint32_t)g_cur_phys[g_cur_which]);
+    wr(g_mdp, 0x9004c, ((uint32_t)(py + y0) << 16) | (uint32_t)(px + x0));
+    wr(g_mdp, 0x90064, 0);
+    wr(g_mdp, 0x90060, (1u << 1) | 1u);           // per-pixel alpha, on
 }
 
 void touch_out(int dx, int dy, uint32_t b, uint32_t x, uint32_t y, uint32_t f) {
@@ -1188,7 +1366,8 @@ void sensors(void*) {
             cand = -1;
         }
         // The window system follows (it sets the mode); a half turn keeps the mode.
-        if (!ipc::display_owned() || wait || target == g_rot) continue;
+        // Once the window system runs, it moves to the shadow even upright (a cached picture).
+        if (!ipc::display_owned() || wait || (target == g_rot && !g_direct)) continue;
         auto& m = dev::display::mode();
         bool land = m.width > m.height, want = target == 90 || target == 270;
         if (want != land || g_direct) {
@@ -1200,8 +1379,9 @@ void sensors(void*) {
         } else {
             sched::MutexGuard g(g_rot_lock);
             g_rot = g_next = target;
-            if (want) rot_copy(target, 0, 0, FB_H, FB_W);
-            else rot_copy(target, 0, 0, FB_W, FB_H);
+            if (want) present(0, 0, FB_H, FB_W);
+            else present(0, 0, FB_W, FB_H);
+            cursor_show();
         }
     }
 }
@@ -1458,6 +1638,8 @@ bool lt29i_set_mode(uint32_t w, uint32_t h, dev::display::Mode* out) {
     if (!g_panel) {              // out holds the panel's mode until the first turn
         g_panel = out->kernel;
         g_panel_phys = out->phys;
+        g_src = g_panel_phys;
+        rot_init();
     }
     bool land = w == FB_H && h == FB_W;
     if (!land && (w != FB_W || h != FB_H)) return false;
@@ -1473,6 +1655,11 @@ bool lt29i_set_mode(uint32_t w, uint32_t h, dev::display::Mode* out) {
     sched::MutexGuard g(g_rot_lock);
     g_rot = r;
     g_direct = false;
+    if (r != 0 && g_src != g_panel_phys) {         // the shadow is now sideways: show the panel's
+        g_src = g_panel_phys;                      // buffer until the first flush fills it
+        wr(g_mdp, 0x90008, (uint32_t)g_src);
+    }
+    cursor_show();
     out->phys = g_shadow_phys;
     out->kernel = g_shadow;
     out->cache_bits = 0;
@@ -1491,7 +1678,34 @@ void lt29i_pointer(uint32_t x, uint32_t y, uint32_t buttons) {
 void lt29i_flush(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
     if (g_direct) return;        // the panel is drawn on directly (the console's flush too)
     sched::MutexGuard g(g_rot_lock);
-    rot_copy(g_rot, x, y, w, h);
+    present(x, y, w, h);
+}
+
+bool lt29i_cursor_image(const uint32_t* argb, int hot_x, int hot_y) {
+    if (!g_mdp) return false;
+    sched::MutexGuard g(g_rot_lock);
+    if (!g_cur_buf[0]) {
+        for (int i = 0; i < 2; i++) {
+            uint64_t pa = mm::alloc_pages(MOS_CURSOR_SIZE * MOS_CURSOR_SIZE * 4 / 4096);
+            if (!pa) return false;
+            g_cur_phys[i] = pa;
+            g_cur_buf[i] = mm::phys_to_virt<uint32_t>(pa);
+        }
+        LOG("dsp", "hardware pointer on");
+    }
+    memcpy(g_cur_img, argb, sizeof g_cur_img);
+    g_cur_hx = hot_x;
+    g_cur_hy = hot_y;
+    cursor_show();
+    return true;
+}
+
+void lt29i_cursor_move(int x, int y, bool visible) {
+    sched::MutexGuard g(g_rot_lock);
+    g_cur_x = x;
+    g_cur_y = y;
+    g_cur_vis = visible;
+    cursor_show();
 }
 
 bool lt29i_rtc_set(uint32_t secs) {

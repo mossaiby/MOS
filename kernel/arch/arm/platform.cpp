@@ -95,6 +95,18 @@ firmware_flush_fn firmware_flush() {
     return nullptr;
 }
 
+// A hardware pointer over the firmware framebuffer (the LT29i's MDP), if any.
+void firmware_cursor(dev::display::Driver* d) {
+#if defined(__arm__)
+    if (g_board == Board::LT29i) {
+        d->cursor_image = lt29i_cursor_image;
+        d->cursor_move = lt29i_cursor_move;
+    }
+#else
+    (void)d;
+#endif
+}
+
 void platform_boot_info(mos_bootinfo* bi) {
     bi->font_addr = (uint64_t)mos_font8x16;
     if (g_board == Board::RaspberryPi3) rpi_boot_info(bi);

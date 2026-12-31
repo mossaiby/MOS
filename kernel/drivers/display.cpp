@@ -28,6 +28,7 @@ namespace arch {
 const char* firmware_display_name() { return nullptr; }   // GOP / VBE: the boot mode stays
 bool firmware_set_mode(uint32_t, uint32_t, dev::display::Mode*) { return false; }
 firmware_flush_fn firmware_flush() { return nullptr; }
+void firmware_cursor(dev::display::Driver*) {}
 }
 namespace dev::display {
 #endif
@@ -58,6 +59,7 @@ void init_firmware() {
         g_firmware.max_h = g_mode.height > 1200 ? g_mode.height : 1200;
         g_firmware.set_mode = firmware_set_mode;
         g_firmware.flush = arch::firmware_flush();
+        arch::firmware_cursor(&g_firmware);
     } else {
         g_firmware.max_w = g_mode.width;
         g_firmware.max_h = g_mode.height;

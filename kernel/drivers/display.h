@@ -78,4 +78,5 @@ const char* firmware_display_name();
 bool firmware_set_mode(uint32_t w, uint32_t h, dev::display::Mode* out);
 using firmware_flush_fn = void (*)(uint32_t x, uint32_t y, uint32_t w, uint32_t h);
 firmware_flush_fn firmware_flush();   // null: the firmware framebuffer is scanned out directly
+void firmware_cursor(dev::display::Driver* d);   // sets d's cursor hooks if there is a hardware pointer
 }

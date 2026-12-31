@@ -130,7 +130,9 @@ This list is kept up to date as features land; limitations and plans are in
   comes from the PMIC's real-time clock; `date -s` sets it and writes it back (`SYS_CLOCK_SET`). Images take a local zone from
   `make TIMEZONE=...`; the task bar shows the date and time. The screen turns with the phone
   (the accelerometer behind the gyroscope, all four ways); held sideways, the on-screen keyboard
-  floats and can be dragged. The desktop shows its on-screen keyboard from
+  floats and can be dragged. The MDP does the display work: upright it shows the desktop's cached
+  buffer directly, its rotator turns the picture for the other three ways (checked against the
+  CPU's picture at first, with the CPU as the fallback), and it draws the mouse pointer. The desktop shows its on-screen keyboard from
   the start, and `tools/mos-screenshot.ps1` takes a screenshot over the USB cable without a
   login, as adb's `screencap` does; `tools/mos-input.ps1` taps, clicks, drags and types from the
   PC, as adb's `input` does ([docs/ARMV7.md](docs/ARMV7.md)).
