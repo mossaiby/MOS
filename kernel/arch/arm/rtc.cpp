@@ -34,6 +34,14 @@ void init() {
 
 uint64_t now() { return g_boot_epoch + kern::uptime_ms() / 1000; }
 
-void set(uint64_t secs) { g_boot_epoch = secs - kern::uptime_ms() / 1000; }
+void set(uint64_t secs) {
+    g_boot_epoch = secs - kern::uptime_ms() / 1000;
+#if defined(__arm__)
+    if (arch::g_board == arch::Board::LT29i && secs < (1ull << 32)) {
+        bool ok = arch::lt29i_rtc_set((uint32_t)secs);
+        LOG("rtc", "PM8921 set to %u seconds%s", (uint32_t)secs, ok ? "" : ": failed");
+    }
+#endif
+}
 
 } // namespace dev::rtc

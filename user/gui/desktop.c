@@ -425,7 +425,7 @@ static void draw_panel(void) {
     }
     char clock[32];
     time_t now = time(0);
-    strftime(clock, sizeof clock, "%a %H:%M", localtime(&now));
+    strftime(clock, sizeof clock, "%a %d %b  %H:%M", localtime(&now));
     int cx = c.w - mgui_text_width(UI, clock) - 12;
     mgui_draw_text(&c, UI, cx, (c.h - mgui_font_height(UI)) / 2, clock, cfg.panel_text);
     if (g_bright > 0) {

@@ -320,6 +320,8 @@ ACCOUNTUTILS := login su passwd id whoami useradd userdel groupadd groupdel fail
 # Default passwords of the built-in accounts (change them in MOS with passwd).
 ROOT_PASSWORD ?= root
 USER_PASSWORD ?= user
+# The local time zone, a name under /usr/share/zoneinfo (make TIMEZONE=Europe/Berlin); empty = UTC.
+TIMEZONE ?=
 GUI_SRC      := $(wildcard user/gui/*.c)
 GUI_BINS     := $(patsubst user/gui/%.c,$(OUT)/user/gui/%.elf,$(GUI_SRC))
 USER_PROGS   := $(OUT)/user/utest.elf $(OUT)/user/ptest.elf $(OUT)/user/cxxtest.elf $(OUT)/user/gtest.elf \
@@ -379,7 +381,7 @@ ROOTFS := $(OUT)/rootfs.img
 # with. The recipe records them in rootfs.cfg only once the file system is complete, so another make
 # reading the Makefile in the meantime (make toolchain, make -n) cannot mark it as built otherwise.
 ROOTFS_CFG  := $(OUT)/rootfs.cfg
-ROOTFS_WANT := GCC=$(GCC) GCC_ROOT=$(GCC_ROOT) FS_MB=$(FS_MB)
+ROOTFS_WANT := GCC=$(GCC) GCC_ROOT=$(GCC_ROOT) FS_MB=$(FS_MB) TIMEZONE=$(TIMEZONE)
 ROOTFS_SAME := $(shell mkdir -p $(OUT); [ "$$(cat $(ROOTFS_CFG) 2>/dev/null)" = '$(ROOTFS_WANT)' ] && echo y)
 .PHONY: rootfs-settings-changed
 rootfs-settings-changed: ;
@@ -405,6 +407,7 @@ $(ROOTFS): $(if $(ROOTFS_SAME),,rootfs-settings-changed) $(USER_PROGS) $(EXAMPLE
 	$(PY) tools/mkshadow.py $(OUT)/shadow root=$(ROOT_PASSWORD) user=$(USER_PASSWORD)
 	$(MOSFS_TOOL) put $@ $(OUT)/shadow /etc/shadow
 	$(MOSFS_TOOL) chmod $@ 0600 /etc/shadow
+	$(if $(TIMEZONE),echo '$(TIMEZONE)' > $(OUT)/timezone && $(MOSFS_TOOL) put $@ $(OUT)/timezone /etc/timezone)
 	$(MOSFS_TOOL) mkdir $@ /root
 	$(MOSFS_TOOL) chmod $@ 0700 /root
 	$(MOSFS_TOOL) mkdir $@ /home/user

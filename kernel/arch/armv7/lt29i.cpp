@@ -1303,6 +1303,17 @@ int scm_call(uint32_t svc, uint32_t cmd, const uint32_t* args, int nargs) {
 
 // The PM8921's real-time clock (rtc-pm8xxx.c, base 0x11D): a 32-bit seconds count read from
 // 0x123..0x126, little endian; byte 0 is read again to catch a carry between the reads.
+// Setting it, as pm8xxx_rtc_set_time does: stop the count, write byte 0 as 0, bytes 1..3, then
+// byte 0 (0x11F..0x122), and start it again with the control register as it was.
+bool lt29i_rtc_set(uint32_t secs) {
+    int ctrl = ssbi((1u << 24) | (0x11Du << 8));
+    if (ctrl < 0) return false;
+    bool ok = ssbi((0x11Du << 8) | (uint32_t)(ctrl & ~0x80)) >= 0 && ssbi(0x11Fu << 8) >= 0;
+    for (int i = 1; ok && i < 4; i++) ok = ssbi(((0x11Fu + i) << 8) | ((secs >> (8 * i)) & 0xff)) >= 0;
+    ok = ok && ssbi((0x11Fu << 8) | (secs & 0xff)) >= 0;
+    return ssbi((0x11Du << 8) | (uint32_t)(ctrl | 0x80)) >= 0 && ok;
+}
+
 bool lt29i_rtc(uint32_t* secs) {
     for (int tries = 0; tries < 3; tries++) {
         int b[4];

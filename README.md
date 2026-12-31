@@ -127,7 +127,8 @@ This list is kept up to date as features land; limitations and plans are in
   charger, 525 mA, 4.2 V, with the hardware's temperature cut-off and safety timer); the charge LED
   shows red while charging and green when full. The screen's brightness is set from the task bar
   (a tap on the sun steps it down) or with `brightness N` (`SYS_DISPLAY_BRIGHTNESS`). The wall clock
-  comes from the PMIC's real-time clock; `date -s` sets it for the session (`SYS_CLOCK_SET`). The desktop shows its on-screen keyboard from
+  comes from the PMIC's real-time clock; `date -s` sets it and writes it back (`SYS_CLOCK_SET`). Images take a local zone from
+  `make TIMEZONE=...`; the task bar shows the date and time. The desktop shows its on-screen keyboard from
   the start, and `tools/mos-screenshot.ps1` takes a screenshot over the USB cable without a
   login, as adb's `screencap` does; `tools/mos-input.ps1` taps, clicks, drags and types from the
   PC, as adb's `input` does ([docs/ARMV7.md](docs/ARMV7.md)).

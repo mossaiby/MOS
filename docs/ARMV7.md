@@ -184,7 +184,8 @@ RAM above what the direct map covers is left out at first (no highmem).
 
    The wall clock is the PM8921's real-time clock (base 0x11D: a 32-bit seconds count at
    0x123..0x126). Android writes it when it knows the time; after a battery pull it restarts
-   from the LineageOS build date until the time is set, in Android or with `date -s`.
+   from the LineageOS build date until the time is set, in Android or with `date -s`, which
+   writes it as pm8xxx_rtc_set_time does (stop the count, byte 0 as 0, bytes 1..3, byte 0, start).
 
    The screen comes up at kmain's stage 3, after the heap and before the framebuffer console
    starts (the waits are busy ones; there is no scheduler yet). MOS hands the console a
