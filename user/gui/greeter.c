@@ -112,7 +112,7 @@ int main(void) {
     if (mgui_screen(&si)) return 1;
     g_bg = mgui_create("login", 0, 0, (int)si.width, (int)si.height, MOS_WIN_DESKTOP);
     g_box = mgui_create("Log in", ((int)si.width - BOX_W) / 2, box_y((int)si.width, (int)si.height), BOX_W, BOX_H,
-                        MOS_WIN_DECORATED);
+                        MOS_WIN_DECORATED | MOS_WIN_NOMINIMIZE);
     if (!g_bg || !g_box) return 1;
     draw_bg();
     draw_box();

@@ -252,9 +252,9 @@ This list is kept up to date as features land; limitations and plans are in
   with shell variables, `if`/`while`/`until`/`for`/`case`, functions with `local` and `return`, `test`/`[`,
   `$((...))`, `${NAME:-WORD}` and `#`/`%` trimming, `read`, `eval`, subshells, `{ }` groups, backquotes,
   `2>`/`2>&1`, `NAME=VALUE cmd` and commands typed over several lines; pipes, redirection, `&&`
-  and `||` lists, wildcards (`*`, `?`, `[...]`), `$(command)` substitution, background jobs,
+  and `||` lists, wildcards (`*`, `?`, `[...]`), `$(command)` substitution, background jobs (`wait` also works in scripts and `sh -c`),
   environment variables and scripts (`#!` lines, `$1`... `$#` `"$@"`, `shift`);
-  about 50 utilities (`ls`, `cp`, `grep`, `ps`, `kill`,
+  about 50 utilities (`ls`, `cp`, `grep` with basic and extended regular expressions, `head`, `tail`, `find`, `ps`, `kill`,
   `free`, `dmesg`, `stty`, `su`, `passwd`, `date`, ...).
 - Native development on MOS: the TinyCC C compiler (x86_64 and AArch64, rebuilds itself, `tcc -run` and C scripts),
   `make` (POSIX with common GNU extensions, parallel jobs with `-j` and a job server shared with recursive makes, VPATH, GPATH and archive members), `ar` (GNU long member names), `edit` (a full-screen console editor) and

@@ -922,6 +922,31 @@ static int g_wordmode;  /* W_COMMAND: a command; W_LIST: words (for); W_ONE: one
                          * or matched (case); W_PATTERN: one word as a pattern (case items) */
 static pid_t g_last_bg; /* $! */
 
+/* Without job control (scripts, sh -c, a shell on a serial line), background programs stay
+   this shell's children, so that wait can wait for them; finished ones are reaped before each
+   command, so none is left a zombie. */
+#define MAX_BG 64
+static struct { pid_t pid; int done, status; } g_bg[MAX_BG];
+
+static void bg_add(pid_t pid) {
+    for (int i = 0; i < MAX_BG; i++)
+        if (!g_bg[i].pid || g_bg[i].done) { g_bg[i].pid = pid; g_bg[i].done = 0; return; }
+    int st; /* full: wait for the oldest rather than lose it */
+    waitpid(g_bg[0].pid, &st, 0);
+    g_bg[0].pid = pid;
+    g_bg[0].done = 0;
+}
+
+static void bg_reap(void) {
+    for (int i = 0; i < MAX_BG; i++) {
+        int st;
+        if (g_bg[i].pid && !g_bg[i].done && waitpid(g_bg[i].pid, &st, WNOHANG) == g_bg[i].pid) {
+            g_bg[i].done = 1;
+            g_bg[i].status = st;
+        }
+    }
+}
+
 static char* store_begin(void) { return g_store + g_store_pos; }
 static void pat_char(char c) {
     if (g_pat_pos < sizeof g_pat - 1) g_pat[g_pat_pos++] = c;
@@ -1838,7 +1863,26 @@ static int job_builtin(cmd_t* c) {
     if (strcmp(n, "jobs") && strcmp(n, "fg") && strcmp(n, "bg") && strcmp(n, "wait") && !is_kill) return 0;
     g_status = 0;
     if (!g_job_control) {
-        if (!strcmp(n, "wait") || !strcmp(n, "jobs")) return 1; /* background programs are detached */
+        if (!strcmp(n, "jobs")) return 1;
+        if (!strcmp(n, "wait")) { /* wait [PID...]: for those, or for every background program */
+            int any = c->argc < 2;
+            for (int i = 0; i < MAX_BG; i++) {
+                int want = any;
+                for (int k = 1; k < c->argc && !want; k++) want = atoi(c->argv[k]) == g_bg[i].pid;
+                if (!g_bg[i].pid || !want) continue;
+                if (!g_bg[i].done) {
+                    int st = 0;
+                    pid_t r;
+                    while ((r = waitpid(g_bg[i].pid, &st, 0)) < 0 && errno == EINTR) {}
+                    g_bg[i].done = 1;
+                    g_bg[i].status = r > 0 ? st : 0;
+                }
+                int st = g_bg[i].status;
+                if (!any) g_status = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
+                g_bg[i].pid = 0;
+            }
+            return 1;
+        }
         fprintf(stderr, "%s: no job control in this shell\n", n);
         g_status = 1;
         return 1;
@@ -2587,6 +2631,7 @@ static pid_t fork_shell(const int fds[3], const int* to_close, int ntc, int othe
     if (pid) return pid;
     g_subshell = 1;
     g_interactive = 0;
+    memset(g_bg, 0, sizeof g_bg); /* the parent's background programs are not this copy's */
     if (g_job_control) {
         setpgid(0, pgid);
         if (fg) tcsetpgrp(0, pgid ? pgid : getpid());
@@ -2633,7 +2678,8 @@ static int execute(pipeline_t* pl) {
     int failed = 0;
     job_t* job = g_job_control ? job_new(pl->text, pl->text_len) : 0;
     if (g_job_control && !job) { fputs("sh: too many jobs\n", stderr); return g_status = 1; }
-    int flags = job ? MOS_SPAWN_PGROUP | (pl->background ? 0 : MOS_SPAWN_FOREGROUND) : pl->background ? MOS_SPAWN_DETACH : 0;
+    int flags = job ? MOS_SPAWN_PGROUP | (pl->background ? 0 : MOS_SPAWN_FOREGROUND) : 0;
+    if (!job) bg_reap();
     for (int i = 0; i < pl->n; i++) {
         cmd_t* c = &pl->cmds[i];
         int fds[3] = {0, 1, 2};
@@ -2706,6 +2752,8 @@ static int execute(pipeline_t* pl) {
     if (job && !npids) job->used = 0;
     if (pl->background) {
         if (npids) g_last_bg = pids[npids - 1];
+        if (!job)
+            for (int i = 0; i < npids; i++) bg_add(pids[i]);
         if (job && npids) printf("[%d] %d\n", (int)(job - g_jobs) + 1, pids[npids - 1]);
         else if (g_interactive) for (int i = 0; i < npids; i++) printf("[%d]\n", pids[i]);
         return failed ? g_status : (g_status = 0);
@@ -3172,6 +3220,7 @@ static int exec_forked(node_t* n, int bg, int (*run)(node_t*)) {
     if (pid < 0) { perror("sh: fork"); if (job) job->used = 0; return g_status = 1; }
     if (bg) {
         g_last_bg = pid;
+        if (!g_job_control) bg_add(pid);
         if (g_interactive) printf("[%d]\n", pid);
         return g_status = 0;
     }

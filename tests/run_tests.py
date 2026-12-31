@@ -1230,6 +1230,19 @@ def run_shell_session(plat, results):
         ("sleep 1; jobs", "Stopped    cat"),              # background read: SIGTTIN
         ("kill -KILL %1; sleep 1; echo gone=$?", "SIGKILL    cat"),
         ("sleep 1 & echo first; wait; echo second=$?", "first\nsecond=0"),
+        # without job control (sh -c, scripts): wait waits, wait PID gives its status, no zombies
+        ("sh -c '(sleep 1; echo late) & wait; echo after'", "late\nafter"),
+        ("sh -c '(exit 3) & wait $!; echo st=$?'", "st=3"),
+        ("sh -c 'for i in 1 2 3; do true & done; sleep 1; true; ps | grep -c zombie'", "\n0\n"),
+        # grep's regular expressions, head and tail counts, find
+        ("echo one > /tmp/g; echo two >> /tmp/g; echo three >> /tmp/g; grep -E 'one|three' /tmp/g | wc", "2 2 10"),
+        ("grep -c '^t' /tmp/g; grep -n -i TWO /tmp/g; grep -v -e o /tmp/g; grep -w -F tw /tmp/g; echo w=$?",
+         "\n2\n2:two\nthree\nw=1"),
+        ("head -2 /tmp/g; head -c 3 /tmp/g; echo; tail -1 /tmp/g; tail -n +2 /tmp/g | head -n 1; tail -c 4 /tmp/g",
+         "one\ntwo\none\nthree\ntwo\nree"),
+        ("dmesg | grep -q 'kernel starting' && echo found", "\nfound\n"),
+        ("mkdir -p /tmp/f/a; touch /tmp/f/a/x.c /tmp/f/y.C; find /tmp/f -name '*.c'; find /tmp/f -type d -maxdepth 1;"
+         " find /tmp/f -iname '*.c' | wc", "/tmp/f/a/x.c\n/tmp/f\n/tmp/f/a\n2 2 24"),
         # SDK examples, compiled on the host with moscc / mosc++
         ("hello a b", "Hello from C on MOS"),
         ("hellocpp", "caught: exceptions work"),
@@ -1259,8 +1272,8 @@ def run_shell_session(plat, results):
         ("db -q -batch -ex 'b square' -ex r -ex bt dbt", "in main () at dbt.c:15"),
         # a static PIE built by gcc: db moves its symbols to where the image was loaded
         # the system's programs are built by the host gcc: their lines come from DWARF
-        ("db -q -batch -ex 'b main' -ex r -ex c /bin/echo hi", "\nBreakpoint 1, main () at fileutils.c:5"),
-        ("db -q -batch -ex 'b main' -ex r -ex bt -ex c /bin/echo hi", "#0  main () at fileutils.c:5"),
+        ("db -q -batch -ex 'b main' -ex r -ex c /bin/echo hi", "\nBreakpoint 1, main () at fileutils.c:7"),
+        ("db -q -batch -ex 'b main' -ex r -ex bt -ex c /bin/echo hi", "#0  main () at fileutils.c:7"),
         ("db -q -batch -ex 'b square' -ex r -ex c -ex 'p x' dbt", "(db) p x\n$ = 2"),
         ("db -q -batch -ex 'b square' -ex r -ex finish dbt", "Value returned: 1"),
         ("db -q -batch -ex 'b square' -ex r -ex delete -ex c dbt", "total=14 counter=21 debug me\n[process"),

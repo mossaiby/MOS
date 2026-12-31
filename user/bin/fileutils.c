@@ -1,5 +1,5 @@
 /* Multi-call file utilities. Installed under each name below (argv[0] selects the tool):
- *   cat cp mv rm mkdir rmdir touch echo wc head grep hexdump sleep cmp chmod chown getfacl setfacl */
+ *   cat cp mv rm mkdir rmdir touch echo wc head tail grep find hexdump sleep cmp chmod chown getfacl setfacl */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -11,6 +11,10 @@
 #include <utime.h>
 #include <pwd.h>
 #include <grp.h>
+#include <ctype.h>
+#include <regex.h>
+#include <fnmatch.h>
+#include <strings.h>
 #include <mos/mos.h>
 
 static const char* g_prog;
@@ -225,36 +229,255 @@ static int wc(int argc, char** argv) {
     return 0;
 }
 
+/* A count for head and tail: -n N, -c N, -N; *bytes is set for -c. Returns the next argument. */
+static int count_opt(int argc, char** argv, long* n, int* bytes, int* from_start) {
+    int i = 1;
+    for (; i < argc && argv[i][0] == '-' && argv[i][1]; i++) {
+        const char* a = argv[i];
+        if (!strcmp(a, "--")) return i + 1;
+        if ((a[1] == 'n' || a[1] == 'c') && (a[2] || i + 1 < argc)) {
+            *bytes = a[1] == 'c';
+            const char* v = a[2] ? a + 2 : argv[++i];
+            if (from_start) *from_start = *v == '+';
+            *n = atol(*v == '+' ? v + 1 : v);
+        } else if (a[1] >= '0' && a[1] <= '9') *n = atol(a + 1);
+        else { fprintf(stderr, "%s: unknown option %s\n", g_prog, a); return -1; }
+    }
+    return i;
+}
+
 static int head(int argc, char** argv) {
-    int n = 10, i = 1;
-    if (i + 1 < argc && !strcmp(argv[i], "-n")) { n = atoi(argv[i + 1]); i += 2; }
-    FILE* f = open_or_stdin(i < argc ? argv[i] : 0);
-    if (!f) return err(argv[i]);
-    char line[1024];
-    while (n-- > 0 && fgets(line, sizeof line, f)) fputs(line, stdout);
+    long n = 10;
+    int bytes = 0, rc = 0;
+    int i = count_opt(argc, argv, &n, &bytes, 0);
+    if (i < 0) return 2;
+    int files = argc - i;
+    for (int k = i; k < argc || (k == i && !files); k++) {
+        FILE* f = open_or_stdin(files ? argv[k] : 0);
+        if (!f) { rc = err(argv[k]); continue; }
+        if (files > 1) printf("%s==> %s <==\n", k > i ? "\n" : "", argv[k]);
+        long left = n;
+        int c;
+        while (left > 0 && (c = fgetc(f)) != EOF) {
+            putchar(c);
+            if (bytes || c == '\n') left--;
+        }
+        if (f != stdin) fclose(f);
+    }
+    return rc;
+}
+
+/* tail: the last N lines (or bytes, -c), or from line (byte) N on with +N. */
+static int tail_one(FILE* f, long n, int bytes, int from_start) {
+    char* buf = 0;
+    size_t len = 0, cap = 0;
+    int c;
+    while ((c = fgetc(f)) != EOF) { /* the whole input: pipes cannot seek */
+        if (len == cap) {
+            char* nb = realloc(buf, cap = cap ? cap * 2 : 65536);
+            if (!nb) { free(buf); fprintf(stderr, "%s: out of memory\n", g_prog); return 1; }
+            buf = nb;
+        }
+        buf[len++] = (char)c;
+    }
+    size_t start = 0;
+    if (from_start) {
+        long skip = n > 0 ? n - 1 : 0;
+        if (bytes) start = (size_t)skip < len ? (size_t)skip : len;
+        else
+            while (skip > 0 && start < len)
+                if (buf[start++] == '\n') skip--;
+    } else if (bytes) start = (size_t)n < len ? len - (size_t)n : 0;
+    else {
+        size_t e = len;
+        if (e && buf[e - 1] == '\n') e--; /* the last line's newline does not start a line */
+        long seen = 0;
+        start = e;
+        while (start > 0 && !(buf[start - 1] == '\n' && ++seen >= n)) start--;
+        if (n <= 0) start = len;
+    }
+    fwrite(buf + start, 1, len - start, stdout);
+    free(buf);
     return 0;
 }
 
-static int grep(int argc, char** argv) {
-    int invert = 0, count_only = 0, i = 1, matches = 0;
-    for (; i < argc && argv[i][0] == '-' && argv[i][1]; i++) {
-        if (strchr(argv[i], 'v')) invert = 1;
-        if (strchr(argv[i], 'c')) count_only = 1;
+static int tail(int argc, char** argv) {
+    long n = 10;
+    int bytes = 0, from_start = 0, rc = 0;
+    int i = count_opt(argc, argv, &n, &bytes, &from_start);
+    if (i < 0) return 2;
+    int files = argc - i;
+    for (int k = i; k < argc || (k == i && !files); k++) {
+        FILE* f = open_or_stdin(files ? argv[k] : 0);
+        if (!f) { rc = err(argv[k]); continue; }
+        if (files > 1) printf("%s==> %s <==\n", k > i ? "\n" : "", argv[k]);
+        rc |= tail_one(f, n, bytes, from_start);
+        if (f != stdin) fclose(f);
     }
-    if (i >= argc) { fputs("usage: grep [-v] [-c] PATTERN [FILE]\n", stderr); return 2; }
-    const char* pat = argv[i++];
-    FILE* f = open_or_stdin(i < argc ? argv[i] : 0);
-    if (!f) return err(argv[i]);
-    char line[1024];
-    while (fgets(line, sizeof line, f)) {
-        int m = strstr(line, pat) != 0;
-        if (m != invert) {
-            matches++;
-            if (!count_only) fputs(line, stdout);
+    return rc;
+}
+
+/* grep [-EFivcnlqhsw] [-e PATTERN]... [PATTERN] [FILE...]: basic regular expressions, or
+   extended ones with -E, or plain strings with -F. */
+static int grep(int argc, char** argv) {
+    int invert = 0, count_only = 0, icase = 0, number = 0, names_only = 0, quiet = 0, ere = 0,
+        fixed = 0, no_names = 0, silent = 0, word = 0, i = 1;
+    const char* pats[32];
+    int npats = 0;
+    for (; i < argc && argv[i][0] == '-' && argv[i][1]; i++) {
+        if (!strcmp(argv[i], "--")) { i++; break; }
+        for (const char* o = argv[i] + 1; *o; o++) {
+            switch (*o) {
+            case 'v': invert = 1; break;
+            case 'c': count_only = 1; break;
+            case 'i': icase = 1; break;
+            case 'n': number = 1; break;
+            case 'l': names_only = 1; break;
+            case 'q': quiet = 1; break;
+            case 'E': ere = 1; break;
+            case 'F': fixed = 1; break;
+            case 'h': no_names = 1; break;
+            case 's': silent = 1; break;
+            case 'w': word = 1; break;
+            case 'e':
+                if (npats == 32) break;
+                if (o[1]) pats[npats++] = o + 1;
+                else if (i + 1 < argc) pats[npats++] = argv[++i];
+                o += strlen(o) - 1; /* the rest of the word was the pattern */
+                break;
+            default: fprintf(stderr, "grep: unknown option -%c\n", *o); return 2;
+            }
         }
     }
-    if (count_only) printf("%d\n", matches);
-    return matches ? 0 : 1;
+    if (!npats && i < argc) pats[npats++] = argv[i++];
+    if (!npats) {
+        fputs("usage: grep [-EFivcnlqhsw] [-e PATTERN]... PATTERN [FILE...]\n", stderr);
+        return 2;
+    }
+    regex_t re[32];
+    if (!fixed)
+        for (int k = 0; k < npats; k++) {
+            int e = regcomp(&re[k], pats[k], (ere ? REG_EXTENDED : 0) | (icase ? REG_ICASE : 0) | REG_NOSUB);
+            if (e) {
+                char msg[128];
+                regerror(e, &re[k], msg, sizeof msg);
+                fprintf(stderr, "grep: %s: %s\n", pats[k], msg);
+                return 2;
+            }
+        }
+    int files = argc - i, matches = 0, rc = 0;
+    int show = files > 1 && !no_names;
+    char* line = 0;
+    size_t cap = 0;
+    for (int k = i; k < argc || (k == i && !files); k++) {
+        const char* name = files ? argv[k] : "(standard input)";
+        FILE* f = open_or_stdin(files ? argv[k] : 0);
+        if (!f) { if (!silent) err(argv[k]); rc = 2; continue; }
+        long here = 0, lineno = 0;
+        ssize_t len;
+        while ((len = getline(&line, &cap, f)) >= 0) {
+            lineno++;
+            if (len && line[len - 1] == '\n') line[--len] = 0;
+            int m = 0;
+            for (int q = 0; q < npats && !m; q++) {
+                if (!fixed) { m = regexec(&re[q], line, 0, 0, 0) == 0; continue; }
+                size_t pl = strlen(pats[q]);
+                for (const char* at = line; *at || !pl; at++) {
+                    int eq = icase ? !strncasecmp(at, pats[q], pl) : !strncmp(at, pats[q], pl);
+                    if (eq && word) {
+                        int l = at > line && (isalnum((unsigned char)at[-1]) || at[-1] == '_');
+                        int r = isalnum((unsigned char)at[pl]) || at[pl] == '_';
+                        eq = !l && !r;
+                    }
+                    if (eq) { m = 1; break; }
+                    if (!*at) break;
+                }
+            }
+            if (m == invert) continue;
+            here++;
+            if (quiet) { if (f != stdin) fclose(f); free(line); return 0; }
+            if (names_only) break;
+            if (count_only) continue;
+            if (show) printf("%s:", name);
+            if (number) printf("%ld:", lineno);
+            fwrite(line, 1, (size_t)len, stdout);
+            putchar('\n');
+        }
+        if (f != stdin) fclose(f);
+        matches += (int)here;
+        if (names_only && here) puts(name);
+        else if (count_only) {
+            if (show) printf("%s:", name);
+            printf("%ld\n", here);
+        }
+    }
+    free(line);
+    if (!fixed)
+        for (int k = 0; k < npats; k++) regfree(&re[k]);
+    return rc == 2 && !matches ? 2 : matches ? 0 : 1;
+}
+
+/* find [PATH...] [-name PAT] [-iname PAT] [-type f|d|l] [-maxdepth N] [-mindepth N] [-print] */
+static const char *g_find_name, *g_find_iname;
+static int g_find_type, g_find_max = -1, g_find_min;
+
+static int find_walk(const char* path, const char* leaf, int depth) {
+    struct stat st;
+    if (lstat(path, &st)) return err(path);
+    int t = S_ISDIR(st.st_mode) ? 'd' : S_ISLNK(st.st_mode) ? 'l' : S_ISREG(st.st_mode) ? 'f' : '?';
+    int ok = depth >= g_find_min && (!g_find_type || g_find_type == t);
+    if (ok && g_find_name && fnmatch(g_find_name, leaf, 0)) ok = 0;
+    if (ok && g_find_iname) {
+        char a[256], b[256];
+        size_t k;
+        for (k = 0; g_find_iname[k] && k < 255; k++) a[k] = (char)tolower((unsigned char)g_find_iname[k]);
+        a[k] = 0;
+        for (k = 0; leaf[k] && k < 255; k++) b[k] = (char)tolower((unsigned char)leaf[k]);
+        b[k] = 0;
+        if (fnmatch(a, b, 0)) ok = 0;
+    }
+    if (ok) puts(path);
+    if (t != 'd' || (g_find_max >= 0 && depth >= g_find_max)) return 0;
+    DIR* d = opendir(path);
+    if (!d) return err(path);
+    int rc = 0;
+    struct dirent* e;
+    while ((e = readdir(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        size_t pl = strlen(path);
+        char* sub = malloc(pl + strlen(e->d_name) + 2);
+        if (!sub) { closedir(d); return 1; }
+        sprintf(sub, pl && path[pl - 1] == '/' ? "%s%s" : "%s/%s", path, e->d_name);
+        rc |= find_walk(sub, e->d_name, depth + 1);
+        free(sub);
+    }
+    closedir(d);
+    return rc;
+}
+
+static int find(int argc, char** argv) {
+    int i = 1, rc = 0;
+    while (i < argc && argv[i][0] != '-') i++;
+    int paths_end = i;
+    for (; i < argc; i++) {
+        const char* a = argv[i];
+        const char* v = i + 1 < argc ? argv[i + 1] : 0;
+        if (!strcmp(a, "-print")) continue;
+        if (!v) { fprintf(stderr, "find: %s needs a value\n", a); return 2; }
+        if (!strcmp(a, "-name")) g_find_name = v;
+        else if (!strcmp(a, "-iname")) g_find_iname = v;
+        else if (!strcmp(a, "-type") && strchr("fdl", v[0]) && !v[1]) g_find_type = v[0];
+        else if (!strcmp(a, "-maxdepth")) g_find_max = atoi(v);
+        else if (!strcmp(a, "-mindepth")) g_find_min = atoi(v);
+        else { fprintf(stderr, "find: unknown expression %s %s\n", a, v); return 2; }
+        i++;
+    }
+    if (paths_end == 1) return find_walk(".", ".", 0);
+    for (int k = 1; k < paths_end; k++) {
+        const char* leaf = strrchr(argv[k], '/');
+        rc |= find_walk(argv[k], leaf && leaf[1] ? leaf + 1 : argv[k], 0);
+    }
+    return rc;
 }
 
 static int hexdump(int argc, char** argv) {
@@ -580,7 +803,7 @@ int main(int argc, char** argv) {
     }
     struct { const char* name; int (*fn)(int, char**); } tools[] = {
         {"cat", cat}, {"rm", rm}, {"mkdir", mkdir_cmd}, {"rmdir", rmdir_cmd}, {"touch", touch},
-        {"echo", echo}, {"wc", wc}, {"head", head}, {"grep", grep}, {"hexdump", hexdump}, {"sleep", sleep_cmd},
+        {"echo", echo}, {"wc", wc}, {"head", head}, {"tail", tail}, {"grep", grep}, {"find", find}, {"hexdump", hexdump}, {"sleep", sleep_cmd},
         {"cmp", cmp_cmd}, {"chmod", chmod_cmd}, {"chown", chown_cmd}, {"getfacl", getfacl_cmd}, {"setfacl", setfacl_cmd}};
     if (!strcmp(g_prog, "cp")) return cp_mv(argc, argv, 0);
     if (!strcmp(g_prog, "mv")) return cp_mv(argc, argv, 1);

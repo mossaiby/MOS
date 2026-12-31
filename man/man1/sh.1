@@ -246,7 +246,9 @@ JOB CONTROL
        jobs               list jobs
        fg [%N]            continue job N in the foreground
        bg [%N]            continue it in the background
-       wait [%N]          wait for background jobs
+       wait [%N|PID...]   wait for background jobs (also without job
+                          control: in scripts and sh -c); $? is the
+                          status of the last one named
        kill [-SIG] %N     signal a job (kill also takes process ids)
 
        A background job that reads the terminal is stopped (SIGTTIN).

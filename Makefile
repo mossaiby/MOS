@@ -313,7 +313,7 @@ include ports/tcc/mos.mk
 # binaries are installed under several names.
 USER_BIN_SRC := $(wildcard user/bin/*.c)
 USER_BINS    := $(patsubst user/bin/%.c,$(OUT)/user/bin/%.elf,$(USER_BIN_SRC))
-FILEUTILS    := cat cp mv rm mkdir rmdir touch echo wc head grep hexdump sleep cmp chmod chown getfacl setfacl
+FILEUTILS    := cat cp mv rm mkdir rmdir touch echo wc head tail grep find hexdump sleep cmp chmod chown getfacl setfacl
 SYSUTILS     := ps kill free meminfo cpuinfo uname poweroff reboot env dmesg stty swapon swapoff mkswap caps quota setquota brightness date
 NETUTILS     := ifconfig ping ping6 nslookup nc udpsend
 ACCOUNTUTILS := login su passwd id whoami useradd userdel groupadd groupdel faillock

@@ -1,7 +1,7 @@
 NAME
        fileutils, cat, cp, mv, rm, mkdir, rmdir, touch, echo, wc, head,
-       grep, hexdump, sleep, cmp, chmod, chown, getfacl, setfacl - file
-       utilities
+       tail, grep, find, hexdump, sleep, cmp, chmod, chown, getfacl,
+       setfacl - file utilities
 
 SYNOPSIS
        cat [FILE...]
@@ -13,8 +13,11 @@ SYNOPSIS
        touch [-c] FILE...
        echo [-n] [WORD...]
        wc [FILE]
-       head [-n N] [FILE]
-       grep [-v] [-c] PATTERN [FILE]
+       head [-n N | -N | -c N] [FILE...]
+       tail [-n [+]N | -N | -c [+]N] [FILE...]
+       grep [-EFivcnlqhsw] [-e PATTERN]... [PATTERN] [FILE...]
+       find [PATH...] [-name PAT] [-iname PAT] [-type f|d|l]
+            [-maxdepth N] [-mindepth N] [-print]
        hexdump [FILE]
        sleep SECONDS
        cmp FILE1 FILE2
@@ -58,12 +61,33 @@ DESCRIPTION
 
        wc     Print the number of lines, words and bytes.
 
-       head   Print the first N lines (default 10).
+       head   Print the first N lines (default 10; -N is the same as -n N),
+              or with -c the first N bytes. With several files each is
+              headed by "==> FILE <==".
 
-       grep   Print the lines that contain PATTERN (a plain string, not a
-              regular expression). -v prints the lines that do not, -c
-              prints only the number of matching lines. The exit status is
-              0 if a line matched, 1 if none did.
+       tail   Print the last N lines (default 10), or with -c the last N
+              bytes. +N starts at line (or byte) N instead.
+
+       grep   Print the lines that match PATTERN, a basic regular
+              expression (regex(3)); -E makes it an extended one (a|b,
+              +, ?, {n,m}), -F a plain string. Each -e adds a pattern
+              (a line matching any of them matches). -i ignores case,
+              -w matches whole words only, -v selects the lines that do
+              not match, -c prints only the number of selected lines,
+              -n puts the line number before each line, -l prints only
+              the names of files with a selected line, -q prints
+              nothing, -h leaves out the file names that are printed
+              when several files are searched, -s keeps quiet about
+              files that cannot be opened. The exit status is 0 if a
+              line was selected, 1 if none was, 2 on an error.
+
+       find   Walk each PATH (default .) and print every file and
+              directory under it, PATH included, that passes the tests:
+              -name PAT and -iname PAT (a shell pattern, fnmatch(3), on
+              the last part of the name; -iname ignores case), -type f,
+              d or l (file, directory, symbolic link), -maxdepth N and
+              -mindepth N (PATH itself is depth 0). Symbolic links are
+              not followed.
 
        hexdump
               Show bytes in hexadecimal and as text, 16 per line, with

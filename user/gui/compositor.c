@@ -459,6 +459,7 @@ static void draw_decoration(rect clip, const window* w) {
     static const uint32_t bcol[3] = {0xC84040, 0x4A8A4A, 0x9A8A3A};
     for (int i = 0; i < 3; i++) {
         if (i == 1 && !(w->flags & MOS_WIN_RESIZABLE)) continue;
+        if (i == 2 && (w->flags & MOS_WIN_NOMINIMIZE)) continue;
         rect b = button_rect(w, i);
         fill(clip, b, bcol[i]);
         int cx = b.x0 + 5, cy = b.y0 + 5;
@@ -853,7 +854,7 @@ static window* window_at(int x, int y, int* hit) {
         else if (rcontains(c, x, y)) *hit = HIT_CLIENT;
         else if (rcontains(button_rect(w, 0), x, y)) *hit = HIT_CLOSE;
         else if ((w->flags & MOS_WIN_RESIZABLE) && rcontains(button_rect(w, 1), x, y)) *hit = HIT_MAX;
-        else if (rcontains(button_rect(w, 2), x, y)) *hit = HIT_MIN;
+        else if (!(w->flags & MOS_WIN_NOMINIMIZE) && rcontains(button_rect(w, 2), x, y)) *hit = HIT_MIN;
         else if (y < c.y0) *hit = HIT_TITLE;
         else *hit = HIT_NONE;
         return w;
@@ -898,6 +899,7 @@ static void toggle_maximize(window* w) {
 }
 
 static void minimize(window* w) {
+    if (w->flags & MOS_WIN_NOMINIMIZE) return;
     w->minimized = 1;
     damage(extent(w));
     if (g_focus == w) focus_top();

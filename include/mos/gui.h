@@ -18,6 +18,7 @@
                                     each colour already multiplied by alpha); else alpha is ignored */
 #define MOS_WIN_BLUR       0x40  /* blur what shows through the window (with MOS_WIN_ALPHA or an
                                     opacity below 255): frosted glass */
+#define MOS_WIN_NOMINIMIZE 0x80  /* no minimise button, and never minimised (the login box) */
 
 /* geometry of the decoration (for apps that want to compute outer sizes) */
 #define MOS_WIN_TITLE_H 24

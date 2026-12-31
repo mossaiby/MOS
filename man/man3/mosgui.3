@@ -36,7 +36,9 @@ DESCRIPTION
               MOS_WIN_DESKTOP and MOS_WIN_PANEL (for the desktop and
               task bar), MOS_WIN_ALPHA (the pixels carry alpha, see
               below), MOS_WIN_BLUR (what shows through a translucent
-              window is blurred). NULL if no compositor is running.
+              window is blurred), MOS_WIN_NOMINIMIZE (no minimise
+              button; the window is never minimised, as the login
+              box). NULL if no compositor is running.
        void mgui_destroy(mgui_window* win);
        int mgui_resize(mgui_window* win, int w, int h);
        int mgui_move(mgui_window* win, int x, int y);
