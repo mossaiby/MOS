@@ -128,7 +128,9 @@ This list is kept up to date as features land; limitations and plans are in
   shows red while charging and green when full. The screen's brightness is set from the task bar
   (a tap on the sun steps it down) or with `brightness N` (`SYS_DISPLAY_BRIGHTNESS`). The wall clock
   comes from the PMIC's real-time clock; `date -s` sets it and writes it back (`SYS_CLOCK_SET`). Images take a local zone from
-  `make TIMEZONE=...`; the task bar shows the date and time. The desktop shows its on-screen keyboard from
+  `make TIMEZONE=...`; the task bar shows the date and time. The screen turns with the phone
+  (the accelerometer behind the gyroscope, all four ways); held sideways, the on-screen keyboard
+  floats and can be dragged. The desktop shows its on-screen keyboard from
   the start, and `tools/mos-screenshot.ps1` takes a screenshot over the USB cable without a
   login, as adb's `screencap` does; `tools/mos-input.ps1` taps, clicks, drags and types from the
   PC, as adb's `input` does ([docs/ARMV7.md](docs/ARMV7.md)).
@@ -222,7 +224,8 @@ This list is kept up to date as features land; limitations and plans are in
   windows (frosted task bar and menu) and soft drop shadows.
 - An on-screen keyboard for touch screens (letters, a symbol layer with Tab, Esc and the
   navigation keys, Shift and Ctrl): shown from the start on a phone, or with Ctrl+Alt+K;
-  maximised windows make room for it. Windows larger than the screen are made to fit it.
+  maximised windows make room for it. On a wide phone screen it floats, narrower with taller
+  keys, and is dragged by its grip. Windows larger than the screen are made to fit it.
 - `screenshot FILE.png` saves the screen (root only).
 - Decorated windows that can be moved, resized, minimised and maximised; a task bar with a
   menu and clock; desktop icons and wallpapers (PNG, JPEG, BMP, PPM), configured in

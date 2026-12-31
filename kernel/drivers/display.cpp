@@ -27,6 +27,7 @@ static const mos_display_mode k_modes[] = {
 namespace arch {
 const char* firmware_display_name() { return nullptr; }   // GOP / VBE: the boot mode stays
 bool firmware_set_mode(uint32_t, uint32_t, dev::display::Mode*) { return false; }
+firmware_flush_fn firmware_flush() { return nullptr; }
 }
 namespace dev::display {
 #endif
@@ -53,9 +54,10 @@ void init_firmware() {
     const char* fw = arch::firmware_display_name();
     g_firmware.name = fw ? fw : bi.firmware == MOS_FIRMWARE_UEFI ? "gop" : bi.firmware == MOS_FIRMWARE_BIOS ? "vbe" : "fb";
     if (fw) {
-        g_firmware.max_w = 1920;
-        g_firmware.max_h = 1200;
+        g_firmware.max_w = g_mode.width > 1920 ? g_mode.width : 1920;   // a phone boots 720x1280
+        g_firmware.max_h = g_mode.height > 1200 ? g_mode.height : 1200;
         g_firmware.set_mode = firmware_set_mode;
+        g_firmware.flush = arch::firmware_flush();
     } else {
         g_firmware.max_w = g_mode.width;
         g_firmware.max_h = g_mode.height;
@@ -161,9 +163,13 @@ int check_mode(uint32_t w, uint32_t h) {
     return 0;
 }
 
+static bool g_stale;
+void mode_stale() { g_stale = true; }
+
 int set_mode(uint32_t w, uint32_t h) {
     if (!g_driver) return -MOS_ENODEV;
-    if (w == g_mode.width && h == g_mode.height) return 0;
+    if (w == g_mode.width && h == g_mode.height && !g_stale) return 0;
+    g_stale = false;
     if (int c = check_mode(w, h); c < 0) return c;
     Mode m = g_mode;
     m.nscreens = 0;

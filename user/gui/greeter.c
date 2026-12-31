@@ -24,13 +24,17 @@ static char g_user[32], g_pass[64];
 static int g_field;          /* 0 user name, 1 password */
 static char g_msg[64];
 
+/* Where the box goes: the middle, or on a wide screen (a phone held sideways) high enough that
+ * the on-screen keyboard leaves it free. */
+static int box_y(int w, int h) { return w > h && h <= 720 ? h / 6 + 10 : (h - BOX_H) / 2; }
+
 static void draw_bg(void) {
     mgui_canvas c = mgui_canvas_of(g_bg);
     mgui_gradient(&c, 0, 0, c.w, c.h, MGUI_RGB(22, 42, 70), MGUI_RGB(52, 104, 156));
     mgui_font* big = mgui_font_open(MGUI_FONT_SANS_BOLD, 40);
     const char* t = "MOS";
     int tw = mgui_text_width(big, t);
-    mgui_draw_text(&c, big, (c.w - tw) / 2, c.h / 2 - BOX_H / 2 - 80, t, 0xFFFFFF);
+    mgui_draw_text(&c, big, (c.w - tw) / 2, box_y(c.w, c.h) - 80, t, 0xFFFFFF);
     mgui_present(g_bg);
 }
 
@@ -107,7 +111,7 @@ int main(void) {
     mos_screen_info si;
     if (mgui_screen(&si)) return 1;
     g_bg = mgui_create("login", 0, 0, (int)si.width, (int)si.height, MOS_WIN_DESKTOP);
-    g_box = mgui_create("Log in", ((int)si.width - BOX_W) / 2, ((int)si.height - BOX_H) / 2, BOX_W, BOX_H,
+    g_box = mgui_create("Log in", ((int)si.width - BOX_W) / 2, box_y((int)si.width, (int)si.height), BOX_W, BOX_H,
                         MOS_WIN_DECORATED);
     if (!g_bg || !g_box) return 1;
     draw_bg();
@@ -115,6 +119,11 @@ int main(void) {
     for (;;) {
         mos_event ev;
         if (mgui_next_event(0, &ev, 0) <= 0) continue;
+        if (ev.type == MOS_EV_RESIZE && ev.wid == g_bg->wid) {   /* the screen changed size */
+            if (mgui_resize(g_bg, (int)ev.w, (int)ev.h) == 0) draw_bg();
+            mgui_move(g_box, ((int)ev.w - BOX_W) / 2, box_y((int)ev.w, (int)ev.h));
+            continue;
+        }
         if (ev.wid != g_box->wid) continue;
         if (ev.type == MOS_EV_MOUSE_DOWN) {
             if (ev.y >= 66 && ev.y < 92) g_field = 0;

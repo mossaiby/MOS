@@ -950,9 +950,9 @@ void touch_power() {
     ssbi((0x0CE << 8) | 0xC0 | 30);                // 1.5 V + 30 x 50 mV = 3.0 V, on, high power
 }
 
-bool qup_state(uint32_t want, bool gen = false) {
+bool qup_state(volatile uint8_t* q, uint32_t want, bool gen = false) {
     for (int i = 0; i < 20000; i++) {
-        uint32_t s = rd(g_qup, 0x4);
+        uint32_t s = rd(q, 0x4);
         if (s & 4) {
             if (gen ? (s & 0x10) != 0 : (s & 3) == want) return true;
         }
@@ -961,64 +961,64 @@ bool qup_state(uint32_t want, bool gen = false) {
     return false;
 }
 
-bool qup_go(uint32_t st) {
+bool qup_go(volatile uint8_t* q, uint32_t st) {
     int i = 0;
-    while (!(rd(g_qup, 0x4) & 4)) if (++i > 20000) return false; else if (i > 1000) udelay(10);
-    wr(g_qup, 0x4, st);
-    return qup_state(st);
+    while (!(rd(q, 0x4) & 4)) if (++i > 20000) return false; else if (i > 1000) udelay(10);
+    wr(q, 0x4, st);
+    return qup_state(q, st);
 }
 
 // One transaction: write wlen bytes (with a stop), or read rlen bytes. Returns false on a NACK or
 // a timeout; g_qerr keeps the status for the log.
 uint32_t g_qerr;
-bool qup_xfer(const uint8_t* w, int wlen, uint8_t* r, int rlen) {
-    wr(g_qup, 0xC, 1);                             // software reset
-    if (!qup_state(0)) { g_qerr = 0xdead0001; return false; }
-    wr(g_qup, 0x0, 0);
-    wr(g_qup, 0x18, 0xFF0);
-    wr(g_qup, 0x20, 0x7C);
-    wr(g_qup, 0x0, (2u << 8) | 0xF);               // I2C mini core, 8-bit words
-    wr(g_qup, 0x400, 0);
-    wr(g_qup, 0x404, 0xFFFFFC);
-    if (!qup_state(0, true)) { g_qerr = 0xdead0002; return false; }
-    wr(g_qup, 0x8, (1u << 15) | (1u << 14));       // FIFO mode, packing
-    if (rlen) wr(g_qup, 0x208, (uint32_t)rlen);
-    if (!qup_go(1)) { g_qerr = 0xdead0003; return false; }
-    wr(g_qup, 0x400, (3u << 8) | 27);              // 24 MHz / (2 x 30) = 400 kHz
-    if (!qup_go(3)) { g_qerr = 0xdead0004; return false; }
+bool qup_xfer(volatile uint8_t* q, uint32_t addr, const uint8_t* w, int wlen, uint8_t* r, int rlen) {
+    wr(q, 0xC, 1);                             // software reset
+    if (!qup_state(q, 0)) { g_qerr = 0xdead0001; return false; }
+    wr(q, 0x0, 0);
+    wr(q, 0x18, 0xFF0);
+    wr(q, 0x20, 0x7C);
+    wr(q, 0x0, (2u << 8) | 0xF);               // I2C mini core, 8-bit words
+    wr(q, 0x400, 0);
+    wr(q, 0x404, 0xFFFFFC);
+    if (!qup_state(q, 0, true)) { g_qerr = 0xdead0002; return false; }
+    wr(q, 0x8, (1u << 15) | (1u << 14));       // FIFO mode, packing
+    if (rlen) wr(q, 0x208, (uint32_t)rlen);
+    if (!qup_go(q, 1)) { g_qerr = 0xdead0003; return false; }
+    wr(q, 0x400, (3u << 8) | 27);              // 24 MHz / (2 x 30) = 400 kHz
+    if (!qup_go(q, 3)) { g_qerr = 0xdead0004; return false; }
     uint16_t tags[24];
     int n = 0;
     if (rlen) {
-        tags[n++] = (uint16_t)((1u << 8) | (TP_ADDR << 1) | 1);
+        tags[n++] = (uint16_t)((1u << 8) | (addr << 1) | 1);
         tags[n++] = (uint16_t)((4u << 8) | (uint32_t)rlen);
     } else {
-        tags[n++] = (uint16_t)((1u << 8) | (TP_ADDR << 1));
+        tags[n++] = (uint16_t)((1u << 8) | (addr << 1));
         for (int i = 0; i < wlen; i++)
             tags[n++] = (uint16_t)(((i == wlen - 1 ? 3u : 2u) << 8) | w[i]);
     }
     if (n & 1) tags[n++] = 0;                      // a NOP fills the last word
-    for (int i = 0; i < n; i += 2) wr(g_qup, 0x110, tags[i] | ((uint32_t)tags[i + 1] << 16));
-    if (!qup_go(1)) { g_qerr = 0xdead0005; return false; }
+    for (int i = 0; i < n; i += 2) wr(q, 0x110, tags[i] | ((uint32_t)tags[i + 1] << 16));
+    if (!qup_go(q, 1)) { g_qerr = 0xdead0005; return false; }
     int got = 0;
     uint32_t word = 0;
     for (int t = 0; t < 20000; t++) {
-        uint32_t st = rd(g_qup, 0x404);
-        if (st & 0x38000FC) { g_qerr = st; wr(g_qup, 0xC, 1); return false; }
+        uint32_t st = rd(q, 0x404);
+        if (st & 0x38000FC) { g_qerr = st; wr(q, 0xC, 1); return false; }
         if (rlen) {
-            while (got < rlen && (rd(g_qup, 0x18) & 0x20)) {
-                word = rd(g_qup, 0x218);
+            while (got < rlen && (rd(q, 0x18) & 0x20)) {
+                word = rd(q, 0x218);
                 r[got++] = (uint8_t)word;
                 if (got < rlen) r[got++] = (uint8_t)(word >> 16);
             }
-            if (got >= rlen) { wr(g_qup, 0xC, 1); return true; }
-        } else if (!(rd(g_qup, 0x18) & 0x10) && !(st & (1u << 8))) {
-            wr(g_qup, 0xC, 1);
+            if (got >= rlen) { wr(q, 0xC, 1); return true; }
+        } else if (!(rd(q, 0x18) & 0x10) && !(st & (1u << 8))) {
+            wr(q, 0xC, 1);
             return true;
         }
         udelay(10);
     }
-    g_qerr = 0xdead0006 ^ rd(g_qup, 0x404);
-    wr(g_qup, 0xC, 1);
+    g_qerr = 0xdead0006 ^ rd(q, 0x404);
+    wr(q, 0xC, 1);
     return false;
 }
 
@@ -1026,11 +1026,11 @@ int g_tp_page = -1;
 bool tp_read(uint32_t reg, uint8_t* buf, int len) {
     if ((int)(reg >> 8) != g_tp_page) {
         uint8_t ps[2] = {0xFF, (uint8_t)(reg >> 8)};
-        if (!qup_xfer(ps, 2, nullptr, 0)) return false;
+        if (!qup_xfer(g_qup, TP_ADDR, ps, 2, nullptr, 0)) return false;
         g_tp_page = (int)(reg >> 8);
     }
     uint8_t a = (uint8_t)reg;
-    return qup_xfer(&a, 1, nullptr, 0) && qup_xfer(nullptr, 0, buf, len);
+    return qup_xfer(g_qup, TP_ADDR, &a, 1, nullptr, 0) && qup_xfer(g_qup, TP_ADDR, nullptr, 0, buf, len);
 }
 
 bool qup_init() {
@@ -1056,6 +1056,154 @@ bool qup_init() {
     LOG("tp", "qup state %x io_mode %x i2c status %x", rd(g_qup, 0x4), rd(g_qup, 0x8),
         rd(g_qup, 0x404));
     return true;
+}
+
+// ---- screen rotation. Held sideways, the screen is 1280x720: the window system draws into a
+// cached shadow buffer and each flush turns the changed part onto the panel (DMA_P cannot
+// rotate). g_rot is what the panel shows: 0 upright, 90 the phone's top to the left, 180
+// upside down, 270 the top to the right; touches are turned to match. Until the first turn
+// the window system draws on the panel itself (g_direct); after it, upright also goes
+// through the shadow, so that upright <-> upside down needs no new mapping.
+volatile int g_rot;
+volatile bool g_direct = true;
+int g_next = 90;                 // the side the next mode takes
+uint32_t* g_panel;               // the panel's frame buffer (non-cacheable)
+uint64_t g_panel_phys;
+uint32_t* g_shadow;              // 1280x720 or 720x1280, cacheable
+uint64_t g_shadow_phys;
+sched::Mutex g_rot_lock;
+
+void rot_copy(int r, uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    uint32_t pitch = r == 90 || r == 270 ? FB_H : FB_W;
+    for (uint32_t ly = y; ly < y + h; ly++) {
+        const uint32_t* s = g_shadow + (size_t)ly * pitch + x;
+        if (r == 0) {
+            memcpy(g_panel + (size_t)ly * FB_W + x, s, (size_t)w * 4);
+        } else if (r == 180) {   // panel (719 - lx, 1279 - ly)
+            uint32_t* d = g_panel + (size_t)(FB_H - 1 - ly) * FB_W + (FB_W - 1 - x);
+            for (uint32_t i = 0; i < w; i++) *d-- = s[i];
+        } else if (r == 90) {    // panel (719 - ly, lx)
+            uint32_t* d = g_panel + (size_t)x * FB_W + (FB_W - 1 - ly);
+            for (uint32_t i = 0; i < w; i++, d += FB_W) *d = s[i];
+        } else {                 // panel (ly, 1279 - lx)
+            uint32_t* d = g_panel + (size_t)(FB_H - 1 - x) * FB_W + ly;
+            for (uint32_t i = 0; i < w; i++, d -= FB_W) *d = s[i];
+        }
+    }
+}
+
+void touch_out(int dx, int dy, uint32_t b, uint32_t x, uint32_t y, uint32_t f) {
+    int r = g_rot;
+    if (r == 90) input::touch(dy, -dx, b, y, FB_H - 1, FB_W - 1 - x, FB_W - 1, f);
+    else if (r == 180) input::touch(-dx, -dy, b, FB_W - 1 - x, FB_W - 1, FB_H - 1 - y, FB_H - 1, f);
+    else if (r == 270) input::touch(-dy, dx, b, FB_H - 1 - y, FB_H - 1, x, FB_W - 1, f);
+    else input::touch(dx, dy, b, x, FB_W - 1, y, FB_H - 1, f);
+}
+
+// ---- the motion sensors on GSBI12's QUP (GPIO 44 SDA, 45 SCL; board-blue.c): an MPU-3050
+// gyroscope at 0x68 and, behind it, a BMA250 accelerometer at 0x18, reachable while the
+// MPU-3050 passes its auxiliary bus through (USER_CTRL's AUX_IF_EN clear). Both run from L9.
+constexpr uint64_t GSBI12_PHYS = 0x12480000, QUP12_PHYS = 0x124A0000;
+constexpr uint32_t MPU_ADDR = 0x68, ACC_ADDR = 0x18;
+volatile uint8_t* g_qup12;
+
+bool sens_write(uint32_t addr, uint8_t reg, uint8_t v) {
+    uint8_t b[2] = {reg, v};
+    return qup_xfer(g_qup12, addr, b, 2, nullptr, 0);
+}
+bool sens_read(uint32_t addr, uint8_t reg, uint8_t* buf, int len) {
+    return qup_xfer(g_qup12, addr, &reg, 1, nullptr, 0) && qup_xfer(g_qup12, addr, nullptr, 0, buf, len);
+}
+
+void sens_qup_init() {
+    auto gcc = (volatile uint8_t*)mm::map_mmio(GCC_PHYS, 0x4000);
+    auto tl = (volatile uint8_t*)mm::map_mmio(TLMM_PHYS + 0x1000, 0x1000);
+    auto gsbi = (volatile uint8_t*)mm::map_mmio(GSBI12_PHYS, 0x1000);
+    g_qup12 = (volatile uint8_t*)mm::map_mmio(QUP12_PHYS, 0x1000);
+    wr(tl, 0x2C0, (1u << 2) | (1u << 6));          // GPIO 44, 45: function 1, 4 mA, no pull
+    wr(tl, 0x2D0, (1u << 2) | (1u << 6));
+    // GSBIn_HCLK_CTL 0x29C0 + 0x20 (n - 1), QUP_MD +8, QUP_NS +0xC, RESET +0x1C
+    wr(gcc, 0x2B20, rd(gcc, 0x2B20) | (1u << 4));
+    wr(gcc, 0x2B28, 0x000100FB);                   // 24 MHz, as for GSBI3
+    wr(gcc, 0x2B2C, 0x00FC005B);
+    wr(gcc, 0x2B2C, 0x00FC005B | (1u << 8));
+    wr(gcc, 0x2B2C, 0x00FC005B | (1u << 8) | (1u << 11));
+    wr(gcc, 0x2B2C, 0x00FC005B | (1u << 8) | (1u << 11) | (1u << 9));
+    wr(gcc, 0x2B3C, rd(gcc, 0x2B3C) & ~1u);
+    udelay(100);
+    wr(gsbi, 0, 2u << 4);                          // I2C
+    udelay(10);
+}
+
+void sensors(void*) {
+    sched::sleep_ms(500);
+    ssbi((0x0BF << 8) | 0x80 | (2 << 4) | 0x08);   // L9 bank 2: normal range, no fine step
+    ssbi((0x0BE << 8) | 0xC0 | 27);                // 1.5 V + 27 x 50 mV = 2.85 V, on, high power
+    sched::sleep_ms(10);
+    // LVS4, 1.8 V from S4, powers the bus's pull-ups (board-blue.c enables it with L9):
+    // VS control 0x066, bit 7 on, bits 5..4 = 1 controlled by this register, bit 6 kept
+    int lvs = ssbi((1u << 24) | (0x066u << 8));
+    if (lvs >= 0) ssbi((0x066u << 8) | (uint32_t)((lvs & 0x40) | 0x90));
+    sched::sleep_ms(10);
+    sens_qup_init();
+    uint8_t who = 0, uc = 0, pm = 0;
+    if (!sens_read(MPU_ADDR, 0x00, &who, 1)) { LOG("sens", "no MPU-3050: %x", g_qerr); return; }
+    sens_read(MPU_ADDR, 0x3D, &uc, 1);
+    sens_read(MPU_ADDR, 0x3E, &pm, 1);
+    LOG("sens", "MPU-3050 id %x user_ctrl %x pwr_mgm %x", who, uc, pm);
+    sens_write(MPU_ADDR, 0x3E, 0x00);              // awake, internal oscillator
+    sens_write(MPU_ADDR, 0x3D, (uint8_t)(uc & ~0x20)); // AUX_IF_EN off: the pass-through
+    sched::sleep_ms(5);
+    uint8_t id = 0;
+    if (!sens_read(ACC_ADDR, 0x00, &id, 1)) { LOG("sens", "no BMA250: %x", g_qerr); return; }
+    sens_write(ACC_ADDR, 0x0F, 0x03);              // +-2 g
+    sens_write(ACC_ADDR, 0x10, 0x0B);              // 62.5 Hz bandwidth
+    sens_write(ACC_ADDR, 0x11, 0x00);              // normal mode
+    LOG("sens", "BMA250 id %x", id);
+    // Upright reads +y (as Android's axes), the top to the left +x. A new side counts after
+    // three readings in a row, and only when the phone leans more than about 35 degrees from
+    // flat and clearly one way.
+    int target = 0, cand = -1, seen = 0, wait = 0;
+    for (;;) {
+        sched::sleep_ms(200);
+        if (wait) wait--;
+        uint8_t b[6];
+        if (!sens_read(ACC_ADDR, 0x02, b, 6)) continue;
+        int x = (int16_t)(b[0] | b[1] << 8) >> 6, y = (int16_t)(b[2] | b[3] << 8) >> 6,
+            z = (int16_t)(b[4] | b[5] << 8) >> 6;
+        int ax = x < 0 ? -x : x, ay = y < 0 ? -y : y, c = -1;
+        if (ax * ax + ay * ay > 150 * 150) {
+            if (ay > 2 * ax) c = y > 0 ? 0 : 180;
+            else if (ax > 2 * ay) c = x > 0 ? 90 : 270;
+        }
+        if (c >= 0 && c != target) {
+            seen = c == cand ? seen + 1 : 1;
+            cand = c;
+            if (seen >= 3) {
+                target = c;
+                wait = 0;
+                LOG("sens", "turned to %d (acc %d %d %d)", c, x, y, z);
+            }
+        } else {
+            cand = -1;
+        }
+        // The window system follows (it sets the mode); a half turn keeps the mode.
+        if (!ipc::display_owned() || wait || target == g_rot) continue;
+        auto& m = dev::display::mode();
+        bool land = m.width > m.height, want = target == 90 || target == 270;
+        if (want != land || g_direct) {
+            g_next = target;
+            dev::display::mode_stale();
+            if (want) dev::display::request_mode(FB_H, FB_W);
+            else dev::display::request_mode(FB_W, FB_H);
+            wait = 10;
+        } else {
+            sched::MutexGuard g(g_rot_lock);
+            g_rot = g_next = target;
+            if (want) rot_copy(target, 0, 0, FB_H, FB_W);
+            else rot_copy(target, 0, 0, FB_W, FB_H);
+        }
+    }
 }
 
 void touch(void*) {
@@ -1122,24 +1270,24 @@ void touch(void*) {
             int ax = (int)x - (int)tx, ay = (int)y - (int)ty;
             drag = since_tap < 20 && (ax < 0 ? -ax : ax) + (ay < 0 ? -ay : ay) < 120;
             if (logged < 5) { LOG("tp", "touch %d,%d%s", x, y, drag ? " (drag)" : ""); logged++; }
-            input::touch(0, 0, drag, x, 719, y, 1279, MOS_MOUSE_TOUCH_START);
+            touch_out(0, 0, drag, x, y, MOS_MOUSE_TOUCH_START);
         } else if (down) {
             int dx = (int)x - (int)lx, dy = (int)y - (int)ly;
             polls++;
             moved += (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
-            if (dx || dy) input::touch(dx * 3 / 2, dy * 3 / 2, drag, x, 719, y, 1279, 0);
+            if (dx || dy) touch_out(dx * 3 / 2, dy * 3 / 2, drag, x, y, 0);
         } else if (was) {
             if (drag) {                                    // the button comes up
-                input::touch(0, 0, 0, lx, 719, ly, 1279, 0);
+                touch_out(0, 0, 0, lx, ly, 0);
                 since_tap = 1000;
             } else if (polls < 12 && moved < 24) {         // a tap: under 1/4 s and still
-                input::touch(0, 0, 1, lx, 719, ly, 1279, 0);
-                input::touch(0, 0, 0, lx, 719, ly, 1279, 0);
+                touch_out(0, 0, 1, lx, ly, 0);
+                touch_out(0, 0, 0, lx, ly, 0);
                 since_tap = 0;
                 tx = lx;
                 ty = ly;
             }
-            input::touch(0, 0, 0, lx, 719, ly, 1279, MOS_MOUSE_TOUCH_END);
+            touch_out(0, 0, 0, lx, ly, MOS_MOUSE_TOUCH_END);
         }
         if (down) { lx = x; ly = y; }
         was = down;
@@ -1305,6 +1453,47 @@ int scm_call(uint32_t svc, uint32_t cmd, const uint32_t* args, int nargs) {
 // 0x123..0x126, little endian; byte 0 is read again to catch a carry between the reads.
 // Setting it, as pm8xxx_rtc_set_time does: stop the count, write byte 0 as 0, bytes 1..3, then
 // byte 0 (0x11F..0x122), and start it again with the control register as it was.
+// The display core's mode hook: 720x1280 is the panel itself, 1280x720 the rotated shadow.
+bool lt29i_set_mode(uint32_t w, uint32_t h, dev::display::Mode* out) {
+    if (!g_panel) {              // out holds the panel's mode until the first turn
+        g_panel = out->kernel;
+        g_panel_phys = out->phys;
+    }
+    bool land = w == FB_H && h == FB_W;
+    if (!land && (w != FB_W || h != FB_H)) return false;
+    int r = g_next;
+    if (land != (r == 90 || r == 270)) r = land ? 90 : 0;
+    if (!g_shadow) {
+        uint64_t pa = mm::alloc_pages((size_t)FB_W * FB_H * 4 / 4096);
+        if (!pa) return false;
+        g_shadow_phys = pa;
+        g_shadow = mm::phys_to_virt<uint32_t>(pa);
+    }
+    memset(g_shadow, 0, (size_t)FB_W * FB_H * 4);
+    sched::MutexGuard g(g_rot_lock);
+    g_rot = r;
+    g_direct = false;
+    out->phys = g_shadow_phys;
+    out->kernel = g_shadow;
+    out->cache_bits = 0;
+    out->width = w;
+    out->height = h;
+    out->pitch = w * 4;
+    return true;
+}
+
+// A pointer placed over USB (tools/mos-input.ps1): X, Y are pixels of the screen as it is turned.
+void lt29i_pointer(uint32_t x, uint32_t y, uint32_t buttons) {
+    bool land = !g_direct && (g_rot == 90 || g_rot == 270);
+    input::pointer(x, land ? FB_H - 1 : FB_W - 1, y, land ? FB_W - 1 : FB_H - 1, buttons);
+}
+
+void lt29i_flush(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    if (g_direct) return;        // the panel is drawn on directly (the console's flush too)
+    sched::MutexGuard g(g_rot_lock);
+    rot_copy(g_rot, x, y, w, h);
+}
+
 bool lt29i_rtc_set(uint32_t secs) {
     int ctrl = ssbi((1u << 24) | (0x11Du << 8));
     if (ctrl < 0) return false;
@@ -1611,6 +1800,7 @@ void lt29i_late() {
     lt29i_usb();
     sched::start(sched::create_kernel_thread("lt29i-keys", keys, nullptr));
     sched::start(sched::create_kernel_thread("lt29i-touch", touch, nullptr));
+    sched::start(sched::create_kernel_thread("lt29i-sensors", sensors, nullptr));
     dev::display::set_touch();         // the window system shows its on-screen keyboard
     sched::start(sched::create_kernel_thread("lt29i-report", report, nullptr));
 }

@@ -98,10 +98,14 @@ static uint32_t g_mods;
  * touch, Ctrl+Alt+K shows or hides it on any machine, and a small button brings it back once
  * hidden. A click on a key, or a touch that starts on one, sends that key to the focused
  * window. */
-enum { OSK_NONE = -1, OSK_BUTTON = 1000 };
+enum { OSK_NONE = -1, OSK_BUTTON = 1000, OSK_GRIP_HIT = 1002 };
 static int g_osk_enabled, g_osk_shown, g_osk_sym, g_osk_shift, g_osk_ctrl;
 static int g_osk_hot = OSK_NONE;   /* the key being pressed */
 static int g_osk_touch;            /* the current touch began on the keyboard */
+/* On a wide screen (a phone held sideways) the keyboard floats: narrower than the screen,
+ * with taller keys and a grip along its top that moves it. Its place, -1 at the bottom. */
+static int g_osk_x = -1, g_osk_y = -1;
+static int g_osk_gx, g_osk_gy;     /* where the grip was taken, inside the keyboard */
 
 /* ---------------------------------------------------------------- helpers */
 #define BLUR_R 3                   /* box radius; three passes reach 3 * BLUR_R pixels */
@@ -198,24 +202,58 @@ static rect panel_area(int s) {
 /* The keyboard: rows of keys as tall as a tenth of the monitor's width allows. */
 static int osk_row_h(void) {
     rect a = panel_area(0);
-    int h = (a.x1 - a.x0) / 10, m = (a.y1 - a.y0) / 16;
+    int w = a.x1 - a.x0, ht = a.y1 - a.y0;
+    int h = w / 10, m = ht / (w > ht ? 14 : 16);
     if (h > m) h = m;
     return h < 28 ? 28 : h;
 }
 #define OSK_ROWS 5
+#define OSK_GRIP 22
+static int osk_wide(void) {
+    rect a = panel_area(0);
+    return a.x1 - a.x0 > a.y1 - a.y0;
+}
 static rect osk_rect(void) {
     rect a = panel_area(0);
-    a.y0 = a.y1 - OSK_ROWS * osk_row_h() - 8;
-    return a;
+    if (!osk_wide()) {
+        a.y0 = a.y1 - OSK_ROWS * osk_row_h() - 8;
+        return a;
+    }
+    int w = (a.x1 - a.x0) * 5 / 8, h = OSK_ROWS * osk_row_h() + 8 + OSK_GRIP;
+    int x = g_osk_x < 0 ? a.x0 + (a.x1 - a.x0 - w) / 2 : g_osk_x, y = g_osk_y < 0 ? a.y1 - h : g_osk_y;
+    if (x > a.x1 - w) x = a.x1 - w;
+    if (x < a.x0) x = a.x0;
+    if (y > a.y1 - h) y = a.y1 - h;
+    if (y < a.y0) y = a.y0;
+    rect k = {x, y, x + w, y + h};
+    return k;
 }
+/* The keyboard sits on the bottom edge: maximised windows end above it. */
+static int osk_docked(void) { return osk_rect().y1 >= panel_area(0).y1; }
 /* A menu (a narrow panel, such as the start menu) open over the keyboard hides it meanwhile:
  * the keyboard is drawn above every window and would cover the menu. */
+static int is_menu(const window* p) {
+    return (p->flags & MOS_WIN_PANEL) && !p->minimized && p->w < (g_scr[0].x1 - g_scr[0].x0) / 2;
+}
+/* The lowest menu in the stacking order (g_nwin if none). */
+static int first_menu(void) {
+    for (int i = 0; i < g_nwin; i++) if (is_menu(g_z[i])) return i;
+    return g_nwin;
+}
+static int in_menu(int x, int y) {
+    for (int i = 0; i < g_nwin; i++) {
+        const window* p = g_z[i];
+        if (is_menu(p) && x >= p->x && x < p->x + p->w && y >= p->y && y < p->y + p->h) return 1;
+    }
+    return 0;
+}
+/* A menu over the docked keyboard hides it; a floating one goes under menus instead. */
 static int osk_under_menu(void) {
+    if (osk_wide()) return 0;
     rect k = osk_rect();
     for (int i = 0; i < g_nwin; i++) {
         const window* p = g_z[i];
-        if (!(p->flags & MOS_WIN_PANEL) || p->minimized) continue;
-        if (p->w >= (g_scr[0].x1 - g_scr[0].x0) / 2) continue;   /* a bar */
+        if (!is_menu(p)) continue;
         rect r = {p->x, p->y, p->x + p->w, p->y + p->h};
         if (!rempty(rinter(r, k))) return 1;
     }
@@ -231,7 +269,7 @@ static rect osk_button_rect(void) {
  * (while a menu hides the keyboard, its room is given back). */
 static rect work_area(int s) {
     rect a = panel_area(s);
-    if (g_osk_shown && s == 0 && !osk_under_menu()) a.y1 = osk_rect().y0;
+    if (g_osk_shown && s == 0 && !osk_under_menu() && osk_docked()) a.y1 = osk_rect().y0;
     return a;
 }
 
@@ -549,6 +587,7 @@ static void box_line(uint32_t* p, int n, long step, uint32_t* line) {
 }
 
 static void compose_layers(rect r, int top);
+static void draw_layers(rect r, int first, int top, int covered);
 
 /* Blur what layers 0..top-1 show in b (part of the damage being composed, below window
  * `top`). The rectangle widened by the blur's reach is composed again from the bottom, so
@@ -616,6 +655,7 @@ static int osk_key_rect(int i, rect* out) {
     const oskey* k = osk_keys(&n);
     if (i < 0 || i >= n || !k[i].w) return 0;
     rect a = osk_rect();
+    if (osk_wide()) a.y0 += OSK_GRIP;
     int rh = osk_row_h(), row = 0, start = 0;
     for (int j = 0; j < i; j++) if (!k[j].w) { row++; start = j + 1; }
     int total = 0, before = 0;
@@ -631,7 +671,9 @@ static int osk_key_rect(int i, rect* out) {
 static int osk_hit(int x, int y) {
     if (!g_osk_enabled) return OSK_NONE;
     if (!g_osk_shown) return rcontains(osk_button_rect(), x, y) ? OSK_BUTTON : OSK_NONE;
-    if (!rcontains(osk_rect(), x, y) || osk_under_menu()) return OSK_NONE;
+    rect a = osk_rect();
+    if (!rcontains(a, x, y) || osk_under_menu() || in_menu(x, y)) return OSK_NONE;
+    if (osk_wide() && y < a.y0 + OSK_GRIP) return OSK_GRIP_HIT;
     int n;
     osk_keys(&n);
     rect r;
@@ -712,6 +754,11 @@ static void draw_osk(rect clip) {
     fill(clip, a, 0x1A222C);
     rect t = {a.x0, a.y0, a.x1, a.y0 + 1};
     fill(clip, t, 0x3A72C0);
+    if (osk_wide()) {   /* the grip: a bar to take hold of */
+        int cx = (a.x0 + a.x1) / 2;
+        rect g = {cx - 40, a.y0 + 8, cx + 40, a.y0 + 13};
+        fill(clip, g, g_osk_hot == OSK_GRIP_HIT ? 0x8AB8F0 : 0x56647A);
+    }
     int n;
     const oskey* k = osk_keys(&n);
     mgui_canvas c = back_canvas(rinter(clip, a));
@@ -737,7 +784,12 @@ static void draw_osk(rect clip) {
  * opaque window whose client area covers the whole rectangle; translucent windows, shadows
  * and per-pixel alpha blend with what is below them. */
 static void compose(rect r) {
-    compose_layers(r, g_nwin);
+    int m = osk_wide() && g_osk_shown ? first_menu() : g_nwin;
+    compose_layers(r, m);
+    if (m < g_nwin) {   /* the floating keyboard goes under menus */
+        draw_osk(r);
+        draw_layers(r, m, g_nwin, 0);
+    }
     if (g_drag == DRAG_RESIZE && g_drag_win) {
         window* w = g_drag_win;
         rect o = {w->x, w->y, w->x + g_resize_w, w->y + g_resize_h};
@@ -745,7 +797,7 @@ static void compose(rect r) {
         rect c = {o.x0, o.y0, o.x0 + 1, o.y1}, d = {o.x1 - 1, o.y0, o.x1, o.y1};
         fill(r, a, 0xFFFFFF); fill(r, b, 0xFFFFFF); fill(r, c, 0xFFFFFF); fill(r, d, 0xFFFFFF);
     }
-    draw_osk(r);
+    if (m == g_nwin) draw_osk(r);
     draw_cursor(r);
 }
 
@@ -755,6 +807,11 @@ static void compose_layers(rect r, int top) {
     for (int i = top - 1; i >= 0; i--)
         if (!g_z[i]->minimized && opaque(g_z[i]) && rcovers(client_rect(g_z[i]), r)) { first = i; covered = 1; break; }
     if (!covered) fill(r, r, 0x1E2A3A);
+    draw_layers(r, first, top, covered);
+}
+
+/* Windows from..top-1 over what is in the back buffer; with base, window from fills r. */
+static void draw_layers(rect r, int first, int top, int covered) {
     for (int i = first; i < top; i++) {
         window* w = g_z[i];
         if (w->minimized || rempty(rinter(extent(w), r))) continue;
@@ -935,13 +992,29 @@ static int osk_touch(const mos_kmsg_mouse* in) {
         int k = osk_hit(x, y);
         g_osk_touch = k != OSK_NONE;
         if (g_osk_touch) osk_set_hot(k);
+        if (k == OSK_GRIP_HIT) {
+            rect a = osk_rect();
+            g_osk_gx = x - a.x0;
+            g_osk_gy = y - a.y0;
+        }
     }
     if (!g_osk_touch) return 0;
+    if (g_osk_hot == OSK_GRIP_HIT && !(in->absolute & MOS_MOUSE_TOUCH_START)) {   /* moving it */
+        rect old = osk_rect();
+        g_osk_x = x - g_osk_gx;
+        g_osk_y = y - g_osk_gy;
+        rect now = osk_rect();
+        g_osk_x = now.x0;   /* where it stopped at an edge */
+        g_osk_y = now.y0;
+        damage(old);
+        damage(now);
+    }
     if (in->absolute & MOS_MOUSE_TOUCH_END) {
         int k = g_osk_hot;
         osk_set_hot(OSK_NONE);
         g_osk_touch = 0;
-        osk_press(k);
+        if (k == OSK_GRIP_HIT) fit_maximized();   /* docked or not */
+        else osk_press(k);
     }
     return 1;
 }
@@ -1410,13 +1483,15 @@ static void change_mode(uint32_t nw, uint32_t nh) {
     int ow = g_w, oh = g_h, old_s0w = g_scr[0].x1 - g_scr[0].x0;
     g_w = (int)fb.width;
     g_h = (int)fb.height;
+    g_osk_x = g_osk_y = -1;   /* the keyboard back on the bottom edge */
     load_screens();
     for (int i = 0; i < g_nwin; i++) {
         window* w = g_z[i];
         if (w->flags & MOS_WIN_DESKTOP) {
             w->x = w->y = 0;
             send_resize(w, g_w, g_h);
-        } else if ((w->flags & MOS_WIN_PANEL) && w->w >= old_s0w) {   /* the task bar: first monitor */
+        } else if ((w->flags & MOS_WIN_PANEL) && w->w >= old_s0w / 2) {   /* the task bar: first monitor
+             * (perhaps not grown to the last size yet: the screen can turn twice quickly) */
             w->x = g_scr[0].x0;
             if (w->y > oh / 2) w->y = g_scr[0].y1 - w->h;
             send_resize(w, g_scr[0].x1 - g_scr[0].x0, w->h);

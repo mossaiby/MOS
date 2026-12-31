@@ -211,6 +211,9 @@ SYSTEM CALLS
                         hardware pointer (SET: 64x64 ARGB image, hot x, y)
       142  DISPLAY_READ (uint32_t* buf, len, uint32_t wh[2]): root only;
                         a screenshot, -ERANGE if len < width*height*4
+      143  DISPLAY_BRIGHTNESS (level): the backlight in percent (1..100),
+                        -1 only reads it; returns the level, -ENODEV
+                        without a backlight control
 
    System
        27  UPTIME_MS    () -> milliseconds since boot
@@ -220,6 +223,9 @@ SYSTEM CALLS
        38  DEBUG_LOG    (text): a line for the kernel log
        39  POWEROFF     (code): root or wheel
        52  CLOCK_REALTIME () -> seconds since 1970 (from the RTC)
+      144  CLOCK_SET    (seconds since 1970): sets the wall clock; needs
+                        sys_admin; written to the hardware clock on the
+                        LT29i
        75  GETRANDOM    (buf, len, flags) -> bytes
        97  KLOG         (from, buf, len, uint64_t* next) -> bytes of the
                         kernel log

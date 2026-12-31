@@ -379,6 +379,10 @@ void mgui_destroy(mgui_window* win) {
 }
 
 int mgui_resize(mgui_window* win, int w, int h) {
+    if (w > (int)g_screen.width || h > (int)g_screen.height) {   /* the screen may have turned */
+        mos_screen_info s;
+        mgui_screen(&s);
+    }
     if (w <= 0 || h <= 0 || w > (int)g_screen.width || h > (int)g_screen.height) return -MOS_EINVAL;
     int shm;
     uint32_t* back = (uint32_t*)malloc((size_t)w * h * 4);
@@ -516,6 +520,8 @@ int mgui_screen(mos_screen_info* out) {
     mos_smsg r;
     if (call(&m, SMSG_SCREEN, &r)) return -1;
     *out = r.screen;
+    g_screen.width = r.screen.width;   /* also the limit for windows */
+    g_screen.height = r.screen.height;
     return 0;
 }
 

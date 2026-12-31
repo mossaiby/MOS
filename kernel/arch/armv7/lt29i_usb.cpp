@@ -19,6 +19,7 @@
 using namespace arch;
 
 void touch_inject(bool down, uint32_t x, uint32_t y);   // lt29i.cpp
+namespace arch { void lt29i_pointer(uint32_t x, uint32_t y, uint32_t buttons); }   // lt29i.cpp
 
 namespace {
 
@@ -377,7 +378,7 @@ bool command(const char* cmd) {                 // cmd: the write without its cl
     uint32_t v[3];
     if (cmd[6] == 't' && parse_ints(cmd + 7, v, 3)) { touch_inject(v[0] != 0, v[1], v[2]); return true; }
     if (cmd[6] == 'k' && parse_ints(cmd + 7, v, 3)) { input::key(v[0], v[1], v[2] != 0); return true; }
-    if (cmd[6] == 'p' && parse_ints(cmd + 7, v, 3)) { input::pointer(v[0], 719, v[1], 1279, v[2]); return true; }
+    if (cmd[6] == 'p' && parse_ints(cmd + 7, v, 3)) { arch::lt29i_pointer(v[0], v[1], v[2]); return true; }
     return false;
 }
 

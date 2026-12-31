@@ -44,6 +44,9 @@ void preferred(uint32_t* w, uint32_t* h);
 void info(mos_display_info* out);
 // Kernel side of a mode change (the owner's mapping is ipc's business). 0 or -errno.
 int set_mode(uint32_t w, uint32_t h);
+// The driver's framebuffer for the current size changed (the LT29i turned upside down): the
+// next set_mode of the same size asks the driver again.
+void mode_stale();
 // Whether set_mode(w, h) would be accepted (0 or -errno), without changing anything.
 int check_mode(uint32_t w, uint32_t h);
 void flush(uint32_t x, uint32_t y, uint32_t w, uint32_t h);
@@ -73,4 +76,6 @@ namespace arch {
 // Null name: the firmware framebuffer keeps the size it booted with.
 const char* firmware_display_name();
 bool firmware_set_mode(uint32_t w, uint32_t h, dev::display::Mode* out);
+using firmware_flush_fn = void (*)(uint32_t x, uint32_t y, uint32_t w, uint32_t h);
+firmware_flush_fn firmware_flush();   // null: the firmware framebuffer is scanned out directly
 }

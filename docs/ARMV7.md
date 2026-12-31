@@ -187,6 +187,19 @@ RAM above what the direct map covers is left out at first (no highmem).
    from the LineageOS build date until the time is set, in Android or with `date -s`, which
    writes it as pm8xxx_rtc_set_time does (stop the count, byte 0 as 0, bytes 1..3, byte 0, start).
 
+   **Screen rotation.** The motion sensors sit on GSBI12's I2C (QUP 0x124A0000, GPIO 44 and 45):
+   an MPU-3050 gyroscope at 0x68 with a BMA250 accelerometer (0x18) behind it. They are fed by
+   PMIC L9 (2.85 V) and the bus pull-ups by the LVS4 switch; without LVS4 the QUP sees a busy
+   bus. MOS clears the MPU-3050's I2C master bit (USER_CTRL bit 5) so the BMA250 is reached
+   directly, sets it to +-2 g, and reads it every 200 ms from a kernel thread. Three readings
+   in a row that point the same way, well away from flat, turn the screen: upright, either side
+   or upside down. The display driver ("lt29i") then offers 720x1280 or 1280x720 and the
+   compositor draws into a cached shadow buffer; the driver's flush copies the changed
+   rectangles onto the panel turned by 0, 90, 180 or 270 degrees, and touches are turned back
+   the other way. Until the first turn the compositor draws on the panel directly. Sideways,
+   the on-screen keyboard floats: 5/8 of the screen wide with taller keys and a grip to drag it
+   by; it goes under menus.
+
    The screen comes up at kmain's stage 3, after the heap and before the framebuffer console
    starts (the waits are busy ones; there is no scheduler yet). MOS hands the console a
    720x1280 xRGB8888 frame buffer through the boot info (DMA_P reads 32-bit words), so the

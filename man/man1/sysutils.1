@@ -1,7 +1,7 @@
 NAME
        sysutils, ps, kill, free, meminfo, cpuinfo, uname, poweroff, reboot,
-       env, dmesg, stty, swapon, swapoff, mkswap, caps, quota, setquota -
-       system utilities
+       env, dmesg, stty, swapon, swapoff, mkswap, caps, quota, setquota,
+       brightness, date - system utilities
 
 SYNOPSIS
        ps [-j]
@@ -21,6 +21,8 @@ SYNOPSIS
        caps [-p PID] | caps [-d CAPS] [-u USER [-k CAPS]] COMMAND [ARG...]
        quota [-a] [-u USER] [PATH]
        setquota USER KIB FILES [PATH]
+       brightness [PERCENT]
+       date [-u] [+FORMAT] [-s @SECONDS | -s "YYYY-MM-DD HH:MM[:SS]"]
 
 DESCRIPTION
        One executable (/bin/sysutils) installed under each name.
@@ -75,6 +77,20 @@ DESCRIPTION
               the foreground job. raw turns off echo and line editing,
               -raw (or cooked, sane) turns them back on. Programs read
               the size with ioctl(fd, TIOCGWINSZ), see ioctl(3).
+
+       brightness
+              Print the screen's backlight level in percent, or set it
+              to PERCENT (1 to 100). Only displays with a backlight
+              control have one (the LT29i); elsewhere it fails with
+              "No such device".
+
+       date   Print the date and time in the local time zone (TZ, or
+              /etc/timezone, which make TIMEZONE=... writes), or in UTC
+              with -u. +FORMAT is a
+              strftime(3) format. -s sets the clock, from seconds since
+              1970 or a local date and time (UTC with -u); this needs
+              sys_admin (root). On the LT29i the time is also written to
+              the phone's real-time clock, so it is kept across reboots.
 
 FILES
        /proc  The same information as files (meminfo, cpuinfo, version,

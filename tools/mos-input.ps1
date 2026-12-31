@@ -2,7 +2,8 @@
 # on Android. No login is needed: the script sends escape sequences on the phone's USB serial
 # port and MOS's kernel takes them as touches and key presses (the commands are described in
 # kernel/arch/armv7/lt29i_usb.cpp). Close any terminal program that has the port open first.
-# Coordinates are screen pixels (720 x 1280, portrait). The touch screen works as a touchpad,
+# Coordinates are screen pixels: 720 x 1280 upright, 1280 x 720 for point and click when the
+# phone is held sideways (tap X Y stays in the upright panel's pixels). The touch screen works as a touchpad,
 # so a tap clicks where the pointer is; a touch that starts on the on-screen keyboard presses
 # the key under it.
 #

@@ -73,12 +73,26 @@ bool ramfb_set_mode(uint32_t w, uint32_t h, dev::display::Mode* out);
 
 const char* firmware_display_name() {
     if (g_board == Board::RaspberryPi3) return "rpi";
+#if defined(__arm__)
+    if (g_board == Board::LT29i) return "lt29i";
+#endif
     return ramfb_present() ? "ramfb" : nullptr;
 }
 
 bool firmware_set_mode(uint32_t w, uint32_t h, dev::display::Mode* out) {
     if (g_board == Board::RaspberryPi3) return rpi_set_mode(w, h, out);
+#if defined(__arm__)
+    if (g_board == Board::LT29i) return lt29i_set_mode(w, h, out);
+#endif
     return ramfb_set_mode(w, h, out);
+}
+
+// A firmware framebuffer that needs a flush (the LT29i, turned sideways), or null.
+firmware_flush_fn firmware_flush() {
+#if defined(__arm__)
+    if (g_board == Board::LT29i) return lt29i_flush;
+#endif
+    return nullptr;
 }
 
 void platform_boot_info(mos_bootinfo* bi) {
