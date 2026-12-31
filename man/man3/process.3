@@ -86,11 +86,12 @@ DESCRIPTION
        _exit ends the process at once with status & 0xff, without
        flushing stdio; exit(3) is described in stdlib(3).
 
-       dl_iterate_phdr calls cb once, for the program itself (MOS
-       programs are static): dlpi_addr is where it was loaded, dlpi_name
-       is "" and dlpi_phdr and dlpi_phnum are its program headers. It
-       returns what cb returned. Unwinders use it to find
-       PT_GNU_EH_FRAME.
+       dl_iterate_phdr calls cb for the program, then for each shared
+       object loaded with dlopen(3), until cb returns non-zero:
+       dlpi_addr is where the object was loaded, dlpi_name is "" for the
+       program, else the object's path, and dlpi_phdr and dlpi_phnum are
+       its program headers. It returns what cb last returned. Unwinders
+       use it to find PT_GNU_EH_FRAME.
 
 SEE ALSO
        signal(3), mos(3), stdlib(3), sh(1)

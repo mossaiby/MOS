@@ -3,6 +3,9 @@
 #   moscc  [--arch=ARCH] hello.c -o hello.mos        C
 #   mosc++ [--arch=ARCH] hello.cpp -o hello.mos      C++ (exceptions, RTTI, MOS libc++ subset)
 #   moscc -c foo.c -o foo.o                          compile only
+#   moscc -shared -fPIC plug.c -o libplug.so         a shared object for dlopen (no C library in it)
+#   moscc -rdynamic host.c -o host                   a program that loads shared objects: it exports
+#                                                    the whole C library and its own symbols to them
 # ARCH: x86_64 (default) or aarch64, or the MOS_ARCH environment variable. Each architecture's
 # libraries and toolchain description are in sdk/lib/<arch> (make ARCH=<arch> sdk).
 SDK=$(cd "$(dirname "$0")/.." && pwd)
@@ -34,7 +37,7 @@ CFLAGS="$LANGFLAGS -nostdinc -isystem $SDK/include -isystem $MOS_SDK_CC_INC -fpi
 # compiler (options) or the linker (objects, archives, -l, -L, -Wl,).
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
-compile_only=0 out="" n=0
+compile_only=0 shared=0 rdynamic=0 out="" n=0
 set -f
 copts="" lopts="" inputs=""
 while [ $# -gt 0 ]; do
@@ -47,12 +50,15 @@ while [ $# -gt 0 ]; do
         -L) lopts="$lopts -L $1"; shift ;;
         -l*|-L*) lopts="$lopts $a" ;;
         -Wl,*) lopts="$lopts $(echo "${a#-Wl,}" | tr ',' ' ')" ;;
+        -shared) shared=1 ;;
+        -rdynamic) rdynamic=1 ;;
         -static|-nostdlib|-no-pie) ;;
         -*) copts="$copts $a" ;;
         *) inputs="$inputs $a" ;;
     esac
 done
 
+[ $shared = 1 ] && CFLAGS="$CFLAGS -fPIC"
 if [ $compile_only = 1 ]; then
     exec $CC $CFLAGS $copts ${out:+-o "$out"} $inputs
 fi
@@ -69,11 +75,18 @@ for f in $inputs; do
 done
 [ -n "$objs" ] || { echo "$me: no input files" >&2; exit 2; }
 
+if [ $shared = 1 ]; then
+    # the program that loads it provides the C library; libgcc's helpers are linked in
+    exec $MOS_SDK_LD -nostdlib -shared -z text -z max-page-size=0x1000 --build-id=none $MOS_SDK_LDFLAGS \
+        -o "${out:-a.out}" $objs $lopts "$MOS_SDK_LIBGCC"
+fi
+LIBC="$LIB/libc.a"
+[ $rdynamic = 1 ] && LIBC="--export-dynamic --whole-archive $LIB/libc.a --no-whole-archive"
 LD="$MOS_SDK_LD -nostdlib -static -pie --no-dynamic-linker -z text -z max-page-size=0x1000 --build-id=none $MOS_SDK_LDFLAGS -T $LIB/mos.ld"
 if [ $cxx = 1 ]; then
     $LD --eh-frame-hdr -o "${out:-a.out}" "$LIB/crt0.o" $objs $lopts --start-group "$LIB/libc++.a" \
-        "$MOS_SDK_LIBSUPCXX" "$LIB/libmosgui.a" "$LIB/libc.a" "$MOS_SDK_LIBGCC_EH" "$MOS_SDK_LIBGCC" --end-group
+        "$MOS_SDK_LIBSUPCXX" "$LIB/libmosgui.a" $LIBC "$MOS_SDK_LIBGCC_EH" "$MOS_SDK_LIBGCC" --end-group
 else
-    $LD -o "${out:-a.out}" "$LIB/crt0.o" $objs $lopts --start-group "$LIB/libmosgui.a" "$LIB/libc.a" \
+    $LD -o "${out:-a.out}" "$LIB/crt0.o" $objs $lopts --start-group "$LIB/libmosgui.a" $LIBC \
         "$MOS_SDK_LIBGCC" --end-group
 fi

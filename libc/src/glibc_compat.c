@@ -50,22 +50,7 @@ int _dl_find_object(void* pc, struct dl_find_object* out) {
     return 0;
 }
 
-/* dl_iterate_phdr (<link.h>): one object, the program itself (libgcc's unwinder finds
- * PT_GNU_EH_FRAME through it). */
-#include <link.h>
-extern const void* __mos_phdr;
-extern uintptr_t __mos_phnum, __mos_load_bias;
-
-int dl_iterate_phdr(int (*callback)(struct dl_phdr_info*, size_t, void*), void* data) {
-    struct dl_phdr_info info = {0};
-    if (!__mos_phdr) return 0;
-    info.dlpi_addr = __mos_load_bias;
-    info.dlpi_name = "";
-    info.dlpi_phdr = (const ElfW(Phdr)*)__mos_phdr;
-    info.dlpi_phnum = (ElfW(Half))__mos_phnum;
-    info.dlpi_adds = 1;
-    return callback(&info, sizeof info, data);
-}
+/* dl_iterate_phdr (<link.h>) is in dlfcn.c. */
 
 /* AArch64 GCC code keeps the stack-protector canary in a global (x86_64 uses the TCB);
  * start.c sets it per process. */

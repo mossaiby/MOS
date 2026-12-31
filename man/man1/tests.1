@@ -1,11 +1,12 @@
 NAME
-       tests, utest, ptest, gtest, cxxtest - MOS self-test programs
+       tests, utest, ptest, gtest, cxxtest, dltest - MOS self-test programs
 
 SYNOPSIS
        utest
        ptest
        gtest
        cxxtest
+       dltest
 
 DESCRIPTION
        Programs in /bin that test the system from user space. The test
@@ -25,6 +26,11 @@ DESCRIPTION
        cxxtest
               The C++ runtime: exceptions, RTTI, static initialisation,
               containers and threads.
+
+       dltest Shared objects: loads /lib/libdlplug.so, which needs
+              /lib/libdlbase.so, with dlopen(3) and checks dlsym, dladdr,
+              dlerror, constructors, destructors and dlclose. Prints
+              "dltest: ok".
 
 OUTPUT
        Lines of the form "NAME PASS" or "NAME FAIL", then a summary line

@@ -269,7 +269,8 @@ This list is kept up to date as features land; limitations and plans are in
   time with time zones (`TZ`, `/etc/timezone` and zoneinfo files), `pread`/`pwrite`,
   `utime`, signals, `glob`, POSIX `regex`, `getopt`/`getopt_long`, `termios`, `iconv` (UTF-8,
   UTF-16, UTF-32, Latin-1, ASCII), `fenv`, `uname`, `fcntl` record locks and `lockf`, wide
-  characters and UTF-8, a "C" locale) and MOS libc++ (`vector`,
+  characters and UTF-8, a "C" locale, shared objects loaded at run time with `dlopen`/`dlsym`
+  into programs linked with `moscc -rdynamic`, built with `moscc -shared`) and MOS libc++ (`vector`,
   `deque`, `list`, maps, sets, `queue`, `stack`, `priority_queue`, `tuple`, the
   `<algorithm>` set, strings, iostreams with manipulators, string and file streams, threads,
   exceptions, RTTI).

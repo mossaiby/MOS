@@ -1,7 +1,7 @@
 #ifndef _LINK_H
 #define _LINK_H
-/* Program headers of the running program (dl_iterate_phdr), for unwinders such as GCC's
-   libgcc. MOS programs are single static images: the callback sees one object. */
+/* Program headers of the running program and of the shared objects it loaded with dlopen
+   (dl_iterate_phdr), for unwinders such as GCC's libgcc. */
 #include <stddef.h>
 #include <stdint.h>
 #include <elf.h>
@@ -17,7 +17,7 @@ extern "C" {
 
 struct dl_phdr_info {
     ElfW(Addr) dlpi_addr;           /* load bias */
-    const char* dlpi_name;          /* "" for the program */
+    const char* dlpi_name;          /* "" for the program, else the path */
     const ElfW(Phdr)* dlpi_phdr;
     ElfW(Half) dlpi_phnum;
     unsigned long long dlpi_adds, dlpi_subs;

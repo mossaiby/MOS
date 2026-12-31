@@ -1,0 +1,80 @@
+NAME
+       dlopen, dlsym, dlclose, dlerror, dladdr - shared objects loaded at
+       run time
+
+SYNOPSIS
+       #include <dlfcn.h>
+
+       void* dlopen(const char* file, int mode);
+       void* dlsym(void* handle, const char* name);
+       int dlclose(void* handle);
+       char* dlerror(void);
+       int dladdr(const void* addr, Dl_info* info);
+
+       moscc -shared plugin.c -o libplugin.so
+       moscc -rdynamic program.c -o program
+
+DESCRIPTION
+       MOS programs are static: each carries its own C library. A
+       program linked with -rdynamic also exports its symbols, the whole
+       C library among them, and can load shared objects (built with
+       moscc -shared, which compiles with -fPIC) into itself. A shared
+       object takes the C library from the program and does not contain
+       one.
+
+       dlopen loads file and returns a handle for it, or 0 with a
+       message for dlerror. A file name with a '/' is used as it is;
+       other names are searched for in the directories of
+       LD_LIBRARY_PATH (separated by ':'), then /lib, /usr/lib and
+       /usr/local/lib. The objects named by its DT_NEEDED entries are
+       loaded first, the same way; libc.so, libm.so, libdl.so,
+       libpthread.so and librt.so are skipped, since the program
+       provides them. Every relocation is applied at once (RTLD_LAZY
+       means the same as RTLD_NOW). Constructors (DT_INIT and
+       DT_INIT_ARRAY) run before dlopen returns. Opening an object that
+       is already loaded returns the same handle and counts one more
+       reference. dlopen(0, mode) returns a handle for the program.
+
+       mode is RTLD_NOW or RTLD_LAZY, with any of:
+
+       RTLD_GLOBAL   the object's symbols are used for objects loaded
+                     later, and dlsym(RTLD_DEFAULT, ...) finds them
+       RTLD_LOCAL    the default: they are not
+       RTLD_NOLOAD   only return a handle if the object is loaded
+       RTLD_NODELETE dlclose never unloads it
+
+       A symbol an object uses is looked for in the program, then in the
+       objects loaded with RTLD_GLOBAL in load order, then in the object
+       itself and its dependencies. An undefined weak symbol is 0.
+
+       dlsym returns the address of name in the object and its
+       dependencies; with RTLD_DEFAULT, in the program and the
+       RTLD_GLOBAL objects. dlclose drops a reference; at the last one
+       the destructors (DT_FINI_ARRAY, DT_FINI) run, the object's memory
+       is freed and its dependencies are closed. dlerror returns the
+       message of the last failure in this thread and clears it, or 0.
+
+       dladdr fills info for the object that holds addr: dli_fname (""
+       for the program), dli_fbase, and the nearest exported symbol at
+       or below addr in dli_sname and dli_saddr (0 if none). It returns
+       0 if no object holds addr.
+
+       dl_iterate_phdr (see process(3)) reports the loaded objects after
+       the program.
+
+LIMITS
+       Loaded objects cannot have thread-local variables (__thread,
+       thread_local) or GNU indirect functions, and are written in C:
+       the C++ library is not exported. RTLD_NEXT is not supported.
+       Programs and objects must be built for MOS (moscc); Linux .so
+       files expect glibc.
+
+EXAMPLES
+       void* h = dlopen("libplugin.so", RTLD_NOW);
+       if (!h) { puts(dlerror()); return 1; }
+       int (*run)(int) = (int (*)(int))dlsym(h, "plugin_run");
+       run(42);
+       dlclose(h);
+
+SEE ALSO
+       process(3), moscc(1), tests(1)

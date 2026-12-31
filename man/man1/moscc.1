@@ -16,8 +16,11 @@ DESCRIPTION
        moscc  Compile and link C programs for MOS with the host compiler
               (gcc for x86_64, clang for aarch64): MOS headers, crt0.o,
               libc.a and the MOS linker script, static output. ARCH is
-              x86_64 or aarch64 (default: $MOS_ARCH, else x86_64). -c
-              compiles only.
+              x86_64, aarch64 or armv7 (default: $MOS_ARCH, else x86_64).
+              -c compiles only. -shared builds a shared object for
+              dlopen(3) (compiled with -fPIC, without the C library);
+              -rdynamic links a program that loads them: it exports its
+              symbols and the whole C library.
 
        mosc++ The same for C++, with the MOS C++ runtime (exceptions,
               RTTI, the standard containers, threads).
@@ -37,7 +40,9 @@ ENVIRONMENT
 EXAMPLES
        sdk/bin/moscc hello.c -o hello
        sdk/bin/moscc --arch=aarch64 hello.c -o hello
+       sdk/bin/moscc -shared plugin.c -o libplugin.so
+       sdk/bin/moscc -rdynamic host.c -o host
        sdk/bin/mosinstall build/x86_64-pc/disk.img hello
 
 SEE ALSO
-       sdk(7), tcc(1)
+       sdk(7), tcc(1), dlopen(3)

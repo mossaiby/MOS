@@ -1134,6 +1134,8 @@ def run_shell_session(plat, results):
         # process model: fork/exec/signals run as a child of the shell; ^C sends SIGINT
         ("ptest > /tmp/p.log; grep FAIL /tmp/p.log; grep swap_pressure: /tmp/p.log; grep -c FAIL /tmp/p.log", "\n0\n", 180),  # ~2 min on the emulated Pi (OOM, write-back tests)
         ("cxxtest > /tmp/x.log; grep -c FAIL /tmp/x.log", "\n0\n"),
+        # shared objects loaded at run time (dlopen) from /lib
+        ("dltest", "dltest: ok"),
         ("gtest fonts", "fonts: kerning and hinting ok"),
         ("kill -l", "15 SIGTERM"),
         # users and permissions (root shell; passwords typed at the prompts, not echoed)

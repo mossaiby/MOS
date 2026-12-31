@@ -6,7 +6,8 @@ NAME
        mos_shm_create, mos_shm_map, mos_shm_unmap, mos_shm_grant,
        mos_shm_release, mos_fb_acquire, mos_input_attach, mos_proc_watch,
        mos_display_get_info, mos_display_set_mode, mos_display_flush,
-       mos_display_cursor, mos_display_read, mos_acl_get, mos_acl_set,
+       mos_display_cursor, mos_display_read, mos_display_brightness,
+       mos_acl_get, mos_acl_set,
        mos_swapctl,
        mos_quotactl, mos_capctl, mos_cap_get, mos_cap_set,
        mos_cap_bound_drop,
@@ -146,6 +147,10 @@ DESCRIPTION
               rows of wh[0] pixels, wh[1] rows. -ERANGE (wh still set) if
               len is under wh[0] * wh[1] * 4. The hardware pointer is not
               in the picture. screenshot(1) uses it.
+       int mos_display_brightness(int level);
+              Sets the backlight to level percent (1 to 100) and returns
+              it; -1 reads it. -1 with errno ENODEV where the platform has
+              no backlight control. brightness (sysutils(1)) uses it.
 
    Terminals and files
        int mos_ioctl(int fd, unsigned long req, unsigned long arg);

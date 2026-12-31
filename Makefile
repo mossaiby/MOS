@@ -325,6 +325,7 @@ TIMEZONE ?=
 GUI_SRC      := $(wildcard user/gui/*.c)
 GUI_BINS     := $(patsubst user/gui/%.c,$(OUT)/user/gui/%.elf,$(GUI_SRC))
 USER_PROGS   := $(OUT)/user/utest.elf $(OUT)/user/ptest.elf $(OUT)/user/cxxtest.elf $(OUT)/user/gtest.elf \
+                $(OUT)/user/dltest.elf \
                 $(USER_BINS) $(GUI_BINS)
 
 $(OUT)/user/bin/%.elf: $(OUT)/user/user/bin/%.o $(LIBC_A) $(CRT0)
@@ -341,6 +342,20 @@ $(OUT)/user/ptest.elf: $(OUT)/user/user/tests/ptest.o $(LIBC_A) $(CRT0)
 
 $(OUT)/user/gtest.elf: $(OUT)/user/user/tests/gtest.o $(MOSGUI_A) $(LIBC_A) $(CRT0)
 	$(call link_user,$@,$< $(MOSGUI_A))
+
+# dltest loads shared objects: it exports the whole C library (moscc -rdynamic does the same)
+$(OUT)/user/dltest.elf: $(OUT)/user/user/tests/dltest.o $(LIBC_A) $(CRT0)
+	$(LD) $(ULDFLAGS) --export-dynamic -o $@ $(CRT0) $< --whole-archive $(LIBC_A) --no-whole-archive $(LIBGCC)
+
+# its test objects, for /lib (moscc -shared -fPIC)
+DL_LIBS := $(OUT)/user/libdlbase.so $(OUT)/user/libdlplug.so
+$(OUT)/user/user/tests/dl%.pic.o: user/tests/dl%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(UCFLAGS) -fPIC -MD -MP -c -o $@ $<
+$(OUT)/user/libdlbase.so: $(OUT)/user/user/tests/dlbase.pic.o
+	$(LD) -nostdlib -shared -z text -z max-page-size=0x1000 $(ULD_ARCH) -soname libdlbase.so -o $@ $< $(LIBGCC)
+$(OUT)/user/libdlplug.so: $(OUT)/user/user/tests/dlplug.pic.o $(OUT)/user/libdlbase.so
+	$(LD) -nostdlib -shared -z text -z max-page-size=0x1000 $(ULD_ARCH) -soname libdlplug.so -o $@ $^ $(LIBGCC)
 
 $(OUT)/user/cxxtest.elf: $(OUT)/user/user/tests/cxxtest.o $(LIBCPP_A) $(LIBC_A) $(CRT0)
 	$(call link_user_cxx,$@,$<)
@@ -385,7 +400,7 @@ ROOTFS_WANT := GCC=$(GCC) GCC_ROOT=$(GCC_ROOT) FS_MB=$(FS_MB) TIMEZONE=$(TIMEZON
 ROOTFS_SAME := $(shell mkdir -p $(OUT); [ "$$(cat $(ROOTFS_CFG) 2>/dev/null)" = '$(ROOTFS_WANT)' ] && echo y)
 .PHONY: rootfs-settings-changed
 rootfs-settings-changed: ;
-$(ROOTFS): $(if $(ROOTFS_SAME),,rootfs-settings-changed) $(USER_PROGS) $(EXAMPLES_STAMP) $(MOSFS_TOOL) tools/mkshadow.py $(shell find sysroot -type f 2>/dev/null) \
+$(ROOTFS): $(if $(ROOTFS_SAME),,rootfs-settings-changed) $(USER_PROGS) $(DL_LIBS) $(EXAMPLES_STAMP) $(MOSFS_TOOL) tools/mkshadow.py $(shell find sysroot -type f 2>/dev/null) \
           $(TCC_ELF) $(DEVROOT_STAMP) $(MAN_STAMP) $(TZ_STAMP)
 	rm -f $(ROOTFS_CFG)
 	$(MOSFS_TOOL) mkfs $@ $(FS_MB) MOSROOT
@@ -395,6 +410,8 @@ $(ROOTFS): $(if $(ROOTFS_SAME),,rootfs-settings-changed) $(USER_PROGS) $(EXAMPLE
 	$(MOSFS_TOOL) import $@ $(TZ_STAGE) /
 	$(if $(filter 1,$(GCC)),$(MOSFS_TOOL) import $@ $(GCC_ROOT) /)
 	$(MOSFS_TOOL) mkdir $@ /bin
+	$(MOSFS_TOOL) mkdir $@ /lib
+	for l in $(DL_LIBS); do $(MOSFS_TOOL) put $@ $$l /lib/$$(basename $$l) || exit 1; done
 	$(MOSFS_TOOL) put $@ $(TCC_ELF) /bin/tcc
 	$(MOSFS_TOOL) put $@ $(TCC_ELF) /bin/ar
 	for p in $(USER_PROGS); do $(MOSFS_TOOL) put $@ $$p /bin/$$(basename $$p .elf) || exit 1; done

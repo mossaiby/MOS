@@ -38,6 +38,7 @@ DESCRIPTION
        users(3)     user and group ids, passwd and group files
        signal(3)    POSIX signals
        setjmp(3)    non-local jumps
+       dlopen(3)    shared objects loaded at run time
        socket(3)    sockets, addresses and name lookup
        poll(3)      poll, select and epoll
        pthread(3)   threads, mutexes, conditions, semaphores
@@ -49,7 +50,7 @@ DESCRIPTION
        syscalls(2)  the raw system calls
 
 HEADERS
-       <assert.h> <ctype.h> <dirent.h> <errno.h> <fcntl.h> <grp.h>
+       <assert.h> <ctype.h> <dirent.h> <dlfcn.h> <errno.h> <fcntl.h> <grp.h>
        <fenv.h> <getopt.h> <iconv.h> <regex.h> <termios.h>
        <inttypes.h> <limits.h> <math.h> <netdb.h> <poll.h> <pthread.h>
        <pwd.h> <sched.h> <semaphore.h> <setjmp.h> <shadow.h> <signal.h>
