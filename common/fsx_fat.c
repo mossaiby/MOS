@@ -807,7 +807,15 @@ static int fat_mount(fsx_dev* d, int flags, void** out, uint64_t* root) {
     f->nfats = b[16];
     f->root_ents = rd16(b + 17);
     uint32_t tot = rd16(b + 19) ? rd16(b + 19) : rd32(b + 32);
-    f->fatsz = rd16(b + 22) ? rd16(b + 22) : rd32(b + 36);
+    /* FAT32 is told by its layout (no 16-bit FAT size), as Linux does, not by the cluster
+       count: Android formats cards FAT32 with 32 KiB clusters, under 65525 of them on 2 GB */
+    int fat32 = rd16(b + 22) == 0;
+    f->fatsz = fat32 ? rd32(b + 36) : rd16(b + 22);
+    if (f->bps < 512 || f->bps > 4096 || (f->bps & (f->bps - 1)) || !f->spc || (f->spc & (f->spc - 1)) ||
+        !f->nfats || !f->fatsz || !f->rsvd) {
+        d->free(f);
+        return -MOS_EINVAL;
+    }
     uint32_t root_secs = (f->root_ents * 32 + f->bps - 1) / f->bps;
     f->root_sec = f->rsvd + (uint64_t)f->nfats * f->fatsz;
     f->data_sec = f->root_sec + root_secs;
@@ -816,7 +824,7 @@ static int fat_mount(fsx_dev* d, int flags, void** out, uint64_t* root) {
         return -MOS_EINVAL;
     }
     f->nclus = (uint32_t)((tot - f->data_sec) / f->spc);
-    f->type = f->nclus < 4085 ? 12 : f->nclus < 65525 ? 16 : 32;
+    f->type = fat32 ? 32 : f->nclus < 4085 ? 12 : 16;
     /* never use clusters the FAT cannot describe */
     uint64_t fat_entries = f->type == 32 ? (uint64_t)f->fatsz * f->bps / 4
                            : f->type == 16 ? (uint64_t)f->fatsz * f->bps / 2

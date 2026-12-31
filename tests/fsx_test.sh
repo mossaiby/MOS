@@ -55,11 +55,13 @@ scenario() {
 }
 
 if [ "$WHICH" = fat ] || [ "$WHICH" = all ]; then
-    for bits in 12 16 32; do
+    # fat32s: FAT32 with fewer than 65525 clusters, as Android formats SD cards (32 KiB clusters)
+    for bits in 12 16 32 32s; do
         img=$D/fat$bits.img
-        case $bits in 12) sz=15; opt="-s 8"; n=25;; 16) sz=64; opt=""; n=60;; 32) sz=300; opt=""; n=60;; esac
+        case $bits in 12) sz=15; opt="-s 8"; n=25;; 16) sz=64; opt=""; n=60;; 32) sz=300; opt=""; n=60;;
+                      32s) sz=200; opt="-s 8"; n=40;; esac
         truncate -s ${sz}M "$img"
-        mkfs.fat -F $bits $opt -n MOSTEST "$img" > /dev/null || { bad fat$bits-mkfs mkfs; continue; }
+        mkfs.fat -F ${bits%s} $opt -n MOSTEST "$img" > /dev/null 2>&1 || { bad fat$bits-mkfs mkfs; continue; }
         STRESS_N=$n scenario fat$bits "$img" "fsck.fat -n -V '$img'"
         # what fsck.fat sees must match: Linux-side listing of the long names
         if [ $bits = 32 ]; then
