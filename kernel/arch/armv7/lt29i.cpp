@@ -1225,18 +1225,26 @@ void present(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
 
 // ---- the MDP's hardware pointer on DMA_P (mdp_cursor.c): up to 64x64 ARGB pixels blended
 // over the picture at a place on the panel. The window system's image and place are kept, the
-// image turned and cut at the panel's edges as the screen is turned; two buffers take turns,
-// so that the one being shown is not rewritten.
+// image turned as the screen is, and cut at the panel's edges inside a box of fixed size. The
+// box's size and buffer are set once; after that a move changes the place register, and at an
+// edge the buffer's contents.
 uint32_t g_cur_img[MOS_CURSOR_SIZE * MOS_CURSOR_SIZE];
-uint32_t* g_cur_buf[2];
-uint64_t g_cur_phys[2];
-int g_cur_which, g_cur_x, g_cur_y, g_cur_hx, g_cur_hy;
-bool g_cur_vis;
+uint32_t* g_cur_buf;
+uint64_t g_cur_phys;
+int g_cur_x, g_cur_y, g_cur_hx, g_cur_hy;
+bool g_cur_vis, g_cur_on, g_cur_new;
+int g_cur_cut[3];              // the image's place in the box (dx, dy) and its turn
+
+void cursor_off() {
+    if (!g_cur_on) return;
+    wr(g_mdp, 0x90060, rd(g_mdp, 0x90060) & ~1u);
+    g_cur_on = false;
+}
 
 void cursor_show() {           // g_rot_lock held
     constexpr int S = MOS_CURSOR_SIZE;
-    if (!g_cur_buf[0] || !g_cur_vis) {
-        wr(g_mdp, 0x90060, rd(g_mdp, 0x90060) & ~1u);
+    if (!g_cur_buf || !g_cur_vis) {
+        cursor_off();
         return;
     }
     int r = g_direct ? 0 : g_rot, lx = g_cur_x - g_cur_hx, ly = g_cur_y - g_cur_hy, px, py;
@@ -1244,30 +1252,46 @@ void cursor_show() {           // g_rot_lock held
     else if (r == 180) px = FB_W - S - lx, py = FB_H - S - ly;
     else if (r == 270) px = ly, py = FB_H - S - lx;
     else px = lx, py = ly;
-    int x0 = px < 0 ? -px : 0, y0 = py < 0 ? -py : 0;
-    int x1 = px + S > (int)FB_W ? (int)FB_W - px : S, y1 = py + S > (int)FB_H ? (int)FB_H - py : S;
-    if (x1 <= x0 || y1 <= y0) {
-        wr(g_mdp, 0x90060, rd(g_mdp, 0x90060) & ~1u);
+    if (px <= -S || py <= -S || px >= (int)FB_W || py >= (int)FB_H) {
+        cursor_off();
         return;
     }
-    int w = x1 - x0, h = y1 - y0;
-    g_cur_which ^= 1;
-    uint32_t* b = g_cur_buf[g_cur_which];
-    for (int y = 0; y < h; y++)
-        for (int x = 0; x < w; x++) {
-            int bx = x0 + x, by = y0 + y, sx, sy;   // the box on the panel <- the image
-            if (r == 90) sx = by, sy = S - 1 - bx;
-            else if (r == 180) sx = S - 1 - bx, sy = S - 1 - by;
-            else if (r == 270) sx = S - 1 - by, sy = bx;
-            else sx = bx, sy = by;
-            b[y * w + x] = g_cur_img[sy * S + sx];
+    // The box DMA_P blends stays S x S and on the panel: at an edge it stops there and the image
+    // moves inside it (dx, dy), its cut part left out. Changing the box's size or buffer on every
+    // move along an edge starves the picture (blue lines), so only its contents change.
+    int bx0 = px < 0 ? 0 : px > (int)FB_W - S ? (int)FB_W - S : px;
+    int by0 = py < 0 ? 0 : py > (int)FB_H - S ? (int)FB_H - S : py;
+    int dx = px - bx0, dy = py - by0;
+    uint32_t pos = ((uint32_t)by0 << 16) | (uint32_t)bx0;
+    int cut[3] = {dx, dy, r};
+    if (g_cur_on && !g_cur_new && !memcmp(cut, g_cur_cut, sizeof cut)) {
+        wr(g_mdp, 0x9004c, pos);
+        return;
+    }
+    memcpy(g_cur_cut, cut, sizeof cut);
+    g_cur_new = false;
+    uint32_t* b = g_cur_buf;
+    for (int y = 0; y < S; y++)
+        for (int x = 0; x < S; x++) {
+            int ix = x - dx, iy = y - dy, sx, sy;   // the image's box pixel <- the image
+            if (ix < 0 || iy < 0 || ix >= S || iy >= S) {
+                b[y * S + x] = 0;
+                continue;
+            }
+            if (r == 90) sx = iy, sy = S - 1 - ix;
+            else if (r == 180) sx = S - 1 - ix, sy = S - 1 - iy;
+            else if (r == 270) sx = S - 1 - iy, sy = ix;
+            else sx = ix, sy = iy;
+            b[y * S + x] = g_cur_img[sy * S + sx];
         }
-    dcache_clean(b, (size_t)w * h * 4);
-    wr(g_mdp, 0x90044, ((uint32_t)h << 16) | (uint32_t)w);
-    wr(g_mdp, 0x90048, (uint32_t)g_cur_phys[g_cur_which]);
-    wr(g_mdp, 0x9004c, ((uint32_t)(py + y0) << 16) | (uint32_t)(px + x0));
+    dcache_clean(b, (size_t)S * S * 4);
+    wr(g_mdp, 0x9004c, pos);
+    if (g_cur_on) return;
+    wr(g_mdp, 0x90044, ((uint32_t)S << 16) | (uint32_t)S);
+    wr(g_mdp, 0x90048, (uint32_t)g_cur_phys);
     wr(g_mdp, 0x90064, 0);
     wr(g_mdp, 0x90060, (1u << 1) | 1u);           // per-pixel alpha, on
+    g_cur_on = true;
 }
 
 void touch_out(int dx, int dy, uint32_t b, uint32_t x, uint32_t y, uint32_t f) {
@@ -1684,16 +1708,15 @@ void lt29i_flush(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
 bool lt29i_cursor_image(const uint32_t* argb, int hot_x, int hot_y) {
     if (!g_mdp) return false;
     sched::MutexGuard g(g_rot_lock);
-    if (!g_cur_buf[0]) {
-        for (int i = 0; i < 2; i++) {
-            uint64_t pa = mm::alloc_pages(MOS_CURSOR_SIZE * MOS_CURSOR_SIZE * 4 / 4096);
-            if (!pa) return false;
-            g_cur_phys[i] = pa;
-            g_cur_buf[i] = mm::phys_to_virt<uint32_t>(pa);
-        }
+    if (!g_cur_buf) {
+        uint64_t pa = mm::alloc_pages(MOS_CURSOR_SIZE * MOS_CURSOR_SIZE * 4 / 4096);
+        if (!pa) return false;
+        g_cur_phys = pa;
+        g_cur_buf = mm::phys_to_virt<uint32_t>(pa);
         LOG("dsp", "hardware pointer on");
     }
     memcpy(g_cur_img, argb, sizeof g_cur_img);
+    g_cur_new = true;
     g_cur_hx = hot_x;
     g_cur_hy = hot_y;
     cursor_show();
