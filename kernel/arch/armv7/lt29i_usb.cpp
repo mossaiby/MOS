@@ -1,6 +1,7 @@
 // The LT29i's USB port as a device: a CDC-ACM serial port that carries the kernel log to the
 // PC (inbox drivers on Windows, Linux and macOS) and types what the PC sends into the console.
-// It also answers a screenshot request (tools/mos-screenshot.ps1), as adb's screencap would.
+// It also answers a screenshot request (tools/mos-screenshot.ps1), as adb's screencap would,
+// and copies files to and from the PC (tools/mos-file.ps1), as adb pull and push would.
 //
 // The controller is MSM8960's USB1_HS, a ChipIdea core with an EHCI-style device interface and
 // a ULPI PHY. Sony's boot loader runs fastboot on it, so its clocks are on when MOS starts;
@@ -12,6 +13,8 @@
 #include "drivers/console.h"
 #include "drivers/display.h"
 #include "drivers/input.h"
+#include "fs/file.h"
+#include "fs/vfs.h"
 #include "core/time.h"
 #include "mm/mm.h"
 #include "sched/sched.h"
@@ -42,7 +45,7 @@ void uw(uint32_t o, uint32_t v) { mmio_write32(g_usb + o, v); }
 
 // The endpoint queue heads (64 bytes each, out then in per endpoint), the transfer descriptors
 // and the buffers, in one uncached 16 KiB block: [0, 2K) heads, [2K, 3K) descriptors,
-// [4K, 8K) the log's IN buffer, [8K, 9K) ep0, [9K, 10K) the OUT buffer.
+// [4K, 8K) the log's IN buffer, [8K, 9K) ep0, [9K, 16K) the OUT buffer.
 struct Qh {
     uint32_t cfg, cur, next, info, page[5], rsv, setup[2];
     uint32_t pad[4];
@@ -55,6 +58,7 @@ uint64_t g_mem_phys;
 volatile Qh* qh(int ep, bool in) { return (volatile Qh*)g_mem + ep * 2 + (in ? 1 : 0); }
 volatile Td* td(int i) { return (volatile Td*)(g_mem + 2048) + i;  }   // 0 ep0, 1 IN, 2 OUT
 constexpr uint32_t TX_OFF = 4096, EP0_OFF = 8192, RX_OFF = 9216, TX_MAX = 4096;
+constexpr uint32_t RX_MAX = 6144;             // 12 high-speed packets
 uint32_t bit(int ep, bool in) { return 1u << (ep + (in ? 16 : 0)); }
 
 void prime(int ep, bool in, int t, uint32_t buf_off, uint32_t len) {
@@ -75,6 +79,11 @@ uint32_t left(int t) { return (td(t)->info >> 16) & 0x7FFF; }
 
 bool g_configured, g_hs, g_host_seen;
 uint8_t g_line[7] = {0x00, 0xC2, 0x01, 0x00, 0, 0, 8};   // 115200 8N1 (only remembered)
+// The PC's DTR line (SET_CONTROL_LINE_STATE), which usbser raises when a program opens the port
+// and drops when it closes it. While closed nothing is sent, and a reopening starts at the log's
+// end, so the PC does not get what piled up in between (the first opening gets the boot log).
+// A host that never touches DTR is treated as open.
+bool g_port_closed, g_port_opened, g_port_event;
 
 // ep0: wait for the transfer in descriptor 0; false when the host moved on (a new SETUP or a
 // bus reset) or gave up.
@@ -192,7 +201,12 @@ void setup() {
         return ep0_status(true);
     }
     if (type == 0xA1 && req == 0x21) return ep0_send(g_line, 7, length);   // GET_LINE_CODING
-    if (type == 0x21 && (req == 0x22 || req == 0x23)) return ep0_status(true);   // line state, break
+    if (type == 0x21 && req == 0x22) {           // CDC SET_CONTROL_LINE_STATE: bit 0 DTR
+        bool closed = !(value & 1);
+        if (closed != g_port_closed) { g_port_closed = closed; g_port_event = true; }
+        return ep0_status(true);
+    }
+    if (type == 0x21 && req == 0x23) return ep0_status(true);   // SEND_BREAK
     LOG("usb", "unhandled request %x/%x value %x", type, req, value);
     ep0_stall();
 }
@@ -205,6 +219,7 @@ void bus_reset() {
     uw(FLUSH, 0xFFFFFFFF);
     for (int i = 0; i < 3; i++) td(i)->info = 0;
     g_configured = false;
+    g_port_closed = g_port_event = false;
 }
 
 // A screenshot over the serial port. The PC sends k_shot_req (an escape sequence nobody types)
@@ -299,22 +314,149 @@ uint32_t shot_fill() {
     return o;
 }
 
+// Files to and from the PC (tools/mos-file.ps1), asked for as one write like the screenshot:
+// "\x1b[mos:get PATH]" is answered with "\r\nMOS-FILE SIZE\r\n" and then the file's bytes in
+// chunks as the screenshot's (a 16-bit little-endian length and that many bytes, then a 0
+// length and the CRC-32 of the bytes). "\x1b[mos:put SIZE PATH]" creates or empties PATH and is
+// answered with "\r\nMOS-PUT-READY\r\n"; the PC then sends SIZE bytes, which go into the file
+// (not the console), and MOS answers "\r\nMOS-PUT-DONE SIZE CRC\r\n" (the CRC-32 in hex) once
+// they are written. A failure is answered with "\r\nMOS-FILE-ERR E\r\n" (E a MOS error number).
+// The log pauses while a file goes out. The transfer runs as the kernel (root); the phone's
+// eMMC stays read-only.
+struct Xfer {
+    int mode;                   // 0 none, 1 get, 2 put
+    fs::File* f;
+    uint64_t size, done;
+    uint32_t crc;
+    int err;                    // put: the first write error (the rest of the data is drained)
+    bool header_sent;
+    char path[256];
+} g_x;
+char g_reply[96];               // an answer line waiting to go out
+uint32_t g_reply_len;
+
+void reply(const char* fmt, long long a, unsigned b = 0) {
+    g_reply_len = (uint32_t)kern::ksnprintf(g_reply, sizeof g_reply, fmt, a, b);
+}
+
+void xfer_end(bool failed) {
+    if (g_x.f) fs::file_unref(g_x.f);
+    if (failed && g_x.mode == 2) fs::unlink(g_x.path);   // no half files
+    if (failed) LOG("usb", "file transfer of %s broken off", g_x.path);
+    g_x.mode = 0;
+    g_x.f = nullptr;
+}
+
+void xfer_start(bool put, uint64_t size, const char* path) {
+    if (g_x.mode) xfer_end(true);
+    g_x = {};
+    uint32_t i = 0;
+    for (; path[i] && i + 1 < sizeof g_x.path; i++) g_x.path[i] = path[i];
+    g_x.path[i] = 0;
+    int r;
+    if (put) {
+        r = fs::open(g_x.path, MOS_O_WRONLY | MOS_O_CREAT | MOS_O_TRUNC, 0644, &g_x.f);
+    } else {
+        mos_stat st;
+        r = fs::stat(g_x.path, &st);
+        if (!r && st.type != MOS_FT_FILE) r = -MOS_EISDIR;
+        if (!r) r = fs::open(g_x.path, MOS_O_RDONLY, 0, &g_x.f);
+        size = r ? 0 : st.size;
+    }
+    if (r) { reply("\r\nMOS-FILE-ERR %lld\r\n", -r); g_x.f = nullptr; return; }
+    g_x.mode = put ? 2 : 1;
+    g_x.size = size;
+    LOG("usb", "%s %s (%llu bytes)", put ? "receiving" : "sending", g_x.path, (unsigned long long)size);
+    if (!put) return;
+    if (size) { reply("\r\nMOS-PUT-READY\r\n", 0); return; }
+    xfer_end(false);                            // nothing to wait for: both answers at once
+    reply("\r\nMOS-PUT-READY\r\nMOS-PUT-DONE %lld %x\r\n", 0, 0);
+}
+
+void put_data(const uint8_t* p, uint32_t n) {   // bytes of a put, from normal memory
+    if (n > g_x.size - g_x.done) n = (uint32_t)(g_x.size - g_x.done);
+    if (!g_x.err) {
+        int64_t w = g_x.f->ops->write(g_x.f, p, n);
+        if (w != (int64_t)n) g_x.err = w < 0 ? (int)-w : MOS_EIO;
+    }
+    g_x.crc = crc32(g_x.crc, p, n);
+    g_x.done += n;
+    if (g_x.done < g_x.size) return;
+    int err = g_x.err;
+    xfer_end(err != 0);
+    if (err) reply("\r\nMOS-FILE-ERR %lld\r\n", err);
+    else reply("\r\nMOS-PUT-DONE %lld %x\r\n", (long long)g_x.size, g_x.crc);
+}
+
+uint32_t get_fill() {                           // the next piece of a get, into g_shot_buf
+    uint8_t* out = g_shot_buf;
+    if (!g_x.header_sent) {
+        g_x.header_sent = true;
+        return (uint32_t)kern::ksnprintf((char*)out, 64, "\r\nMOS-FILE %llu\r\n", (unsigned long long)g_x.size);
+    }
+    int64_t r = g_x.done < g_x.size ? g_x.f->ops->read(g_x.f, out + 2, TX_MAX - 2) : 0;
+    if (r <= 0) {                               // the end (or a read error: the PC sees it short)
+        uint32_t c = g_x.crc;
+        out[0] = out[1] = 0;
+        out[2] = (uint8_t)c; out[3] = (uint8_t)(c >> 8); out[4] = (uint8_t)(c >> 16); out[5] = (uint8_t)(c >> 24);
+        if (r < 0) LOG("usb", "reading %s failed (%d)", g_x.path, (int)r);
+        xfer_end(false);
+        return 6;
+    }
+    out[0] = (uint8_t)r;
+    out[1] = (uint8_t)(r >> 8);
+    g_x.crc = crc32(g_x.crc, out + 2, (uint32_t)r);
+    g_x.done += (uint64_t)r;
+    return (uint32_t)r + 2;
+}
+
 uint64_t g_log_pos, g_tx_start;
 bool g_tx, g_rx;
+void tx_flush() {                              // take back what the PC has not read
+    uw(FLUSH, bit(1, true));
+    for (int t = 0; t < 100 && (ur(FLUSH) & bit(1, true)); t++) sched::sleep_ms(1);
+    td(1)->info = 0;
+    g_tx = false;
+}
+
 void pump() {
     if (g_tx && !busy(1)) g_tx = false;
+    if (g_port_event) {
+        g_port_event = false;
+        if (g_port_closed) {
+            if (g_tx) tx_flush();
+            g_shot.active = false;
+            if (g_x.mode) xfer_end(true);
+            g_reply_len = 0;
+        } else {
+            if (g_port_opened) kern::log_read(~0ull, nullptr, 0, &g_log_pos);   // the log's end
+            g_port_opened = true;
+        }
+    }
+    if (g_port_closed) {                       // nobody reads: keep only the OUT side going
+        if (!g_rx) { prime(1, false, 2, RX_OFF, RX_MAX); g_rx = true; }
+        return;
+    }
+    if (g_tx && g_x.mode == 1 && kern::uptime_ms() - g_tx_start > 3000) {
+        tx_flush();
+        xfer_end(true);
+    }
     if (g_tx && g_shot.active && kern::uptime_ms() - g_tx_start > 3000) {
         // The PC stopped reading (the script was stopped): drop the screenshot, so the log and
         // the console carry on.
-        uw(FLUSH, bit(1, true));
-        for (int t = 0; t < 100 && (ur(FLUSH) & bit(1, true)); t++) sched::sleep_ms(1);
-        td(1)->info = 0;
-        g_tx = false;
+        tx_flush();
         g_shot.active = false;
         LOG("usb", "screenshot: the PC stopped reading; dropped");
     }
-    if (!g_tx && g_shot.active) {
-        uint32_t n = shot_fill();
+    if (!g_tx && g_reply_len) {
+        for (uint32_t i = 0; i < g_reply_len; i++) g_mem[TX_OFF + i] = (uint8_t)g_reply[i];
+        prime(1, true, 1, TX_OFF, g_reply_len);
+        g_reply_len = 0;
+        g_tx = true;
+        g_tx_start = kern::uptime_ms();
+    }
+    if (!g_tx && (g_shot.active || g_x.mode == 1)) {
+        uint32_t n = g_shot.active ? shot_fill() : get_fill();
         for (uint32_t i = 0; i < n; i++) g_mem[TX_OFF + i] = g_shot_buf[i];
         prime(1, true, 1, TX_OFF, n);
         g_tx = true;
@@ -335,11 +477,18 @@ void pump() {
             g_tx = true;
         }
     }
+    if (g_rx && !busy(2) && g_x.mode == 2) {    // a put's data: into the file
+        g_rx = false;
+        uint32_t n = RX_MAX - left(2);
+        static uint8_t buf[RX_MAX];
+        for (uint32_t i = 0; i < n; i++) buf[i] = g_mem[RX_OFF + i];
+        if (n) put_data(buf, n);
+    }
     if (g_rx && !busy(2)) {
         g_rx = false;
-        uint32_t n = 512 - left(2);
-        if (n > 7 && n < 64 && g_mem[RX_OFF] == 0x1b && g_mem[RX_OFF + n - 1] == ']') {
-            char cmd[64];
+        uint32_t n = RX_MAX - left(2);
+        if (n > 7 && n < 320 && g_mem[RX_OFF] == 0x1b && g_mem[RX_OFF + n - 1] == ']') {
+            char cmd[320];
             for (uint32_t i = 0; i < n; i++) cmd[i] = (char)g_mem[RX_OFF + i];   // bytes: device memory
             cmd[n - 1] = 0;
             if (command(cmd)) n = 0;
@@ -347,7 +496,7 @@ void pump() {
         for (uint32_t i = 0; i < n; i++)       // typed into the console (not the desktop)
             dev::console::input_char((char)g_mem[RX_OFF + i]);
     }
-    if (!g_rx) { prime(1, false, 2, RX_OFF, 512); g_rx = true; }
+    if (!g_rx) { prime(1, false, 2, RX_OFF, RX_MAX); g_rx = true; }
 }
 
 // Taps and keys from the PC (tools/mos-input.ps1), each one write like the screenshot request:
@@ -379,6 +528,16 @@ bool command(const char* cmd) {                 // cmd: the write without its cl
     if (cmd[6] == 't' && parse_ints(cmd + 7, v, 3)) { touch_inject(v[0] != 0, v[1], v[2]); return true; }
     if (cmd[6] == 'k' && parse_ints(cmd + 7, v, 3)) { input::key(v[0], v[1], v[2] != 0); return true; }
     if (cmd[6] == 'p' && parse_ints(cmd + 7, v, 3)) { arch::lt29i_pointer(v[0], v[1], v[2]); return true; }
+    if (!__builtin_strncmp(cmd + 6, "get ", 4) && cmd[10]) { xfer_start(false, 0, cmd + 10); return true; }
+    if (!__builtin_strncmp(cmd + 6, "put ", 4)) {
+        const char* q = cmd + 10;
+        uint64_t size = 0;
+        if (*q < '0' || *q > '9') return false;
+        while (*q >= '0' && *q <= '9') size = size * 10 + (uint64_t)(*q++ - '0');
+        if (*q++ != ' ' || !*q) return false;
+        xfer_start(true, size, q);
+        return true;
+    }
     return false;
 }
 
@@ -390,7 +549,7 @@ void usb_thread(void*) {
         uw(COMPLETE, ur(COMPLETE));
         if (ur(SETUPSTAT) & 1) setup();
         if (g_configured) pump();
-        if (g_shot.active && g_configured) sched::sleep_ms(1); else sched::sleep_ms(g_configured ? 5 : 1);
+        if ((g_shot.active || g_x.mode) && g_configured) sched::sleep_ms(1); else sched::sleep_ms(g_configured ? 5 : 1);
     }
 }
 

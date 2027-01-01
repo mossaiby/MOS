@@ -243,6 +243,23 @@ RAM above what the direct map covers is left out at first (no highmem).
    The script offers `click`, `point`, `tap`, `move`, `drag`, `text`, `key` and `combo`, e.g.
    `tools\mos-input.ps1 "click 360 604; text root; key tab; text root; key enter"` logs in.
 
+   **Files to and from the PC.** `tools\mos-file.ps1 get /etc/motd motd.txt` and
+   `tools\mos-file.ps1 put notes.txt /tmp/` copy a file, as adb's `pull` and `push` do, without a
+   login. `ESC [mos:get PATH]` is answered with the file's size and then its bytes in the
+   screenshot's chunks with a CRC-32; `ESC [mos:put SIZE PATH]` creates the file and answers
+   `MOS-PUT-READY`, the PC's next SIZE bytes go into it (not into the console), and MOS answers
+   with the size and CRC-32 it wrote, which the script checks. A broken-off upload is deleted;
+   a download is written to `NAME.part` and renamed once it checks out. MOS receives 6 KiB per
+   transfer and polls every millisecond meanwhile: 1.5 MB goes either way in about 2 s. The
+   kernel's USB thread does the copying, as root; the eMMC stays read-only, and on the RAM-disk
+   root what is copied is gone at restart.
+
+   **Opening the port again.** usbser raises DTR when a program opens the COM port and drops it
+   when it closes it. While it is down MOS sends nothing (and takes back what the PC had not
+   read); when it comes up again, the log goes on from its end, so a terminal opened later does
+   not first get everything logged while nobody was reading. The first opening after boot gets
+   the log from the start. A host that never sets DTR is served as if it were up.
+
    **Charging.** The PM8921's charger is a hardware state machine; the boot loader leaves it
    off (`CHG_CNTRL_3` 0x08, the limit at 3.6 V) and the USB input at its own setting. MOS sets
    it up as Linux's `pm8921_chg_hw_init` does (registers at 0x005-0x007, 0x014, 0x204-0x221)

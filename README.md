@@ -135,7 +135,8 @@ This list is kept up to date as features land; limitations and plans are in
   CPU's picture at first, with the CPU as the fallback), and it draws the mouse pointer. The desktop shows its on-screen keyboard from
   the start, and `tools/mos-screenshot.ps1` takes a screenshot over the USB cable without a
   login, as adb's `screencap` does; `tools/mos-input.ps1` taps, clicks, drags and types from the
-  PC, as adb's `input` does ([docs/ARMV7.md](docs/ARMV7.md)).
+  PC, as adb's `input` does; `tools/mos-file.ps1` copies files to and from the phone, as adb's
+  `pull` and `push` do ([docs/ARMV7.md](docs/ARMV7.md)).
 - SMP (tested with 4 CPUs): LAPIC/IOAPIC, x2APIC, MSI and MSI-X on x86; GICv2 with MSI and MSI-X on `virt`,
   the BCM2836/BCM2835 interrupt controllers on the Pi.
 - Preemptive priority scheduler with per-CPU run queues, a lock per run queue and load
