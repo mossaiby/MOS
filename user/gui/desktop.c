@@ -308,6 +308,12 @@ static void blit_wallpaper(mgui_canvas* c, int x0, int y0) {
     }
 }
 
+/* The width an icon's highlight and click area take: the icon, or its label when that is wider */
+static int icon_hit_w(const launcher* l) {
+    int w = cfg.icon_size + 12, tw = mgui_text_width(UI, l->name) + 8;
+    return tw > w ? tw : w;
+}
+
 static void draw_desktop(void) {
     mgui_canvas c = mgui_canvas_of(g_desk);
     for (int i = 0; i < g_nscr; i++) {   /* background and wallpaper on each monitor */
@@ -341,7 +347,8 @@ static void draw_desktop(void) {
         launcher* l = &cfg.l[i];
         int s = cfg.icon_size;
         if (i == g_selected) {
-            mgui_canvas sel = mgui_canvas_sub(&c, l->x - 10, l->y - 6, s + 20, s + 32);
+            int hw = icon_hit_w(l);   /* wide enough for the label too */
+            mgui_canvas sel = mgui_canvas_sub(&c, l->x + s / 2 - hw / 2 - 4, l->y - 6, hw + 8, s + 32);
             for (int yy = sel.cy0; yy < sel.cy1; yy++)   /* translucent highlight */
                 for (int xx = sel.cx0; xx < sel.cx1; xx++) {
                     uint32_t p = c.px[yy * c.stride + xx];
@@ -359,7 +366,8 @@ static void draw_desktop(void) {
 static int icon_at(int x, int y) {
     for (int i = 0; i < cfg.nl; i++) {
         launcher* l = &cfg.l[i];
-        if (x >= l->x - 6 && x < l->x + cfg.icon_size + 6 && y >= l->y - 4 && y < l->y + cfg.icon_size + 24) return i;
+        int hw = icon_hit_w(l), x0 = l->x + cfg.icon_size / 2 - hw / 2;
+        if (x >= x0 && x < x0 + hw && y >= l->y - 4 && y < l->y + cfg.icon_size + 24) return i;
     }
     return -1;
 }
